@@ -2,7 +2,7 @@
 //! The caller owns consent and the exact scope. This module has no planner, action or sender.
 
 use super::{
-    Error, EventInput, Result, require, tag,
+    Error, EventInput, Result, require,
     text::{self, EventMetadata, History, TextEvent, TextKind},
 };
 use crate::store::personality::PersonalityEvent;
@@ -299,7 +299,7 @@ fn walk(
     let mut recalled = 0;
     for (index, event) in events.iter().enumerate() {
         require(
-            tag(&event.id, 512) && seen.insert(&event.id),
+            !event.id.trim().is_empty() && seen.insert(&event.id),
             "invalid or repeated personality event",
         )?;
         require(
@@ -313,7 +313,9 @@ fn walk(
         }
         let sequence = index as u64 + 1;
         let mut frame = TextEvent {
-            id: event.id.clone(),
+            // External identifiers are opaque deduplication keys, not input
+            // features. Their spelling must not poison later replay frames.
+            id: format!("observation-{sequence}"),
             sequence,
             kind: TextKind::Observation,
             dt_seconds: (event.at.abs_diff(at) as f64 / 1000.) as f32,
@@ -706,6 +708,23 @@ mod tests {
             history,
         };
         assert!(snapshot.encode(MAX_ROWS + 1, &[0; 32]).is_empty());
+    }
+
+    #[test]
+    fn opaque_platform_keys_do_not_affect_the_trajectory() {
+        let model = synthetic_model();
+        let mut events = [event(0, "mint"), event(1, "basil")];
+        let expected = run(&model, projection(), &room(), &events, None, encode)
+            .unwrap()
+            .0;
+        events[0].id = "chat/first key\t ".into();
+        events[1].id = "chat/second\nkey".into();
+        assert_eq!(
+            run(&model, projection(), &room(), &events, None, encode)
+                .unwrap()
+                .0,
+            expected
+        );
     }
 
     #[test]

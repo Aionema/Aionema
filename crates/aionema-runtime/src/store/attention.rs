@@ -366,7 +366,13 @@ impl Attention {
             scope: e.scope,
             members: vec![],
             version: 1,
-            ready_at: at.saturating_add(self.limits.batch_ms).min(deadline - 1),
+            // A live ingress handler plans this exact observation once. It
+            // has no background batch poller to wake it up a second time.
+            ready_at: if external || host_operation {
+                at
+            } else {
+                at.saturating_add(self.limits.batch_ms).min(deadline - 1)
+            },
             deadline,
             addressed,
             pending: true,

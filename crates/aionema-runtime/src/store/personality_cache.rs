@@ -66,11 +66,7 @@ pub(super) fn retire(
         | "review_archive_entry"
         | "import_archive"
         | "knowledge_revocation"
-        | "terminate"
-        | "model_registry"
-        | "model_selection"
-        | "model_switch"
-        | "model_rollback" => {
+        | "terminate" => {
             tx.execute("DELETE FROM personality_cache", [])?;
         }
         _ => {}
@@ -106,7 +102,8 @@ impl Ledger {
             let previous = &events[events.len() - 2].id;
             self.connection.query_row(
                 "SELECT payload FROM personality_cache WHERE room=?1 AND life=?2 AND generation=?3
-                AND binding=?4 AND last_event=?5 AND frame_count=?6 AND length(payload) BETWEEN 1 AND 33554432",
+                AND binding=?4 AND last_event=?5 AND frame_count=?6 AND typeof(payload)='blob'
+                AND length(payload) BETWEEN 1 AND 33554432",
                 params![room,life,settings.version,binding,previous,count-1],|row| row.get(0),
             ).optional()?
         } else {

@@ -95,6 +95,9 @@ fn write(
         target: target.clone(),
     };
     let scope = serde_json::to_string(&old.scope)?;
+    if new.target.is_none() {
+        tx.execute("DELETE FROM personality_cache WHERE room=?1", [&scope])?;
+    }
     let record = Change {
         version: new.version,
         previous: old.target,

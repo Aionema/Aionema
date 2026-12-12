@@ -70,7 +70,7 @@ fn start(path: &Path, scheduled: bool) -> Ledger {
                 unaddressed_replies_per_group_per_day: 2,
                 background_jobs_per_day: 2,
                 background_tokens_per_day: 100,
-                batch_ms: 0,
+                batch_ms: 20,
                 window_ms: 60,
             },
             &NOW,
@@ -576,6 +576,45 @@ mod enabled {
     }
 
     #[test]
+    fn a_confidential_correction_can_be_planned_once_but_does_not_enter_the_next_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(&dir.path().join("life"), false);
+        configure(&mut db, 0, Some(HASH)).unwrap();
+        observe(&mut db, "first", "Keep this private");
+        let mut event = message(&room(), "correction", "Correction: A different time");
+        if let EventKind::Message { reply_to, .. } = &mut event.kind {
+            *reply_to = Some(ReplyRef {
+                event: Some("first".into()),
+                platform_message: "1".into(),
+                to_subject: false,
+            });
+        }
+        db.observe(event, &NOW).unwrap();
+        assert_eq!(ids(&db, "correction"), ["correction"]);
+        let mut remote = planner(&db, "correction");
+        db.decide_with_binding("correction", Some(1), &NOW, &mut remote)
+            .unwrap();
+        assert_eq!(remote.calls, 1);
+        observe(&mut db, "later", "Hello.");
+        assert_eq!(ids(&db, "later"), ["later"]);
+        let mut hold = message(&room(), "hold-again", "Keep this private");
+        if let EventKind::Message { reply_to, .. } = &mut hold.kind {
+            *reply_to = Some(ReplyRef {
+                event: Some("correction".into()),
+                platform_message: "2".into(),
+                to_subject: false,
+            });
+        }
+        db.observe(hold, &NOW).unwrap();
+        assert!(
+            db.snapshot()
+                .unwrap()
+                .personality_events(&room(), "correction")
+                .is_err()
+        );
+    }
+
+    #[test]
     fn source_corrections_withdrawals_and_holds_rebuild_the_allowed_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = start(&dir.path().join("life"), false);
@@ -656,6 +695,12 @@ mod enabled {
                 .unwrap()
         };
         insert(&db, "two", 2);
+        db.select_room_model(&other(), 0, Some(pin()), "owner", &NOW)
+            .unwrap();
+        assert_eq!(cached(&db), 1);
+        db.select_room_model(&other(), 1, None, "owner", &NOW)
+            .unwrap();
+        assert_eq!(cached(&db), 1);
         observe(&mut db, "three", "Third.");
         assert_eq!(cached(&db), 1);
         let archive = db.export_life_archive().unwrap();

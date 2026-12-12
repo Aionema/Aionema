@@ -155,7 +155,7 @@ impl Subject {
             })
             .collect();
         let mut rows = Vec::new();
-        for row in &self.trace {
+        for (index, row) in self.trace.iter().enumerate() {
             if row.stage != Stage::Observed || row.personality_version != Some(version) {
                 continue;
             }
@@ -163,11 +163,22 @@ impl Subject {
                 continue;
             };
             let current = through == Some(&row.event);
-            let blocked = self
-                .social
-                .holds
-                .get(&row.event)
-                .is_some_and(|source| !current || source != &row.event);
+            let blocked = self.social.holds.get(&row.event).is_some_and(|source| {
+                if !current {
+                    return true;
+                }
+                if source == &row.event {
+                    return false;
+                }
+                // A correction can inherit an older privacy marker at
+                // ingestion. Process the correction once in its own room.
+                // A later hold always wins, even within the same millisecond.
+                let inherited = self.social.superseded.values().any(|new| new == &row.event)
+                    && self.trace[..index].iter().any(|earlier| {
+                        earlier.stage == Stage::Observed && &earlier.event == source
+                    });
+                !inherited
+            });
             if ordinary_message(event)
                 && !blocked
                 && !withdrawn.contains(row.event.as_str())
