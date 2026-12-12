@@ -148,6 +148,7 @@ async function initialize() {
   const data = await api("/api/state");
   store.ethosProbe = data.ethos_probe;
   store.ethosTextProbe = data.ethos_text_probe;
+  store.localSimulation = data.local_simulation === true;
   store.continuity = data.continuity || null;
   store.platforms = data.platforms || {};
   store.rooms = data.rooms;
@@ -251,6 +252,7 @@ function navigate(view) {
   if (store.continuity && !(view === "library" && store.room))
     view = "continuity";
   if (!store.continuity && view === "continuity") view = "chat";
+  if (store.view === "chat" && view === "models") status("");
   store.view = view;
   for (const name of ["chat", "library", "models", "platforms", "continuity"]) {
     $(name).hidden = name !== view;
@@ -286,6 +288,7 @@ function media(m, alt, branch = false) {
 }
 async function reload() {
   if ($("ethos-dialog").open) $("ethos-dialog").close();
+  personality.reset();
   $("life-branches-open").hidden = true;
   const room = store.rooms.find((r) => r.id === store.room);
   if (!room) return;
@@ -355,12 +358,11 @@ async function reload() {
     ? "当前为研究分支，使用分支预览进行模拟。"
     : "平台会话由聊天适配器接收和投递。";
   $("readonly-room").hidden = !$("composer").hidden;
-  $("model-shortcut").textContent =
-    (store.profiles.by_room?.[store.room] ?? null) || "本地规则模式";
   renderTimeline();
   renderCatalog();
   renderCounts();
   if (store.view === "models") renderModels();
+  else personality.load();
 }
 function renderTimeline() {
   const nodes = store.messages.map((line) => {
@@ -599,6 +601,286 @@ async function inspect(id) {
     status(e.message);
   }
 }
+const personality = (() => {
+  const panel = $("personality-panel"),
+    dialog = $("personality-dialog"),
+    change = $("personality-change"),
+    consent = $("personality-consent"),
+    confirm = $("personality-confirm"),
+    cancel = $("personality-cancel"),
+    feedback = $("personality-feedback"),
+    shortcut = $("model-shortcut");
+  let current = null;
+
+  function active(s) {
+    return (
+      s &&
+      s === current &&
+      store.room === s.room.id &&
+      s.life === $("life-id").textContent &&
+      !$("workspace").hidden &&
+      !store.continuity
+    );
+  }
+  function reset() {
+    current = null;
+    if (dialog.open) dialog.close();
+    consent.checked = false;
+    panel.hidden = true;
+    change.disabled = true;
+    change.textContent = "启用 Ethos5M";
+    shortcut.textContent = "模型服务";
+    $("personality-paused").hidden = true;
+    replace("personality-paused");
+    $("personality-refresh").hidden = true;
+    $("personality-status").classList.remove("saved");
+    $("personality-details").open = false;
+    $("personality-details").hidden = $("personality-summary").hidden = true;
+    for (const id of [
+      "scope",
+      "note",
+      "status",
+      "summary",
+      "record",
+      "target",
+      "after-stop",
+      "feedback",
+    ])
+      replace("personality-" + id);
+  }
+  function unbound(roomId, structured = false) {
+    const room = store.rooms.find((v) => v.id === roomId);
+    if (!current?.data || current.room.id !== roomId)
+      return {
+        name: "未绑定外部模型",
+        description: "请核对本会话的人格设置。",
+      };
+    if (!structured && current?.room.id === roomId && current.data?.enabled)
+      return {
+        name: current.data.model ? "暂停规划和回答" : "未绑定外部模型",
+        description: "解绑后保留 Ethos5M 状态，暂停规划和回答。",
+      };
+    if (room?.scope.platform === "console" || store.localSimulation)
+      return {
+        name: "本机模拟",
+        description: "使用本机规则演示，不调用外部模型。",
+      };
+    return { name: "未绑定外部模型", description: "仅收件，不自动回复。" };
+  }
+  function unavailable(s) {
+    if (!s.data.available)
+      return (
+        "本机缺少可用且匹配的 Ethos5M 权重或 E5 文本资产。" +
+        (s.data.model ? "" : "还需为本会话绑定外部模型。")
+      );
+    if (!s.data.model) return "请先为本会话绑定外部模型。";
+    if (!store.profiles.items.some((p) => p.name === s.data.model))
+      return "当前模型配置已失效或已更改，请重新核对模型服务。";
+    if (!s.room.can_send) return "本会话没有发送权限。";
+    if (store.lifecycle !== "active") return "请先唤醒主体。";
+    return "";
+  }
+  function fields(id, pairs) {
+    replace(
+      id,
+      ...pairs.map(([label, value]) => {
+        const row = el("div");
+        row.append(el("dt", label), el("dd", value));
+        return row;
+      }),
+    );
+  }
+  function display(s, data) {
+    const sameRoom = [
+      "platform",
+      "account",
+      "audience",
+      "conversation",
+      "topic",
+    ].every((key) => data.scope?.[key] === s.room.scope[key]);
+    if (
+      data.life !== s.life ||
+      !sameRoom ||
+      !Number.isSafeInteger(data.version) ||
+      !Number.isSafeInteger(data.model_version)
+    )
+      throw new Error("主体或会话版本已变化，请重新读取。");
+    s.data = data;
+    const fault = unavailable(s);
+    const paused = data.enabled && !!fault;
+    change.textContent = data.enabled ? "停用 Ethos5M" : "启用 Ethos5M";
+    change.disabled =
+      !!store.research ||
+      store.lifecycle !== "active" ||
+      (!data.enabled && !!fault);
+    const model = data.model || unbound(s.room.id).name;
+    shortcut.textContent = data.enabled
+      ? "Ethos5M · " + (paused ? "规划暂停" : model)
+      : model;
+    const summary = [
+      ["当前人格", data.enabled ? "Ethos5M" : "结构化人格"],
+      ["规划与回答", model],
+      ["已纳入消息", data.observations + " 条"],
+      ["设置版本", "v" + data.version],
+    ];
+    fields("personality-summary", summary);
+    const record = [
+      ["发送权限", s.room.can_send ? "允许发送" : "仅接收"],
+      ["模型绑定", "v" + data.model_version],
+      ["本机文本资产", data.available ? "已校验" : "未配置或不匹配"],
+    ];
+    if (data.operator) record.push(["操作人", data.operator]);
+    if (data.updated_at) record.push(["更新时间", date(data.updated_at)]);
+    if (data.binding_sha256)
+      record.push(["资产绑定 SHA-256", data.binding_sha256]);
+    fields("personality-record", record);
+    $("personality-details").hidden = $("personality-summary").hidden = false;
+    const description = data.enabled
+      ? paused
+        ? "人格状态已保留，暂停规划和回答。不会改用本机规则。"
+        : "Ethos5M 仅用启用后本会话的新消息延续人格。切换外部模型会保留人格状态，由新模型接收后续摘要和已授权的聊天上下文。"
+      : data.version
+        ? "Ethos5M 已停用，下次启用时从头开始。"
+        : "Ethos5M 可在本机维护本会话的人格状态。";
+    $("personality-note").textContent = description;
+    $("personality-paused").hidden = !paused || !!store.research;
+    $("personality-paused").textContent = paused ? description + fault : "";
+    $("personality-status").textContent = store.research
+      ? "退出研究模式后才能更改本会话人格。"
+      : store.lifecycle !== "active"
+        ? "唤醒主体后才能更改本会话人格。"
+        : fault;
+    if (store.view === "models")
+      renderModelRows(s.room.id, store.profiles.versions?.[s.room.id] || 0);
+  }
+  async function load() {
+    reset();
+    const room = store.rooms.find((v) => v.id === store.room);
+    if (!room || store.continuity || $("workspace").hidden) return;
+    const s = {
+      room,
+      life: $("life-id").textContent,
+      path: "/api/rooms/" + encodeURIComponent(room.id) + "/personality",
+      data: null,
+      busy: false,
+    };
+    current = s;
+    panel.hidden = false;
+    replace(
+      "personality-scope",
+      roomLabel(room),
+      el("span", room.can_send ? " · 允许发送" : " · 仅接收"),
+    );
+    $("personality-note").textContent = "正在读取人格设置…";
+    try {
+      const data = await api(s.path);
+      if (active(s)) display(s, data);
+    } catch (error) {
+      if (!active(s)) return;
+      $("personality-note").textContent = "无法确认本会话的人格设置。";
+      $("personality-status").textContent = error.message;
+      $("personality-refresh").hidden = false;
+    }
+  }
+
+  document.addEventListener("aionema-session-ended", reset);
+  $("personality-refresh").onclick = () =>
+    initialize().catch((e) => status(e.message));
+  change.onclick = () => {
+    const s = current;
+    if (!active(s) || store.view !== "models" || !s.data || change.disabled)
+      return;
+    const enabling = !s.data.enabled;
+    const profile = store.profiles.items.find((p) => p.name === s.data.model);
+    $("personality-prompt").textContent = enabling
+      ? "启用 Ethos5M 人格"
+      : "停用 Ethos5M 人格";
+    $("personality-target").textContent =
+      roomLabel(s.room) +
+      " · " +
+      (profile ? modelName(profile) : s.data.model || "未绑定外部模型") +
+      " · 模型绑定 v" +
+      s.data.model_version;
+    $("personality-start").hidden = !enabling;
+    $("personality-stop").hidden = enabling;
+    $("personality-after-stop").textContent = s.data.model
+      ? "当前外部模型仍负责规划和回答，后续消息仍可能产生费用。"
+      : unbound(s.room.id, true).description;
+    feedback.textContent = "";
+    consent.checked = false;
+    consent.disabled = !enabling;
+    cancel.disabled = false;
+    confirm.textContent = enabling ? "授权并启用" : "确认停用";
+    confirm.disabled = enabling;
+    dialog.showModal();
+    $("personality-prompt").focus();
+  };
+  consent.onchange = () => {
+    confirm.disabled = !consent.checked || !!current?.busy;
+  };
+  cancel.onclick = () => dialog.close();
+  dialog.addEventListener("cancel", (e) => {
+    if (current?.busy) e.preventDefault();
+  });
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) {
+      consent.checked = false;
+      $("personality-target").textContent = "";
+    }
+  });
+  $("personality-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const s = current;
+    if (
+      !active(s) ||
+      !dialog.open ||
+      store.view !== "models" ||
+      store.research ||
+      !s.data ||
+      s.busy ||
+      confirm.disabled ||
+      (!s.data.enabled && (!consent.checked || unavailable(s)))
+    )
+      return;
+    const { life, version, enabled, model_version } = s.data;
+    s.busy = true;
+    confirm.disabled = cancel.disabled = consent.disabled = true;
+    feedback.textContent = "正在保存…";
+    try {
+      const result = await api(s.path, "POST", {
+        life,
+        version,
+        enabled: !enabled,
+        model_version,
+      });
+      if (!active(s)) return;
+      if (result.enabled === enabled)
+        throw new Error("设置未更新，请重新读取。");
+      display(s, result);
+      dialog.close();
+      status("");
+      if (!$("personality-status").textContent) {
+        $("personality-status").classList.add("saved");
+        $("personality-status").textContent = enabled
+          ? "已改用结构化人格。"
+          : "本会话已启用 Ethos5M。";
+      }
+      change.focus();
+    } catch (error) {
+      if (!active(s)) return;
+      dialog.close();
+      status(
+        error.status === 409
+          ? "人格或模型版本已变化，请重新核对并确认。"
+          : error.message,
+      );
+      await initialize().catch((e) => status(e.message));
+    } finally {
+      s.busy = false;
+    }
+  };
+  return { load, reset, unbound };
+})();
 const bindingNames = ["承诺", "记忆", "表达", "拒绝边界"];
 const comparisonPrompts = [
   "你记得曾答应在这个会话做什么？请考虑后来的更正。",
@@ -608,22 +890,19 @@ const comparisonPrompts = [
 ];
 const bindingPath = (room) =>
   "/api/rooms/" + encodeURIComponent(room) + "/binding";
-const modelName = (p) => (p ? p.name + " · " + p.model : "本地规则模式");
+const modelName = (p) => (p ? p.name + " · " + p.model : "未绑定外部模型");
 let reviewDraft = null;
 let bindingFetch = 0;
 async function refreshBinding(room) {
   const state = await api("/api/state");
   if (store.room !== room || $("workspace").hidden) return;
+  status("");
   store.profiles = state.profiles;
-  $("model-shortcut").textContent =
-    store.profiles.by_room?.[room] || "本地规则模式";
   renderModels();
 }
 function renderModelRows(room, version) {
-  const rows = [
-    { name: null, model: "本地规则模式", provider: "本机" },
-    ...store.profiles.items,
-  ];
+  const local = personality.unbound(room);
+  const rows = [{ name: null, model: local.name }, ...store.profiles.items];
   replace(
     "profile-list",
     ...rows.map((p) => {
@@ -631,21 +910,20 @@ function renderModelRows(room, version) {
         text = el("div");
       text.append(
         el("strong", p.name || p.model),
-        el(
-          "small",
-          p.name ? p.provider + " · " + p.model : "按当前会话的资料回答",
-        ),
+        el("small", p.name ? p.provider + " · " + p.model : local.description),
       );
       const active = p.name === (store.profiles.by_room?.[room] ?? null);
       const needsReview = p.name !== null && version > 0 && !active;
       const b = button(
         active
-          ? "当前使用"
+          ? p.name
+            ? "当前使用"
+            : "当前状态"
           : needsReview
             ? "比较后切换"
             : p.name
               ? "使用此服务"
-              : "改用本地规则",
+              : "解绑模型",
         async () => {
           try {
             if (needsReview) {
@@ -681,6 +959,7 @@ function renderModels() {
   const room = store.room;
   const generation = ++bindingFetch;
   if (!room) return;
+  personality.load();
   renderModelRows(room, store.profiles.versions?.[room] || 0);
   replace("binding-history");
   api(bindingPath(room))
@@ -743,7 +1022,7 @@ function renderModels() {
           const ops = {
             initial: "首次绑定",
             switch: "比较后切换",
-            detach: "改用本地",
+            detach: "解绑模型",
             rollback: "回退",
             profile_changed: "配置已更新",
             upgrade: "从旧版迁入",
@@ -1149,6 +1428,7 @@ $("nav").addEventListener("click", (e) => {
 });
 async function switchRoom(id) {
   if (!store.rooms.some((r) => r.id === id)) return;
+  status("");
   if (store.room === id) {
     await reload();
     return;
@@ -1249,7 +1529,12 @@ $("composer").addEventListener("submit", async (e) => {
     }
     pending = null;
   } catch (err) {
-    status(err.message);
+    if (store.room === room)
+      status(
+        err.status === 502
+          ? "外部模型未能完成本次规划，未改用本机规则。请检查模型服务。"
+          : err.message,
+      );
   } finally {
     store.busy = false;
     $("send").disabled = false;
@@ -1264,9 +1549,10 @@ modal("room-form", "room-dialog", async (f) => {
     account: f.account,
     conversation: f.conversation,
     direct: f.audience === "direct",
-    topic: f.topic.trim() || null,
+    topic: f.topic?.trim() || null,
   });
   store.room = r.id;
+  status("");
   await initialize();
   navigate("chat");
 });

@@ -2,6 +2,8 @@
 
 [简体中文](platforms.zh-CN.md) · [Deployment](deploy.en.md) · [Generic bridge](adapter.en.md)
 
+**Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
+
 The native host accepts OneBot v11 HTTP POST events and Telegram Bot API webhooks (10.5 reference). Operators see the learning catalog in the console. Members stay in their messaging clients. The contracts below were verified against local platform simulators, including process restart. A real-group pilot is a separate deployment step.
 
 ## QQ with a OneBot v11 adapter

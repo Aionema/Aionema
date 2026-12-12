@@ -2,6 +2,8 @@
 
 [简体中文](providers.zh-CN.md) · [Docs](../README.md)
 
+**Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
+
 Run Aster’s star-chart conversation with your chosen model. The replay sends the synthetic group question and its scoped evidence to one named service. Replies go to the simulated sender. The original two-policy replay with fixed choices remains available without credentials.
 
 <a id="switch-model"></a>
@@ -17,7 +19,7 @@ The comparison belongs to the login, room, profile generations and evidence vers
 
 ![Operator comparing the current and candidate model on a learned expression](../../assets/screens/model-switch.png)
 
-**Rollback.** Open **本会话的切换记录**. Choose the previous binding, or **恢复 v…** for an earlier profile generation that is still available. A rollback records a new binding version for the same LifeId and uses the existing ledger, including messages received after the switch. **改用本地规则** detaches the external service immediately. Saving a replacement configuration or credential also detaches its old generation. Review the replacement before reconnecting it.
+**Rollback.** Open **本会话的切换记录**. Choose the previous binding, or **恢复 v…** for an earlier profile generation that is still available. A rollback records a new binding version for the same LifeId and uses the existing ledger, including messages received after the switch. **解绑模型** detaches the external service immediately. Saving a replacement configuration or credential also detaches its old generation. Review the replacement before reconnecting it.
 
 ## Configure a profile
 

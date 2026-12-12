@@ -464,7 +464,7 @@ fn legacy_read_only_export_and_later_migration_keep_the_same_anchor() {
     db.checkpoint().unwrap();
     db.connection
         .execute_batch(
-            "DROP TABLE native_history; DROP TABLE archive_restore_point; PRAGMA user_version=11;",
+            "DROP TABLE IF EXISTS personality_cache; DROP TABLE native_history; DROP TABLE archive_restore_point; PRAGMA user_version=11;",
         )
         .unwrap();
     drop(db);

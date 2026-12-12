@@ -1,5 +1,7 @@
 //! Named HTTP model providers. Each binding authorizes one service for exact conversation scopes.
 
+#[cfg(feature = "ethos5m")]
+mod personality;
 mod wire;
 
 use crate::store::study::{StudyChoice, StudyInput, StudyModel};
@@ -207,6 +209,8 @@ pub struct ApiModel {
     scopes: Vec<Scope>,
     client: Client,
     tokenizer: Option<Box<dyn RequestTokenizer>>,
+    #[cfg(feature = "ethos5m")]
+    personality: Option<personality::Signal>,
 }
 
 impl Profiles {
@@ -289,6 +293,8 @@ impl ApiModel {
             scopes,
             client,
             tokenizer: None,
+            #[cfg(feature = "ethos5m")]
+            personality: None,
         })
     }
 
@@ -328,13 +334,25 @@ impl ApiModel {
         ))
     }
 
-    fn proposal(&self, context: &Context) -> Result<DecisionPlan, ProviderError> {
+    fn chat_payload(
+        &self,
+        context: &Context,
+    ) -> Result<(&'static str, String, String), ProviderError> {
         self.authorize_context(context)?;
+        let (template, instructions) = wire::template(context);
+        #[cfg(feature = "ethos5m")]
+        if let Some(personality) = &self.personality {
+            return personality.payload(context, instructions);
+        }
         let data = serde_json::to_string(context)
             .map_err(|_| ProviderError::Config("could not encode context"))?;
-        let (template, instructions) = wire::template(context);
+        Ok((template, instructions.to_owned(), data))
+    }
+
+    fn proposal(&self, context: &Context) -> Result<DecisionPlan, ProviderError> {
+        let (template, instructions, data) = self.chat_payload(context)?;
         let (answer, call) =
-            self.generate(&context.question.scope, template, instructions, &data)?;
+            self.generate(&context.question.scope, template, &instructions, &data)?;
         let (choice, learning, knowledge) = if context.chat.is_some() {
             wire::chat_candidate(&answer)?
         } else {
@@ -455,13 +473,17 @@ impl ApiModel {
 }
 
 impl Model for ApiModel {
+    #[cfg(feature = "ethos5m")]
+    fn personality_basis(&self) -> Option<&crate::store::personality::PersonalityBasis> {
+        self.personality.as_ref().map(|signal| &signal.basis)
+    }
+
     fn plan(&mut self, c: &Context) -> Result<DecisionPlan, String> {
         self.proposal(c).map_err(|e| e.to_string())
     }
     fn token_quote(&self, input: &Context) -> Result<TokenQuote, String> {
-        self.authorize_context(input).map_err(|e| e.to_string())?;
-        let data = serde_json::to_string(input).map_err(|_| "could not encode context")?;
-        self.quote_payload(&input.question.scope, wire::template(input).1, &data)
+        let (_, instructions, data) = self.chat_payload(input).map_err(|e| e.to_string())?;
+        self.quote_payload(&input.question.scope, &instructions, &data)
     }
 
     fn decide(&mut self, input: &Context) -> Result<Choice, String> {

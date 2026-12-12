@@ -9,6 +9,7 @@ mod ethos;
 mod intake;
 mod learning_settings;
 mod life_archive;
+mod personality;
 mod platforms;
 mod reflection;
 mod research;
@@ -39,6 +40,7 @@ pub struct App {
     archive_slots: Arc<tokio::sync::Semaphore>,
     serial: Arc<tokio::sync::Mutex<()>>,
     bridge: Option<[u8; 32]>,
+    local_simulation: bool,
     platforms: Arc<platforms::Platforms>,
     #[cfg(feature = "ethos5m")]
     ethos: Arc<ethos::Backend>,
@@ -67,6 +69,8 @@ impl App {
                 platforms::Platforms::environment()?
             }),
             bridge: gateway_token.map(|s| Sha256::digest(s).into()),
+            local_simulation: !shadow
+                && std::env::var_os("AIONEMA_LOCAL_SIMULATION").is_some_and(|s| s == "1"),
         })
     }
     pub fn is_shadow(&self) -> bool {
@@ -286,7 +290,7 @@ async fn state(
         Ok(Json(json!({"operator":op,"life":snapshot.birth().life_id,"name":snapshot.birth().profile.name,
             "lifecycle":snapshot.lifecycle(),"rooms":rooms(&ledger)?,"profiles":profiles,
             "platforms":app.platforms.accounts(),"continuity":continuity,"ethos_probe":probe,
-            "ethos_text_probe":text_probe})))
+            "ethos_text_probe":text_probe, "local_simulation":app.local_simulation})))
     }).await
 }
 #[derive(Deserialize)]
@@ -502,6 +506,17 @@ fn plan_chat(
     id: &str,
 ) -> Result<Option<Action>, HostError> {
     let state = ledger.snapshot()?;
+    if !state.needs_plan(id) {
+        return Ok(state.queued_action(id).cloned());
+    }
+    if !state
+        .grants()
+        .iter()
+        .any(|g| g.scope == *scope && g.can_send)
+    {
+        ledger.skip_chat_decision(scope, id, &WallClock)?;
+        return Ok(None);
+    }
     let request_source = state
         .event(id)
         .is_some_and(|e| matches!(e.text.trim(), "/source" | "/源码"));
@@ -522,13 +537,11 @@ fn plan_chat(
         } else {
             ledger.decide_with_binding(id, Some(version), &WallClock, &mut LocalChat)?;
         }
-    } else {
-        let (version, model) = app.settings()?.bound_model(ledger, scope)?;
-        if let Some(mut model) = model {
-            ledger.decide_with_binding(id, Some(version), &WallClock, &mut model)?;
-        } else {
-            ledger.decide_with_binding(id, Some(version), &WallClock, &mut LocalChat)?;
-        }
+    } else if let Err(error) = personality::plan(app, ledger, scope, id) {
+        // A failed call must never be replaced with a canned answer or
+        // silently submitted to another model on platform redelivery.
+        ledger.skip_chat_decision(scope, id, &WallClock)?;
+        return Err(error);
     }
     Ok(ledger.snapshot()?.queued_action(id).cloned())
 }
@@ -539,6 +552,14 @@ fn handoff(
     sender: &mut impl Sender,
 ) -> Result<Option<DeliveryStatus>, HostError> {
     app.settings()?.with_registry(ledger, None, |_, _, ledger| {
+        if ledger.suppress_unavailable_chat(
+            id,
+            app.local_simulation,
+            personality::binding(app),
+            &WallClock,
+        )? {
+            return Ok(Some(DeliveryStatus::Suppressed));
+        }
         let lease = ledger.acquire(config::now() + 60_000, &WallClock)?;
         let sent = ledger.dispatch(id, &lease, &WallClock, sender);
         ledger.release(&lease, &WallClock)?;
@@ -824,6 +845,7 @@ pub fn router(app: App) -> Router {
             .merge(branches::routes())
             .merge(intake::routes())
             .merge(learning_settings::routes())
+            .merge(personality::routes())
             .merge(reflection::routes())
             .merge(social::routes())
             .merge(research::routes());

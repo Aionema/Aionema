@@ -422,7 +422,7 @@ mod tests {
             .unwrap();
         db.observe(msg("a", "open", "Daylamp means morning tide.", None), &at)
             .unwrap();
-        db.connection.execute_batch("UPDATE life SET snapshot=json_remove(snapshot,'$.subject.social'); PRAGMA user_version=6;").unwrap();
+        db.connection.execute_batch("DROP TABLE IF EXISTS personality_cache; UPDATE life SET snapshot=json_remove(snapshot,'$.subject.social'); PRAGMA user_version=6;").unwrap();
         drop(db);
         let mut db = Ledger::open(&path).unwrap();
         let version: i64 = db

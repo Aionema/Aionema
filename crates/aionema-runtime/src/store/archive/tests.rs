@@ -516,7 +516,7 @@ fn concurrent_verification_commits_one_version_and_older_ledger_upgrades_on_writ
     let state = db.checkpoint().unwrap();
     db.connection
         .execute_batch(
-            "DROP TABLE archive_review_history; DROP TABLE archive_reviews; DROP TABLE archive_message_sources; PRAGMA user_version=9",
+            "DROP TABLE IF EXISTS personality_cache; DROP TABLE archive_review_history; DROP TABLE archive_reviews; DROP TABLE archive_message_sources; PRAGMA user_version=9",
         )
         .unwrap();
     drop(db);

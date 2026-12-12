@@ -579,6 +579,7 @@ fn alpha_12_settings_upgrade_keeps_operators_and_sessions_but_never_claims_old_h
     db.execute_batch(
         "DROP TABLE independent_history;
         DROP TABLE independent_lives;
+        DROP TABLE IF EXISTS personality_cache;
         DROP TABLE console_source_owners;
         PRAGMA user_version=12;",
     )
@@ -597,7 +598,7 @@ fn alpha_12_settings_upgrade_keeps_operators_and_sessions_but_never_claims_old_h
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        13
+        14
     );
     let db = Connection::open(&console).unwrap();
     assert_eq!(

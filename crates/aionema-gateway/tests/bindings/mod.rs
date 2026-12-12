@@ -719,3 +719,76 @@ fn uncertain_model_calls_are_not_submitted_again_and_foreign_items_are_rejected(
         409
     );
 }
+
+#[test]
+fn live_rooms_use_the_external_planner_for_every_message_and_never_fall_back_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::with_env(dir.path(), &[("AIONEMA_LOCAL_SIMULATION", "0".into())]);
+    assert_eq!(h.info()["local_simulation"], false);
+    let room = h
+        .post(
+            "/api/rooms",
+            json!({"platform":"bridge","account":"north","conversation":"field"}),
+        )
+        .json::<Value>()
+        .unwrap();
+    let id = room["id"].as_str().unwrap();
+    let msg = |key: &str, text: &str, addressed: bool| json!({"room":id,"id":key,"speaker":"user-1","display":"Pat","text":text,"addressed":addressed});
+    let unbound = msg("before", "I promised to bring a chart.", true);
+    let before = h.bridge("/gateway/messages", unbound.clone());
+    assert!(before["action"].is_null());
+    assert!(h.catalog(id).iter().any(|e| e["kind"] == "memory"));
+    let service = Endpoint::new("remote");
+    service.install(&h, "planner");
+    activate_initial(&h, id, "planner");
+    let path = format!("/api/rooms/{id}/personality");
+    let settings = h.get(&path).json::<Value>().unwrap();
+    assert_eq!(settings["enabled"], false);
+    assert_eq!(settings["available"], false);
+    assert_eq!(settings["model"], "planner");
+    assert_eq!(settings["model_version"], 1);
+    let body = json!({"life":settings["life"],"version":0,"model_version":1,"enabled":true});
+    assert_eq!(h.post(&path, body.clone()).status(), 400);
+    let mut stale = body.clone();
+    stale["model_version"] = json!(0);
+    assert_eq!(h.post(&path, stale).status(), 409);
+    assert!(h.bridge("/gateway/messages", unbound)["action"].is_null());
+    assert_eq!(service.count(), 0);
+    for (n, line) in ["The sky is clear.", "It is windy now.", "Hello"]
+        .iter()
+        .enumerate()
+    {
+        let request = msg(&format!("plain-{n}"), line, false);
+        let reply = h.bridge("/gateway/messages", request.clone());
+        assert_eq!(reply["action"]["text"], "remote live");
+        assert_eq!(service.count(), n + 1);
+        assert!(service.last_chat_context().get("personality").is_none());
+        assert!(h.bridge("/gateway/messages", request)["action"].is_null());
+        assert_eq!(service.count(), n + 1);
+    }
+    service.fail.store(true, Ordering::Release);
+    let failure = msg("offline", "Hello", true);
+    let resp = h
+        .client
+        .post(format!("{}/gateway/messages", h.url))
+        .bearer_auth(BRIDGE)
+        .json(&failure)
+        .send()
+        .unwrap();
+    assert_eq!(resp.status(), 502);
+    assert_eq!(service.count(), 4);
+    service.fail.store(false, Ordering::Release);
+    assert!(h.bridge("/gateway/messages", failure)["action"].is_null());
+    assert_eq!(service.count(), 4);
+    assert_eq!(
+        h.bridge("/gateway/messages", msg("new", "Good night", false))["action"]["text"],
+        "remote live"
+    );
+    assert_eq!(service.count(), 5);
+    // Administrative controls must never be forwarded to the language model.
+    let _ = h.bridge(
+        "/gateway/messages",
+        msg("control", "/knowledge room", false),
+    );
+    assert_eq!(service.count(), 5);
+}

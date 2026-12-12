@@ -112,7 +112,17 @@ fn write(
     tx.execute("UPDATE research_sessions SET active=0 WHERE id IN (SELECT session FROM model_reviews WHERE scope=?1)",[scope])?;
     state.subject.bindings.retain(|b| b.scope != old.scope);
     state.subject.bindings.push(new.clone());
-    state.cancel_room_outbox(&old.scope, at);
+    if state.subject.personality_enabled(&old.scope)
+        || record
+            .previous
+            .iter()
+            .chain(record.target.iter())
+            .any(|pin| pin.provider != "local")
+    {
+        state.cancel_room_decisions(&old.scope, at);
+    } else {
+        state.cancel_room_outbox(&old.scope, at);
+    }
     Ok(new)
 }
 fn history(db: &Connection, scope: &Scope, limit: usize) -> Result<Vec<Change>> {

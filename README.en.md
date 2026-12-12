@@ -10,7 +10,7 @@
 
 <p align="center"><a href="docs/guides/chat.en.md">Meet Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.en.md">Reproduce the study</a></p>
 
-**Preview 0.1.0-alpha.14** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.14) · [Deployment guide](docs/guides/deploy.en.md)
+**Preview 0.1.0-alpha.15** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.15) · [Deployment guide](docs/guides/deploy.en.md)
 
 ## A conversation that leaves a record
 
@@ -73,7 +73,7 @@ The south observer passes a watchword to the north observer. Later, the other ob
 
 **Choose how a room learns and recalls.** Aster can keep learning a group's slang while the reply model stops receiving suggestions from the jargon catalog. The original conversation still supplies its authorized context. [Room learning settings](docs/guides/chat.en.md#catalog-settings)
 
-**Would a missing memory change the next choice?** Replay the same conversation twice with Ethos5M. Allow one earlier promise to be recalled in only one run. Follow the sources and compare the scores for ignoring, waiting and replying. Text encoding and inference run locally. Everyday chat defaults to structured personality. [Try text replay](docs/guides/ethos.en.md#raw-text)
+**What changes from one conversation to the next?** Ethos5M maintains an evolving personality state locally. Every live turn goes to the external language model, which considers the personality summary and authorized memories, plans a response and may choose silence. [Enable persistent personality](docs/guides/ethos.en.md#live-personality) · [Offline research](docs/guides/ethos.en.md#raw-text)
 
 Inspect the actual inference settings and check every prediction head against the publisher’s reference vectors. The first trained export passed all five supplied numerical cases.
 

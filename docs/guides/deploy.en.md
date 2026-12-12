@@ -2,29 +2,31 @@
 
 [简体中文](deploy.zh-CN.md) · [Chat guide](chat.en.md) · [Deployment prompt](deploy-prompt.en.md)
 
-Stop the host and back up the entire data directory, including `life.db` and `console.db`, before upgrading. The first launch of alpha.13 upgrades the life ledger to schema 13 and the console settings to schema 2. Keep the two databases together. Access to independent branches depends on the local operator account. Returning to an older binary requires the pre-upgrade copy. Model rollback in the console keeps the current ledger and messages.
+Stop the host and back up the entire data directory, including `life.db` and `console.db`, before upgrading. The first launch of alpha.15 upgrades the life ledger to schema 14 and the console settings to schema 2. Keep the two databases together. Access to independent branches depends on the local operator account. Returning to an older binary requires the pre-upgrade copy. Model rollback in the console keeps the current ledger and messages.
+
+**Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
 
 ## One-click package
 
-Download your archive and `SHA256SUMS` from the official preview. Extract the entire archive before starting the launcher. Each package includes the console, the offline research commands, the AGPL license, dependency notices and a corresponding-source link. [Preview downloads](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.14)
+Download your archive and `SHA256SUMS` from the official preview. Extract the entire archive before starting the launcher. Each package includes the console, the offline research commands, the AGPL license, dependency notices and a corresponding-source link. [Preview downloads](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.15)
 
-| Machine | File for version 0.1.0-alpha.14 | Start | Default data location |
+| Machine | File for version 0.1.0-alpha.15 | Start | Default data location |
 | --- | --- | --- | --- |
-| Windows x64 | `aionema-0.1.0-alpha.14-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema` |
-| Mac with Apple silicon | `aionema-0.1.0-alpha.14-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema` |
-| Intel Mac | `aionema-0.1.0-alpha.14-macos-x86_64.zip` | `Start Aionema.command` | Same as above |
-| Linux x64 / ARM64 | `aionema-0.1.0-alpha.14-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.14-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema` or `~/.local/share/aionema` |
+| Windows x64 | `aionema-0.1.0-alpha.15-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema` |
+| Mac with Apple silicon | `aionema-0.1.0-alpha.15-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema` |
+| Intel Mac | `aionema-0.1.0-alpha.15-macos-x86_64.zip` | `Start Aionema.command` | Same as above |
+| Linux x64 / ARM64 | `aionema-0.1.0-alpha.15-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.15-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema` or `~/.local/share/aionema` |
 
 Compare `Get-FileHash -Algorithm SHA256 <archive>` in PowerShell, `shasum -a 256 <archive>` on macOS, or `sha256sum <archive>` on Linux with the matching line in `SHA256SUMS`. These preview archives use SHA-256 integrity verification. The desktop builds are distributed without a publisher certificate or Apple notarization.
 
-The launcher opens the local console. The terminal displays the deployer token once on first use. Keep the terminal open while the host runs. Launching again reopens the existing service. Sign in, select your conversation, then choose its model in **模型服务**. Local rule mode works without a model key. Group members chat through a trusted adapter. [Console and account setup](chat.en.md) · [Adapter contract](adapter.en.md)
+The launcher opens the local console. The terminal displays the deployer token once on first use. Keep the terminal open while the host runs. Launching again reopens the existing service. Sign in, select your conversation, then choose its model in **模型服务**. The local demo needs no key. Live chat requires a bound provider. Group members chat through a trusted adapter. [Console and account setup](chat.en.md) · [Adapter contract](adapter.en.md)
 
 ## Docker Compose
 
 Install Docker with Compose and Git. From a new directory, check out the matching release and start the host.
 
 ```sh
-git clone --branch v0.1.0-alpha.14 https://github.com/KohakuKirisame/Aionema.git
+git clone --branch v0.1.0-alpha.15 https://github.com/KohakuKirisame/Aionema.git
 cd Aionema
 docker compose up --build -d
 docker compose exec -T aionema aionema health
@@ -36,7 +38,7 @@ Set `AIONEMA_PORT` to change the published port. To grant another administrator,
 
 ## Source build and data
 
-The release includes `aionema-0.1.0-alpha.14-source.tar.gz` with the exact source revision, Cargo lockfile, dependency sources and offline Cargo configuration. With Rust 1.85 or newer and a C compiler installed, extract it, enter its top-level directory and run:
+The release includes `aionema-0.1.0-alpha.15-source.tar.gz` with the exact source revision, Cargo lockfile, dependency sources and offline Cargo configuration. With Rust 1.85 or newer and a C compiler installed, extract it, enter its top-level directory and run:
 
 ```sh
 cargo build --offline --locked --release --workspace --bins

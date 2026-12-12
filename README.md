@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.14"><strong>下载预览版 · Download 0.1.0-alpha.14</strong></a>
+  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.15"><strong>下载预览版 · Download 0.1.0-alpha.15</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -50,9 +50,9 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ## 让人格状态可以复验 · Inspect persistent personality
 
-**如果不再想起那句约定，选择会变吗？** 给 Ethos5M 两段相同的对话，只改变一句话能否被再次想起。在研究分支中，逐帧查看它检索了哪些经历、给忽略、等待和回复各打了多少分。文本编码和推理在本机运行，日常聊天仍默认使用结构化人格。[体验原文回放](docs/guides/ethos.zh-CN.md#raw-text)
+**人格如何延续，下一句话由谁决定？** Ethos5M 在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
 
-**Would a missing memory change the next choice?** Replay the same conversation twice with Ethos5M. Allow one earlier promise to be recalled in only one run. Follow the sources and compare the scores for ignoring, waiting and replying. Text encoding and inference run locally. Everyday chat defaults to structured personality. [Try text replay](docs/guides/ethos.en.md#raw-text)
+**What changes from one conversation to the next?** Ethos5M maintains an evolving personality state locally. Every live turn goes to the external language model, which considers the personality summary and authorized memories, plans a response and may choose silence. [Enable persistent personality](docs/guides/ethos.en.md#live-personality) · [Offline research](docs/guides/ethos.en.md#raw-text)
 
 ## 星空下的约定 · A promise under the stars
 

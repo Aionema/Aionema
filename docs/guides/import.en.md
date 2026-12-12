@@ -8,6 +8,8 @@ Deployers and authorized administrators can bring an old expression, a profile c
 
 Each archive represents one LifeId. [Independent children](chat.en.md#life-branches) remain on the original installation. Operators can review restored history within the original room permissions. Restoring messages does not grant permission to copy them into new branches.
 
+A single life archive omits local Ethos5M consent and the incremental cache. On a new installation, rebind the provider and enable personality again for the intended room.
+
 1. Sign in as the deployer or an authorized administrator. Choose **生命档案** and download the current life as a `.lifebundle`.
 2. On the destination host, choose the file in **生命档案** and press **恢复到本机**. The original machine can be offline. Aionema checks the version, size, internal digests and native records automatically.
 3. The result shows the LifeId, local directory, snapshot time and ledger revision. Choose a room to inspect its catalog. If the running console belongs to a different life, the archive opens in `recovered/<LifeId>/` under the local data directory. Start the host with that directory to continue the conversation.

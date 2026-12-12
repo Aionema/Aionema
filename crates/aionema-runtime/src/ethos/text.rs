@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 
 mod retrieval;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+pub(super) use retrieval::History;
 pub use retrieval::{Strategy, Trace};
 
 pub const MAX_EVENTS: usize = 128;
@@ -211,7 +212,7 @@ fn coordinate(
 }
 
 impl TextEvent {
-    fn frame(&self, scope: &Scope, config: &InferenceConfig) -> Result<EventInput> {
+    pub(super) fn frame(&self, scope: &Scope, config: &InferenceConfig) -> Result<EventInput> {
         let m = &self.metadata;
         require(
             m.group_chat
@@ -306,7 +307,10 @@ impl TextCandidate {
     }
 }
 
-fn semantic(text: &str, encode: &mut impl FnMut(&str) -> Result<Vec<f32>>) -> Result<Vec<f32>> {
+pub(super) fn semantic(
+    text: &str,
+    encode: &mut impl FnMut(&str) -> Result<Vec<f32>>,
+) -> Result<Vec<f32>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(vec![0.; SEMANTIC]);
@@ -318,6 +322,26 @@ fn semantic(text: &str, encode: &mut impl FnMut(&str) -> Result<Vec<f32>>) -> Re
     )?;
     retrieval::normalize(&mut vector);
     Ok(vector)
+}
+
+impl History {
+    /// Attach only earlier observations. The caller commits the new row after accepting the frame.
+    pub(super) fn fill(
+        &self,
+        frame: &mut EventInput,
+        scope: &Scope,
+        vector: &[f32],
+        projection: &MemoryProjection,
+    ) -> Result<Trace> {
+        let present = super::unit_or_zero(vector)?;
+        frame.x[..SEMANTIC].copy_from_slice(vector);
+        frame.x[408] = f32::from(present);
+        let (memory, trace) = self.query(frame.sequence, vector, present, projection)?;
+        frame.x[448..].copy_from_slice(&memory);
+        frame.x[409] = f32::from(trace.memory_valid);
+        frame_features(frame, scope)?;
+        Ok(trace)
+    }
 }
 
 /// Validate the entire input before encoding. The encoder receives trimmed raw
@@ -361,15 +385,9 @@ where
     let mut traces = Vec::with_capacity(events.len());
     for (event, frame) in request.events.iter().zip(&mut events) {
         let vector = semantic(&event.text, &mut encode)?;
-        let present = super::unit_or_zero(&vector)?;
-        frame.x[..SEMANTIC].copy_from_slice(&vector);
-        frame.x[408] = f32::from(present);
-        let (memory, mut trace) = history.query(event.sequence, &vector, present, projection)?;
-        frame.x[448..].copy_from_slice(&memory);
-        frame.x[409] = f32::from(trace.memory_valid);
-        frame_features(frame, &request.scope)?;
-        if present && frame.mode == Mode::Active && event.remember {
-            history.commit(event.sequence, vector);
+        let mut trace = history.fill(frame, &request.scope, &vector, projection)?;
+        if frame.x[408] == 1. && frame.mode == Mode::Active && event.remember {
+            history.commit(event.sequence, vector.into());
             trace.committed = true;
         }
         traces.push(trace);

@@ -249,6 +249,11 @@ class Console:
         self.call("/api/login", {"token": token})
         state = self.call("/api/state")
         room = state["rooms"][0]["id"]
+        personality = self.call(f"/api/rooms/{room}/personality")
+        assert personality["life"] == state["life"]
+        assert personality["scope"] == state["rooms"][0]["scope"]
+        assert not personality["enabled"] and personality["observations"] == 0
+        assert personality["model"] is None
         if seed:
             turn = self.call(f"/api/rooms/{room}/messages", {
                 "id": "release-smoke", "text": "moonstep means a night walk", "attachment": None})

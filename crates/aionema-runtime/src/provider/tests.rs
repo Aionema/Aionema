@@ -222,3 +222,103 @@ fn budget_quotes_count_the_authorized_full_payload_with_the_selected_protocol() 
         worker.join().unwrap();
     }
 }
+
+#[cfg(feature = "ethos5m")]
+#[test]
+fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
+    use crate::{ChatView, ethos::daily::Readout, store::personality::PersonalityBasis};
+    let scope = Scope {
+        platform: "bridge".into(),
+        account: "qa".into(),
+        audience: Audience::Group,
+        conversation: "club".into(),
+        topic: None,
+    };
+    let basis = PersonalityBasis {
+        life: serde_json::from_str("\"00000000-0000-4000-8000-000000000001\"").unwrap(),
+        scope: scope.clone(),
+        event: "question".into(),
+        version: 1,
+        revision: 7,
+        binding_sha256: "secret-asset-pin".into(),
+    };
+    let signal = Readout {
+        affect: [0.5, -0.5, 0.2, 0., 0.1, -0.2, 0.8, -0.3],
+        change: [0.25; 8],
+        observations: 3,
+        recalled: 2,
+        state_sha256: "secret-state-hash".into(),
+    };
+    let c = Context {
+        persona: None,
+        knowledge: vec![],
+        consolidated: vec![],
+        fact: None,
+        dispositions: vec![],
+        related: vec![],
+        question: Event {
+            version: 1,
+            id: "question".into(),
+            scope: scope.clone(),
+            speaker: "Pat".into(),
+            text: "Hello".into(),
+            platform_time: None,
+            kind: EventKind::Message {
+                reply_to: None,
+                display: "Pat".into(),
+                addressed: false,
+                deadline: 600,
+                media: None,
+            },
+        },
+        chat: Some(ChatView {
+            history: vec![],
+            learned: vec![],
+            referenced: None,
+            recall_target: None,
+        }),
+    };
+    for provider in ["openai", "openai_compatible", "deepseek", "qwen", "gemini"] {
+        let mut p = profile(provider);
+        p.api_key_env = Some("TEST_TOKEN".into());
+        p.base_url = Some("http://127.0.0.1:1/v1".into());
+        let model = ApiModel::connect("service", p, vec![scope.clone()], |_| {
+            Some("test-key".into())
+        })
+        .unwrap()
+        .with_personality(basis.clone(), &signal)
+        .unwrap();
+        let (tag, system, data) = model.chat_payload(&c).unwrap();
+        assert_eq!(tag, "conversation-ethos-v1");
+        assert!(system.contains("external planner") && system.contains("You make the decision"));
+        let doc: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(doc["personality"]["affect"]["positive_affect"], 0.5);
+        assert_eq!(doc["personality"]["change"]["stress"], 0.25);
+        assert_eq!(doc["personality"].as_object().unwrap().len(), 3);
+        assert_eq!(doc["personality"]["affect"].as_object().unwrap().len(), 8);
+        let body = model.profile.request(&system, &data).to_string();
+        assert!(body.contains("ethos5m"));
+        for internal in [
+            "secret-state-hash",
+            "secret-asset-pin",
+            "attention_logit",
+            "state_sha256",
+            "plastic_matrix",
+            "candidate_scores",
+        ] {
+            assert!(!body.contains(internal));
+        }
+        let mut other = c.clone();
+        other.question.id = "later".into();
+        assert!(matches!(
+            model.chat_payload(&other),
+            Err(ProviderError::Scope)
+        ));
+        other.question.id = "question".into();
+        other.question.scope.audience = Audience::Direct;
+        assert!(matches!(
+            model.chat_payload(&other),
+            Err(ProviderError::Scope)
+        ));
+    }
+}

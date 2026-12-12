@@ -114,7 +114,11 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn record_delivery(tx: &Transaction<'_>, id: &str, status: &DeliveryStatus) -> Result<()> {
+    pub(super) fn record_delivery(
+        tx: &Transaction<'_>,
+        id: &str,
+        status: &DeliveryStatus,
+    ) -> Result<()> {
         tx.execute(
             "INSERT INTO deliveries VALUES (?1,?2)
             ON CONFLICT(question) DO UPDATE SET status=excluded.status",

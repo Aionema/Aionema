@@ -1027,6 +1027,151 @@ dialog::backdrop {
   margin-top: 8px;
 }
 
+#models button,
+#personality-dialog button {
+  min-height: 44px;
+}
+#models button:disabled {
+  cursor: default;
+}
+#personality-panel,
+#personality-dialog,
+#profile-list,
+#binding-history,
+#model-shortcut {
+  overflow-wrap: anywhere;
+}
+#personality-panel .rowhead,
+#personality-dialog .rowhead {
+  justify-content: space-between;
+}
+#personality-panel .rowhead > div {
+  flex: 1 1 230px;
+}
+#personality-scope {
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+#personality-scope span {
+  white-space: pre;
+}
+#personality-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  padding-block: 16px;
+  margin: 16px 0 12px;
+  border-block: 1px solid var(--line);
+}
+#personality-panel dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+#personality-panel dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+#personality-summary dd {
+  margin-top: 4px;
+  font-size: 17px;
+  font-weight: 600;
+}
+#personality-note,
+#personality-status,
+#personality-details {
+  margin: 0;
+}
+#personality-status:not(:empty) {
+  margin-top: 8px;
+}
+#personality-panel #personality-status {
+  color: #8c4026;
+}
+#personality-panel #personality-status.saved {
+  color: var(--action);
+}
+#personality-record {
+  margin: 0 0 8px;
+}
+#personality-record > div {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+#personality-details summary {
+  margin-block: 6px;
+  width: fit-content;
+  padding-block: 10px;
+  min-height: 44px;
+  color: var(--action);
+}
+#personality-refresh {
+  margin-top: 12px;
+}
+#personality-dialog {
+  width: min(540px, calc(100vw - 24px));
+  padding: clamp(16px, 4vw, 26px);
+}
+#personality-target,
+#model-cost {
+  margin: 8px 0;
+  color: var(--muted);
+}
+#personality-start label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--pale);
+  cursor: pointer;
+}
+#personality-consent {
+  margin: 2px 0 0;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--action);
+}
+#personality-form .rowhead {
+  margin-top: 20px;
+}
+#models .detail-title {
+  margin: 24px 0 8px;
+  font-size: 20px;
+}
+#profile-list .rowhead {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+@media (max-width: 720px) {
+  #personality-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  #personality-panel {
+    padding: 16px;
+  }
+  #personality-record > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  #profile-list .profile-row {
+    flex-direction: column;
+    align-items: stretch;
+    padding-block: 16px;
+  }
+  #profile-list .rowhead button,
+  #personality-form .rowhead button {
+    flex: 1;
+    padding-inline: 8px;
+  }
+  #personality-change {
+    flex: 1 1 100%;
+  }
+}
 #binding-dialog {
   width: min(680px, calc(100vw - 32px));
 }

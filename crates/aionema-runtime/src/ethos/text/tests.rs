@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, sync::OnceLock};
 
 // Identity on the first 64 axes and a known null space on the remaining axes.
-fn projection() -> &'static MemoryProjection {
+pub(in crate::ethos) fn projection() -> &'static MemoryProjection {
     static PROJECTION: OnceLock<MemoryProjection> = OnceLock::new();
     PROJECTION.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();

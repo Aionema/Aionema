@@ -231,13 +231,14 @@ impl Ledger {
             clock,
             "grant_chat_scope",
             &grant.scope.clone(),
-            |_, s, _| {
+            |_, s, at| {
                 s.active()?;
                 let mut grants = s.grants().to_vec();
                 if let Some(existing) = grants.iter_mut().find(|g| g.scope == grant.scope) {
                     if *existing == grant {
                         return Ok(((), false));
                     }
+                    s.cancel_room_decisions(&grant.scope, at);
                     *existing = grant;
                 } else {
                     grants.push(grant);

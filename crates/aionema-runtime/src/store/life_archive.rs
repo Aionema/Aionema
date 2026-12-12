@@ -100,12 +100,14 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
     for binding in &mut s.subject.bindings {
         binding.target = None;
     }
+    s.subject.personalities.clear();
     for permission in &mut s.subject.social.permissions {
         permission.allowed = false;
     }
     // A queued reply has never been handed to an adapter. Keep the cancellation
     // and its evidence without moving an unsent draft in the decision trace.
     for row in &mut s.subject.trace {
+        row.personality_version = None;
         if s.subject.outbox.contains_key(&row.event)
             && matches!(&row.stage,crate::Stage::Decision{choice,..} if choice.message().is_some())
         {
@@ -436,10 +438,10 @@ impl Ledger {
             if app != APPLICATION || !(1..=SCHEMA_VERSION).contains(&schema) {
                 return Err(StoreError::Occupied);
             }
-            // Restore points from the original v1 bundle implementation predate
-            // independent lives. Upgrade inside the same transaction, so keeping a
+            // Older restore points predate independent lives or personality caches.
+            // Upgrade inside the same transaction, so keeping a
             // local copy never migrates or otherwise mutates that destination.
-            if schema == 12 {
+            if (12..SCHEMA_VERSION).contains(&schema) {
                 study::migrate_tx(&tx)?;
             }
             if schema >= 12 && !tables::native_schema(&tx)? {
@@ -506,6 +508,7 @@ impl Ledger {
 fn quiescent(db: &Connection) -> Result<bool> {
     let busy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM life WHERE generation<>0 OR holder IS NOT NULL OR expires IS NOT NULL)
         OR EXISTS(SELECT 1 FROM independent_lives) OR EXISTS(SELECT 1 FROM independent_history)
+        OR EXISTS(SELECT 1 FROM personality_cache)
         OR EXISTS(SELECT 1 FROM console_source_owners)
         OR EXISTS(SELECT 1 FROM research_sessions) OR EXISTS(SELECT 1 FROM revoked_editor_logins)
         OR EXISTS(SELECT 1 FROM model_registry_import) OR EXISTS(SELECT 1 FROM model_reviews)

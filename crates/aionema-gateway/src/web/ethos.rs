@@ -62,6 +62,13 @@ pub(super) struct Backend {
     slot: Semaphore,
 }
 impl Backend {
+    pub(super) fn bundle(&self) -> Option<&Bundle> {
+        match &self.model {
+            Model::Text(bundle) => Some(bundle),
+            _ => None,
+        }
+    }
+
     pub(super) fn configured(shadow: bool) -> Self {
         let model = std::env::var_os("AIONEMA_ETHOS_BUNDLE")
             .filter(|_| !shadow)

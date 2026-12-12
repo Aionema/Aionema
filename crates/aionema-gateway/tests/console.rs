@@ -40,6 +40,8 @@ impl Host {
             .env("AIONEMA_LISTEN", "127.0.0.1:0")
             .env("AIONEMA_ADMIN_TOKEN", ADMIN)
             .env("AIONEMA_GATEWAY_TOKEN", BRIDGE)
+            // These fixtures exercise platform protocols against local simulators.
+            .env("AIONEMA_LOCAL_SIMULATION", "1")
             .envs(envs.iter().map(|(k, v)| (*k, v)))
             .stdout(Stdio::piped())
             .spawn()

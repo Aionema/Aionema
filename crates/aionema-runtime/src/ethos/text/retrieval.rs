@@ -1,6 +1,7 @@
-//! A single append-only prefix of a synthetic trace.
+//! Request-local history of the observations committed before the current frame.
 use super::{MemoryProjection, Result, SEMANTIC, require};
 use serde::Serialize;
+use std::sync::Arc;
 
 const K: usize = 4;
 
@@ -45,10 +46,10 @@ pub(super) fn normalize(vector: &mut [f32]) {
 
 struct Row {
     sequence: u64,
-    unit: Vec<f32>,
+    unit: Arc<[f32]>,
 }
 
-pub(super) struct History {
+pub(in crate::ethos) struct History {
     rows: Vec<Row>,
     sum: [f64; SEMANTIC],
 }
@@ -63,8 +64,14 @@ impl Default for History {
 }
 
 impl History {
-    pub(super) fn commit(&mut self, sequence: u64, unit: Vec<f32>) {
-        for (sum, &value) in self.sum.iter_mut().zip(&unit) {
+    pub(in crate::ethos) fn rows(&self) -> impl ExactSizeIterator<Item = (u64, &[f32])> {
+        self.rows
+            .iter()
+            .map(|row| (row.sequence, row.unit.as_ref()))
+    }
+
+    pub(in crate::ethos) fn commit(&mut self, sequence: u64, unit: Arc<[f32]>) {
+        for (sum, &value) in self.sum.iter_mut().zip(unit.iter()) {
             *sum += f64::from(value);
         }
         self.rows.push(Row { sequence, unit });
@@ -122,29 +129,26 @@ impl History {
         };
         let offset = dot(mean, &direction);
         let mean_sq = dot(mean, mean);
-        let mut scores: Vec<_> = self
-            .rows
-            .iter()
-            .map(|row| {
-                let score = if centered {
-                    let norm_sq = 1. - 2. * dot(&row.unit, mean) + mean_sq;
-                    (dot(&row.unit, &direction) - offset) / norm_sq.max(1e-8).sqrt()
-                } else {
-                    dot(&row.unit, query)
-                };
-                (score, row)
-            })
-            .collect();
-        // A tie at the cutoff selects the earliest committed source, including ±0.
-        scores.sort_by(|(a, x), (b, y)| {
-            b.partial_cmp(a)
-                .expect("finite unit-vector similarity")
-                .then_with(|| x.sequence.cmp(&y.sequence))
-        });
+        // Keep only the best four in descending order. Inserting after equals preserves
+        // the earlier sequence for a tie, including ±0, without sorting the full prefix.
+        let mut scores = Vec::with_capacity(K + 1);
+        for row in &self.rows {
+            let score = if centered {
+                let norm_sq = 1. - 2. * dot(&row.unit, mean) + mean_sq;
+                (dot(&row.unit, &direction) - offset) / norm_sq.max(1e-8).sqrt()
+            } else {
+                dot(&row.unit, query)
+            };
+            let position = scores.partition_point(|(other, _)| *other >= score);
+            if position < K {
+                scores.insert(position, (score, row));
+                scores.truncate(K);
+            }
+        }
         let mut raw = vec![0.; SEMANTIC];
-        for (_, row) in scores.into_iter().take(K) {
+        for (_, row) in scores {
             trace.selected.push(row.sequence);
-            for (sum, &value) in raw.iter_mut().zip(&row.unit) {
+            for (sum, &value) in raw.iter_mut().zip(row.unit.iter()) {
                 *sum += value / K as f32;
             }
         }

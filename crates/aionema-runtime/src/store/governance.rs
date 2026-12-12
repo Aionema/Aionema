@@ -206,6 +206,21 @@ pub(super) fn erase_native(
     s.subject
         .extracts
         .retain(|v| !tainted.iter().any(|id| v.depends_on(id)));
+    // Erasing an earlier decision may retire derived social records while
+    // preserving the later inbound message. Never revive that message as a
+    // personality input if it had already been held back or corrected.
+    for row in &mut s.subject.trace {
+        if row.personality_version.is_some()
+            && ((tainted.contains(&row.event) && s.subject.social.holds.contains_key(&row.event))
+                || s.subject
+                    .social
+                    .superseded
+                    .get(&row.event)
+                    .is_some_and(|new| tainted.contains(&row.event) || tainted.contains(new)))
+        {
+            row.personality_version = None;
+        }
+    }
     s.subject.social.erase(&tainted);
     if s.subject
         .persona

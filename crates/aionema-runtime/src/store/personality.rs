@@ -1,0 +1,423 @@
+//! Room-scoped consent and causal inputs for an optional personality readout.
+//! Consent history stores no text copies or tensors. Native observations remain
+//! authoritative for the local derived state in [`super::personality_cache`].
+use super::*;
+use crate::{DecisionPlan, EventKind, Stage};
+use aionema_life::Scope;
+use editor::EditorIdentity;
+use std::collections::BTreeSet;
+
+pub(super) const OPERATION: &str = "personality_settings";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Control {
+    scope: Scope,
+    version: i64,
+    binding_sha256: Option<String>,
+    operator: String,
+    updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PersonalitySettings {
+    pub life: LifeId,
+    pub scope: Scope,
+    pub version: i64,
+    pub enabled: bool,
+    pub binding_sha256: Option<String>,
+    pub operator: Option<String>,
+    pub updated_at: Option<i64>,
+    pub observations: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalityEvent {
+    pub id: String,
+    pub text: String,
+    pub at: i64,
+    pub reply_to_self: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalityBasis {
+    pub life: LifeId,
+    pub scope: Scope,
+    pub event: String,
+    pub revision: i64,
+    pub version: i64,
+    pub binding_sha256: String,
+}
+
+pub(crate) fn ordinary_message(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Message { .. })
+        && !event.text.trim_start().starts_with("/knowledge")
+        && !matches!(event.text.trim(), "/source" | "/源码")
+}
+
+impl Subject {
+    pub(crate) fn admission_failure(&self, event: &Event) -> Option<Stage> {
+        if !self.grant(&event.scope).is_some_and(|g| g.can_send) {
+            return Some(Stage::SendDenied);
+        }
+        if ordinary_message(event)
+            && self.personality_enabled(&event.scope)
+            && self.external_profile(&event.scope).is_none()
+        {
+            return Some(Stage::DecisionUnavailable);
+        }
+        None
+    }
+
+    pub(crate) fn personality_sources(&self, event: &Event) -> Vec<String> {
+        if !ordinary_message(event) || !self.personality_enabled(&event.scope) {
+            return Vec::new();
+        }
+        self.personality_rows(&event.scope, Some(&event.id))
+            .into_iter()
+            .map(|(e, _)| e.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn check_model_call(
+        &self,
+        event: &Event,
+        plan: &DecisionPlan,
+    ) -> std::result::Result<(), Error> {
+        if ordinary_message(event) {
+            if let Some(target) = self.external_profile(&event.scope) {
+                if !plan.model.as_ref().is_some_and(|call| {
+                    call.profile == target.name
+                        && call.provider == target.provider
+                        && call.requested_model == target.model
+                }) {
+                    return Err(Error::Model(
+                        "the decision lacks a matching provider call".into(),
+                    ));
+                }
+            } else if self.personality_enabled(&event.scope) {
+                return Err(Error::Scope);
+            }
+        }
+        Ok(())
+    }
+
+    fn personality_control(&self, scope: &Scope) -> Option<&Control> {
+        self.personalities.iter().find(|row| row.scope == *scope)
+    }
+
+    pub(crate) fn personality_version(&self, scope: &Scope) -> i64 {
+        self.personality_control(scope).map_or(0, |row| row.version)
+    }
+
+    pub(crate) fn personality_enabled(&self, scope: &Scope) -> bool {
+        self.personality_control(scope)
+            .is_some_and(|row| row.binding_sha256.is_some())
+    }
+
+    pub(crate) fn external_profile(&self, scope: &Scope) -> Option<&binding::ModelRef> {
+        self.bindings
+            .iter()
+            .find(|row| row.scope == *scope)
+            .and_then(|row| row.target.as_ref())
+            .filter(|pin| pin.provider != "local")
+    }
+
+    pub(crate) fn observed_generation(&self, event: &Event, at: i64) -> Option<i64> {
+        let scope = &event.scope;
+        if !ordinary_message(event)
+            || !self.grant(scope).is_some_and(|g| g.can_send)
+            || !matches!(&event.kind, EventKind::Message {deadline,..} if at < *deadline)
+            || self.external_profile(scope).is_none()
+        {
+            return None;
+        }
+        self.personality_control(scope)
+            .filter(|row| row.binding_sha256.is_some())
+            .map(|row| row.version)
+    }
+
+    // Iterate in observation order. IDs and timestamps alone cannot distinguish
+    // events on opposite sides of a settings change within one millisecond.
+    fn personality_rows<'a>(
+        &'a self,
+        scope: &Scope,
+        through: Option<&str>,
+    ) -> Vec<(&'a Event, i64)> {
+        let version = self.personality_version(scope);
+        let withdrawn: BTreeSet<_> = self
+            .events
+            .values()
+            .filter_map(|event| match &event.kind {
+                EventKind::Withdraw { question } if event.scope == *scope => {
+                    Some(question.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut rows = Vec::new();
+        for row in &self.trace {
+            if row.stage != Stage::Observed || row.personality_version != Some(version) {
+                continue;
+            }
+            let Some(event) = self.event(&row.event).filter(|e| e.scope == *scope) else {
+                continue;
+            };
+            let current = through == Some(&row.event);
+            let blocked = self
+                .social
+                .holds
+                .get(&row.event)
+                .is_some_and(|source| !current || source != &row.event);
+            if ordinary_message(event)
+                && !blocked
+                && !withdrawn.contains(row.event.as_str())
+                && !self.social.superseded.contains_key(&row.event)
+            {
+                rows.push((event, row.at));
+            }
+            if current {
+                break;
+            }
+        }
+        rows
+    }
+}
+
+impl Snapshot {
+    /// Validate the readout before disclosing the context to a provider, including token counters.
+    pub(super) fn check_personality_basis(
+        &self,
+        id: &str,
+        expected: Option<i64>,
+        basis: Option<&PersonalityBasis>,
+    ) -> Result<()> {
+        let event = self.event(id).ok_or(Error::InvalidEvent)?;
+        let scope = &event.scope;
+        if self.subject.admission_failure(event).is_some() {
+            return Err(Error::Scope.into());
+        }
+        if !ordinary_message(event) || !self.subject.personality_enabled(scope) {
+            return if basis.is_none() {
+                Ok(())
+            } else {
+                Err(StoreError::Stale)
+            };
+        }
+        let Some(basis) = basis else {
+            return Err(StoreError::Research(
+                "this room requires a verified personality readout",
+            ));
+        };
+        if !cfg!(feature = "ethos5m")
+            || basis.life != self.birth().life_id
+            || basis.scope != *scope
+            || basis.event != id
+            || basis.revision != self.revision()
+            || expected != Some(self.subject.model_version(scope))
+            || !self.subject.personality_control(scope).is_some_and(|row| {
+                row.version == basis.version
+                    && row.binding_sha256.as_ref() == Some(&basis.binding_sha256)
+            })
+            || self
+                .subject
+                .personality_rows(scope, Some(id))
+                .last()
+                .is_none_or(|(e, _)| e.id != id)
+        {
+            return Err(StoreError::Stale);
+        }
+        Ok(())
+    }
+
+    /// A duplicate or completed turn needs no model or personality computation.
+    pub fn needs_plan(&self, id: &str) -> bool {
+        self.lifecycle == Lifecycle::Active
+            && !self.shadow
+            && (self.subject.pending.contains(id)
+                || self.attention.as_ref().is_some_and(|a| a.needs_plan(id)))
+    }
+
+    pub fn personality(&self, scope: &Scope) -> Result<PersonalitySettings> {
+        let grant = self.subject.grant(scope).ok_or(Error::Scope)?;
+        let row = self.subject.personality_control(scope);
+        let enabled = self.subject.personality_enabled(scope);
+        Ok(PersonalitySettings {
+            life: self.birth().life_id,
+            scope: scope.clone(),
+            version: self.subject.personality_version(scope),
+            enabled,
+            binding_sha256: row.and_then(|r| r.binding_sha256.clone()),
+            operator: row.map(|r| r.operator.clone()),
+            updated_at: row.map(|r| r.updated_at),
+            observations: if enabled && grant.can_send {
+                self.subject.personality_rows(scope, None).len()
+            } else {
+                0
+            },
+        })
+    }
+
+    /// Return the authorized prefix through one exact input, never a later observation.
+    pub fn personality_events(
+        &self,
+        scope: &Scope,
+        through_event: &str,
+    ) -> Result<Vec<PersonalityEvent>> {
+        self.active()?;
+        if !self.subject.grant(scope).is_some_and(|g| g.can_send)
+            || !self.subject.personality_enabled(scope)
+            || self.subject.external_profile(scope).is_none()
+        {
+            return Err(Error::Scope.into());
+        }
+        let rows = self.subject.personality_rows(scope, Some(through_event));
+        if rows.last().is_none_or(|(e, _)| e.id != through_event) {
+            return Err(StoreError::Stale);
+        }
+        Ok(rows.into_iter().map(|(e, at)| PersonalityEvent {
+            id: e.id.clone(), text: e.text.clone(), at,
+            reply_to_self: matches!(&e.kind, EventKind::Message {reply_to:Some(link), ..} if link.to_subject),
+        }).collect())
+    }
+
+    pub(super) fn cancel_room_decisions(&mut self, scope: &Scope, at: i64) {
+        if let Some(attention) = self.attention.as_mut() {
+            attention.cancel_room(&mut self.subject, scope, at);
+        }
+        self.cancel_room_outbox(scope, at);
+        let pending: Vec<_> = self
+            .subject
+            .pending
+            .iter()
+            .filter(|id| self.event(id).is_some_and(|e| e.scope == *scope))
+            .cloned()
+            .collect();
+        for id in pending {
+            self.subject.pending.remove(&id);
+            self.subject
+                .log(at, &id, Stage::Cancelled, vec![id.clone()]);
+        }
+    }
+}
+
+impl Ledger {
+    /// A process that cannot honor the original planner binding must not
+    /// deliver its queued reply after a restart. Never alter a handed-off action.
+    pub fn suppress_unavailable_chat(
+        &mut self,
+        id: &str,
+        local_simulation: bool,
+        installed_personality: Option<&str>,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        self.change(clock, "verify_planner", |tx, state, at| {
+            let Some(event) = state.event(id).filter(|e| ordinary_message(e)) else {
+                return Ok((false, false));
+            };
+            if !state.subject.outbox.contains_key(id) {
+                return Ok((false, false));
+            }
+            let scope = &event.scope;
+            let pin = state
+                .subject
+                .personality_control(scope)
+                .and_then(|r| r.binding_sha256.as_deref());
+            let missing = pin.is_some() && pin != installed_personality;
+            let unbound = state.subject.external_profile(scope).is_none()
+                && (pin.is_some() || (scope.platform != "console" && !local_simulation));
+            if !(missing || unbound) {
+                return Ok((false, false));
+            }
+            let queued = state.subject.outbox.remove(id).expect("checked above");
+            if let Some(attention) = &mut state.attention {
+                attention.claimed_for_delivery(id);
+            }
+            state
+                .subject
+                .log(at, id, Stage::SendDenied, queued.evidence);
+            Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
+            Ok((true, true))
+        })
+    }
+
+    /// Retire an unplanned chat event. Existing sends and unknown delivery receipts are untouched.
+    pub fn skip_chat_decision(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        clock: &impl Clock,
+    ) -> Result<()> {
+        self.change_in_room(clock, "skip_chat_decision", scope, |_, state, at| {
+            if !state
+                .event(id)
+                .is_some_and(|e| e.scope == *scope && matches!(e.kind, EventKind::Message { .. }))
+            {
+                return Err(Error::Scope.into());
+            }
+            if state.subject.pending.remove(id) {
+                state
+                    .subject
+                    .log(at, id, Stage::DecisionUnavailable, vec![id.to_owned()]);
+                return Ok(((), true));
+            }
+            let changed = state
+                .attention
+                .as_mut()
+                .is_some_and(|a| a.skip(&mut state.subject, id, at));
+            Ok(((), changed))
+        })
+    }
+
+    /// Replace local consent. An actual change starts a fresh generation.
+    pub fn set_personality(
+        &mut self,
+        who: &EditorIdentity,
+        scope: &Scope,
+        life: LifeId,
+        version: i64,
+        binding: Option<&str>,
+        clock: &impl Clock,
+    ) -> Result<PersonalitySettings> {
+        self.change_in_room(clock, OPERATION, scope, |tx, state, at| {
+            state.active()?;
+            editor::daily_operator(tx, state, who, scope, at)?;
+            let old = state.personality(scope)?;
+            if old.life != life || old.version != version {
+                return Err(StoreError::Stale);
+            }
+            if let Some(digest) = binding {
+                if !cfg!(feature = "ethos5m")
+                    || digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                    || !state.subject.grant(scope).is_some_and(|g| g.can_send)
+                    || state.subject.external_profile(scope).is_none()
+                {
+                    return Err(StoreError::Research(
+                        "a verified personality and a bound external model are required",
+                    ));
+                }
+            }
+            if old.binding_sha256.as_deref() == binding {
+                return Ok((old, false));
+            }
+            state.cancel_room_decisions(scope, at);
+            state
+                .subject
+                .personalities
+                .retain(|row| row.scope != *scope);
+            state.subject.personalities.push(Control {
+                scope: scope.clone(),
+                version: version.checked_add(1).ok_or(StoreError::Stale)?,
+                binding_sha256: binding.map(str::to_owned),
+                operator: who.operator.clone(),
+                updated_at: at,
+            });
+            Ok((state.personality(scope)?, true))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

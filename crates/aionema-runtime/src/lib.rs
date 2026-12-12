@@ -51,6 +51,10 @@ struct Queued {
     binding_version: i64,
     #[serde(default, skip_serializing_if = "is_zero_version")]
     learning_version: i64,
+    #[serde(default, skip_serializing_if = "is_zero_version")]
+    personality_version: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    personality_sources: Vec<String>,
     #[serde(default)]
     expected_chat: Option<Vec<(String, u64)>>,
     #[serde(default)]
@@ -79,6 +83,8 @@ pub struct Subject {
     birth: Birth,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bindings: Vec<store::binding::RoomBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    personalities: Vec<store::personality::Control>,
     #[serde(default = "social::legacy")]
     social: social::Social,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +121,7 @@ impl Subject {
         Ok(Self {
             grants: None,
             bindings: vec![],
+            personalities: vec![],
             social: social::Social::default(),
             persona: None,
             birth: Birth::register(profile, clock.now()).map_err(Error::Birth)?,
@@ -197,6 +204,12 @@ impl Subject {
         };
         self.trace.push(Trace {
             disabled_learning,
+            personality_version: if stage == Stage::Observed {
+                self.event(id)
+                    .and_then(|event| self.observed_generation(event, at))
+            } else {
+                None
+            },
             at,
             event: id.to_owned(),
             stage,
@@ -265,7 +278,16 @@ impl Subject {
             }
         }
         let id = event.id.clone();
-        let mut nomination = None;
+        let mut nomination = match &event.kind {
+            EventKind::Message { .. }
+            | EventKind::Question { .. }
+            | EventKind::Chat
+            | EventKind::FollowUp { .. } => self
+                .admission_failure(&event)
+                .map(|stage| (stage, vec![id.clone()])),
+            _ => None,
+        };
+        let nominate = nominate && nomination.is_none();
         match &event.kind {
             EventKind::Withdraw { question } => {
                 self.library.withdraw(&event.scope, question);
@@ -279,9 +301,12 @@ impl Subject {
                 deadline,
                 ..
             } => {
-                let control = event.text.trim_start().starts_with("/knowledge");
-                let relevant = self.gate == Gate::Relevant && self.chat_invitation(&event, at);
-                if !event.text.trim_start().starts_with("/knowledge") {
+                let control = !store::personality::ordinary_message(&event);
+                let external = !control && self.external_profile(&event.scope).is_some();
+                let relevant = nominate
+                    && (external
+                        || (self.gate == Gate::Relevant && self.chat_invitation(&event, at)));
+                if !control {
                     self.learn_observation(&event, display, media.as_ref(), at);
                 }
                 if nominate {
@@ -458,6 +483,9 @@ impl Subject {
 
     fn closed(&self, id: &str, at: i64) -> Option<(Stage, Vec<String>)> {
         let event = &self.events[id];
+        if let Some(stage) = self.admission_failure(event) {
+            return Some((stage, vec![id.into()]));
+        }
         if let Some(retraction) = self.events.values().find(|e| {
             e.scope == event.scope
                 && matches!(&e.kind,EventKind::Withdraw{question} if question==id)
@@ -488,6 +516,14 @@ impl Subject {
         if !self.pending.contains(id) {
             return Ok(());
         }
+        // Only a live ledger can attest an enabled personality's revision.
+        if model.personality_basis().is_some()
+            || self.event(id).is_some_and(|e| {
+                store::personality::ordinary_message(e) && self.personality_enabled(&e.scope)
+            })
+        {
+            return Err(Error::Scope);
+        }
         let turn = self.prepare_turn(id, started, model)?;
         let finished = if turn.is_some() { clock.now() } else { started };
         if finished < started {
@@ -517,6 +553,8 @@ impl Subject {
         } else {
             model.plan(&context).map_err(Error::Model)?
         };
+        self.check_model_call(&context.question, &decision)?;
+        self.validate_plan(&decision, &context)?;
         Ok(Some(PlannedTurn {
             context,
             decision,
@@ -525,9 +563,6 @@ impl Subject {
     }
 
     fn finish_turn(&mut self, id: &str, at: i64, turn: Option<PlannedTurn>) -> Result<(), Error> {
-        if let Some(p) = &turn {
-            self.validate_plan(&p.decision, &p.context)?;
-        }
         self.pending.remove(id);
         if let Some((stage, evidence)) = self.closed(id, at) {
             self.log(at, id, stage, evidence);
@@ -583,7 +618,17 @@ impl Subject {
             }
             self.social.uses.push(selection.permit);
         }
-        let evidence = context.evidence();
+        let personality_sources = self.personality_sources(&context.question);
+        let mut evidence = context.evidence();
+        if !personality_sources.is_empty() {
+            let known: BTreeSet<_> = evidence.iter().cloned().collect();
+            evidence.extend(
+                personality_sources
+                    .iter()
+                    .filter(|id| !known.contains(*id))
+                    .cloned(),
+            );
+        }
         let (expected_chat, expected_evidence) = if context.chat.is_some() {
             let mut fresh = self.context(id, at);
             fresh.related = context.related.clone();
@@ -605,6 +650,8 @@ impl Subject {
                 Queued {
                     binding_version: self.model_version(&context.question.scope),
                     learning_version: self.learning_version(&context.question.scope),
+                    personality_version: self.personality_version(&context.question.scope),
+                    personality_sources,
                     knowledge: context.knowledge.iter().map(|s| s.permit.clone()).collect(),
                     expected_chat,
                     expected_evidence,
@@ -640,6 +687,11 @@ impl Subject {
         if self.event(id).is_none()
             || self.model_version(&queued.action.scope) != queued.binding_version
             || self.learning_version(&queued.action.scope) != queued.learning_version
+            || self.personality_version(&queued.action.scope) != queued.personality_version
+            || (!cfg!(feature = "ethos5m") && !queued.personality_sources.is_empty())
+            || self
+                .event(id)
+                .is_some_and(|event| self.personality_sources(event) != queued.personality_sources)
         {
             return Some((Stage::EvidenceChanged, queued.evidence.clone()));
         }

@@ -741,7 +741,7 @@ fn owner_ledger_and_child_state_do_not_travel_in_a_native_archive_or_allow_paren
 }
 
 fn schema_twelve(db: &Ledger) {
-    db.connection.execute_batch("DROP TABLE independent_history; DROP TABLE independent_lives; DROP TABLE console_source_owners; PRAGMA user_version=12;").unwrap();
+    db.connection.execute_batch("DROP TABLE IF EXISTS personality_cache; DROP TABLE independent_history; DROP TABLE independent_lives; DROP TABLE console_source_owners; PRAGMA user_version=12;").unwrap();
 }
 
 #[test]
@@ -806,7 +806,7 @@ fn schema_twelve_v1_archives_restore_and_pristine_previous_copies_can_advance() 
             .connection
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        13
+        SCHEMA_VERSION
     );
     assert!(restored.snapshot().unwrap().event("attested").is_some());
     assert!(

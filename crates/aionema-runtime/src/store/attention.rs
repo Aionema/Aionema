@@ -188,6 +188,32 @@ impl Attention {
         }
     }
 
+    pub(super) fn cancel_room(&mut self, subject: &mut Subject, scope: &Scope, at: i64) {
+        for i in (0..self.topics.len()).rev() {
+            if self.topics[i].scope == *scope {
+                self.remove(subject, i, at, Stage::Cancelled, None);
+            }
+        }
+    }
+
+    pub(super) fn needs_plan(&self, id: &str) -> bool {
+        self.topics
+            .iter()
+            .any(|t| t.root == id && t.pending && t.claim.is_none())
+    }
+
+    pub(super) fn skip(&mut self, subject: &mut Subject, id: &str, at: i64) -> bool {
+        if let Some(i) = self
+            .topics
+            .iter()
+            .position(|t| t.root == id && t.pending && t.claim.is_none())
+        {
+            self.remove(subject, i, at, Stage::DecisionUnavailable, None);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn observe(&mut self, subject: &mut Subject, e: Event, at: i64) -> Result<bool> {
         if subject.event(&e.id).is_some() {
             return Ok(subject.ingest(e, &Timestamp(at), false)?);
@@ -196,6 +222,10 @@ impl Attention {
         self.storage(&e)?;
         subject.ingest(e.clone(), &Timestamp(at), false)?;
         self.expire(subject, at);
+        let external =
+            personality::ordinary_message(&e) && subject.external_profile(&e.scope).is_some();
+        let host_operation =
+            matches!(e.kind, EventKind::Message { .. }) && !personality::ordinary_message(&e);
         let mut nomination_evidence = vec![e.id.clone()];
         let related = |topic: &Topic, id: &str| {
             topic.scope == e.scope && (topic.root == id || topic.members.iter().any(|m| m == id))
@@ -216,6 +246,7 @@ impl Attention {
             | EventKind::ResearchRevision { .. }
             | EventKind::Inherited { .. }
             | EventKind::Continued { .. } => return Ok(true),
+            _ if subject.admission_failure(&e).is_some() => return Ok(true),
             EventKind::Question {
                 addressed,
                 key,
@@ -242,9 +273,9 @@ impl Attention {
                 deadline,
                 ..
             } => {
-                let control = e.text.trim_start().starts_with("/knowledge");
-                let found = self.policy == Policy::Relevant && subject.chat_invitation(&e, at);
-                (*addressed || control, found, *deadline, None)
+                let found =
+                    !external && self.policy == Policy::Relevant && subject.chat_invitation(&e, at);
+                (*addressed || host_operation, found, *deadline, None)
             }
             EventKind::Chat => (false, false, at.saturating_add(self.limits.window_ms), None),
         };
@@ -261,12 +292,15 @@ impl Attention {
         let existing = self.topics.iter().position(|topic| match follow {
             Some(id) => related(topic, id),
             None => {
-                e.scope.topic.is_some()
+                !external
+                    && !host_operation
+                    && e.scope.topic.is_some()
                     && e.scope == topic.scope
-                    && !e.text.trim_start().starts_with("/knowledge")
-                    && !subject
-                        .event(&topic.root)
-                        .is_some_and(|v| v.text.trim_start().starts_with("/knowledge"))
+                    && !subject.event(&topic.root).is_some_and(|v| {
+                        matches!(v.kind, EventKind::Message { .. })
+                            && (!personality::ordinary_message(v)
+                                || subject.external_profile(&v.scope).is_some())
+                    })
             }
         });
         if let Some(i) = existing {
@@ -317,11 +351,12 @@ impl Attention {
             }
             return Ok(true);
         }
-        let eligible = match self.policy {
-            Policy::MentionsOnly => addressed,
-            Policy::EveryBatch => true,
-            Policy::Relevant => addressed || relevant,
-        };
+        let eligible = external
+            || match self.policy {
+                Policy::MentionsOnly => addressed,
+                Policy::EveryBatch => true,
+                Policy::Relevant => addressed || relevant,
+            };
         if !eligible || follow.is_some() {
             subject.log(at, &e.id, Stage::Gated, vec![e.id.clone()]);
             return Ok(true);
@@ -347,7 +382,9 @@ impl Attention {
             );
         } else {
             let initial = self.topics.last().unwrap();
-            let reason = if addressed {
+            let reason = if external {
+                "external_model"
+            } else if addressed {
                 "addressed"
             } else if self.policy == Policy::Relevant {
                 "scoped_promise"
@@ -652,10 +689,15 @@ impl Ledger {
         if expected.is_some_and(|v| v != binding) {
             return Err(StoreError::Stale);
         }
+        let personality = base.subject.personality_version(&topic.scope);
+        let basis = model.personality_basis().cloned();
+        base.check_personality_basis(id, expected, basis.as_ref())?;
         let ctx = Attention::context(&base.subject, topic, at);
         super::editor::writable(&self.connection, &ctx.question.scope, at)?;
         let control = base.subject.control_feedback(id);
-        let quote = if control.is_some() {
+        let host_operation = matches!(ctx.question.kind, EventKind::Message { .. })
+            && !personality::ordinary_message(&ctx.question);
+        let quote = if host_operation {
             TokenQuote {
                 input: 0,
                 max_output: 0,
@@ -667,6 +709,10 @@ impl Ledger {
         let reservation = self.change(clock, "reserve_model", |tx, state, at| {
             super::editor::writable(tx, &ctx.question.scope, at)?;
             state.active()?;
+            state.check_personality_basis(id, expected, model.personality_basis())?;
+            if model.personality_basis() != basis.as_ref() {
+                return Err(StoreError::Stale);
+            }
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
             let current = a.runnable(id, at).ok_or(StoreError::Stale)?;
             if state.subject.learning_version(&topic.scope) != learning
@@ -676,7 +722,12 @@ impl Ledger {
             {
                 return Err(StoreError::Stale);
             }
-            let Some(amount) = a.reserve(&ctx.question.scope, at, quote) else {
+            let amount = if host_operation {
+                Some(0)
+            } else {
+                a.reserve(&ctx.question.scope, at, quote)
+            };
+            let Some(amount) = amount else {
                 let i = a.topics.iter().position(|t| t.root == id).unwrap();
                 a.remove(
                     &mut state.subject,
@@ -689,12 +740,26 @@ impl Ledger {
             };
             let current = a.topics.iter_mut().find(|t| t.root == id).unwrap();
             current.claim = Some(nonce.clone());
-            Ok((Some((day(at), amount)), true))
+            Ok((Some((day(at), amount, state.revision + 1)), true))
         })?;
-        let Some((charged_day, reserved)) = reservation else {
+        let Some((charged_day, reserved, reserved_revision)) = reservation else {
             return Ok(());
         };
-        let generated = if let Some(reply) = control {
+        // A quote can perform network I/O. Check once more after the committed
+        // reservation before sending any context to the generation endpoint.
+        let allowed = if basis.is_some() {
+            let snapshot = self.snapshot()?;
+            snapshot.revision == reserved_revision
+                && model.personality_basis() == basis.as_ref()
+                && snapshot.lifecycle == Lifecycle::Active
+                && clock.now() < topic.deadline
+                && !super::editor::locked(&self.connection, &topic.scope, clock.now())?
+        } else {
+            true
+        };
+        let generated = if !allowed {
+            Err("personality authorization changed during reservation".to_owned())
+        } else if let Some(reply) = control {
             Ok(crate::DecisionPlan {
                 choice: Choice::Reply(reply.into()),
                 model: None,
@@ -710,6 +775,9 @@ impl Ledger {
             .and_then(|p| p.model.as_ref())
             .map(|m| m.usage.clone());
         let generated = generated.and_then(|p| {
+            base.subject
+                .check_model_call(&ctx.question, &p)
+                .map_err(|e| e.to_string())?;
             base.subject
                 .validate_plan(&p, &ctx)
                 .map(|_| p)
@@ -733,11 +801,17 @@ impl Ledger {
                     .max(actual.unwrap_or(0))
                     .max(components.unwrap_or(0)),
             };
-            let daily = a.days.get_mut(&charged_day).ok_or(StoreError::Stale)?;
-            daily.tokens = daily
-                .tokens
-                .saturating_sub(reserved)
-                .saturating_add(settlement);
+            if !host_operation {
+                let daily = a.days.get_mut(&charged_day).ok_or(StoreError::Stale)?;
+                daily.tokens = daily.tokens.saturating_sub(reserved);
+                if allowed {
+                    daily.tokens = daily.tokens.saturating_add(settlement);
+                } else {
+                    daily.calls = daily.calls.saturating_sub(1);
+                    let group = daily.group(&topic.scope);
+                    group.calls = group.calls.saturating_sub(1);
+                }
+            }
             let Some(i) = a
                 .topics
                 .iter()
@@ -747,6 +821,12 @@ impl Ledger {
             };
             if state.subject.learning_version(&ctx.question.scope) != learning
                 || state.subject.model_version(&ctx.question.scope) != binding
+                || state.subject.personality_version(&ctx.question.scope) != personality
+                || state.subject.admission_failure(&ctx.question).is_some()
+                || (basis.is_some()
+                    && state.revision != reserved_revision
+                    && !Self::independent_settings_only(tx, reserved_revision)?)
+                || model.personality_basis() != basis.as_ref()
                 || super::editor::locked(tx, &ctx.question.scope, at)?
                 || state.lifecycle != Lifecycle::Active
                 || at >= a.topics[i].deadline

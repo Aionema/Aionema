@@ -18,6 +18,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
             && s.subject.grants.is_some()
             && s.subject.pending.is_empty()
             && s.subject.outbox.is_empty()
+            && s.subject.personalities.is_empty()
             && s.outstanding_topics() == 0
             && s.activity.lease_elapsed_ms == 0
             && s.activity.active_ms <= head.activity.active_ms
@@ -108,7 +109,8 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
     for row in s.trace() {
         let e = s.event(&row.event).ok_or(StoreError::Format)?;
         require(
-            row.at >= last
+            row.personality_version.is_none()
+                && row.at >= last
                 && row.at <= s.committed_at
                 && row.evidence.iter().all(|id| s.event(id).is_some()),
         )?;

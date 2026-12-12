@@ -1,6 +1,31 @@
 # Optional Ethos5M personality inference
 
-Ethos5M is Aionema's optional persistent personality backend. Shared frozen parameters operate on individual dynamic states to score the current action candidates. The preview runs native FP32 CPU inference on raw text or preencoded features in an offline replay or an authorized research branch. Everyday chat defaults to structured personality. Training takes place in a separate environment. Trained weights are supplied separately.
+Ethos5M is an optional local personality state machine. It evolves with the observations in a room. An external language model plans and writes each live response. Structured personality is the default. Install the frozen weights and E5 snapshot separately. Training takes place outside Aionema.
+
+<a id="live-personality"></a>
+
+## Enable Ethos5M in a conversation
+
+Ethos5M maintains a local personality state as each conversation unfolds. On every eligible turn, the external language model considers the authorized conversation and personality summary, decides whether to participate, and writes any reply. It can also wait, decline, stay silent or rest.
+
+1. Prepare and verify the two local directories in [text replay](#raw-text). Set `AIONEMA_ETHOS_BUNDLE` and `AIONEMA_ETHOS_E5` and start the host. Structured personality remains the default.
+2. Select a room, open **模型服务** and [bind an external model for planning and replies](providers.en.md#switch-model). Check the account, conversation and audience. **Once a model is bound, every eligible ordinary message can incur an inference charge, including group messages that do not mention the bot.**
+3. Under **本会话人格**, choose **启用 Ethos5M**. Review the scope, select the consent checkbox and choose **授权并启用**. This requires an authorized operator in everyday mode. Close any active research branch first.
+4. Send two new test messages. Return to **模型服务** to inspect **已纳入消息** and **查看授权与版本**. Restarting with the same data continues the same life and room. Switching language models preserves personality. The new provider receives subsequent summaries.
+
+![Room-specific personality consent](../../assets/screens/personality-consent.png)
+
+### Data and permissions
+
+- Only eligible observations after activation contribute to the current life, account, room and topic. Earlier history is not processed retroactively. Normal access controls on authorized chat history, learned entries and cross-room knowledge still apply.
+- The frozen encoder, memory projection and recurrent network run locally. The additional `personality` field contains the backend name, eight affect readings and their changes. These uncalibrated signals accompany the ordinary authorized chat context. Hidden tensors, fast weights and neural action rankings remain local.
+- The provider plans and returns any reply in one structured request. If the binding disappears or a call fails, live chat never substitutes a rule-based reply. An interrupted attempt is not automatically repeated. Reconnecting a provider lets new messages proceed. The host processes source and permission commands directly.
+- Choose **解绑模型** to suspend external planning. Choose **停用 Ethos5M** and confirm to return to structured personality with the same selected provider. Re-enabling starts a fresh state. Withdrawal, correction, confidentiality or erasure retires affected sources from future updates. Local erasure cannot recall requests already received by a provider.
+- Local checkpoints and retrieval vectors contain sensitive derived data. When a checkpoint is invalidated, the host rebuilds only from still-authorized observations. A single life archive omits local personality consent and caches. Rebind and opt in again on a new installation. Treat full data-directory backups as private.
+
+### Research and everyday chat
+
+The offline research probe supports experiments with retrieval and candidate scores. In everyday chat, neural attention thresholds never gate the language model. The GRU updates personality without choosing or writing the reply. Independent branches and the unbound local console demo use simulated responses.
 
 ## Check a local bundle
 

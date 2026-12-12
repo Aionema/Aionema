@@ -184,6 +184,7 @@
               <button id="model-shortcut" class="pill"></button>
             </div>
           </div>
+          <p id="personality-paused" class="feedback" role="status" hidden></p>
           <div class="chat-grid">
             <div class="conversation">
               <div
@@ -309,6 +310,40 @@
             </div>
             <button id="add-model" class="primary">添加服务</button>
           </div>
+          <section
+            id="personality-panel"
+            class="platform-card"
+            aria-labelledby="personality-title"
+          >
+            <div class="rowhead">
+              <div>
+                <h2 id="personality-title">本会话人格</h2>
+                <p id="personality-scope"></p>
+              </div>
+              <button
+                type="button"
+                id="personality-change"
+                aria-haspopup="dialog"
+                disabled
+              >
+                启用 Ethos5M
+              </button>
+            </div>
+            <dl id="personality-summary" hidden></dl>
+            <p id="personality-note"></p>
+            <p id="personality-status" role="status"></p>
+            <details id="personality-details" hidden>
+              <summary>查看授权与版本</summary>
+              <dl id="personality-record"></dl>
+            </details>
+            <button type="button" id="personality-refresh" hidden>
+              重新读取设置
+            </button>
+          </section>
+          <h2 class="detail-title">规划与回答</h2>
+          <p id="model-cost">
+            绑定后，外部大语言模型负责规划和回答，也可选择沉默。每条符合条件的普通消息都可能产生模型费用，包括未点名的群消息。
+          </p>
           <div id="profile-list" class="profile-list"></div>
           <div id="binding-history"></div>
         </section>
@@ -627,6 +662,49 @@
       </div>
       <p id="intake-status" role="status" aria-live="polite"></p>
       <div id="intake-result"></div>
+    </dialog>
+    <dialog id="personality-dialog" aria-labelledby="personality-prompt">
+      <h2 id="personality-prompt" tabindex="-1"></h2>
+      <p id="personality-target"></p>
+      <form id="personality-form" autocomplete="off">
+        <div id="personality-start">
+          <p>Ethos5M 在本机维护人格状态，只用启用后本会话收到的新消息更新。</p>
+          <p>
+            本会话选用的外部模型照常接收已授权的聊天上下文。人格数据只发送状态摘要。更换模型后，后续摘要交给新模型。
+          </p>
+          <p>
+            模型负责规划和回答，也可选择沉默。模型缺失或调用失败时，不会改用本机规则回答。
+          </p>
+          <p>
+            <strong>每条符合条件的普通消息都可能产生模型费用</strong
+            >，包括未点名的群消息。
+          </p>
+          <label>
+            <input id="personality-consent" type="checkbox" required />
+            我授权本会话使用人格摘要并调用外部模型，了解可能产生的费用。
+          </label>
+        </div>
+        <div id="personality-stop" hidden>
+          <p>
+            本会话将改用结构化人格。<strong
+              >下次启用 Ethos5M 时，状态从头开始。</strong
+            >
+          </p>
+          <p id="personality-after-stop"></p>
+        </div>
+        <div class="rowhead">
+          <button type="button" id="personality-cancel">取消</button>
+          <button
+            type="submit"
+            class="primary"
+            id="personality-confirm"
+            disabled
+          >
+            授权并启用
+          </button>
+        </div>
+        <p id="personality-feedback" class="feedback" role="status"></p>
+      </form>
     </dialog>
     <dialog id="binding-dialog" aria-labelledby="binding-title">
       <form method="dialog" class="dialog-close">

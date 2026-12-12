@@ -2,6 +2,8 @@
 
 [简体中文](adapter.zh-CN.md) · [Operator guide](chat.en.md)
 
+**Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
+
 Group members keep chatting on their messaging platform. A deployer-controlled adapter authenticates platform events and forwards them to Aionema. The adapter has a different credential from the operator console.
 
 1. Set a random `AIONEMA_GATEWAY_TOKEN` of at least 24 characters in the host and adapter environments. Restart the host after changing it. The bridge is disabled when the variable is absent.

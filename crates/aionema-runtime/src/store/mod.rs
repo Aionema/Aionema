@@ -12,6 +12,8 @@ pub mod editor;
 pub mod governance;
 pub mod learning;
 pub mod life_archive;
+pub mod personality;
+pub mod personality_cache;
 pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
@@ -32,7 +34,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -466,6 +468,7 @@ impl Ledger {
         };
         tx.execute_batch("RELEASE state_change")?;
         if changed {
+            personality_cache::retire(&tx, &snapshot, operation, room)?;
             branches::reconcile(&tx, &snapshot, operation, room, at)?;
             life_archive::retain_previous_anchor(&tx, snapshot.revision)?;
             if snapshot.is_shadow() && at > floor {
@@ -611,6 +614,17 @@ impl Ledger {
     pub fn decide(&mut self, id: &str, clock: &impl Clock, model: &mut impl Model) -> Result<()> {
         self.decide_with_binding(id, None, clock, model)
     }
+
+    // Both room setting versions are checked separately at settlement. A
+    // settings edit in a different room cannot change this planning context.
+    fn independent_settings_only(tx: &Transaction<'_>, revision: i64) -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3))",
+            params![revision,learning::OPERATION,personality::OPERATION],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn decide_with_binding(
         &mut self,
         id: &str,
@@ -628,17 +642,76 @@ impl Ledger {
         if !base.subject.pending.contains(id) {
             return Ok(());
         }
-        let scope = base.event(id).ok_or(Error::InvalidEvent)?.scope.clone();
+        let event = base.event(id).ok_or(Error::InvalidEvent)?;
+        let scope = event.scope.clone();
         if expected.is_some_and(|n| n != base.subject.model_version(&scope)) {
             return Err(StoreError::Stale);
         }
+        let basis = model.personality_basis().cloned();
+        base.check_personality_basis(id, expected, basis.as_ref())?;
         editor::writable(&self.connection, &scope, started)?;
-        let turn = base.subject.prepare_turn(id, started, model)?;
+        let external =
+            personality::ordinary_message(event) && base.subject.external_profile(&scope).is_some();
+        let (revision, started) = if external {
+            // Consume the opportunity before contacting the provider. Only this
+            // stack frame holds the right to settle. A crash cannot retry the call.
+            let claim = self.change_in_room(clock, "claim_planning", &scope, |tx, state, at| {
+                if !state.subject.pending.contains(id) {
+                    return Ok((None, false));
+                }
+                state.active()?;
+                editor::writable(tx, &scope, at)?;
+                if state.revision != base.revision || model.personality_basis() != basis.as_ref() {
+                    return Err(StoreError::Stale);
+                }
+                state.check_personality_basis(id, expected, basis.as_ref())?;
+                state.subject.pending.remove(id);
+                if let Some((stage, evidence)) = state.subject.closed(id, at) {
+                    state.subject.log(at, id, stage, evidence);
+                    return Ok((None, true));
+                }
+                state
+                    .subject
+                    .log(at, id, crate::Stage::ModelRequested, vec![id.to_owned()]);
+                Ok((Some((state.revision + 1, at)), true))
+            })?;
+            let Some(claim) = claim else { return Ok(()) };
+            claim
+        } else {
+            (base.revision, started)
+        };
+        let turn = match base.subject.prepare_turn(id, started, model) {
+            Ok(turn) => turn,
+            Err(error) => {
+                if external {
+                    self.change_in_room(clock, "planning_failed", &scope, |_, state, at| {
+                        if !state.event(id).is_some_and(|e| e.scope == scope) {
+                            return Ok(((), false));
+                        }
+                        state.subject.log(
+                            at,
+                            id,
+                            crate::Stage::DecisionUnavailable,
+                            vec![id.to_owned()],
+                        );
+                        Ok(((), true))
+                    })?;
+                }
+                return Err(error.into());
+            }
+        };
         let accepted = self.change_in_room(clock, "decision", &scope, |tx, state, at| {
             if at < started {
                 return Err(Error::Clock.into());
             }
-            if state.subject.learning_version(&scope) != base.subject.learning_version(&scope) {
+            if state.subject.learning_version(&scope) != base.subject.learning_version(&scope)
+                || state.subject.personality_version(&scope)
+                    != base.subject.personality_version(&scope)
+                || model.personality_basis() != basis.as_ref()
+                || (external
+                    && state.revision != revision
+                    && !Self::independent_settings_only(tx, revision)?)
+            {
                 // Inference already happened. Retain its meter without accepting any output.
                 let metered = turn
                     .and_then(|p| p.decision.model)
@@ -656,18 +729,11 @@ impl Ledger {
             }
             editor::writable(tx, &scope, at)?;
             state.active()?;
-            if state.revision != base.revision {
-                // Commit onto the live subject only when every intervening revision is an
-                // independent room's catalog preference. Other concurrent edits retain the
-                // original optimistic concurrency boundary.
-                let other_change: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation<>?2)",
-                    params![base.revision, learning::OPERATION],
-                    |r| r.get(0),
-                )?;
-                if other_change {
-                    return Err(StoreError::Stale);
-                }
+            if !external
+                && state.revision != revision
+                && !Self::independent_settings_only(tx, revision)?
+            {
+                return Err(StoreError::Stale);
             }
             state.subject.check_time(at)?;
             state.subject.finish_turn(id, at, turn)?;

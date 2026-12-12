@@ -71,6 +71,9 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 12 {
         super::branches::migrate(tx)?;
     }
+    if version <= 13 {
+        super::personality_cache::migrate(tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -542,7 +545,7 @@ mod tests {
         let mut ledger = Ledger::create(&path, profile, &Timestamp(0), Gate::Relevant).unwrap();
         let checkpoint = ledger.checkpoint().unwrap();
         // Recreate the schema and JSON shape written by the released P0b store.
-        ledger.connection.execute_batch("DROP TABLE model_reviews; DROP TABLE model_changes; DROP TABLE model_registry_import; DROP TABLE reflections; DROP TABLE erased_sources; DROP TABLE platform_ingress; DROP TABLE platform_media; DROP TABLE revoked_editor_logins; DROP TABLE scope_repairs; DROP TABLE catalog_bindings; DROP TABLE research_edits; DROP TABLE research_media; DROP TABLE chat_media; DROP TABLE research_trials; DROP TABLE research_branches; DROP TABLE research_sessions;
+        ledger.connection.execute_batch("DROP TABLE IF EXISTS personality_cache; DROP TABLE model_reviews; DROP TABLE model_changes; DROP TABLE model_registry_import; DROP TABLE reflections; DROP TABLE erased_sources; DROP TABLE platform_ingress; DROP TABLE platform_media; DROP TABLE revoked_editor_logins; DROP TABLE scope_repairs; DROP TABLE catalog_bindings; DROP TABLE research_edits; DROP TABLE research_media; DROP TABLE chat_media; DROP TABLE research_trials; DROP TABLE research_branches; DROP TABLE research_sessions;
           UPDATE life SET snapshot=json_remove(snapshot,'$.subject.character');
           UPDATE checkpoints SET snapshot=json_remove(snapshot,'$.subject.character'); PRAGMA user_version=1;").unwrap();
         drop(ledger);

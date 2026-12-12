@@ -2,6 +2,8 @@
 
 [English](platforms.en.md) · [部署指南](deploy.zh-CN.md) · [通用适配器](adapter.zh-CN.md)
 
+**日常对话需要绑定外部模型。** QQ、Telegram 和聊天桥接在未绑定时仅收件和本地学习。绑定后，即使没有点名，获准的普通群消息也会交给该模型判断是否回复，可能产生费用。调用失败不使用本地话术代答。[人格与规划分工](ethos.zh-CN.md#live-personality)
+
 原生宿主可接收 OneBot v11 HTTP POST 事件和 Telegram Bot API 10.5 webhook。管理员在管理台查看学习资料，群成员继续使用原聊天客户端。下列接口已用本地平台模拟器验收，包括进程重启。真实群组的投递试点单独安排。
 
 ## QQ 与 OneBot v11

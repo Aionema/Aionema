@@ -340,6 +340,12 @@ impl Ethos5M {
         self.validate_state(s)
     }
 
+    /// Read only the eight affect coordinates, independently of any action candidates.
+    pub fn affect_readout(&self, z: &[f32]) -> Result<Vec<f32>> {
+        vector(z, 384, "model readout")?;
+        self.affect_head.forward(z)
+    }
+
     /// Score the supplied candidates and return every reference head, without changing state.
     pub fn rank(&self, z: &[f32], candidates: &[Candidate]) -> Result<Heads> {
         vector(z, 384, "model readout")?;
@@ -381,7 +387,7 @@ impl Ethos5M {
                 self.next_event.forward(z)?,
                 self.config.plasticity.normalize_eps,
             )?,
-            affect: self.affect_head.forward(z)?,
+            affect: self.affect_readout(z)?,
             attention: self.attention.forward(z)?,
         })
     }

@@ -243,6 +243,11 @@ pub struct TokenQuote {
 }
 
 pub trait Model {
+    /// Binding of the immutable personality readout used for this turn, when enabled.
+    fn personality_basis(&self) -> Option<&crate::store::personality::PersonalityBasis> {
+        None
+    }
+
     /// Count the complete model-specific input and reserve the maximum output.
     /// Strictly budgeted calls require a verified counter for the selected backend.
     fn token_quote(&self, _input: &Context) -> Result<TokenQuote, String> {
@@ -312,6 +317,10 @@ pub enum Stage {
     Withdrawn,
     Budget(String),
     Cancelled,
+    /// An external planning attempt was claimed. No response is implied.
+    ModelRequested,
+    /// An admitted message could not receive an authorized model decision.
+    DecisionUnavailable,
     Dispatching,
     Observed,
     Imported,
@@ -341,6 +350,9 @@ pub struct Trace {
     /// Categories excluded from automatic learning at the original message observation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_learning: Vec<crate::LearnedKind>,
+    /// Generation of the local room consent at observation time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personality_version: Option<i64>,
     /// Identifiers of the exact authorized observations used at this stage.
     pub evidence: Vec<String>,
 }
