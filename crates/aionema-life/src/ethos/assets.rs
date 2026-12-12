@@ -99,30 +99,53 @@ impl MemoryProjection {
         for v in &mut mean {
             *v /= vectors.len() as f64;
         }
-        normalize(&mut mean);
+        Ok(self.project_unit(mean, 0.))
+    }
+
+    /// Apply the training retriever's normalization threshold before and
+    /// after projection. The caller has already selected and centered the rows.
+    pub fn project_readout(&self, readout: &[f32]) -> Result<Vec<f32>> {
+        let row: &[f32; 384] = readout
+            .try_into()
+            .map_err(|_| invalid("expected a 384-value memory readout"))?;
+        if !row.iter().all(|v| v.is_finite()) {
+            return Err(invalid("nonfinite memory readout"));
+        }
+        Ok(self.project_unit(row.map(f64::from), 1e-6))
+    }
+
+    fn project_unit(&self, mut mean: [f64; 384], eps: f64) -> Vec<f32> {
+        normalize(&mut mean, eps);
         let mut out = [0.0_f64; 64];
         for (v, row) in mean.into_iter().zip(self.values.chunks_exact(64)) {
             for (sum, &weight) in out.iter_mut().zip(row) {
                 *sum += v * f64::from(weight);
             }
         }
-        normalize(&mut out);
-        Ok(out.into_iter().map(|v| v as f32).collect())
+        normalize(&mut out, eps);
+        out.into_iter().map(|v| v as f32).collect()
     }
 }
 
 // Wider accumulation preserves finite norms for the full input range of stored FP32 data.
-fn normalize(values: &mut [f64]) {
+fn normalize(values: &mut [f64], eps: f64) {
     let length = values.iter().map(|v| v * v).sum::<f64>().sqrt();
-    if length != 0. {
+    if length > eps {
         for v in values {
             *v /= length;
         }
+    } else {
+        values.fill(0.);
     }
 }
 
 #[derive(Debug)]
 pub struct AssetError(String);
+impl From<AssetError> for super::Error {
+    fn from(error: AssetError) -> Self {
+        Self::new(error.0)
+    }
+}
 impl fmt::Display for AssetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -223,7 +246,7 @@ impl<'de> Deserialize<'de> for Document {
     }
 }
 
-fn document(name: &str, bytes: &[u8]) -> Result<Value> {
+pub(super) fn document(name: &str, bytes: &[u8]) -> Result<Value> {
     serde_json::from_slice::<Document>(bytes)
         .map(|d| d.0)
         .map_err(|e| invalid(format!("{name}: {e}")))
@@ -435,7 +458,7 @@ fn artifact_path(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn open_asset(root: &Path, name: &str) -> Result<File> {
+pub(super) fn open_asset(root: &Path, name: &str) -> Result<File> {
     let path = artifact_path(root, name)?;
     let checked = fs::metadata(&path).map_err(|e| invalid(format!("{name}: {e}")))?;
     if !checked.is_file() || checked.len() == 0 {
@@ -461,7 +484,7 @@ fn open_asset(root: &Path, name: &str) -> Result<File> {
     Ok(file)
 }
 
-fn read_small(file: File, name: &str, limit: usize) -> Result<Vec<u8>> {
+pub(super) fn read_small(file: File, name: &str, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
@@ -472,7 +495,7 @@ fn read_small(file: File, name: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -661,6 +684,33 @@ pub fn load_projection(root: &Path) -> Result<MemoryProjection> {
     Bundle::open(root)?.projection()
 }
 
+/// Bind the separate training snapshot to the original, unchanged Ethos manifest.
+pub(super) fn paired_core(
+    root: &Path,
+    encoder_id: &str,
+    revision: &str,
+    pins: &[(&str, &str)],
+) -> Result<(LoadedCore, MemoryProjection)> {
+    let bundle = Bundle::open(root)?;
+    let m = &bundle.manifest;
+    if !m.encoder.as_ref().is_some_and(|e| {
+        e.id == encoder_id && (e.revision == revision || e.revision == "pinned-on-download")
+    }) || ![CONFIG, FEATURES, ACTIONS, PROJECTION]
+        .iter()
+        .all(|key| m.artifacts.contains_key(*key))
+        || !pins
+            .iter()
+            .all(|(name, digest)| m.artifacts.get(*name).is_some_and(|hash| hash == digest))
+    {
+        return Err(invalid(
+            "Ethos and E5 declarations, projection or training configuration differ",
+        ));
+    }
+    let core = load_core(&bundle)?;
+    let projection = bundle.projection()?;
+    Ok((core, projection))
+}
+
 /// Inspect the declared dependencies of a raw-text frontend. This does not execute an encoder or retriever.
 pub fn verify_text_assets(root: &Path) -> Result<TextAssets> {
     let bundle = Bundle::open(root)?;
@@ -716,9 +766,9 @@ pub fn verify_text_assets(root: &Path) -> Result<TextAssets> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HeaderTensor {
-    dtype: String,
-    shape: Vec<usize>,
+pub(super) struct HeaderTensor {
+    pub(super) dtype: String,
+    pub(super) shape: Vec<usize>,
     data_offsets: [usize; 2],
 }
 #[derive(Deserialize)]
@@ -728,7 +778,7 @@ enum HeaderEntry {
     Metadata(BTreeMap<String, String>),
 }
 /// Parse and validate the common safetensors directory before interpreting any payload.
-fn tensor_blocks(bytes: &[u8]) -> Result<Vec<(String, HeaderTensor, &[u8])>> {
+pub(super) fn tensor_blocks(bytes: &[u8]) -> Result<Vec<(String, HeaderTensor, &[u8])>> {
     let prefix = bytes
         .get(..8)
         .ok_or_else(|| invalid("truncated safetensors length"))?;
@@ -780,7 +830,7 @@ fn tensor_blocks(bytes: &[u8]) -> Result<Vec<(String, HeaderTensor, &[u8])>> {
         .collect())
 }
 
-fn fp32(name: &str, bytes: &[u8]) -> Result<Vec<f32>> {
+pub(super) fn fp32(name: &str, bytes: &[u8]) -> Result<Vec<f32>> {
     let mut values = Vec::with_capacity(bytes.len() / 4);
     for chunk in bytes.chunks_exact(4) {
         let v = f32::from_le_bytes(chunk.try_into().expect("four-byte chunk"));
@@ -972,6 +1022,15 @@ mod tests {
         y[1] = 8.;
         let out = projection.project(&[x.clone(), y]).unwrap();
         assert!((out[5] - 0.6).abs() < 1e-6 && (out[7] - 0.8).abs() < 1e-6);
+        assert_eq!(projection.project_readout(&x).unwrap()[5], 1.);
+        let mut tiny = vec![0.; 384];
+        tiny[0] = 1e-8;
+        assert_eq!(projection.project_readout(&tiny).unwrap(), vec![0.; 64]);
+        tiny[2] = 1.;
+        assert_eq!(projection.project_readout(&tiny).unwrap(), vec![0.; 64]);
+        assert!(projection.project_readout(&tiny[1..]).is_err());
+        tiny[1] = f32::NAN;
+        assert!(projection.project_readout(&tiny).is_err());
         assert_eq!(projection.project(&[]).unwrap(), vec![0.; 64]);
         assert_eq!(projection.project(&[vec![0.; 384]]).unwrap(), vec![0.; 64]);
         assert!(projection.project(&[vec![0.; 383]]).is_err());

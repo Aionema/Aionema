@@ -159,6 +159,6 @@ For an experiment on jargon recommendations, record the LifeId, exact scope, set
 
 For a longitudinal comparison of sealed backups, record the source registration key, LifeId, operator watermark, file digest and logical snapshot digest. Confirmed historical messages from the registered instance use the `continued` basis. External material retains inherited attribution. [Offline continuity](import.en.md#offline-continuity)
 
-Use the Ethos5M shadow probe to compare state transitions and candidate rankings on the same preencoded sample. Report numeric parity separately from effects observed with trained weights or real chat inputs. [Local personality inference](ethos.en.md)
+Replay the same synthetic shift handover twice. Enable retrieval of the opening promise in the first run, then set its `remember` flag to false. Compare the selected sources, rankings and margins. Rankings may stay the same. Record the model and text binding digests, event order and candidate masks. The everyday subject stays unchanged. [Text and preencoded inference](ethos.en.md#raw-text)
 
 For a restoration study record the LifeId, revision, archive digest and disposition, then open a fresh authorized research session on the destination. [Restore from a file](import.en.md#life-archive)

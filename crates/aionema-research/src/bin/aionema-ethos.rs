@@ -1,4 +1,7 @@
 //! Local shadow inference for a pinned, frozen Ethos-5M model.
+#[path = "aionema-ethos/text.rs"]
+mod text;
+
 use aionema_life::ethos::{MAX_CANDIDATES, PARAMETER_COUNT, PARAMETERS, assets};
 use aionema_runtime::ethos::{Checkpoint, Request, replay};
 use serde::Deserialize;
@@ -12,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const CHECKPOINT_LIMIT: u64 = 128 * 1024 * 1024;
-const HELP: &str = "aionema-ethos describe\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
+const HELP: &str = "aionema-ethos describe\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE [E5_DIR]\naionema-ethos verify-text BUNDLE E5_DIR\naionema-ethos example-text\naionema-ethos replay-text BUNDLE E5_DIR REQUEST.json [--include-features]\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
 
 fn read<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
     let file = File::open(path)?;
@@ -88,6 +91,13 @@ fn run(args: &[OsString]) -> Result<Value> {
         (Some("verify-vectors"), [bundle]) => Ok(serde_json::to_value(assets::verify_vectors(
             Path::new(bundle),
         )?)?),
+        (Some("example-text"), []) => Ok(text::example()),
+        (Some("verify-text-assets"), [bundle, e5]) => text::inspect(bundle, e5),
+        (Some("verify-text"), [bundle, e5]) => text::verify(bundle, e5),
+        (Some("replay-text"), [bundle, e5, input]) => text::run(bundle, e5, input, false),
+        (Some("replay-text"), [bundle, e5, input, flag]) if flag == "--include-features" => {
+            text::run(bundle, e5, input, true)
+        }
         (Some("verify-text-assets"), [bundle]) => {
             let data = assets::verify_text_assets(Path::new(bundle))?;
             Ok(

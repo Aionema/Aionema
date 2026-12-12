@@ -717,23 +717,80 @@
       </form>
     </dialog>
     <dialog id="ethos-dialog" aria-labelledby="ethos-title">
-      <form method="dialog" class="dialog-close">
-        <button aria-label="关闭人格推理探针">×</button>
-      </form>
-      <h2 id="ethos-title">Ethos-5M 本地推理</h2>
+      <header class="rowhead">
+        <h2 id="ethos-title">Ethos-5M 本地推理</h2>
+        <form method="dialog" class="dialog-close">
+          <button aria-label="关闭人格推理探针">×</button>
+        </form>
+      </header>
       <p class="meta" id="ethos-context"></p>
-      <form id="ethos-form" class="fields">
-        <label for="ethos-file">预编码事件样本（JSON）</label>
-        <input
-          id="ethos-file"
-          type="file"
-          accept=".json,application/json"
-          required
-        />
-        <p class="hint">
-          每次从零状态回放 1–8
-          个事件，计算候选行动排名。样本仅用于本次研究分支计算。
+      <form id="ethos-form" class="fields" autocomplete="off">
+        <fieldset id="ethos-mode" hidden>
+          <legend class="sr">样本类型</legend>
+          <label>
+            <input id="ethos-encoded" name="ethos-mode" type="radio" checked />
+            预编码 JSON
+          </label>
+          <label>
+            <input id="ethos-text" name="ethos-mode" type="radio" />
+            合成原文
+          </label>
+        </fieldset>
+        <p class="feedback" id="ethos-text-fault" hidden>
+          E5 文本资产未通过校验。仍可使用预编码样本。
         </p>
+        <div id="ethos-encoded-fields" class="fields">
+          <label for="ethos-file">预编码事件样本（JSON）</label>
+          <input
+            id="ethos-file"
+            type="file"
+            accept=".json,application/json"
+            required
+          />
+          <p class="hint">
+            从零状态回放 1–8 个事件，计算候选行动排名。样本仅用于本次分支计算。
+          </p>
+        </div>
+        <div id="ethos-text-fields" class="fields" hidden>
+          <div class="rowhead">
+            <label for="ethos-lines">合成对话</label>
+            <p class="hint" id="ethos-lines-hint">
+              每行一帧，最多 8 行，间隔 60 秒。
+            </p>
+          </div>
+          <textarea
+            id="ethos-lines"
+            rows="3"
+            spellcheck="false"
+            aria-describedby="ethos-lines-hint"
+            maxlength="8200"
+            disabled
+          ></textarea>
+          <div class="rowhead" id="ethos-retrieval">
+            <label>
+              <input
+                type="checkbox"
+                id="ethos-recall"
+                aria-describedby="ethos-access"
+                checked
+                disabled
+              />
+              允许检索前文
+            </label>
+            <output id="ethos-access" for="ethos-lines ethos-recall"></output>
+          </div>
+          <label for="ethos-reply">回复候选（可选）</label>
+          <input
+            id="ethos-reply"
+            type="text"
+            spellcheck="false"
+            maxlength="1024"
+            disabled
+          />
+          <p class="hint">
+            与“忽略”“等待”一起排名。只在本机计算，不发消息，不写入日常记忆。
+          </p>
+        </div>
         <div class="rowhead">
           <button type="button" id="ethos-example">下载合成样本</button>
           <button type="submit" class="primary" id="ethos-run" disabled>

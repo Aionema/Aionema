@@ -1,6 +1,7 @@
 //! Frozen Ethos-5M inference for one life. The caller owns evidence, elapsed time and permissions.
 pub mod assets;
 mod config;
+pub mod e5;
 pub use config::InferenceConfig;
 mod math;
 

@@ -280,12 +280,13 @@ async fn state(
             app.settings()?.profiles()?
         };
         #[cfg(feature = "ethos5m")]
-        let probe = app.ethos.status();
+        let (probe, text_probe) = app.ethos.status();
         #[cfg(not(feature = "ethos5m"))]
-        let probe = "unconfigured";
+        let (probe, text_probe) = ("unconfigured", "unconfigured");
         Ok(Json(json!({"operator":op,"life":snapshot.birth().life_id,"name":snapshot.birth().profile.name,
             "lifecycle":snapshot.lifecycle(),"rooms":rooms(&ledger)?,"profiles":profiles,
-            "platforms":app.platforms.accounts(),"continuity":continuity,"ethos_probe":probe})))
+            "platforms":app.platforms.accounts(),"continuity":continuity,"ethos_probe":probe,
+            "ethos_text_probe":text_probe})))
     }).await
 }
 #[derive(Deserialize)]

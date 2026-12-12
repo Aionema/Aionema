@@ -14,7 +14,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: symbols
   AIONEMA_BUILD_REVISION: ${{ github.sha }}
-  AIONEMA_BUILD_SOURCE_URL: https://github.com/KohakuKirisame/Aionema/releases/download/v0.1.0-alpha.13/aionema-0.1.0-alpha.13-source.tar.gz
+  AIONEMA_BUILD_SOURCE_URL: https://github.com/KohakuKirisame/Aionema/releases/download/v0.1.0-alpha.14/aionema-0.1.0-alpha.14-source.tar.gz
 
 jobs:
   native:
@@ -29,7 +29,7 @@ jobs:
           - {runner: ubuntu-24.04, platform: linux-x86_64, target: x86_64-unknown-linux-gnu}
           - {runner: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +53,10 @@ jobs:
         run: >-
           cargo +1.85.0 test --release --locked -p aionema-life -p aionema-runtime
           --features ethos5m --target ${{ matrix.target }} ethos
+      - name: Verify the text replay command and numerical checks
+        run: >-
+          cargo +1.85.0 test --release --locked -p aionema-research
+          --bin aionema-ethos --features ethos5m --target ${{ matrix.target }}
       - name: Assemble archive with corresponding-source link and license notices
         env:
           RUSTUP_TOOLCHAIN: 1.85.0
@@ -68,7 +72,7 @@ jobs:
 
   source:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,7 +102,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

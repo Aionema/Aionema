@@ -13,6 +13,10 @@ serde.workspace = true
 uuid.workspace = true
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
+tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"], optional = true }
+ndarray = { version = "=0.16.1", optional = true }
+libm = { version = "0.2", optional = true }
+bytemuck = { version = "1.25", optional = true }
 
 [features]
-ethos5m = ["dep:sha2", "serde_json/float_roundtrip"]
+ethos5m = ["dep:sha2", "serde_json/float_roundtrip", "dep:tokenizers", "dep:ndarray", "dep:libm", "dep:bytemuck"]

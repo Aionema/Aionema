@@ -101,11 +101,12 @@ function date(ms) {
     minute: "2-digit",
   });
 }
-async function request(path, method = "GET", body) {
+async function request(path, method = "GET", body, signal) {
   if (store.continuity && method !== "GET" && path !== "/api/logout")
     throw new Error("离线影子仅供查阅。");
   const opts = {
     method,
+    signal,
     credentials: "same-origin",
     headers: { "X-Aionema-Request": "console" },
   };
@@ -146,6 +147,7 @@ async function api(path, method = "GET", body) {
 async function initialize() {
   const data = await api("/api/state");
   store.ethosProbe = data.ethos_probe;
+  store.ethosTextProbe = data.ethos_text_probe;
   store.continuity = data.continuity || null;
   store.platforms = data.platforms || {};
   store.rooms = data.rooms;
@@ -283,6 +285,7 @@ function media(m, alt, branch = false) {
   return img;
 }
 async function reload() {
+  if ($("ethos-dialog").open) $("ethos-dialog").close();
   $("life-branches-open").hidden = true;
   const room = store.rooms.find((r) => r.id === store.room);
   if (!room) return;
@@ -2512,6 +2515,13 @@ async function showSources(line) {
 (() => {
   const dialog = $("ethos-dialog"),
     file = $("ethos-file"),
+    mode = $("ethos-mode"),
+    textMode = $("ethos-text"),
+    lines = $("ethos-lines"),
+    recall = $("ethos-recall"),
+    reply = $("ethos-reply"),
+    example = $("ethos-example"),
+    feedback = $("ethos-status"),
     run = $("ethos-run");
   const actions = [
     "忽略",
@@ -2532,28 +2542,70 @@ async function showSources(line) {
     "请求工具",
   ];
   const maxBytes = 256 * 1024;
+  const encoder = new TextEncoder();
   let context = null,
-    attempt = 0;
-  function active(n) {
+    pending = null;
+  function active(c) {
     return (
-      n === attempt &&
+      c === context &&
       dialog.open &&
-      context &&
-      store.room === context.room &&
-      store.research?.branch === context.branch &&
+      store.room === c.room &&
+      store.research?.branch === c.branch &&
+      store.research?.checkpoint === c.checkpoint &&
       !$("workspace").hidden
     );
   }
-  function reset() {
-    ++attempt;
-    context = null;
-    file.value = "";
-    file.disabled = false;
-    run.disabled = true;
-    $("ethos-context").textContent = "";
-    $("ethos-status").textContent = "";
-    $("ethos-status").classList.remove("probe-error");
+  function controls() {
+    const busy = !!pending;
+    mode.disabled = example.disabled = busy;
+    file.disabled = busy || textMode.checked;
+    lines.disabled =
+      recall.disabled =
+      reply.disabled =
+        busy || !textMode.checked;
+    const chosen = file.files[0];
+    run.disabled =
+      busy ||
+      (textMode.checked
+        ? !lines.value.trim()
+        : !chosen || chosen.size > maxBytes);
+  }
+  function observations() {
+    return lines.value
+      .trim()
+      .split("\n")
+      .map((s) => s.trim());
+  }
+  function accessLabel() {
+    if (!recall.checked) return "不检索任何帧";
+    const rows = observations();
+    if (rows.length === 1) return "暂无前文";
+    if (rows.length > 8 || rows.some((s) => !s)) return "请检查行数或空行";
+    const range = rows.length === 2 ? "1" : "1–" + (rows.length - 1);
+    return "本次样本第 " + range + " 帧";
+  }
+  function edited() {
     replace("ethos-result");
+    $("ethos-access").value = textMode.checked ? accessLabel() : "";
+    const large = file.files[0]?.size > maxBytes;
+    feedback.classList.toggle("probe-error", large);
+    feedback.textContent = large ? "样本超过 256 KiB。" : "";
+    controls();
+  }
+  function switchMode() {
+    file.value = lines.value = reply.value = "";
+    recall.checked = true;
+    $("ethos-encoded-fields").hidden = textMode.checked;
+    $("ethos-text-fields").hidden = !textMode.checked;
+    example.textContent = textMode.checked ? "填入示例" : "下载合成样本";
+    edited();
+  }
+  function reset() {
+    pending?.abort();
+    pending = context = null;
+    $("ethos-context").textContent = "";
+    $("ethos-encoded").checked = true;
+    switchMode();
   }
   $("ethos-open").onclick = () => {
     const room = store.rooms.find((r) => r.id === store.room);
@@ -2570,27 +2622,34 @@ async function showSources(line) {
       scope: room.scope,
       life: $("life-id").textContent,
       branch: store.research.branch,
+      checkpoint: store.research.checkpoint,
       experiment: store.research.experiment,
     };
+    mode.hidden = store.ethosTextProbe !== "ready";
+    $("ethos-text-fault").hidden = store.ethosTextProbe !== "invalid";
     $("ethos-context").textContent =
       context.experiment + " · " + roomLabel(room);
     dialog.showModal();
-    file.focus();
+    dialog.scrollTop = 0;
+    (mode.hidden ? file : $("ethos-encoded")).focus();
   };
+  document.addEventListener("aionema-session-ended", reset);
   dialog.addEventListener("close", reset);
   dialog.addEventListener("cancel", reset);
-  file.onchange = () => {
-    replace("ethos-result");
-    const chosen = file.files[0];
-    run.disabled = !chosen || chosen.size > maxBytes;
-    $("ethos-status").classList.toggle(
-      "probe-error",
-      !!chosen && chosen.size > maxBytes,
-    );
-    $("ethos-status").textContent =
-      chosen?.size > maxBytes ? "样本超过 256 KiB。" : "";
+  mode.onchange = switchMode;
+  file.onchange = recall.onchange = lines.oninput = reply.oninput = edited;
+  reply.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.isComposing) e.preventDefault();
   };
-  $("ethos-example").onclick = () => {
+  example.onclick = () => {
+    if (textMode.checked) {
+      lines.value =
+        "周六晚上去看流星。\n大家在北坡集合，记得带星图。\n我们在哪儿见？";
+      reply.value = "北坡见，我会带上星图。";
+      edited();
+      lines.focus();
+      return;
+    }
     const x = Array(512).fill(0);
     x[384] = x[416] = 1;
     const candidates = [0, 1, 2].map((type_id) => {
@@ -2620,11 +2679,47 @@ async function showSources(line) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  function render(result) {
+  function textSample() {
+    const rows = observations();
+    if (rows.length > 8 || rows.some((s) => !s))
+      throw new Error("请填写 1–8 行对话，行间不要留空。");
+    let bytes = 0;
+    for (const text of [...rows, reply.value]) {
+      const length = encoder.encode(text).length;
+      bytes += length;
+      if (length > 1024 || bytes > 8192)
+        throw new Error("每条文本最多 1 KiB，含回复合计最多 8 KiB。");
+    }
+    return {
+      events: rows.map((text, i) => ({
+        sequence: i + 1,
+        id: "synthetic-observation-" + (i + 1),
+        kind: "observation",
+        dt_seconds: i ? 60 : 0,
+        text,
+        remember: recall.checked && i < rows.length - 1,
+      })),
+      candidates: [
+        { type_id: 0 },
+        { type_id: 1 },
+        { type_id: 2, text: reply.value.trim() },
+      ],
+    };
+  }
+  async function fileSample() {
+    try {
+      return JSON.parse(await file.files[0].text());
+    } catch {
+      throw new Error("无法读取 JSON 样本。");
+    }
+  }
+  function ranking(rows) {
+    if (!rows.length) return el("p", "本帧没有可排序的候选。");
     const list = el("ol", undefined, "ethos-ranking");
-    for (const row of result.final_ranking) {
+    for (const row of rows) {
       const li = el("li");
-      li.append(
+      const score = el("div");
+      score.append(
         el("strong", actions[row.type_id]),
         el(
           "span",
@@ -2632,79 +2727,126 @@ async function showSources(line) {
         ),
         el("code", "得分 " + row.score.toFixed(5)),
       );
+      li.append(score);
       list.append(li);
     }
+    return list;
+  }
+  function render(result) {
     const hashes = el("details");
-    hashes.append(el("summary", "查看模型与状态指纹"));
+    hashes.append(el("summary", "查看模型与末帧校验摘要"));
     for (const [label, value] of [
       ["模型", result.model_id],
       ["权重 SHA-256", result.model_sha256],
+      ["E5 修订", result.encoder_revision],
+      ["文本资产绑定 SHA-256", result.binding_sha256],
       ["状态 SHA-256", result.state_sha256],
       ["检查点 SHA-256", result.checkpoint_sha256],
     ]) {
-      hashes.append(el("strong", label), el("code", value));
+      if (value) hashes.append(el("strong", label), el("code", value));
     }
-    const heading = el("h3", "末帧候选排名");
+    const header = el("div", undefined, "rowhead");
+    const heading = el("h3", result.traces ? "候选行动排名" : "末帧候选排名");
     heading.tabIndex = -1;
-    replace(
-      "ethos-result",
-      heading,
-      result.final_ranking.length ? list : el("p", "末帧没有可排序的候选。"),
-      hashes,
-    );
+    header.append(heading);
+    const frame = el("div");
+    frame.setAttribute("aria-live", "polite");
+    if (result.traces) {
+      const select = el("select");
+      select.id = "ethos-frame";
+      select.setAttribute("aria-label", "查看帧");
+      for (const t of result.traces)
+        select.append(new Option("第 " + t.sequence + " 帧", t.sequence));
+      select.selectedIndex = result.traces.length - 1;
+      header.append(select);
+      select.onchange = () => {
+        const t = result.traces[select.selectedIndex];
+        const rows = result.ranks.find((r) => r.sequence === t.sequence);
+        const sources = t.selected.map((n) => "#" + n).join("、");
+        const strategy = {
+          mean: "均值",
+          centered_top4: "中心化相似度前四项",
+          cosine_top4: "余弦相似度前四项",
+        };
+        frame.replaceChildren(
+          el(
+            "p",
+            sources
+              ? "检索来源 " + sources + " · " + strategy[t.strategy]
+              : recall.checked
+                ? "本帧没有可检索的前文。"
+                : "已关闭前文检索。",
+            "hint",
+          ),
+          ranking(rows?.ranking || []),
+        );
+      };
+      select.onchange();
+    } else {
+      frame.append(ranking(result.final_ranking));
+    }
+    replace("ethos-result", header, frame, hashes);
     heading.focus();
   }
   $("ethos-form").onsubmit = async (e) => {
     e.preventDefault();
-    const chosen = file.files[0];
-    if (!context || !chosen || run.disabled || chosen.size > maxBytes) return;
-    const n = ++attempt,
+    if (!context || !active(context) || run.disabled || pending) return;
+    const text = textMode.checked,
       c = context;
-    run.disabled = file.disabled = true;
+    pending = new AbortController();
+    controls();
     replace("ethos-result");
-    $("ethos-status").classList.remove("probe-error");
-    $("ethos-status").textContent = "正在本机计算…";
+    feedback.classList.remove("probe-error");
+    feedback.textContent = "正在本机计算…";
     try {
-      let sample;
-      try {
-        sample = JSON.parse(await chosen.text());
-      } catch {
-        throw new Error("无法读取 JSON 样本。");
-      }
-      if (!active(n)) return;
+      const sample = text ? textSample() : await fileSample();
+      if (!active(c)) return;
       const body = {
         life: c.life,
         scope: c.scope,
         experiment: c.experiment,
         sample,
       };
-      if (new TextEncoder().encode(JSON.stringify(body)).length > maxBytes)
+      if (encoder.encode(JSON.stringify(body)).length > maxBytes)
         throw new Error("包含分支信息的请求超过 256 KiB。");
-      const result = await api(
-        "/api/rooms/" + encodeURIComponent(c.room) + "/research/ethos",
+      const response = await request(
+        "/api/rooms/" +
+          encodeURIComponent(c.room) +
+          "/research/ethos" +
+          (text ? "/text" : ""),
         "POST",
         body,
+        pending.signal,
       );
-      if (!active(n)) return;
+      const result = await response.json();
+      if (!active(c)) return;
+      if (
+        result.branch !== c.branch ||
+        result.life !== c.life ||
+        result.experiment !== c.experiment
+      ) {
+        dialog.close();
+        status("研究分支已变化，请重新打开探针。");
+        return;
+      }
+      feedback.textContent = "已在本机回放 " + result.events + " 个事件。";
       render(result);
-      $("ethos-status").textContent =
-        "已回放 · " + result.events + " 个已提交事件";
     } catch (error) {
-      if (active(n)) {
+      if (active(c)) {
         if (error.status === 403 || error.status === 409) {
           dialog.close();
           status(error.message);
           await reload().catch((e) => status(e.message));
         } else {
-          $("ethos-status").classList.add("probe-error");
-          $("ethos-status").textContent = error.message;
+          feedback.classList.add("probe-error");
+          feedback.textContent = error.message;
         }
       }
     } finally {
-      if (active(n)) {
+      if (active(c)) {
+        pending = null;
         file.value = "";
-        file.disabled = false;
-        run.disabled = true;
+        controls();
       }
     }
   };

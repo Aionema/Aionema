@@ -5,7 +5,7 @@ COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
 COPY assets/brand/aionema.svg ./assets/brand/aionema.svg
 ARG REVISION=unversioned
-ARG SOURCE_URL=https://github.com/KohakuKirisame/Aionema/releases/download/v0.1.0-alpha.13/aionema-0.1.0-alpha.13-source.tar.gz
+ARG SOURCE_URL=https://github.com/KohakuKirisame/Aionema/releases/download/v0.1.0-alpha.14/aionema-0.1.0-alpha.14-source.tar.gz
 ENV AIONEMA_BUILD_REVISION=$REVISION AIONEMA_BUILD_SOURCE_URL=$SOURCE_URL
 COPY packaging/package.py ./packaging/package.py
 RUN cargo build --locked --release --workspace --bins --features aionema-research/wasm-controller,aionema-research/ethos5m,aionema-gateway/ethos5m \
@@ -14,7 +14,7 @@ RUN cargo build --locked --release --workspace --bins --features aionema-researc
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG REVISION=unversioned
 LABEL org.opencontainers.image.title="Aionema 恒宇" \
-      org.opencontainers.image.version="0.1.0-alpha.13" \
+      org.opencontainers.image.version="0.1.0-alpha.14" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/KohakuKirisame/Aionema" \
       org.opencontainers.image.revision=$REVISION

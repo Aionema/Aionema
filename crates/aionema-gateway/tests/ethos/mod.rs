@@ -51,6 +51,15 @@ fn sample(steps: usize) -> Value {
         .collect();
     json!({"events":events,"candidates":candidates})
 }
+fn text_sample() -> Value {
+    json!({
+        "events":[
+            {"sequence":1,"id":"first","kind":"observation","text":"北坡是集合地点。","dt_seconds":0,"remember":true},
+            {"sequence":2,"id":"second","kind":"observation","text":"我们在哪儿见？","dt_seconds":60}
+        ],
+        "candidates":[{"type_id":1},{"type_id":2,"text":"北坡见。"}]
+    })
+}
 fn post_probe(host: &Host, url: &str, branch: &str, body: &Value) -> Response {
     host.client
         .post(url)
@@ -73,6 +82,7 @@ fn configured_probe_requires_current_branch_and_returns_local_scores_without_a_m
     );
     let state = host.info();
     assert_eq!(state["ethos_probe"], "ready");
+    assert_eq!(state["ethos_text_probe"], "unconfigured");
     let health = host
         .client
         .get(format!("{}/health", host.url))
@@ -109,6 +119,20 @@ fn configured_probe_requires_current_branch_and_returns_local_scores_without_a_m
         .json()
         .unwrap();
     let branch = started["session"]["branch"].as_str().unwrap();
+    let text_url = format!("{url}/text");
+    let mut text = body.clone();
+    text["sample"] = text_sample();
+    assert_eq!(post_probe(&host, &text_url, "stale", &text).status(), 403);
+    assert_eq!(post_probe(&host, &text_url, branch, &text).status(), 503);
+    text["sample"]["events"][0]["kind"] = json!("sensitive-synthetic-input");
+    let rejected = post_probe(&host, &text_url, branch, &text);
+    assert_eq!(rejected.status(), 422);
+    assert!(
+        !rejected
+            .text()
+            .unwrap()
+            .contains("sensitive-synthetic-input")
+    );
     let db = aionema_runtime::store::Ledger::open_read_only(aionema_gateway::life_path(dir.path()))
         .unwrap();
     let before = db.snapshot().unwrap();
@@ -122,6 +146,8 @@ fn configured_probe_requires_current_branch_and_returns_local_scores_without_a_m
         json!({"candidate_index":1,"type_id":2,"score":1.0})
     );
     assert_eq!(r["ranks"][0]["type_id"], 2);
+    assert_eq!(r["ranks"][0]["ranking"], r["final_ranking"]);
+    assert!(r.get("traces").is_none());
     assert_eq!(r["state_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(r["branch"], branch);
     assert_eq!(db.snapshot().unwrap(), before);
@@ -169,6 +195,56 @@ fn configured_probe_requires_current_branch_and_returns_local_scores_without_a_m
         .unwrap();
     body["sample"] = sample(1);
     assert_eq!(post_probe(&host, &url, branch, &body).status(), 403);
+}
+
+#[test]
+fn rejected_encoder_keeps_preencoded_ranking_available_and_separates_input_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = tempfile::tempdir().unwrap();
+    let invalid = tempfile::tempdir().unwrap();
+    bundle(model.path());
+    let host = Host::with_env(
+        dir.path(),
+        &[
+            ("AIONEMA_ETHOS_BUNDLE", model.path().display().to_string()),
+            ("AIONEMA_ETHOS_E5", invalid.path().display().to_string()),
+        ],
+    );
+    let state = host.info();
+    assert_eq!(state["ethos_probe"], "ready");
+    assert_eq!(state["ethos_text_probe"], "invalid");
+    let room = &state["rooms"][0];
+    let id = room["id"].as_str().unwrap();
+    host.send(id, "basis", "我会把蓝色星图带到集合点", None);
+    let path = format!("/api/rooms/{id}/research");
+    let started: Value = host
+        .post(&format!("{path}/start"), json!({"experiment":"fallback"}))
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let branch = started["session"]["branch"].as_str().unwrap();
+    let encoded = format!("{}{path}/ethos", host.url);
+    let text = format!("{encoded}/text");
+    let mut body = json!({"life":state["life"],"scope":room["scope"],"experiment":"fallback","sample":text_sample()});
+    let failure = post_probe(&host, &text, branch, &body);
+    assert_eq!(failure.status(), 503);
+    let diagnostic = failure.text().unwrap();
+    assert!(!diagnostic.contains("北坡") && !diagnostic.contains(invalid.path().to_str().unwrap()));
+    assert_eq!(post_probe(&host, &encoded, branch, &body).status(), 422);
+    body["sample"] = sample(2);
+    assert_eq!(post_probe(&host, &text, branch, &body).status(), 422);
+    body["sample"]["events"][0]["candidates"] = json!([body["sample"]["candidates"][0]]);
+    let result: Value = post_probe(&host, &encoded, branch, &body)
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(result["ranks"][0]["ranking"].as_array().unwrap().len(), 1);
+    assert_eq!(result["ranks"][0]["type_id"], 1);
+    assert_eq!(result["ranks"][1]["ranking"], result["final_ranking"]);
+    assert_eq!(result["ranks"][1]["type_id"], 2);
+    assert!(result.get("encoder_revision").is_none());
 }
 
 #[test]

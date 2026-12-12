@@ -1,6 +1,6 @@
 # Ethos5M 可选人格推理
 
-Ethos5M 是恒宇的可选持续人格后端。相同的冻结权重可以读取不同主体各自积累的动态状态，对眼前的行动候选给出不同评分。当前预览在 CPU 上执行原生 Rust FP32 前向计算，提供预编码研究回放和管理台研究分支探针。日常聊天默认使用结构化人格。模型训练由独立训练环境负责，正式训练权重另行提供。
+Ethos5M 是恒宇的可选持续人格后端。相同的冻结权重可以读取不同主体各自积累的动态状态，对眼前的行动候选给出不同评分。当前预览在 CPU 上执行原生 Rust FP32 前向计算，支持原文与预编码两种研究回放。日常聊天默认使用结构化人格。模型训练由独立训练环境负责，正式训练权重另行提供。
 
 ## 检查本地模型
 
@@ -27,9 +27,52 @@ AIONEMA_ETHOS_BUNDLE=./ethos-5m-open-v0.1.0 ./aionema serve
 
 `verify-vectors` 用导出包中已登记的 `examples/synthetic_golden_vectors.safetensors` 运行纯数值检查，逐项比对五个状态、读出及六个预测头。每项允许误差为 `1e-5 + 1e-4 × |参考值|`。该入口使用导出器给出的原始数值，授权研究回放仍单独检查事件、候选掩码及身份写入依据。
 
-当导出器把编码器版本写为 `pinned-on-download` 时，预编码核心和投影可独立使用。直接处理原始文本还需要固定的编码器版本、权重、分词器及匹配的检索配置。
+<a id="raw-text"></a>
 
-## 回放与恢复
+## 用原文回放一次对话
+
+准备两个独立的本机目录。第一个是 Ethos5M 权重包，第二个是与它配套的 E5 交接包。发布程序包含原生 Rust 编码器，模型文件由部署者另行安装。推理不需要 Python、GPU、远程模型服务或联网下载。
+
+| 目录 | 核对内容 |
+| --- | --- |
+| `ethos-5m-open-v0.1.0/` | `manifest.json`、模型配置、权重、初态、特征及行动定义、记忆投影与其余清单文件 |
+| `ethos5m-e5-handoff/` | `inventory.json`、展开为普通文件的 `e5-snapshot/`、`retriever/` 及 `reference/` |
+
+此版本支持 `intfloat/multilingual-e5-small` 快照 `614241f622f53c4eeff9890bdc4f31cfecc418b3`。保留原始清单中的 `pinned-on-download`。恒宇通过第二份清单核对版本、文件大小与 SHA-256，并检查两个包中的特征定义、训练配置和记忆投影一致。程序只读取交接资料，不运行包内脚本。加载编码器需要为约 471 MB 的 FP32 权重和分词器等工作数据预留额外内存。
+
+在解压后的程序目录中执行。Windows 把 `./aionema-ethos` 换为 `.\aionema-ethos.exe`，并用 UTF-8 保存 JSON。
+
+```sh
+./aionema-ethos verify-text-assets ./ethos-5m-open-v0.1.0 ./ethos5m-e5-handoff
+./aionema-ethos verify-text ./ethos-5m-open-v0.1.0 ./ethos5m-e5-handoff
+./aionema-ethos example-text > text-demo.json
+./aionema-ethos replay-text ./ethos-5m-open-v0.1.0 ./ethos5m-e5-handoff text-demo.json
+```
+
+第一条加载并核对两个包，第二条用随包 7 组 CPU 参考逐项核对 token、384 维语义和 512 维事件输入。后两条生成并回放一个交班情景。查看 `retrieval[1].selected`，第二帧应该只引用第一帧。将第一个事件的 `remember` 改为 `false` 再运行，第二帧应没有可召回条目。比较 `ranks` 中的首选索引和分差，`heads.scores` 是最后一帧的候选分数。候选顺序与输入一致，动作类型 0、1、2 分别代表忽略、等待、回复。
+
+- 每次请求限定一个生命、会话和研究分支，从新状态开始。事件的 `sequence` 从 1 递增，`id` 不能重复。`dt_seconds` 是与前一帧相隔的非负秒数。可见的 `metadata` 由调用方提供，未知值留空。
+- `remember` 默认关闭。只有本次请求中明确允许的、更早的非空活跃事件能被后续事件检索。当前行、空闲帧和候选文本不会加入当前帧的记忆。候选的 `valid: false` 会阻止该项入选。
+- 每种文本先去掉首尾空白，按 768 字符窗口、512 字符步长分块。各块添加 `query: ` 前缀，最多 256 个 token，包含特殊 token。对有效位置求均值并归一化，多块再取归一化均值。历史不超过四条时直接取均值。超过四条时，优先使用相对历史均值的中心化余弦选出四条，退化时回退到原始余弦或均值。同分优先较早序号。
+- 命令行单次最多 128 个事件、32 个候选、每段 16 KiB、文本合计 64 KiB。需要复核输入时追加 `--include-features`。其中的向量属于实验数据，请在本机保管。结果包含编码器绑定和检查点摘要，原文模式不跨请求续接。
+
+### 在管理台试验
+
+```sh
+AIONEMA_ETHOS_BUNDLE=./ethos-5m-open-v0.1.0 AIONEMA_ETHOS_E5=./ethos5m-e5-handoff ./aionema serve
+```
+
+选择已有学习条目的会话。首次安装时，可以先在本机会话发一句「云钟是指值班结束的信号」，再到「学习目录」确认词条已生成。研究分支需要一个有效的目录条目作为依据，探针输入在下一步单独填写。
+
+用管理员账号进入「学习目录」→「开启研究模式」，建立研究分支，打开「Ethos-5M 探针」。选「合成原文」→「填入示例」，可改写对话和回复候选。点「运行本地推理」后按帧查看排名和来源。网页每行代表一次观察，最多 8 行。文本按 UTF-8 字节计，每段不超过 1 KiB，总计不超过 8 KiB。样例只在本次授权请求内使用，不读取日常聊天历史，不向平台投递，也不写入日常人格或学习目录。关闭研究会话会使在途结果失效。
+
+![合成原文的逐帧排名与检索来源](../../assets/screens/ethos-text.png)
+
+做一次对照。保持两行合成对话与候选不变，先允许检索前文，记下第二帧的来源和排名。再关闭「允许检索前文」重跑。第一帧不受开关影响，第二帧应不再引用第一帧。分数可能改变，首选也可能保持不变。
+
+仅配置 `AIONEMA_ETHOS_BUNDLE` 时仍提供预编码探针。E5 交接包缺件或版本不一致时，先检查上面的双目录校验命令，再更正本机路径或还原原始文件。
+
+## 预编码回放与恢复
 
 示例是一次合成观察，包含当前作用域及两个候选。事件输入为 512 维，依次为 384 维语义向量、32 项元数据、32 项可用掩码及 64 维获准记忆读出。候选为 416 维，包含语义向量和行动元数据，每步支持最多 32 项。`candidates[].valid` 由调用方按权限设置，模型输出评分及预测。研究入口不会执行发送、工具调用或主线人格写入。
 
@@ -50,13 +93,17 @@ AIONEMA_ETHOS_BUNDLE=./ethos-5m-open-v0.1.0 ./aionema serve
 ./aionema-ethos verify-text-assets /path/to/ethos-bundle
 ```
 
-第二条命令检查 manifest 中的 `encoder` 和 `text_assets` 声明及本地资产。原始文本的分词、E5 mean pooling、只读检索和特征装配由与这些资产匹配的宿主提供。预览探针直接使用预编码输入。
+第二条命令检查 manifest 中的 `encoder` 和 `text_assets` 声明及本地资产。单目录检查适用于已将文本文件写入自身清单的模型。独立 E5 交接包请使用上面的双目录命令。
 
-## 管理台研究分支
+## 管理台预编码探针
 
 启动服务前将 `AIONEMA_ETHOS_BUNDLE` 指向部署者核验的本地模型目录。官方包已含可选推理能力。从源码构建网关时启用 `aionema-gateway/ethos5m`。管理员打开指定会话的研究分支后，可在 Ethos5M 探针中提交合成预编码样本，查看候选排名和状态指纹。网关限制样本大小、步数和并发，并在返回前复核分支授权。未配置权重时仍可正常聊天。权重升级后使用新分支重新比较。
 
 在对话框里先下载合成预编码样本，再选择文件并点击运行。探针接收 `events` 和可选的 `candidates`，一次回放 1–8 帧，请求大小上限 256 KiB。网关从当前研究会话取得 LifeId、会话和分支绑定。网页探针始终锁住身份写入门。
+
+### Docker Compose
+
+只使用预编码时，移除下面的 `AIONEMA_ETHOS_E5` 环境变量和对应的只读挂载。
 
 使用 Docker Compose 时，可将下面内容保存为 `compose.ethos.yaml`，填入本机模型路径，以 `docker compose -f compose.yaml -f compose.ethos.yaml up --build -d` 启动。
 
@@ -65,12 +112,14 @@ services:
   aionema:
     environment:
       AIONEMA_ETHOS_BUNDLE: /models/ethos
+      AIONEMA_ETHOS_E5: /models/e5
     volumes:
       - /path/to/ethos-bundle:/models/ethos:ro
+      - /path/to/ethos5m-e5-handoff:/models/e5:ro
 ```
 
 ![使用合成权重的 Ethos5M 研究分支候选排名](../../assets/screens/ethos-probe.png)
 
 ## 阶段证据
 
-确定性合成权重的数值测试覆盖 PyTorch CPU 单步与千帧序列、idle、padding、P 范数投影、候选掩码、读写检查点和记忆投影。首份训练导出包已通过五组配套参考向量的逐值核对。实际文本资产和聊天行为的评估仍需对应的编码与检索环境。
+确定性合成权重的数值测试覆盖 PyTorch CPU 单步与千帧序列、idle、padding、P 范数投影、候选掩码、读写检查点和记忆投影。首份训练导出包已通过五组配套参考向量的逐值核对。另用实际 E5 快照核对了 7 个中英文合成样例的 154 个 token ID 及 6,272 个数值。CPU FP32 数值测试覆盖编码和检索，日常聊天质量另行评估。

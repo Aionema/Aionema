@@ -8,7 +8,7 @@
 | 从获准的前史创建新 LifeId · Fork a life from selected history | [独立生命分支](guides/chat.zh-CN.md#life-branches) | [Independent life branches](guides/chat.en.md#life-branches) |
 | 从单个文件恢复恒宇主体 · Restore a native life from one file | [生命档案](guides/import.zh-CN.md#life-archive) | [Life archives](guides/import.en.md#life-archive) |
 | 从旧档映射会话、预览并导入 · Review and import archived material | [旧档导入](guides/import.zh-CN.md) | [Archive import](guides/import.en.md) |
-| 可选持续人格推理 · Optional local personality inference | [Ethos5M 推理](guides/ethos.zh-CN.md) | [Ethos5M inference](guides/ethos.en.md) |
+| 原文回放与持续人格推理 · Text replay and personality inference | [Ethos5M 推理](guides/ethos.zh-CN.md) | [Ethos5M inference](guides/ethos.en.md) |
 | 复跑基线、核验证据与成本 · Reproduce a baseline and audit its evidence and cost | [科研使用指南](guides/research.zh-CN.md) | [Research guide](guides/research.en.md) |
 | 使用模型服务重新推理 · Run fresh inference with a model provider | [模型服务接入](guides/providers.zh-CN.md) | [Model providers](guides/providers.en.md) |
 | QQ 和 Telegram 本地协议 · Native platform protocols | [平台接入](guides/platforms.zh-CN.md) | [Platform guide](guides/platforms.en.md) |

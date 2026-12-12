@@ -10,7 +10,7 @@
 
 <p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a></p>
 
-**0.1.0-alpha.13 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.13) · [部署指南](docs/guides/deploy.zh-CN.md)
+**0.1.0-alpha.14 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.14) · [部署指南](docs/guides/deploy.zh-CN.md)
 
 ## 聊过的话，有迹可循
 
@@ -67,7 +67,7 @@ Aster 喜欢私下唱歌，却在一次公开表演中被观众取笑。再邀�
 
 **按会话决定怎么学、怎么用。** 想让 Aster 记下本群的黑话，又不希望它主动套用？在会话设置中保留「自动学习」，关闭回复时的目录推荐。聊天中刚说过的原话仍可理解。[会话学习设置](docs/guides/chat.zh-CN.md#catalog-settings)
 
-**Ethos5M 让人格状态可以独立研究。** 同一组候选在不同经历形成的状态下，会得到怎样的评分？可选推理后端提供本地 FP32 重放、状态检查点和研究分支探针。日常主体默认使用结构化人格，训练权重由部署者另行安装。[可选人格推理](docs/guides/ethos.zh-CN.md)
+**如果不再想起那句约定，选择会变吗？** 给 Ethos5M 两段相同的对话，只改变一句话能否被再次想起。在研究分支中，逐帧查看它检索了哪些经历、给忽略、等待和回复各打了多少分。文本编码和推理在本机运行，日常聊天仍默认使用结构化人格。[体验原文回放](docs/guides/ethos.zh-CN.md#raw-text)
 
 训练包里的实际推理参数、投影和参考向量可以直接核对。首份训练权重已通过五组数值参考样本。
 

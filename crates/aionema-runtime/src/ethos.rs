@@ -1,4 +1,5 @@
 //! Offline replay of explicitly provided, preencoded research frames. This API has no sender.
+pub mod text;
 use aionema_life::{
     Audience, LifeId, Scope,
     ethos::{

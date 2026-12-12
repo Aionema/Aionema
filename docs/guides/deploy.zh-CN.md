@@ -6,14 +6,14 @@
 
 ## 一键启动包
 
-从官方预览版下载适配本机的压缩包及 `SHA256SUMS`。完整解压后运行启动器。每个包都包含聊天管理台、离线研究命令、AGPL 许可证、依赖声明和对应源码入口。[预览版下载](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.13)
+从官方预览版下载适配本机的压缩包及 `SHA256SUMS`。完整解压后运行启动器。每个包都包含聊天管理台、离线研究命令、AGPL 许可证、依赖声明和对应源码入口。[预览版下载](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.14)
 
-| 系统 | 0.1.0-alpha.13 文件名 | 启动器 | 默认数据目录 |
+| 系统 | 0.1.0-alpha.14 文件名 | 启动器 | 默认数据目录 |
 | --- | --- | --- | --- |
-| Windows x64 | `aionema-0.1.0-alpha.13-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema` |
-| Apple 芯片 Mac | `aionema-0.1.0-alpha.13-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema` |
-| Intel Mac | `aionema-0.1.0-alpha.13-macos-x86_64.zip` | `Start Aionema.command` | 同上 |
-| Linux x64 / ARM64 | `aionema-0.1.0-alpha.13-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.13-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema` 或 `~/.local/share/aionema` |
+| Windows x64 | `aionema-0.1.0-alpha.14-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema` |
+| Apple 芯片 Mac | `aionema-0.1.0-alpha.14-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema` |
+| Intel Mac | `aionema-0.1.0-alpha.14-macos-x86_64.zip` | `Start Aionema.command` | 同上 |
+| Linux x64 / ARM64 | `aionema-0.1.0-alpha.14-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.14-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema` 或 `~/.local/share/aionema` |
 
 Windows PowerShell 使用 `Get-FileHash -Algorithm SHA256 <压缩包>`，macOS 使用 `shasum -a 256 <压缩包>`，Linux 使用 `sha256sum <压缩包>`，对照 `SHA256SUMS` 中同名文件的值。这批桌面预览包提供 SHA-256 完整性校验，尚未使用发行者证书签名或 Apple 公证。
 
@@ -24,7 +24,7 @@ Windows PowerShell 使用 `Get-FileHash -Algorithm SHA256 <压缩包>`，macOS �
 准备 Docker、Compose 和 Git，在新目录中签出对应预览版并启动。
 
 ```sh
-git clone --branch v0.1.0-alpha.13 https://github.com/KohakuKirisame/Aionema.git
+git clone --branch v0.1.0-alpha.14 https://github.com/KohakuKirisame/Aionema.git
 cd Aionema
 docker compose up --build -d
 docker compose exec -T aionema aionema health
@@ -36,7 +36,7 @@ docker compose exec -T aionema aionema health
 
 ## 源码构建与数据
 
-下载包 `aionema-0.1.0-alpha.13-source.tar.gz` 包含对应提交、Cargo 锁文件、依赖源码和离线构建配置。安装 Rust 1.85 或更新版本与 C 编译器，解压进入源码根目录后运行以下命令。
+下载包 `aionema-0.1.0-alpha.14-source.tar.gz` 包含对应提交、Cargo 锁文件、依赖源码和离线构建配置。安装 Rust 1.85 或更新版本与 C 编译器，解压进入源码根目录后运行以下命令。
 
 ```sh
 cargo build --offline --locked --release --workspace --bins

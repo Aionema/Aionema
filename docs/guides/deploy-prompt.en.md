@@ -3,13 +3,13 @@
 Copy this request to a deployment assistant that can run commands on the intended machine. [Deployment guide](deploy.en.md) · [简体中文](deploy-prompt.zh-CN.md)
 
 ```text
-Install and verify Aionema 0.1.0-alpha.13 from the official KohakuKirisame/Aionema GitHub release on this machine.
+Install and verify Aionema 0.1.0-alpha.14 from the official KohakuKirisame/Aionema GitHub release on this machine.
 
-Detect the OS and architecture. Use a new application directory. Find an existing Aionema service or data directory before making changes and preserve its identity, credentials and data. Before upgrading an existing deployment, stop the host and make a local backup of the entire data directory or named volume. For a native installation, download the matching archive and SHA256SUMS from the same release, verify SHA-256, extract the whole archive and run the included Start Aionema launcher. If I request Docker, check out v0.1.0-alpha.13, run docker compose up --build -d and retain the named volume. Keep the default loopback binding unless I explicitly request a public service.
+Detect the OS and architecture. Use a new application directory. Find an existing Aionema service or data directory before making changes and preserve its identity, credentials and data. Before upgrading an existing deployment, stop the host and make a local backup of the entire data directory or named volume. For a native installation, download the matching archive and SHA256SUMS from the same release, verify SHA-256, extract the whole archive and run the included Start Aionema launcher. If I request Docker, check out v0.1.0-alpha.14, run docker compose up --build -d and retain the named volume. Keep the default loopback binding unless I explicitly request a public service.
 
 Verify the /health response identifies Aionema and the version. Tell me the local console URL, data location, how to stop and restart this installation and where I can read the first administrator token privately. Let me enter tokens and model credentials locally. Keep credentials, chat history and private settings out of your report.
 
 On a fresh test installation, sign in with a test operator, send "moonstep means a night walk", verify the glossary entry and its source, restart and verify the same LifeId and entry. On an existing installation, use a separate temporary data directory for that smoke test. Report the archive name and checksum or the Docker image ID, the verified health and restart results, and any step that needs my input.
 ```
 
-[Official preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.13)
+[Official preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.14)

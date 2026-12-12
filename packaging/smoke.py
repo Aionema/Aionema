@@ -421,6 +421,10 @@ def check_ethos(binary, root):
     abi = call("describe")
     assert len(abi["parameters"]) == 46 and abi["parameter_count"] == 5018404
     assert abi["state_bytes_fp32"] == 69632
+    text = call("example-text")
+    assert [event.get("remember", False) for event in text["events"]] == [True, False]
+    assert [candidate["type_id"] for candidate in text["candidates"]] == [0, 1, 2, 15]
+    assert text["candidates"][-1]["valid"] is False
 
     def tensors(path, rows):
         header, payload = {}, bytearray()
@@ -487,6 +491,17 @@ def check_ethos(binary, root):
     manifest["artifacts"][key] = hashlib.sha256(original).hexdigest()
     (model/"manifest.json").write_text(json.dumps(manifest))
     call("verify-text-assets",model,ok=False)
+    # A missing or unsuitable detached encoder must never change the FP32 core.
+    sample = root / "text-request.json"
+    sample.write_text(json.dumps(text))
+    empty = root / "empty-handoff"
+    empty.mkdir()
+    (empty / "inventory.json").write_text(json.dumps({
+        "revision": "pinned-on-download", "model_id": "intfloat/multilingual-e5-small", "files": {}}))
+    call("verify-text-assets", model, empty, ok=False)
+    call("verify-text", model, empty, ok=False)
+    call("replay-text", model, empty, sample, ok=False)
+    assert call("inspect", model) == inspected
     (model/"model_config.json").write_bytes(config_bytes+b" ")
     call("inspect",model,ok=False)
     (model/"model_config.json").write_bytes(config_bytes)
