@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -114,7 +116,22 @@ def source(output):
     print(bundle)
 
 
+def check_sdk():
+    """Keep bundled SDK metadata and first-party examples on the preview line."""
+    root = ROOT / "sdk" / "python"
+    if not re.fullmatch(r"0\.\d+\.\d+-alpha\.\d+", VERSION):
+        raise ValueError("Expected a 0.x alpha release for the preview SDK")
+    version = capture(sys.executable, "-B", "-S", "-m", "aionema_plugin", "--version", cwd=root)
+    if version != VERSION:
+        raise ValueError("The bundled Python SDK must match the preview version")
+    for name in ("starlight", "hooks", "observer"):
+        manifest = json.loads((root / "examples" / name / "manifest.json").read_bytes())
+        if manifest["version"] != VERSION:
+            raise ValueError(f"{name} must match the preview version")
+
+
 def binary(output, platform, target, bin_dir):
+    check_sdk()
     name = f"aionema-{VERSION}-{platform}"
     windows = platform.startswith("windows-")
     apple = platform.startswith("macos-")

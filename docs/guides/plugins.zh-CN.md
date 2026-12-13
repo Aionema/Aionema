@@ -2,7 +2,7 @@
 
 [English](plugins.en.md) · [文档首页](../README.md) · [部署指南](deploy.zh-CN.md) · [聊天指南](chat.zh-CN.md)
 
-适用于 `main`、`0.1.0-alpha.21` 和原生 Python SDK `1.2.0`。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
+适用于 `main`、`0.1.0-alpha.21` 和原生 Python SDK `0.1.0-alpha.21`（Python 包版本 `0.1.0a21`）。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
 
 ## 安装和启用
 
@@ -16,7 +16,7 @@
 
 ## 用 Starlight 区分聊天和调试
 
-1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `1.0.0`。
+1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `0.1.0-alpha.21`。
 2. 点击「安装」。可调整问候语 `greeting`、每次增加的数量 `step` 和是否显示计数 `show_count`，再点「保存主体配置」。首次试用可保留默认值。
 3. 核对回复、读写插件数据和日志权限，勾选授权，点击「授权并启用」。
 4. 回到「会话」，在一个新的管理台聊天会话中发送下面的完整命令。
@@ -93,7 +93,7 @@ python3 -m aionema_plugin run hello.aionema-plugin --kind command --name hello -
 
 `new` 生成 `manifest.json` 和 `plugin.py`。`check` 与 `pack` 静态核对清单、语法和组件，不导入插件。打包时使用新的输出文件名。`run` 会执行代码，生成的示例返回 `Hello, Mira!`。在「插件 → 导入原生包」选择 `hello.aionema-plugin`，点「导入本机目录」，搜索 `demo.hello`，安装并授权后用 `/demo.hello:hello Mira` 测试。
 
-原生包使用 UTF-8 JSON，包含 `manifest` 和 `code`，导入上限为 **512 KiB**，单个 Python 源文件上限为 128 KiB。同一 ID 的代码或清单改变后须提高三段式版本号，例如从 `1.0.0` 改为 `1.0.1`。自建插件应使用自己的 ID，避开保留的 `aionema.` 前缀和已验证的上游 ID。
+原生包使用 UTF-8 JSON，包含 `manifest` 和 `code`，导入上限为 **512 KiB**，单个 Python 源文件上限为 128 KiB。新插件从 `0.1.0-alpha.1` 开始。同一 ID 的代码或清单改变后须提高版本号，例如 `0.1.0-alpha.2`。自建插件应使用自己的 ID，避开保留的 `aionema.` 前缀和已验证的上游 ID。
 
 参照 Starlight 的[清单](../../sdk/python/examples/starlight/manifest.json)和[处理函数](../../sdk/python/examples/starlight/plugin.py)。清单格式为 `aionema.plugin.v1`，组件须与 `@plugin.command`、`@plugin.tool`、`@plugin.event` 或 `@plugin.hook` 注册的同步函数一一对应。
 

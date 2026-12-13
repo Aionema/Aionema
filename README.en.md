@@ -18,7 +18,7 @@
 
 **One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
 
-**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 1.2 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.21 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
 
 ## A conversation that leaves a record
 

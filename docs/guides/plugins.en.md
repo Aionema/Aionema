@@ -2,7 +2,7 @@
 
 [简体中文](plugins.zh-CN.md) · [Docs](../README.md) · [Deployment](deploy.en.md) · [Chat](chat.en.md)
 
-For `main` and `0.1.0-alpha.21` with the native Python SDK `1.2.0`. Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
+For `main` and `0.1.0-alpha.21` with the native Python SDK `0.1.0-alpha.21` (Python package `0.1.0a21`). Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
 
 ## Installation and activation
 
@@ -16,7 +16,7 @@ Running plugins and installing MaiBot releases require **Python 3.10 or later**.
 
 ## Compare chat and debugging with Starlight
 
-1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `1.0.0`.
+1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `0.1.0-alpha.21`.
 2. Select **安装** (Install). Keep the defaults or adjust the greeting `greeting`, increment `step` and counter visibility `show_count`. Select **保存主体配置** (Save life settings) to save changes.
 3. Review the reply, storage and logging permissions. Check the permission box, then select **授权并启用** (Authorize and enable).
 4. Open **会话** (Chat) and send the following command in a fresh console conversation.
@@ -93,7 +93,7 @@ python3 -m aionema_plugin run hello.aionema-plugin --kind command --name hello -
 
 `new` creates `manifest.json` and `plugin.py`. Both `check` and `pack` inspect the manifest, syntax and component declarations without importing the plugin. Choose a fresh output filename when packing. `run` executes the code. The generated example returns `Hello, Mira!`. In **插件 → 导入原生包** (Import native package), select `hello.aionema-plugin`, then **导入本机目录** (Import into local catalog). Search for `demo.hello`, install it, authorize it and test `/demo.hello:hello Mira`.
 
-A native package is UTF-8 JSON with `manifest` and `code` fields. The upload limit is **512 KiB**, with up to 128 KiB for the single Python source file. When changing the code or manifest under the same ID, increase the three-part version, for example from `1.0.0` to `1.0.1`. Use your own ID. The `aionema.` prefix and verified upstream IDs are reserved.
+A native package is UTF-8 JSON with `manifest` and `code` fields. The upload limit is **512 KiB**, with up to 128 KiB for the single Python source file. New plugins start at `0.1.0-alpha.1`. Increment the version when changing code or the manifest under the same ID, for example to `0.1.0-alpha.2`. Use your own ID. The `aionema.` prefix and verified upstream IDs are reserved.
 
 See the Starlight [manifest](../../sdk/python/examples/starlight/manifest.json) and [handlers](../../sdk/python/examples/starlight/plugin.py). The manifest format is `aionema.plugin.v1`. Each declared component must match a synchronous function registered with `@plugin.command`, `@plugin.tool`, `@plugin.event` or `@plugin.hook`.
 

@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from zipfile import ZipFile
 
-from aionema_plugin import HookResult, Plugin, PluginError, Storage
+from aionema_plugin import HookResult, Plugin, PluginError, Storage, __release__, __version__
+from build_sdk import build_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "examples" / "starlight"
@@ -25,6 +27,19 @@ def hook_request(kind):
 
 
 class PluginTests(unittest.TestCase):
+    def test_preview_cli_examples_and_wheel_identify_the_same_alpha(self):
+        self.assertRegex(__release__, r"^0\.\d+\.\d+-alpha\.\d+$")
+        self.assertEqual(self.cli("--version").decode().strip(), __release__)
+        self.assertEqual(__version__, __release__.replace("-alpha.", "a"))
+        for sample in (SAMPLE, HOOKS, OBSERVER):
+            self.assertEqual(json.loads((sample / "manifest.json").read_bytes())["version"], __release__)
+        with tempfile.TemporaryDirectory() as temp:
+            wheel = build_wheel(temp)
+            self.assertEqual(wheel, f"aionema_plugin-{__version__}-py3-none-any.whl")
+            with ZipFile(Path(temp) / wheel) as archive:
+                metadata = archive.read(f"aionema_plugin-{__version__}.dist-info/METADATA").decode()
+            self.assertIn(f"\nVersion: {__version__}\n", metadata)
+
     def cli(self, *args, success=True):
         result = subprocess.run(
             [sys.executable, "-B", "-S", "-m", "aionema_plugin", *args],
@@ -51,6 +66,7 @@ class PluginTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             package = json.loads(target.read_bytes())
             self.assertEqual(package["manifest"]["id"], "demo.hello")
+            self.assertEqual(package["manifest"]["version"], "0.1.0-alpha.1")
             self.assertEqual(package["code"], guarded)
             code.write_text(guarded.replace('@plugin.command("hello")', '@plugin.command("x")'),
                             encoding="utf-8")

@@ -62,7 +62,9 @@ pub(super) fn sha(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data.as_ref()))
 }
 
-pub(super) fn version(value: &str) -> Option<[u32; 3]> {
+/// Numeric release components, then prerelease rank. A final version sorts
+/// above every alpha of that same version, including alpha.4294967295.
+pub(super) fn version(value: &str) -> Option<([u32; 3], u64)> {
     let parse = |s: &str| {
         if s.is_empty()
             || (s.starts_with('0') && s.len() != 1)
@@ -72,13 +74,43 @@ pub(super) fn version(value: &str) -> Option<[u32; 3]> {
         }
         s.parse::<u32>().ok()
     };
-    let mut fields = value.split('.');
+    let (core, rank) = match value.split_once("-alpha.") {
+        Some((base, n)) => (base, u64::from(parse(n)?)),
+        None => (value, u64::MAX),
+    };
+    let mut fields = core.split('.');
     let result = [
         parse(fields.next()?)?,
         parse(fields.next()?)?,
         parse(fields.next()?)?,
     ];
-    fields.next().is_none().then_some(result)
+    fields.next().is_none().then_some((result, rank))
+}
+
+#[cfg(test)]
+#[test]
+fn alpha_updates_are_ordered_by_release_then_numeric_iteration() {
+    let versions = [
+        "0.1.0-alpha.1",
+        "0.1.0-alpha.9",
+        "0.1.0-alpha.10",
+        "0.1.0",
+        "0.1.1-alpha.1",
+        "1.0.0",
+    ];
+    assert!(
+        versions
+            .windows(2)
+            .all(|p| version(p[0]).unwrap() < version(p[1]).unwrap())
+    );
+    for bad in [
+        "0.1.0-alpha",
+        "0.1.0-alpha.01",
+        "0.1.0-alpha.4294967296",
+        "0.1.0-alpha.1.1",
+    ] {
+        assert!(version(bad).is_none());
+    }
 }
 pub(super) fn valid_name(name: &str) -> bool {
     (1..=48).contains(&name.len())

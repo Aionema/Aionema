@@ -17,7 +17,7 @@ import unicodedata
 from . import (
     PluginError, Storage, _AUDIENCES, _CONFIG_LIMIT, _EVENTS, _HOOKS, _INPUT_LIMIT, _KINDS,
     _OUTPUT_LIMIT, _STATUSES, _check_hook_output, _decode, _encode, _event_input, _event_kind,
-    _hook_input, _input_text, _key, _order, _require, _setting, _text, __version__,
+    _hook_input, _input_text, _key, _order, _require, _setting, _text, __release__,
 )
 
 FORMAT = "aionema.plugin.v1"
@@ -26,7 +26,8 @@ SOURCE_LIMIT = 128 * 1024
 MANIFEST_LIMIT = 64 * 1024
 PACKAGE_LIMIT = 512 * 1024
 _ID = re.compile(r"[a-z][a-z0-9._-]{2,79}")
-_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:\.(?:0|[1-9][0-9]{0,9})){2}")
+_PART = r"(0|[1-9][0-9]{0,9})"
+_VERSION = re.compile(rf"{_PART}\.{_PART}\.{_PART}(?:-alpha\.{_PART})?")
 _PREAMBLE = '''from aionema_plugin import Context, Plugin
 
 plugin = Plugin()
@@ -74,9 +75,9 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
             "manifest")
     _require(m["format"] == FORMAT, "unsupported manifest format")
     _require(type(m["id"]) is str and _ID.fullmatch(m["id"]), "invalid plugin ID")
-    _require(type(m["version"]) is str and _VERSION.fullmatch(m["version"])
-             and all(int(part) < 2**32 for part in m["version"].split(".")),
-             "version must have three decimal parts such as 1.0.0")
+    match = _VERSION.fullmatch(m["version"]) if type(m["version"]) is str else None
+    _require(match and all(int(part) < 2**32 for part in match.groups() if part is not None),
+             "expected a version such as 0.1.0-alpha.1 or 0.1.0")
     for key, limit in (("name", 100), ("author", 100), ("license", 80), ("description", 1000)):
         _label(m[key], key, limit)
     tags = _list(m["tags"], "tags", 8)
@@ -179,7 +180,7 @@ def _new(path: Path, identifier: str | None, kind: str) -> None:
     default = stem if "." in stem and _ID.fullmatch(stem) else "demo." + stem[:75]
     manifest = {
         "format": FORMAT, "id": identifier if identifier is not None else default,
-        "name": "Hello", "version": "1.0.0", "author": "Local developer",
+        "name": "Hello", "version": "0.1.0-alpha.1", "author": "Local developer",
         "license": "AGPL-3.0-only", "description": "Greet a chat participant.", "tags": ["greeting"],
         "components": [{"kind": "command", "name": "hello", "description": "Say hello."}],
         "settings": [{"key": "greeting", "label": "Greeting", "kind": "text", "default": "Hello"}],
@@ -295,7 +296,7 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aionema_plugin", description=__doc__)
-    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--version", action="version", version=__release__)
     commands = parser.add_subparsers(dest="action", required=True)
     new = commands.add_parser("new", help="create a starter command or subscription")
     new.add_argument("path", type=Path, metavar="DIR")

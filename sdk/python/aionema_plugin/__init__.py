@@ -13,7 +13,9 @@ from types import MappingProxyType
 from typing import BinaryIO, Callable, Iterator, Mapping, MutableMapping
 
 __all__ = ["Config", "Context", "Event", "HookResult", "Plugin", "PluginError", "Storage"]
-__version__ = "1.2.0"
+__release__ = "0.1.0-alpha.21"
+# Wheel names and Python metadata use the normalized PEP 440 spelling.
+__version__ = __release__.replace("-alpha.", "a")
 
 _POST_HOOKS = ("after_reply", "before_send")
 _HOOKS = ("filter_history", "before_plan", *_POST_HOOKS)
