@@ -52,7 +52,7 @@ ENUMS = {
     "ToolParamType": "STRING INT INTEGER FLOAT NUMBER BOOLEAN BOOL ARRAY OBJECT LIST DICT",
     "HookOrder": "EARLY NORMAL LATE FIRST LAST",
     "HookMode": "BLOCKING ASYNC NON_BLOCKING",
-    "ErrorPolicy": "SKIP RAISE CONTINUE BLOCK",
+    "ErrorPolicy": "SKIP LOG ABORT RAISE CONTINUE BLOCK",
     "ActivationType": "ALWAYS KEYWORD RANDOM NEVER",
     "ChatMode": "NORMAL FOCUS ALL",
 }
@@ -466,6 +466,11 @@ class Plan:
             return
         mode = self.enum_option(decorator, "mode", "HookMode", "blocking")
         require(mode == "blocking")
+        timeout = keyword(decorator, "timeout_ms")
+        if timeout is not None:
+            ms = self.literal(timeout)
+            require(type(ms) is int and 0 <= ms <= 2**31 - 1)
+        self.notes.add("The host withholds failed edits. Blocking handlers get at most five seconds.")
         order = self.enum_option(decorator, "order", "HookOrder", 0)
         if type(order) is str:
             order = ORDER.get(order)
@@ -475,7 +480,11 @@ class Plan:
     def register(self, method, decorator, kind, order=None):
         require(len(decorator.args) <= 1 and all(k.arg is not None for k in decorator.keywords))
         positional = decorator.args[0] if decorator.args and order is None else None
-        name = key(self.literal(keyword(decorator, "name", positional)))
+        declared = keyword(decorator, "name", positional)
+        name = self.literal(declared)
+        if order is not None and (declared is None or name == ""):
+            name = method.name
+        name = key(name)
         require((kind, name) not in self.components)
         desc = self.literal(keyword(decorator, "description"))
         if desc is MISSING:
@@ -485,7 +494,7 @@ class Plan:
             options = {"name", "description", "brief_description", "platforms",
                        "allowed_session", "chat_scope", "operator_only"}
             options.update({"pattern", "aliases", "usage", "examples", "help"} if kind == "command"
-                           else {"hook", "mode", "order", "error_policy"})
+                           else {"hook", "mode", "order", "error_policy", "timeout_ms"})
             require(all(arg.arg in options for arg in decorator.keywords))
             require(all(isinstance(d, ast.Call) and self.sdk(d.func) in KINDS.keys() | {"HookHandler"}
                         for d in method.decorator_list))
@@ -745,7 +754,9 @@ def hook_handler(hook, *, name=None, **options):
     kind = HOOKS.get(hook)
     if kind is None:
         return ignore()
-    return decorator(kind)(name, **options)
+    def attach(fn):
+        return decorator(kind)(name or fn.__name__, **options)(fn)
+    return attach
 
 
 def facade(logger):
@@ -864,10 +875,16 @@ def hook_result(kind, value, body, hook):
     original = hook_args(kind, body, hook)
     if value is None:
         value = {"action": "continue"}
-    require(type(value) is dict and value.keys() <= {"action", "modified_kwargs"})
-    if value.get("action") == "block":
-        require(kind in POST_HOOKS and "modified_kwargs" not in value)
+    require(type(value) is dict)
+    if value.get("action") in ("abort", "block"):
+        require(kind in POST_HOOKS and value.keys() <= {"action", "custom_result"})
+        # An upstream reason is local control data, never a replacement reply.
+        details = value.get("custom_result")
+        if details is not None:
+            require(type(details) is dict and details.keys() <= {"reason"})
+            text(details.get("reason", ""), 4096)
         return {"text": "", "blocked": True}
+    require(value.keys() <= {"action", "modified_kwargs"})
     require(value.get("action") == "continue")
     changed = value.get("modified_kwargs", original)
     require(type(changed) is dict and changed.keys() <= original.keys())
@@ -1018,7 +1035,17 @@ async def invoke(plan, request):
     await call(plugin.on_load)
     try:
         send.active = kind not in HOOK_ARGS
-        value = await call(fn, **kwargs)
+        timeout = options.get("timeout_ms", 0) if kind in HOOK_ARGS else 0
+        require(type(timeout) is int and timeout >= 0)
+        if timeout:
+            # The Rust worker independently caps the entire process, including
+            # synchronous handlers and plugin initialization.
+            started = asyncio.get_running_loop().time()
+            limit = min(5000, timeout) / 1000
+            value = await asyncio.wait_for(call(fn, **kwargs), limit)
+            require(asyncio.get_running_loop().time() - started <= limit)
+        else:
+            value = await call(fn, **kwargs)
     finally:
         send.active = False
         await call(plugin.on_unload)

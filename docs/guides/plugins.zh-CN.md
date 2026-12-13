@@ -65,6 +65,8 @@
 
 兼容层支持部分 v2 声明、嵌套配置和同目录相对导入，最多 8 个附加 Python 模块。每个源文件不超过 128 KiB，源码合计不超过 512 KiB。安装后可在详情中核对附加文件名和 SHA-256。已映射的阻塞式钩子包括 `maisaka.planner.before_request` 对应角色筛选，`maisaka.replyer.before_request` 对应规划提示，`maisaka.reply.before_post_process` 或 `maisaka.replyer.before_post_process` 对应回复后处理，`send_service.before_send` 对应发送前文本处理。可用组件以安装详情为准。额外依赖、私有宿主接口、专用数据库、其他钩子、平台适配器和 WebUI 扩展不在此范围。每次调用使用独立进程，模块内存和计时器不会跨调用保留。
 
+对已支持的阻塞式 [MaiBot 钩子](https://docs.maibot.chat/develop/plugin/hooks)，省略或留空名称时使用方法名。两个文本处理阶段都可返回 `{"action":"abort"}` 来停止后续处理并拦截回复。`custom_result` 中的原因不会发到聊天里。正数 `timeout_ms` 可缩短异步处理函数的等待时间，整个进程仍受宿主 5 秒上限约束。异常按恒宇宿主规则处理。暂未映射仅观察模式。
+
 ## 管理已有安装
 
 | 操作 | 对该主体的影响 |

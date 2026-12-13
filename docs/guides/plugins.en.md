@@ -65,6 +65,8 @@ If sync fails, the last successful local snapshot remains searchable. Clear **ไป
 
 The adapter recognizes selected v2 declarations, including nested settings and relative imports of up to eight sibling Python modules. Each source file is limited to 128 KiB and combined source to 512 KiB. Check the extra file names and SHA-256 values in Details after installation. Supported blocking hooks map `maisaka.planner.before_request` to role filtering, `maisaka.replyer.before_request` to a planning hint, `maisaka.reply.before_post_process` or `maisaka.replyer.before_post_process` to reply editing and `send_service.before_send` to outgoing text. Inspect the installed components. Extra dependencies, private host APIs, custom databases, other hook interfaces, adapters and WebUI extensions are outside this support. Each call starts a fresh process, so module state and timers do not carry over.
 
+For supported blocking [MaiBot hooks](https://docs.maibot.chat/develop/plugin/hooks), an omitted or empty name uses the method name. At either text editing stage, returning `{"action":"abort"}` stops the chain and withholds the reply. A reason in `custom_result` never becomes a message. Positive `timeout_ms` values can shorten the wait for async handlers. The host still caps the entire worker at five seconds. Host failure handling takes precedence over upstream error policies. Observe-only subscriptions are not yet mapped.
+
 ## Manage installed plugins
 
 | Action | Effect on this life |

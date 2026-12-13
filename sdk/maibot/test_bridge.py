@@ -320,6 +320,22 @@ def create_plugin():
         self.call(handler("return None"), kind="before_send", hook=HISTORY, ok=False)
         self.call(handler("return None", point), kind="after_reply", hook=params["hook"], ok=False)
 
+    def test_blocking_hooks_default_names_abort_and_short_deadlines(self):
+        params = dict(kind="before_send", hook=HOOK, name="handler", text="draft")
+        for name in ("", ', name=""'):
+            deco = '@HookHandler("send_service.before_send", timeout_ms=1000' + name + ')'
+            code = source('return {"action": "abort", "custom_result": {"reason": "secret-marker"}}', deco)
+            self.assertEqual(self.call(code, probe=True)["components"][0]["name"], "handler")
+            result = self.call(code, **params)
+            self.assertEqual((result["text"], result["blocked"], result["logs"]), ("", True, []))
+        bad = handler('return {"action": "abort", "modified_kwargs": kwargs}')
+        self.call(bad, kind="before_send", hook=HOOK, ok=False)
+        self.call(source("return None", '@HookHandler("send_service.before_send", timeout_ms=-1)'),
+                  probe=True, ok=False)
+        slow = source('import asyncio\nawait asyncio.sleep(0.1)\nreturn None',
+                      '@HookHandler("send_service.before_send", timeout_ms=5)')
+        self.call(slow, ok=False, **params)
+
     def test_command_config_and_lifecycle(self):
         data = self.call(EXAMPLE, name="greet", text="Mira",
                          config={"names_salutation": "Hello", "names_loud": True, "points": 5})
