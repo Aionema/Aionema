@@ -253,6 +253,7 @@ function navigate(view) {
     view = "continuity";
   if (!store.continuity && view === "continuity") view = "chat";
   if (store.view === "chat" && view === "models") status("");
+  if (store.view === "models" && view !== "models") personality.closeReadout();
   store.view = view;
   for (const name of ["chat", "library", "models", "platforms", "continuity"]) {
     $(name).hidden = name !== view;
@@ -612,8 +613,12 @@ const personality = (() => {
     confirm = $("personality-confirm"),
     cancel = $("personality-cancel"),
     feedback = $("personality-feedback"),
+    readout = $("personality-readout"),
+    readoutStatus = $("readout-status"),
+    refresh = $("readout-refresh"),
     shortcut = $("model-shortcut");
   let current = null,
+    reading,
     timer;
 
   function active(s) {
@@ -632,6 +637,8 @@ const personality = (() => {
   }
   function reset() {
     stopPolling();
+    closeReadout();
+    readout.hidden = true;
     current = null;
     if (dialog.open) dialog.close();
     restore.hidden = install.hidden = progress.hidden = true;
@@ -826,10 +833,153 @@ const personality = (() => {
       Number.isSafeInteger(data.model_version)
     );
   }
+  const axes = [
+    "正向情绪",
+    "负向情绪",
+    "激活水平",
+    "压力",
+    "社交接近",
+    "社交回避",
+    "目标投入",
+    "疲劳",
+  ];
+  function closeReadout() {
+    readout.open = false;
+    clearReadout();
+  }
+  function clearReadout() {
+    reading?.abort();
+    reading = null;
+    refresh.disabled = false;
+    readoutStatus.textContent = "";
+    $("readout-table").hidden = true;
+    $("readout-baseline").textContent = "";
+    replace("readout-rows");
+  }
+  function formatSignal(value) {
+    return value !== 0 && Math.abs(value) < 0.0001
+      ? value.toExponential(2)
+      : value.toFixed(4);
+  }
+  function showReadout(row) {
+    if (row === null) {
+      readoutStatus.textContent =
+        "暂无读数。收到符合条件的新消息后，可在这里刷新。";
+      return;
+    }
+    const vector = (v) =>
+      Array.isArray(v) && v.length === axes.length && v.every(Number.isFinite);
+    if (
+      !Number.isSafeInteger(row.observations) ||
+      row.observations < 1 ||
+      !Number.isSafeInteger(row.at) ||
+      !Number.isFinite(new Date(row.at).getTime()) ||
+      !vector(row.affect) ||
+      !vector(row.change)
+    )
+      throw new Error("Invalid readout");
+    const rows = axes.map((axis, i) => {
+      const tr = el("tr"),
+        name = el("th", axis);
+      name.scope = "row";
+      const delta = row.change[i];
+      tr.append(
+        name,
+        el("td", formatSignal(row.affect[i])),
+        el("td", (delta > 0 ? "+" : "") + formatSignal(delta)),
+      );
+      return tr;
+    });
+    replace("readout-rows", ...rows);
+    $("readout-baseline").textContent =
+      row.observations === 1 ? "较初态变化" : "较上条变化";
+    readoutStatus.textContent =
+      date(row.at) + " · 已纳入 " + row.observations + " 条消息";
+    $("readout-table").hidden = false;
+  }
+  function readable(s) {
+    return (
+      active(s) &&
+      !store.research &&
+      !s.busy &&
+      s.data?.enabled &&
+      s.data.available &&
+      !unavailable(s)
+    );
+  }
+  async function loadReadout() {
+    clearReadout();
+    const s = current;
+    if (
+      !readout.open ||
+      readout.hidden ||
+      store.view !== "models" ||
+      !readable(s)
+    )
+      return;
+    const controller = new AbortController();
+    reading = controller;
+    refresh.disabled = true;
+    readoutStatus.textContent = "正在读取最近一次状态…";
+    try {
+      const response = await request(
+        s.path + "/readout",
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      const data = await response.json();
+      if (reading !== controller || !readout.open || !readable(s)) return;
+      if (
+        !data ||
+        !matches(s, data) ||
+        !Number.isSafeInteger(data.observations) ||
+        data.observations < 0 ||
+        (data.readout && data.readout.observations !== data.observations) ||
+        data.version !== s.data.version ||
+        data.model_version !== s.data.model_version
+      )
+        throw Object.assign(new Error("Stale readout"), { status: 409 });
+      showReadout(data.readout);
+      s.data.observations = data.observations;
+      showSummary(s);
+    } catch (error) {
+      if (reading !== controller || !active(s)) return;
+      if ([403, 404, 409].includes(error.status)) {
+        closeReadout();
+        readout.hidden = true;
+        $("personality-refresh").hidden = false;
+        $("personality-status").classList.remove("saved");
+        $("personality-status").textContent =
+          "授权或设置已变化，请重新读取本会话设置。";
+      } else {
+        readoutStatus.textContent = "暂时无法读取状态，请稍后刷新。";
+      }
+    } finally {
+      if (reading === controller) {
+        reading = null;
+        refresh.disabled = false;
+      }
+    }
+  }
+  readout.ontoggle = () => (readout.open ? loadReadout() : clearReadout());
+  refresh.onclick = loadReadout;
+  window.addEventListener("pagehide", closeReadout);
+  function showSummary(s) {
+    const data = s.data;
+    fields("personality-summary", [
+      ["当前人格", data.enabled ? "Ethos5M" : "结构化人格"],
+      ["规划与回答", data.model || unbound(s.room.id).name],
+      ["已纳入消息", data.observations + " 条"],
+      ["设置版本", "v" + data.version],
+    ]);
+  }
   function display(s, data) {
     if (!matches(s, data))
       throw new Error("主体或会话版本已变化，请重新读取。");
     s.data = data;
+    closeReadout();
+    readout.hidden = !readable(s);
     const fault = unavailable(s);
     const paused = data.enabled && (!data.available || !!fault);
     change.textContent = data.enabled ? "停用 Ethos5M" : "启用 Ethos5M";
@@ -843,13 +993,7 @@ const personality = (() => {
     shortcut.textContent = data.enabled
       ? "Ethos5M · " + (paused ? "规划暂停" : model)
       : model;
-    const summary = [
-      ["当前人格", data.enabled ? "Ethos5M" : "结构化人格"],
-      ["规划与回答", model],
-      ["已纳入消息", data.observations + " 条"],
-      ["设置版本", "v" + data.version],
-    ];
-    fields("personality-summary", summary);
+    showSummary(s);
     const record = [
       ["发送权限", s.room.can_send ? "允许发送" : "仅接收"],
       ["模型绑定", "v" + data.model_version],
@@ -950,6 +1094,7 @@ const personality = (() => {
     const download = enable && canDownload(s.data);
     if (repair && (!download || !s.data.enabled || restore.disabled)) return;
     if (change.disabled) return;
+    closeReadout();
     s.repair = repair;
     // Keep the exact offer shown to the operator. A background progress
     // refresh must not change its version, intent or network permission.
@@ -1142,7 +1287,7 @@ const personality = (() => {
       await initialize().catch((e) => status(e.message));
     }
   };
-  return { load, reset, unbound };
+  return { load, reset, unbound, closeReadout };
 })();
 const bindingNames = ["承诺", "记忆", "表达", "拒绝边界"];
 const comparisonPrompts = [

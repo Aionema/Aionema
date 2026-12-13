@@ -74,8 +74,107 @@ pub(super) fn retire(
     Ok(())
 }
 
+/// The same eight uncalibrated readings used by the daily planner.
+#[cfg(feature = "ethos5m")]
+#[derive(Serialize)]
+pub struct ObservationReadout {
+    pub observations: usize,
+    pub at: i64,
+    pub affect: [f32; 8],
+    pub change: [f32; 8],
+}
+
+/// A read-only operator view. An absent checkpoint is not a zero-valued state.
+#[cfg(feature = "ethos5m")]
+#[derive(Serialize)]
+pub struct PersonalityView {
+    pub life: LifeId,
+    pub scope: Scope,
+    pub version: i64,
+    pub model_version: i64,
+    pub observations: usize,
+    pub readout: Option<ObservationReadout>,
+}
+
 #[cfg(feature = "ethos5m")]
 impl Ledger {
+    /// Read only a complete, still-authorized observation prefix. Viewing the
+    /// panel must never create a checkpoint or trigger text encoding or planning.
+    pub fn personality_view(
+        &self,
+        who: &editor::EditorIdentity,
+        scope: &Scope,
+        bundle: &aionema_life::ethos::e5::Bundle,
+        clock: &impl Clock,
+    ) -> Result<PersonalityView> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        state.active()?;
+        let at = clock.now();
+        state.check_time(at)?;
+        let floor: i64 = tx.query_row("SELECT wall_floor FROM life", [], |r| r.get(0))?;
+        if at < floor {
+            return Err(Error::Clock.into());
+        }
+        editor::daily_operator(&tx, &state, who, scope, at)?;
+        let settings = state.personality(scope)?;
+        let binding = &bundle.descriptor.binding_sha256;
+        if settings.binding_sha256.as_ref() != Some(binding)
+            || !state.subject.grant(scope).is_some_and(|g| g.can_send)
+            || state.subject.external_profile(scope).is_none()
+        {
+            return Err(Error::Scope.into());
+        }
+        let mut view = PersonalityView {
+            life: settings.life,
+            scope: scope.clone(),
+            version: settings.version,
+            model_version: state.subject.model_version(scope),
+            observations: settings.observations,
+            readout: None,
+        };
+        if settings.observations == 0 {
+            return Ok(view);
+        }
+        let cached: Option<(String, Vec<u8>)> = tx
+            .query_row(
+                "SELECT last_event,payload FROM personality_cache
+             WHERE room=?1 AND life=?2 AND generation=?3 AND binding=?4 AND frame_count=?5
+             AND typeof(last_event)='text' AND typeof(payload)='blob'
+             AND length(payload) BETWEEN 1 AND 33554432",
+                params![
+                    serde_json::to_string(scope)?,
+                    settings.life.to_string(),
+                    settings.version,
+                    binding,
+                    settings.observations as i64
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, bytes)) = cached {
+            if state.subject.social.holds.contains_key(&id) {
+                return Ok(view);
+            }
+            let events = match state.personality_events(scope, &id) {
+                Ok(events) if events.len() == settings.observations => events,
+                Ok(_) | Err(StoreError::Stale) => return Ok(view),
+                Err(error) => return Err(error),
+            };
+            if let Some((affect, change)) =
+                crate::ethos::daily::cached_signal(bundle, scope, &events, &bytes)
+            {
+                view.readout = Some(ObservationReadout {
+                    observations: events.len(),
+                    at: events.last().ok_or(StoreError::Stale)?.at,
+                    affect,
+                    change,
+                });
+            }
+        }
+        Ok(view)
+    }
+
     /// Advance exactly the approved prefix through this message. Only an
     /// immutable digest-bound prefix can be reused. No network calls are made.
     pub fn personality_readout(

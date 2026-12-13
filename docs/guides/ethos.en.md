@@ -15,6 +15,18 @@ Ethos5M maintains a local personality state as each conversation unfolds. On eve
 
 ![Room-specific personality consent](../../assets/screens/personality-consent.png)
 
+<a id="state-readout"></a>
+
+### See what one message changed
+
+This panel is available in builds from `main`. The alpha.16 packages support first-use downloads. The panel will ship in a later package.
+
+Open **模型服务 → 本会话人格 → 查看状态读数**. After the first eligible message, the change column compares the reading with the initial state. Send a second message and select **刷新读数** to compare it with the first. Opening or refreshing the panel stays local, leaves the message count unchanged and makes no language model request.
+
+The eight rows show positive affect, negative affect, activation, stress, social approach, social avoidance, goal engagement and fatigue. These uncalibrated model signals can fall below zero or exceed one. Compare each row with its own previous value. Avoid interpreting them as percentages or assessments of participants.
+
+Only authorized operators in daily mode can view the current room. Switching rooms or closing the panel clears the display. An empty panel can mean no eligible observation yet, an older cache after an upgrade or a checkpoint that is no longer valid. The next eligible message rebuilds the state from the observations that remain authorized.
+
 <a id="first-download"></a>
 
 ### First download and offline reuse

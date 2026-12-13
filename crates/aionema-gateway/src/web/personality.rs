@@ -173,11 +173,31 @@ async fn set_settings(
     .await
 }
 
+#[cfg(feature = "ethos5m")]
+async fn get_readout(
+    State(app): State<App>,
+    Route(room): Route<String>,
+    Extension(who): Extension<EditorIdentity>,
+) -> Result<Json<aionema_runtime::store::personality_cache::PersonalityView>, HostError> {
+    blocking(move || {
+        let db = Ledger::open_read_only(life_path(&app.data))?;
+        let scope = resolve(&db, &room)?;
+        let bundle = app.ethos.bundle().ok_or(HostError::Forbidden)?;
+        app.settings()?.with_operator(&who, || {
+            Ok(Json(db.personality_view(&who, &scope, bundle, &WallClock)?))
+        })
+    })
+    .await
+}
+
 pub(super) fn routes() -> Router<App> {
-    Router::new().route(
+    let routes = Router::new().route(
         "/api/rooms/{room}/personality",
         get(get_settings).post(set_settings),
-    )
+    );
+    #[cfg(feature = "ethos5m")]
+    let routes = routes.route("/api/rooms/{room}/personality/readout", get(get_readout));
+    routes
 }
 
 pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), HostError> {

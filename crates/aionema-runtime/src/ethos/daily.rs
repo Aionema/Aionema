@@ -65,6 +65,39 @@ pub fn advance(
     )
 }
 
+/// Read the signal only for an exact, authorized checkpoint. A miss never runs
+/// the encoder, consumes an observation, or writes a replacement checkpoint.
+pub(crate) fn cached_signal(
+    bundle: &Bundle,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    bytes: &[u8],
+) -> Option<([f32; 8], [f32; 8])> {
+    signal(
+        bundle.core.model(),
+        &bundle.descriptor.binding_sha256,
+        scope,
+        events,
+        bytes,
+    )
+}
+
+fn signal(
+    model: &Ethos5M,
+    binding: &str,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    bytes: &[u8],
+) -> Option<([f32; 8], [f32; 8])> {
+    if events.is_empty() || !scope.is_complete() {
+        return None;
+    }
+    let prefix = prefix_hash(binding, scope, events).ok()?.finalize();
+    let snapshot = Snapshot::decode(bytes, model, events, &prefix)?;
+    let current = affect(model, &model.readout(&snapshot.state).ok()?).ok()?;
+    Some((current, snapshot.change))
+}
+
 fn incremental(
     model: &Ethos5M,
     projection: &MemoryProjection,
@@ -77,18 +110,23 @@ fn incremental(
     let (current, prefix) = events
         .split_last()
         .ok_or(Error::Invalid("missing personality observations"))?;
-    let mut sha = Sha256::new();
-    sha.update(b"aionema-daily-ethos-v1\0");
-    serde_json::to_writer(&mut sha, &(binding, scope))?;
-    for event in prefix {
-        hash_event(&mut sha, event);
-    }
+    let mut sha = prefix_hash(binding, scope, prefix)?;
     let prior = previous
         .filter(|_| !prefix.is_empty())
         .and_then(|bytes| Snapshot::decode(bytes, model, prefix, &sha.clone().finalize()));
     hash_event(&mut sha, current);
     let (out, snapshot) = run(model, projection, scope, events, prior, encode)?;
     Ok((out, snapshot.encode(events.len(), &sha.finalize())))
+}
+
+fn prefix_hash(binding: &str, scope: &Scope, events: &[PersonalityEvent]) -> Result<Sha256> {
+    let mut sha = Sha256::new();
+    sha.update(b"aionema-daily-ethos-v2\0");
+    serde_json::to_writer(&mut sha, &(binding, scope))?;
+    for event in events {
+        hash_event(&mut sha, event);
+    }
+    Ok(sha)
 }
 
 fn hash_event(sha: &mut Sha256, event: &PersonalityEvent) {
@@ -100,20 +138,22 @@ fn hash_event(sha: &mut Sha256, event: &PersonalityEvent) {
     sha.update([u8::from(event.reply_to_self)]);
 }
 
-// Binary v1: magic, prefix hash, observation count, five little-endian FP32
-// tensors, zero or more (sequence, unit vector) rows, and a SHA-256 checksum.
+// Binary v2: magic, prefix hash, observation count, five little-endian FP32
+// tensors, zero or more (sequence, unit vector) rows, eight changes and a SHA-256 checksum.
 // The checksum detects corruption. Ownership and authorization remain ledger checks.
-const MAGIC: &[u8; 8] = b"AE5DAY\0\x01";
+const MAGIC: &[u8; 8] = b"AE5DAY\0\x02";
 const HEADER: usize = MAGIC.len() + 32 + 8;
 const STATE_BYTES: usize = (384 + 128 + 320 + 192 + 128 * 128) * 4;
 const ROW_BYTES: usize = 8 + 384 * 4;
-const BASE: usize = HEADER + STATE_BYTES + 32;
+const CHANGE_BYTES: usize = 8 * 4;
+const BASE: usize = HEADER + STATE_BYTES + CHANGE_BYTES + 32;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ROWS: usize = (MAX_BYTES - BASE) / ROW_BYTES;
 
 struct Snapshot {
     state: State,
     history: History,
+    change: [f32; 8],
 }
 
 impl Snapshot {
@@ -138,6 +178,9 @@ impl Snapshot {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
+        for value in self.change {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
         bytes.extend_from_slice(&Sha256::digest(&bytes));
         bytes
     }
@@ -160,6 +203,14 @@ impl Snapshot {
         let (body, checksum) = bytes.split_at(bytes.len() - 32);
         if Sha256::digest(body)[..] != *checksum {
             return None;
+        }
+        let (body, delta) = body.split_at(body.len() - CHANGE_BYTES);
+        let mut change = [0.; 8];
+        for (dst, chunk) in change.iter_mut().zip(delta.chunks_exact(4)) {
+            *dst = f32::from_le_bytes(chunk.try_into().ok()?);
+            if !dst.is_finite() {
+                return None;
+            }
         }
         let mut state = State::initial();
         let mut payload = &body[HEADER..];
@@ -207,7 +258,11 @@ impl Snapshot {
             history.commit(sequence, unit.into());
             last = sequence;
         }
-        Some(Self { state, history })
+        Some(Self {
+            state,
+            history,
+            change,
+        })
     }
 }
 
@@ -273,7 +328,14 @@ fn run(
         state_sha256: state_hash(&state),
         recalled,
     };
-    Ok((out, Snapshot { state, history }))
+    Ok((
+        out,
+        Snapshot {
+            state,
+            history,
+            change,
+        },
+    ))
 }
 
 fn walk(
@@ -567,6 +629,7 @@ mod tests {
             .collect();
         let mut state = State::initial();
         let mut before = affect(&model, &model.readout(&state).unwrap()).unwrap();
+        let mut change = [0.; 8];
         let mut cache: Option<Vec<u8>> = None;
         let mut encoded = 0;
         let mut valid = 0;
@@ -603,6 +666,7 @@ mod tests {
                 assert_eq!(out.state_sha256, state_hash(&step.state));
                 assert_eq!(out.affect, expected);
                 assert_eq!(out.change, std::array::from_fn(|i| expected[i] - before[i]));
+                change = out.change;
                 assert_eq!(
                     out.recalled,
                     if frame.x[409] == 1. { valid.min(4) } else { 0 }
@@ -619,7 +683,15 @@ mod tests {
         .unwrap();
         assert_eq!(recalled, 4);
         let cache = cache.unwrap();
-        let snapshot = Snapshot { state, history };
+        assert_eq!(
+            signal(&model, "fixture", &room(), &events, &cache),
+            Some((before, change))
+        );
+        let snapshot = Snapshot {
+            state,
+            history,
+            change,
+        };
         assert_eq!(
             cache,
             snapshot.encode(events.len(), &cache[MAGIC.len()..HEADER - 8])
@@ -688,6 +760,10 @@ mod tests {
             (start, 0u64.to_le_bytes().to_vec()),
             (start + 8, f32::INFINITY.to_le_bytes().to_vec()),
             (start + 8, 0.1f32.to_le_bytes().to_vec()),
+            (
+                cache.len() - 32 - CHANGE_BYTES,
+                f32::NAN.to_le_bytes().to_vec(),
+            ),
         ] {
             let mut invalid = cache[..cache.len() - 32].to_vec();
             invalid[offset..offset + replacement.len()].copy_from_slice(&replacement);
@@ -706,6 +782,7 @@ mod tests {
         let snapshot = Snapshot {
             state: State::initial(),
             history,
+            change: [0.; 8],
         };
         assert!(snapshot.encode(MAX_ROWS + 1, &[0; 32]).is_empty());
     }

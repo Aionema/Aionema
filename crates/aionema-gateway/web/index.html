@@ -349,7 +349,25 @@
                 <span id="personality-size"></span>
               </div>
             </div>
-            <details id="personality-details" hidden>
+            <details id="personality-readout" name="personality-view" hidden>
+              <summary>查看状态读数</summary>
+              <div class="rowhead">
+                <p id="readout-status" role="status"></p>
+                <button id="readout-refresh" type="button">刷新读数</button>
+              </div>
+              <table id="readout-table" hidden>
+                <caption>Ethos5M 的原始状态读数，尚未校准。</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">维度</th>
+                    <th scope="col">读数</th>
+                    <th scope="col" id="readout-baseline">较上条变化</th>
+                  </tr>
+                </thead>
+                <tbody id="readout-rows"></tbody>
+              </table>
+            </details>
+            <details id="personality-details" name="personality-view" hidden>
               <summary>查看授权与版本</summary>
               <dl id="personality-record"></dl>
             </details>

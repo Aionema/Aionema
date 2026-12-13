@@ -67,7 +67,7 @@ Aster 喜欢私下唱歌，却在一次公开表演中被观众取笑。再邀�
 
 **按会话决定怎么学、怎么用。** 想让 Aster 记下本群的黑话，又不希望它主动套用？在会话设置中保留「自动学习」，关闭回复时的目录推荐。聊天中刚说过的原话仍可理解。[会话学习设置](docs/guides/chat.zh-CN.md#catalog-settings)
 
-**人格如何延续，下一句话由谁决定？** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 首次启用时自动下载，在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
+**人格如何延续，下一句话由谁决定？** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 首次启用时自动下载，在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [查看八项读数 · main 源码](docs/guides/ethos.zh-CN.md#state-readout) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
 
 训练包里的实际推理参数、投影和参考向量可以直接核对。首份训练权重已通过五组数值参考样本。
 

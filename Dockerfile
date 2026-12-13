@@ -5,7 +5,7 @@ COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
 COPY assets/brand/aionema.svg ./assets/brand/aionema.svg
 ARG REVISION=unversioned
-ARG SOURCE_URL=https://github.com/KohakuKirisame/Aionema/releases/download/v0.1.0-alpha.16/aionema-0.1.0-alpha.16-source.tar.gz
+ARG SOURCE_URL
 ENV AIONEMA_BUILD_REVISION=$REVISION AIONEMA_BUILD_SOURCE_URL=$SOURCE_URL
 COPY packaging/package.py ./packaging/package.py
 RUN cargo build --locked --release --workspace --bins --features aionema-research/wasm-controller,aionema-research/ethos5m,aionema-gateway/ethos5m \

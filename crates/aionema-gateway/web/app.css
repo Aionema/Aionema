@@ -1083,6 +1083,7 @@ dialog::backdrop {
 }
 #personality-note,
 #personality-status,
+#personality-readout,
 #personality-details {
   margin: 0;
 }
@@ -1105,12 +1106,48 @@ dialog::backdrop {
   margin-bottom: 6px;
   font-size: 14px;
 }
-#personality-details summary {
+#personality-details summary,
+#personality-readout summary {
   margin-block: 6px;
   width: fit-content;
   padding-block: 10px;
   min-height: 44px;
   color: var(--action);
+}
+#personality-readout .rowhead {
+  margin-bottom: 12px;
+}
+#readout-status {
+  margin: 0;
+  font-size: 14px;
+}
+#readout-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+#readout-table caption {
+  caption-side: bottom;
+  text-align: left;
+  padding-top: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+#readout-table th,
+#readout-table td {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+#readout-table th:first-child {
+  text-align: left;
+}
+#readout-table thead {
+  color: var(--muted);
+}
+#readout-table tbody th {
+  font-weight: 500;
 }
 #personality-refresh {
   margin-top: 12px;

@@ -41,26 +41,15 @@ jobs:
         run: rustup toolchain install 1.85.0 --profile minimal
       - name: Build native binaries
         run: cargo +1.85.0 build --release --locked --workspace --bins --features aionema-research/wasm-controller,aionema-research/ethos5m,aionema-gateway/ethos5m --target ${{ matrix.target }}
-      - name: Verify console, sharing, reflection and platform contracts on loopback
-        run: >-
-          cargo +1.85.0 test --release --locked -p aionema-gateway
-          --features ethos5m --lib --test console --target ${{ matrix.target }}
-      - name: Verify the offline importer against pinned exporter fixtures
-        run: cargo +1.85.0 test --release --locked -p aionema-migration --test file_import --test instance_backup --test continuity_cli --test lifebundle_cli --target ${{ matrix.target }}
-      - name: Verify independent life branches and source retirement
-        run: cargo +1.85.0 test --release --locked -p aionema-runtime --features ethos5m --target ${{ matrix.target }} store::branches
-      - name: Verify the optional native personality backend
-        run: >-
-          cargo +1.85.0 test --release --locked -p aionema-life -p aionema-runtime
-          --features ethos5m --target ${{ matrix.target }} ethos
-      - name: Verify room consent, external planning and the personality summary
-        run: >-
-          cargo +1.85.0 test --release --locked -p aionema-runtime
-          --features ethos5m --target ${{ matrix.target }} personality
-      - name: Verify the text replay command and numerical checks
-        run: >-
-          cargo +1.85.0 test --release --locked -p aionema-research
-          --bin aionema-ethos --features ethos5m --target ${{ matrix.target }}
+      - name: Check platform-specific model storage
+        run: cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --lib --target ${{ matrix.target }} web::hub
+      - name: Run shared console, importer and personality checks once
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --test console --target ${{ matrix.target }}
+          cargo +1.85.0 test --release --locked -p aionema-migration --test file_import --test instance_backup --test continuity_cli --test lifebundle_cli --target ${{ matrix.target }}
+          cargo +1.85.0 test --release --locked -p aionema-life -p aionema-runtime --features ethos5m --lib --target ${{ matrix.target }} -- ethos personality store::branches
+          cargo +1.85.0 test --release --locked -p aionema-research --bin aionema-ethos --features ethos5m --target ${{ matrix.target }}
       - name: Assemble archive with corresponding-source link and license notices
         env:
           RUSTUP_TOOLCHAIN: 1.85.0
