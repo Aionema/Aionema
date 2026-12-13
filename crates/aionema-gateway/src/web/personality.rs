@@ -2,7 +2,7 @@
 //! Ethos supplies an optional, local personality readout, never a choice or reply.
 use super::*;
 use aionema_life::LifeId;
-use aionema_runtime::store::Snapshot;
+use aionema_runtime::store::{Snapshot, personality::PersonalityConsent};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,6 +11,19 @@ struct Update {
     version: i64,
     enabled: bool,
     model_version: i64,
+    #[serde(default)]
+    download: bool,
+}
+
+impl Update {
+    fn consent(&self, login_expires_at: i64) -> PersonalityConsent {
+        PersonalityConsent {
+            life: self.life,
+            version: self.version,
+            model_version: self.model_version,
+            login_expires_at,
+        }
+    }
 }
 
 pub(super) fn binding(_app: &App) -> Option<&str> {
@@ -33,6 +46,23 @@ fn status(app: &App, state: &Snapshot, scope: &Scope) -> Result<Json<Value>, Hos
     }));
     body["model"] = json!(service.target.map(|t| t.name));
     body["model_version"] = json!(service.version);
+    #[cfg(feature = "ethos5m")]
+    {
+        body["download"] = app.ethos.download_status();
+        if settings
+            .binding_sha256
+            .as_deref()
+            .is_some_and(|pin| pin != hub::BINDING)
+        {
+            body["download"]["supported"] = json!(false);
+            body["download"]["status"] = json!("manual");
+        }
+    }
+    #[cfg(not(feature = "ethos5m"))]
+    {
+        body["download"] =
+            json!({"supported":false,"status":"unavailable","bytes":0,"total":0,"error":null});
+    }
     Ok(Json(body))
 }
 
@@ -61,6 +91,47 @@ async fn set_settings(
     blocking(move || {
         let mut db = app.ledger()?;
         let scope = resolve(&db, &room)?;
+        if update.download {
+            if !update.enabled {
+                return Err(HostError::Bad("停用人格时不能请求下载。"));
+            }
+            #[cfg(not(feature = "ethos5m"))]
+            return Err(HostError::Bad("本程序未包含 Ethos5M。"));
+            #[cfg(feature = "ethos5m")]
+            {
+                // Validate login, authority and the selected provider before
+                // spending bandwidth. No database or room lock spans the transfer.
+                app.settings()?
+                    .with_registry(&mut db, Some(&who), |conn, _, db| {
+                        let state = db.snapshot()?;
+                        let model = state.model_binding(&scope)?;
+                        if model.version != update.model_version {
+                            return Err(StoreError::Stale.into());
+                        }
+                        let profile = model
+                            .target
+                            .as_ref()
+                            .ok_or(HostError::Bad("请先为当前会话绑定外部模型。"))?;
+                        if state
+                            .personality(&scope)?
+                            .binding_sha256
+                            .as_deref()
+                            .is_some_and(|pin| pin != hub::BINDING)
+                        {
+                            return Err(HostError::Bad(
+                                "本会话授权的是其他模型版本，请恢复原有文件。",
+                            ));
+                        }
+                        config::Settings::connect_pin(conn, profile, &scope, None)?;
+                        let consent = update.consent(config::Settings::login_expiry(conn, &who)?);
+                        db.check_personality_install(&who, &scope, consent, &WallClock)?;
+                        Ok(())
+                    })?;
+                app.ethos.install(&app.data)?;
+            }
+        }
+        // The operator may have signed out, lost access, switched models or
+        // entered a research session while files were downloading.
         app.settings()?
             .with_registry(&mut db, Some(&who), |conn, _, db| {
                 let state = db.snapshot()?;
@@ -94,7 +165,8 @@ async fn set_settings(
                 } else {
                     None
                 };
-                db.set_personality(&who, &scope, update.life, update.version, pin, &WallClock)?;
+                let consent = update.consent(config::Settings::login_expiry(conn, &who)?);
+                db.set_personality(&who, &scope, consent, pin, &WallClock)?;
                 status(&app, &db.snapshot()?, &scope)
             })
     })

@@ -8,6 +8,7 @@
 | 从获准的前史创建新 LifeId · Fork a life from selected history | [独立生命分支](guides/chat.zh-CN.md#life-branches) | [Independent life branches](guides/chat.en.md#life-branches) |
 | 从单个文件恢复恒宇主体 · Restore a native life from one file | [生命档案](guides/import.zh-CN.md#life-archive) | [Life archives](guides/import.en.md#life-archive) |
 | 从旧档映射会话、预览并导入 · Review and import archived material | [旧档导入](guides/import.zh-CN.md) | [Archive import](guides/import.en.md) |
+| 首次获取 Ethos5M · Install on first use | [下载与复用](guides/ethos.zh-CN.md#first-download) | [Download and reuse](guides/ethos.en.md#first-download) |
 | 日常人格与外部规划 · Personality and the external planner | [启用持续人格](guides/ethos.zh-CN.md#live-personality) | [Enable persistent personality](guides/ethos.en.md#live-personality) |
 | 离线原文回放 · Offline text replay | [Ethos5M 推理](guides/ethos.zh-CN.md) | [Ethos5M inference](guides/ethos.en.md) |
 | 复跑基线、核验证据与成本 · Reproduce a baseline and audit its evidence and cost | [科研使用指南](guides/research.zh-CN.md) | [Research guide](guides/research.en.md) |

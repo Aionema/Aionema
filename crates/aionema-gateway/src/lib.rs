@@ -30,6 +30,8 @@ pub enum HostError {
     Intake(#[from] aionema_migration::Error),
     #[error("platform service unavailable")]
     Platform,
+    #[error("{0}")]
+    ModelDownload(String),
     #[error("local database error")]
     Database(#[from] rusqlite::Error),
     #[error("invalid configuration data")]

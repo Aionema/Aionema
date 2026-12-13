@@ -1,6 +1,6 @@
 # Optional Ethos5M personality inference
 
-Ethos5M is an optional local personality state machine. It evolves with the observations in a room. An external language model plans and writes each live response. Structured personality is the default. Install the frozen weights and E5 snapshot separately. Training takes place outside Aionema.
+Ethos5M is an optional local personality state machine. It evolves with the observations in a room. An external language model plans and writes each live response. Structured personality is the default. Download the weights and E5 snapshot on first activation or use your own installation. Training takes place outside Aionema.
 
 <a id="live-personality"></a>
 
@@ -8,12 +8,32 @@ Ethos5M is an optional local personality state machine. It evolves with the obse
 
 Ethos5M maintains a local personality state as each conversation unfolds. On every eligible turn, the external language model considers the authorized conversation and personality summary, decides whether to participate, and writes any reply. It can also wait, decline, stay silent or rest.
 
-1. Prepare and verify the two local directories in [text replay](#raw-text). Set `AIONEMA_ETHOS_BUNDLE` and `AIONEMA_ETHOS_E5` and start the host. Structured personality remains the default.
+1. Start an [official package or Docker deployment](deploy.en.md). No model preparation is required. For source builds, enable `aionema-gateway/ethos5m`.
 2. Select a room, open **模型服务** and [bind an external model for planning and replies](providers.en.md#switch-model). Check the account, conversation and audience. **Once a model is bound, every eligible ordinary message can incur an inference charge, including group messages that do not mention the bot.**
 3. Under **本会话人格**, choose **启用 Ethos5M**. Review the scope, select the consent checkbox and choose **授权并启用**. This requires an authorized operator in everyday mode. Close any active research branch first.
 4. Send two new test messages. Return to **模型服务** to inspect **已纳入消息** and **查看授权与版本**. Restarting with the same data continues the same life and room. Switching language models preserves personality. The new provider receives subsequent summaries.
 
 ![Room-specific personality consent](../../assets/screens/personality-consent.png)
+
+<a id="first-download"></a>
+
+### First download and offline reuse
+
+When you first confirm, Aionema downloads pinned releases of [Ethos5M on Hugging Face](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0/tree/edb7cfde1347b871c88051fb27b4a60f9914dbe8) and [multilingual-e5-small from its publisher](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3). The 23 installed files total **490.6 MiB**, mostly the E5 encoder. No Hugging Face account, token, Python installation or GPU is required. The Ethos5M weights are released under AGPL-3.0-only. E5 comes from its own repository.
+
+- Browsing the console or cancelling before confirmation leaves the network idle for model installation. After **授权并启用**, the dialog shows transfer progress. Dismissing progress lets the task continue. The host checks the login, room, personality version and provider binding again before activation. If you log out, change providers or pause the life, review the settings again. Completed downloads remain reusable.
+- The cache lives under `models/ethos-5m-open-v0.1.0-edb7cfde1347b871c88051fb27b4a60f9914dbe8/` in the data directory. Each installation shares one copy across rooms. Consent remains room-specific. On restart the host verifies and loads the cache without contacting Hugging Face. Live planning still needs access to the selected language model.
+- Check connectivity and free space if the download fails. Retry to reuse complete, verified files. A partially transferred file starts over. Aionema publishes the installation locally only after checking lengths, SHA-256 digests and loading the paired models. Disabling one room keeps the shared model files.
+- Supplying either `AIONEMA_ETHOS_BUNDLE` or `AIONEMA_ETHOS_E5` selects manual installation and protects those paths from replacement. A standalone core still supports preencoded probes. The training export and public package have different manifests and fixtures. To switch between them, explicitly turn off the previous personality, change paths, restart and enable a fresh state.
+
+For an offline check after download, set `MODEL_DIR` to the version directory above and run the following commands.
+
+```sh
+./aionema-ethos verify-vectors "$MODEL_DIR/ethos"
+./aionema-ethos verify-text "$MODEL_DIR/ethos" "$MODEL_DIR/e5"
+```
+
+The public release uses new synthetic fixtures. The first command checks 92,445 outputs across five cases. The second checks 123 token IDs and 6,272 numeric values across seven cases.
 
 ### Data and permissions
 
@@ -38,7 +58,7 @@ From an extracted release, use `aionema-ethos.exe` on Windows. To build the exec
 ./aionema-ethos replay /path/to/ethos-bundle observation.json --save state-1.json
 ```
 
-`describe` reports the layout without weights. `inspect` checks the local `manifest.json`, architecture, state shapes, three schema IDs and artifact SHA-256 digests, then loads 46 named FP32 tensors from `model.safetensors`. Use the actual digests from the model publisher. An incompatible, damaged or non-finite bundle produces a load error. Release archives ship the executable. Install your chosen weights separately.
+`describe` reports the layout without weights. `inspect` checks the local `manifest.json`, architecture, state shapes, three schema IDs and artifact SHA-256 digests, then loads 46 named FP32 tensors from `model.safetensors`. Use the actual digests from the model publisher. An incompatible, damaged or non-finite bundle produces a load error. The release provides the executable. The commands below also work with manually installed assets.
 
 ## Use an exported model
 
@@ -56,7 +76,7 @@ AIONEMA_ETHOS_BUNDLE=./ethos-5m-open-v0.1.0 ./aionema serve
 
 ## Replay a conversation from text
 
-Keep the Ethos5M export and its E5 handoff in separate local directories. The release includes the native Rust encoder. Install the weights separately. Inference runs on CPU without Python, a model service or a network download.
+After automatic installation, use the `ethos/` and `e5/` directories under the installed revision in place of the paths below. For manual installation, keep the export and handoff separate. The release includes the native Rust encoder. Inference runs on CPU without Python, a model service or a network download.
 
 | Directory | Contents |
 | --- | --- |
@@ -126,7 +146,7 @@ Set `AIONEMA_ETHOS_BUNDLE` before starting the host to opt in to a local, verifi
 
 Download the synthetic preencoded sample in the dialog, select it and explicitly run the probe. It accepts `events` and optional shared `candidates`, for 1–8 frames within 256 KiB. The gateway binds the request to the active research session. The web probe holds the identity write gate closed.
 
-### Docker Compose
+### Docker Compose with manual mounts
 
 For preencoded input alone, omit the E5 variable and its read-only mount.
 
@@ -147,4 +167,4 @@ services:
 
 ## Evidence
 
-Deterministic synthetic weights have been compared with a CPU PyTorch reference for single steps, 1,000-frame sequences, idle, padding, the plastic-state norm bound, candidate masking, checkpoint restoration and memory projection. The first trained export passed all five supplied reference cases. The pinned E5 snapshot also matched all 154 token IDs and 6,272 numerical coordinates in seven bilingual synthetic CPU fixtures. This measures FP32 encoding and retrieval. Conversational quality requires separate evaluation.
+Deterministic synthetic weights have been compared with a CPU PyTorch reference for single steps, 1,000-frame sequences, idle, padding, the plastic-state norm bound, candidate masking, checkpoint restoration and memory projection. The first trained export passed all five supplied reference cases. The original training handoff with the pinned E5 snapshot matched all 154 token IDs and 6,272 numerical coordinates in seven bilingual synthetic CPU fixtures. This measures FP32 encoding and retrieval. Conversational quality requires separate evaluation.

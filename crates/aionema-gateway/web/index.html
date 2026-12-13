@@ -320,18 +320,35 @@
                 <h2 id="personality-title">本会话人格</h2>
                 <p id="personality-scope"></p>
               </div>
-              <button
-                type="button"
-                id="personality-change"
-                aria-haspopup="dialog"
-                disabled
-              >
-                启用 Ethos5M
-              </button>
+              <span class="personality-actions">
+                <button
+                  type="button"
+                  id="personality-restore"
+                  aria-haspopup="dialog"
+                  hidden
+                >
+                  重新下载
+                </button>
+                <button
+                  type="button"
+                  id="personality-change"
+                  aria-haspopup="dialog"
+                  disabled
+                >
+                  启用 Ethos5M
+                </button>
+              </span>
             </div>
             <dl id="personality-summary" hidden></dl>
             <p id="personality-note"></p>
             <p id="personality-status" role="status"></p>
+            <div id="personality-transfer">
+              <div id="personality-progress" hidden>
+                <label for="personality-bytes" id="personality-step"></label>
+                <progress id="personality-bytes" max="1"></progress>
+                <span id="personality-size"></span>
+              </div>
+            </div>
             <details id="personality-details" hidden>
               <summary>查看授权与版本</summary>
               <dl id="personality-record"></dl>
@@ -667,13 +684,25 @@
       <h2 id="personality-prompt" tabindex="-1"></h2>
       <p id="personality-target"></p>
       <form id="personality-form" autocomplete="off">
+        <div id="personality-install" hidden>
+          <strong id="personality-install-title"></strong>
+          <p>联网从 Hugging Face 下载。本机各会话共用，停用后保留文件。</p>
+          <div id="personality-sources"></div>
+        </div>
+        <div id="personality-transfer-dialog"></div>
+        <p
+          id="personality-feedback"
+          class="feedback"
+          role="status"
+          tabindex="-1"
+        ></p>
         <div id="personality-start">
-          <p>Ethos5M 在本机维护人格状态，只用启用后本会话收到的新消息更新。</p>
+          <p id="personality-continuity"></p>
           <p>
-            本会话选用的外部模型照常接收已授权的聊天上下文。人格数据只发送状态摘要。更换模型后，后续摘要交给新模型。
+            本会话选用的外部模型接收已授权的聊天上下文。人格数据只发送状态摘要，换模型后交给新模型。
           </p>
           <p>
-            模型负责规划和回答，也可选择沉默。模型缺失或调用失败时，不会改用本机规则回答。
+            模型负责规划和回答，也可沉默。模型缺失或调用失败时，不用本机规则代答。
           </p>
           <p>
             <strong>每条符合条件的普通消息都可能产生模型费用</strong
@@ -681,12 +710,12 @@
           </p>
           <label>
             <input id="personality-consent" type="checkbox" required />
-            我授权本会话使用人格摘要并调用外部模型，了解可能产生的费用。
+            <span id="personality-terms"></span>
           </label>
         </div>
         <div id="personality-stop" hidden>
           <p>
-            本会话将改用结构化人格。<strong
+            本会话将改用结构化人格，保留本机模型文件。<strong
               >下次启用 Ethos5M 时，状态从头开始。</strong
             >
           </p>
@@ -703,7 +732,6 @@
             授权并启用
           </button>
         </div>
-        <p id="personality-feedback" class="feedback" role="status"></p>
       </form>
     </dialog>
     <dialog id="binding-dialog" aria-labelledby="binding-title">

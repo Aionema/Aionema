@@ -30,6 +30,28 @@ pub struct PersonalitySettings {
     pub observations: usize,
 }
 
+/// Bind consent to the room's displayed versions and the authenticated operator's deadline.
+#[derive(Clone, Copy, Debug)]
+pub struct PersonalityConsent {
+    pub life: LifeId,
+    pub version: i64,
+    pub model_version: i64,
+    pub login_expires_at: i64,
+}
+
+impl PersonalityConsent {
+    fn check(&self, state: &Snapshot, scope: &Scope, at: i64) -> Result<()> {
+        if at >= self.login_expires_at
+            || state.birth().life_id != self.life
+            || state.subject.personality_version(scope) != self.version
+            || state.subject.model_version(scope) != self.model_version
+        {
+            return Err(StoreError::Stale);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalityEvent {
     pub id: String,
@@ -379,23 +401,50 @@ impl Ledger {
         })
     }
 
+    /// Validate a proposed first-use installation without giving it any authority.
+    /// The caller must release all transactions before a network transfer and
+    /// independently check the full binding again when committing consent.
+    pub fn check_personality_install(
+        &self,
+        who: &EditorIdentity,
+        scope: &Scope,
+        consent: PersonalityConsent,
+        clock: &impl Clock,
+    ) -> Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        state.active()?;
+        let at = clock.now();
+        state.check_time(at)?;
+        let floor: i64 = tx.query_row("SELECT wall_floor FROM life", [], |r| r.get(0))?;
+        if at < floor {
+            return Err(Error::Clock.into());
+        }
+        editor::daily_operator(&tx, &state, who, scope, at)?;
+        consent.check(&state, scope, at)?;
+        if !cfg!(feature = "ethos5m")
+            || !state.subject.grant(scope).is_some_and(|g| g.can_send)
+            || state.subject.external_profile(scope).is_none()
+        {
+            return Err(Error::Scope.into());
+        }
+        Ok(())
+    }
+
     /// Replace local consent. An actual change starts a fresh generation.
     pub fn set_personality(
         &mut self,
         who: &EditorIdentity,
         scope: &Scope,
-        life: LifeId,
-        version: i64,
+        consent: PersonalityConsent,
         binding: Option<&str>,
         clock: &impl Clock,
     ) -> Result<PersonalitySettings> {
         self.change_in_room(clock, OPERATION, scope, |tx, state, at| {
             state.active()?;
+            consent.check(state, scope, at)?;
             editor::daily_operator(tx, state, who, scope, at)?;
             let old = state.personality(scope)?;
-            if old.life != life || old.version != version {
-                return Err(StoreError::Stale);
-            }
             if let Some(digest) = binding {
                 if !cfg!(feature = "ethos5m")
                     || digest.len() != 64
@@ -420,7 +469,7 @@ impl Ledger {
                 .retain(|row| row.scope != *scope);
             state.subject.personalities.push(Control {
                 scope: scope.clone(),
-                version: version.checked_add(1).ok_or(StoreError::Stale)?,
+                version: consent.version.checked_add(1).ok_or(StoreError::Stale)?,
                 binding_sha256: binding.map(str::to_owned),
                 operator: who.operator.clone(),
                 updated_at: at,

@@ -281,3 +281,102 @@ fn missing_or_damaged_optional_model_keeps_the_ordinary_console_working() {
         assert_eq!(r.status(), 503);
     }
 }
+
+#[test]
+fn first_use_is_explicit_scoped_and_never_uses_an_arbitrary_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let state = host.info();
+    let room = state["rooms"][0]["id"].as_str().unwrap();
+    let path = format!("/api/rooms/{room}/personality");
+    let inspect = || {
+        host.get(&path)
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
+    };
+    let info = inspect();
+    assert_eq!(info["download"]["status"], "not_installed");
+    assert_eq!(info["download"]["supported"], true);
+    assert_eq!(info["download"]["repo"], "Kohaku2580/ethos-5m-open-v0.1.0");
+    assert_eq!(
+        info["download"]["e5_repo"],
+        "intfloat/multilingual-e5-small"
+    );
+    assert_eq!(info["download"]["bytes"], 0);
+    assert!(info["download"]["total"].as_u64().unwrap() > 470_000_000);
+    let mut request =
+        json!({"life":state["life"],"version":0,"model_version":0,"enabled":true,"download":true});
+    assert_eq!(host.post(&path, request.clone()).status(), 400);
+    host.send(room, "source", "I promised to bring the telescope", None);
+    let mock = super::bindings::Endpoint::with_learning("local", vec![]);
+    mock.install(&host, "test");
+    super::bindings::activate_initial(&host, room, "test");
+    assert_eq!(host.post(&path, request.clone()).status(), 409);
+    request["model_version"] = json!(1);
+    let mut no_install = request.clone();
+    no_install.as_object_mut().unwrap().remove("download");
+    assert_eq!(host.post(&path, no_install).status(), 400);
+    for (field, bad, status) in [
+        ("url", json!("http://127.0.0.1:1/untrusted"), 422),
+        ("enabled", json!(false), 400),
+        ("version", json!(1), 409),
+        ("life", json!("00000000-0000-4000-8000-000000000022"), 409),
+    ] {
+        let mut changed = request.clone();
+        changed[field] = bad;
+        assert_eq!(host.post(&path, changed).status(), status, "{field}");
+    }
+    let raw = format!("{}{path}", host.url);
+    assert_eq!(
+        host.client
+            .post(&raw)
+            .bearer_auth(BRIDGE)
+            .header("x-aionema-request", "console")
+            .json(&request)
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    host.post(
+        &format!("/api/rooms/{room}/research/start"),
+        json!({"experiment":"no-install"}),
+    )
+    .error_for_status()
+    .unwrap();
+    assert_eq!(host.post(&path, request).status(), 409);
+    assert_eq!(inspect()["enabled"], false);
+    assert_eq!(mock.count(), 0);
+    assert!(!dir.path().join("models").exists());
+}
+
+#[test]
+fn manual_configuration_is_never_replaced_by_a_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let manually_configured = dir.path().join("my-weights");
+    std::fs::create_dir(&manually_configured).unwrap();
+    let file = manually_configured.join("manifest.json");
+    std::fs::write(&file, b"broken but user-owned").unwrap();
+    let h = Host::with_env(
+        dir.path(),
+        &[(
+            "AIONEMA_ETHOS_BUNDLE",
+            manually_configured.display().to_string(),
+        )],
+    );
+    let state = h.info();
+    let room = state["rooms"][0]["id"].as_str().unwrap();
+    let mock = super::bindings::Endpoint::with_learning("fixture", vec![]);
+    mock.install(&h, "fixture");
+    super::bindings::activate_initial(&h, room, "fixture");
+    let path = format!("/api/rooms/{room}/personality");
+    let status = h.get(&path).json::<Value>().unwrap();
+    assert_eq!(status["download"]["supported"], false);
+    assert_eq!(status["download"]["status"], "manual");
+    assert_eq!(h.post(&path,json!({"life":state["life"],"version":0,"model_version":1,"enabled":true,"download":true})).status(),400);
+    assert_eq!(mock.count(), 0);
+    assert!(!dir.path().join("models").exists());
+    assert_eq!(std::fs::read(file).unwrap(), b"broken but user-owned");
+}

@@ -1,0 +1,169 @@
+{
+  "ethos_repo": "Kohaku2580/ethos-5m-open-v0.1.0",
+  "ethos_revision": "edb7cfde1347b871c88051fb27b4a60f9914dbe8",
+  "e5_repo": "intfloat/multilingual-e5-small",
+  "e5_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+  "files": [
+    {
+      "path": "ethos/model.safetensors",
+      "source": "ethos",
+      "remote": "model.safetensors",
+      "bytes": 20077384,
+      "sha256": "4c4f7cd16535d6aa684efab2695eb82d33227681fba3ee038baf44a1e0a940d2"
+    },
+    {
+      "path": "ethos/initial_state.safetensors",
+      "source": "ethos",
+      "remote": "initial_state.safetensors",
+      "bytes": 69960,
+      "sha256": "1bebc3896f918d72e39bd0b122c8797e7d1c537bf10d80351bc1e3bd4af49516"
+    },
+    {
+      "path": "ethos/memory_projection.safetensors",
+      "source": "ethos",
+      "remote": "memory_projection.safetensors",
+      "bytes": 98384,
+      "sha256": "1f8cc68037cfa78ed33f39830302f4dac0e150814ce58e4899ef3fdf12a566e7"
+    },
+    {
+      "path": "ethos/feature_schema.json",
+      "source": "ethos",
+      "remote": "feature_schema.json",
+      "bytes": 5578,
+      "sha256": "81970605c8f37802d32e6395b17d395a848ac0bfd388b2b4ceceaa813c185183"
+    },
+    {
+      "path": "ethos/action_schema.json",
+      "source": "ethos",
+      "remote": "action_schema.json",
+      "bytes": 1722,
+      "sha256": "8bfef4bbb0f7cf5491d28703aec18f62dd8808ebc86c760d23cd52182a2c03e2"
+    },
+    {
+      "path": "ethos/model_config.json",
+      "source": "ethos",
+      "remote": "model_config.json",
+      "bytes": 1440,
+      "sha256": "b82235a76ba37803957e0dd0b4de0740b6b88db2d861f7927a8defa340cf20da"
+    },
+    {
+      "path": "ethos/TRAINING_CONFIG.yaml",
+      "source": "ethos",
+      "remote": "TRAINING_CONFIG.yaml",
+      "bytes": 402,
+      "sha256": "58ee5492983a97994b5f5fdae0bac261d8c7548753bc22b71d8e569f25cb3d68"
+    },
+    {
+      "path": "ethos/examples/synthetic_golden_vectors.safetensors",
+      "source": "ethos",
+      "remote": "examples/synthetic_golden_vectors.safetensors",
+      "bytes": 1005873,
+      "sha256": "b67d590110edad66c85a24f4ae1ec08860c1138d30fca5d9c2622dc1d035a992"
+    },
+    {
+      "path": "ethos/LICENSE",
+      "source": "ethos",
+      "remote": "LICENSE",
+      "bytes": 34523,
+      "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    },
+    {
+      "path": "ethos/NOTICE",
+      "source": "ethos",
+      "remote": "NOTICE",
+      "bytes": 225,
+      "sha256": "64dca407ec7cc78054faaf401855ea6fe22743867e189423b60858b0e0312130"
+    },
+    {
+      "path": "ethos/manifest.json",
+      "source": "ethos",
+      "remote": "manifest.json",
+      "bytes": 1708,
+      "sha256": "4bd189406b2c9461920011982869c385e4cebe3498ca6dc4f2cce0dfc0a589fd"
+    },
+    {
+      "path": "e5/e5-snapshot/models--intfloat--multilingual-e5-small/snapshots/614241f622f53c4eeff9890bdc4f31cfecc418b3/config.json",
+      "source": "e5",
+      "remote": "config.json",
+      "bytes": 655,
+      "sha256": "69137736cab8b8903a07fe8afaafdda25aac55415a12a55d1bffa9f581abf959"
+    },
+    {
+      "path": "e5/e5-snapshot/models--intfloat--multilingual-e5-small/snapshots/614241f622f53c4eeff9890bdc4f31cfecc418b3/model.safetensors",
+      "source": "e5",
+      "remote": "model.safetensors",
+      "bytes": 470641600,
+      "sha256": "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477"
+    },
+    {
+      "path": "e5/e5-snapshot/models--intfloat--multilingual-e5-small/snapshots/614241f622f53c4eeff9890bdc4f31cfecc418b3/sentencepiece.bpe.model",
+      "source": "e5",
+      "remote": "sentencepiece.bpe.model",
+      "bytes": 5069051,
+      "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+    },
+    {
+      "path": "e5/e5-snapshot/models--intfloat--multilingual-e5-small/snapshots/614241f622f53c4eeff9890bdc4f31cfecc418b3/special_tokens_map.json",
+      "source": "e5",
+      "remote": "special_tokens_map.json",
+      "bytes": 167,
+      "sha256": "d05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7"
+    },
+    {
+      "path": "e5/e5-snapshot/models--intfloat--multilingual-e5-small/snapshots/614241f622f53c4eeff9890bdc4f31cfecc418b3/tokenizer_config.json",
+      "source": "e5",
+      "remote": "tokenizer_config.json",
+      "bytes": 443,
+      "sha256": "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b"
+    },
+    {
+      "path": "e5/e5-snapshot/models--intfloat--multilingual-e5-small/snapshots/614241f622f53c4eeff9890bdc4f31cfecc418b3/tokenizer.json",
+      "source": "e5",
+      "remote": "tokenizer.json",
+      "bytes": 17082730,
+      "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+    },
+    {
+      "path": "e5/e5-snapshot/models--intfloat--multilingual-e5-small/refs/main",
+      "source": "ethos",
+      "remote": "e5/refs/main",
+      "bytes": 40,
+      "sha256": "a0483470d5c17d17977d1aaa82c6ce9ac92fbe16c044cdda78dc623f58bf2899"
+    },
+    {
+      "path": "e5/reference/synthetic_reference.json",
+      "source": "ethos",
+      "remote": "e5/reference/synthetic_reference.json",
+      "bytes": 184066,
+      "sha256": "3eeffa3b87cd80b8c04bf02bfb7e4e2f0a94ad5bfb3d8346ea6fea9ad3369d3a"
+    },
+    {
+      "path": "e5/retriever/configs/feature_schema.json",
+      "source": "ethos",
+      "remote": "feature_schema.json",
+      "bytes": 5578,
+      "sha256": "81970605c8f37802d32e6395b17d395a848ac0bfd388b2b4ceceaa813c185183"
+    },
+    {
+      "path": "e5/retriever/configs/TRAINING_CONFIG.yaml",
+      "source": "ethos",
+      "remote": "TRAINING_CONFIG.yaml",
+      "bytes": 402,
+      "sha256": "58ee5492983a97994b5f5fdae0bac261d8c7548753bc22b71d8e569f25cb3d68"
+    },
+    {
+      "path": "e5/retriever/configs/memory_projection.safetensors",
+      "source": "ethos",
+      "remote": "memory_projection.safetensors",
+      "bytes": 98384,
+      "sha256": "1f8cc68037cfa78ed33f39830302f4dac0e150814ce58e4899ef3fdf12a566e7"
+    },
+    {
+      "path": "e5/inventory.json",
+      "source": "ethos",
+      "remote": "e5/inventory.json",
+      "bytes": 2410,
+      "sha256": "f4a5363a60121781ce32c18830008c29f471c235e6aca2998051be68318e33b6"
+    }
+  ]
+}

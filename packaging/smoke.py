@@ -254,6 +254,12 @@ class Console:
         assert personality["scope"] == state["rooms"][0]["scope"]
         assert not personality["enabled"] and personality["observations"] == 0
         assert personality["model"] is None
+        hub = personality["download"]
+        assert hub["supported"] and hub["status"] == "not_installed"
+        assert hub["bytes"] == 0 and hub["total"] > 470_000_000
+        assert hub["repo"] == "Kohaku2580/ethos-5m-open-v0.1.0"
+        assert hub["e5_repo"] == "intfloat/multilingual-e5-small"
+        assert len(hub["revision"]) == len(hub["e5_revision"]) == 40
         if seed:
             turn = self.call(f"/api/rooms/{room}/messages", {
                 "id": "release-smoke", "text": "moonstep means a night walk", "attachment": None})

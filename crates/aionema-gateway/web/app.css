@@ -1055,6 +1055,11 @@ dialog::backdrop {
 #personality-scope span {
   white-space: pre;
 }
+.personality-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 #personality-summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1111,8 +1116,12 @@ dialog::backdrop {
   margin-top: 12px;
 }
 #personality-dialog {
-  width: min(540px, calc(100vw - 24px));
+  width: min(560px, calc(100vw - 24px));
   padding: clamp(16px, 4vw, 26px);
+  overscroll-behavior: contain;
+}
+#personality-prompt {
+  width: fit-content;
 }
 #personality-target,
 #model-cost {
@@ -1135,6 +1144,53 @@ dialog::backdrop {
   flex-shrink: 0;
   accent-color: var(--action);
 }
+#personality-install {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+  margin-block: 16px;
+}
+#personality-install p {
+  margin: 4px 0;
+  font-size: 14px;
+}
+#personality-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+#personality-sources a {
+  color: var(--action);
+  font-size: 14px;
+  text-underline-offset: 3px;
+  padding-block: 8px;
+}
+#personality-target span {
+  display: block;
+}
+#personality-progress {
+  margin-block: 16px;
+}
+#personality-step {
+  font-weight: 600;
+}
+#personality-bytes {
+  display: block;
+  width: 100%;
+  height: 14px;
+  margin: 6px 0;
+  accent-color: var(--action);
+}
+#personality-size {
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#personality-feedback.pending,
+#personality-panel #personality-status.pending {
+  color: var(--muted);
+}
 #personality-form .rowhead {
   margin-top: 20px;
 }
@@ -1147,6 +1203,16 @@ dialog::backdrop {
   flex-wrap: wrap;
 }
 @media (max-width: 720px) {
+  #personality-dialog {
+    max-height: 94svh;
+  }
+  #personality-start p {
+    margin-block: 10px;
+  }
+  #personality-install {
+    margin-block: 12px;
+    padding: 10px;
+  }
   #personality-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
@@ -1168,8 +1234,17 @@ dialog::backdrop {
     flex: 1;
     padding-inline: 8px;
   }
-  #personality-change {
+  .personality-actions {
     flex: 1 1 100%;
+  }
+  .personality-actions button {
+    flex: 1;
+    padding-inline: 8px;
+  }
+  #personality-sources a {
+    font-size: 13px;
+    min-height: 44px;
+    padding-block: 10px;
   }
 }
 #binding-dialog {

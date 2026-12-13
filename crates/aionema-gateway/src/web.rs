@@ -6,6 +6,8 @@ mod binding;
 mod branches;
 #[cfg(feature = "ethos5m")]
 mod ethos;
+#[cfg(feature = "ethos5m")]
+mod hub;
 mod intake;
 mod learning_settings;
 mod life_archive;
@@ -57,7 +59,7 @@ impl App {
         }
         Ok(Self {
             #[cfg(feature = "ethos5m")]
-            ethos: Arc::new(ethos::Backend::configured(shadow)),
+            ethos: Arc::new(ethos::Backend::configured(shadow, &data)),
             data,
             shadow,
             instance_marker,
@@ -102,6 +104,7 @@ impl IntoResponse for HostError {
                 "无法读取文件或完成隔离回放。".into(),
             ),
             Self::Platform => (StatusCode::BAD_GATEWAY, "平台服务暂时不可用。".into()),
+            Self::ModelDownload(message) => (StatusCode::BAD_GATEWAY, message),
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "请使用管理员访问令牌登录。".into(),

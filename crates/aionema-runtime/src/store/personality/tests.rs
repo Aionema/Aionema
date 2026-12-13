@@ -104,15 +104,52 @@ fn observe(db: &mut Ledger, id: &str, text: &str) {
     assert!(db.observe(message(&room(), id, text), &NOW).unwrap());
 }
 
-fn configure(db: &mut Ledger, version: i64, hash: Option<&str>) -> Result<PersonalitySettings> {
-    db.set_personality(
-        &operator(),
-        &room(),
-        db.snapshot()?.birth().life_id,
+fn consent(db: &Ledger, version: i64) -> PersonalityConsent {
+    let state = db.snapshot().unwrap();
+    PersonalityConsent {
+        life: state.birth().life_id,
         version,
-        hash,
-        &NOW,
-    )
+        model_version: state.subject.model_version(&room()),
+        login_expires_at: 500,
+    }
+}
+
+fn configure(db: &mut Ledger, version: i64, hash: Option<&str>) -> Result<PersonalitySettings> {
+    db.set_personality(&operator(), &room(), consent(db, version), hash, &NOW)
+}
+
+#[test]
+fn expired_or_rebound_consent_fails_at_install_check_and_at_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life"), false);
+    let expected = consent(&db, 0);
+    let before = db.snapshot().unwrap().revision();
+    #[cfg(feature = "ethos5m")]
+    db.check_personality_install(&operator(), &room(), expected, &NOW)
+        .unwrap();
+    for (request, clock) in [
+        (expected, Timestamp(expected.login_expires_at)),
+        (
+            PersonalityConsent {
+                model_version: 99,
+                login_expires_at: 600,
+                ..expected
+            },
+            Timestamp(501),
+        ),
+    ] {
+        assert!(matches!(
+            db.check_personality_install(&operator(), &room(), request, &clock),
+            Err(StoreError::Stale)
+        ));
+        assert!(matches!(
+            db.set_personality(&operator(), &room(), request, Some(HASH), &clock),
+            Err(StoreError::Stale)
+        ));
+    }
+    let state = db.snapshot().unwrap();
+    assert_eq!(state.revision(), before);
+    assert!(!state.personality(&room()).unwrap().enabled);
 }
 
 #[derive(Default)]
@@ -491,12 +528,21 @@ mod enabled {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("life");
         let mut db = start(&path, false);
-        let life = db.snapshot().unwrap().birth().life_id;
+        let expected = consent(&db, 0);
         observe(&mut db, "prior", "Moonbell means a night shift.");
         assert!(configure(&mut db, 0, Some("unverified")).is_err());
         assert!(
-            db.set_personality(&operator(), &other(), life, 0, Some(HASH), &NOW)
-                .is_err()
+            db.set_personality(
+                &operator(),
+                &other(),
+                PersonalityConsent {
+                    model_version: 0,
+                    ..expected
+                },
+                Some(HASH),
+                &NOW
+            )
+            .is_err()
         );
         let stranger = start(&dir.path().join("other"), false)
             .snapshot()
@@ -504,8 +550,17 @@ mod enabled {
             .birth()
             .life_id;
         assert!(
-            db.set_personality(&operator(), &room(), stranger, 0, Some(HASH), &NOW)
-                .is_err()
+            db.set_personality(
+                &operator(),
+                &room(),
+                PersonalityConsent {
+                    life: stranger,
+                    ..expected
+                },
+                Some(HASH),
+                &NOW
+            )
+            .is_err()
         );
         db.enable_editor(&operator(), &room(), "experiment", 500, &NOW)
             .unwrap();

@@ -21,6 +21,7 @@
 !/crates/*/src/
 !/crates/*/src/**/
 !/crates/*/src/**/*.rs
+!/crates/aionema-gateway/src/web/hub/pins.json
 
 !/README.en.md
 !/README.zh-CN.md

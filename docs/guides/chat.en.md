@@ -7,7 +7,7 @@
 From a repository checkout, use Rust 1.85 or newer and a C compiler.
 
 ```sh
-cargo run --locked -p aionema-gateway --bin aionema -- serve
+cargo run --locked -p aionema-gateway --features ethos5m --bin aionema -- serve
 ```
 
 Open [the local console](http://127.0.0.1:8787). On first launch the terminal prints a deployer token once. Paste it into the sign-in form. The **会话** view lets you send text and pictures to Aster. The built-in local rule mode can learn explicit definitions, repeated phrases, personal self-reports, promises and sticker usage. For free-form model responses, open **模型服务**, add a profile, save it and select **使用此服务**. Selection authorizes the profile for the current conversation. The unbound local console can simulate replies. Replacing a profile clears its previous bindings. Its credential stays in local service configuration outside the life archive. Subsequent profile changes use a checkpoint comparison and an explicit switch. [Switch or restore a room model](providers.en.md#switch-model)

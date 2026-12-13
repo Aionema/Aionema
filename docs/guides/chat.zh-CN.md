@@ -7,7 +7,7 @@
 在仓库根目录运行以下命令。需要 Rust 1.85 或更新版本，以及一个 C 编译器。
 
 ```sh
-cargo run --locked -p aionema-gateway --bin aionema -- serve
+cargo run --locked -p aionema-gateway --features ethos5m --bin aionema -- serve
 ```
 
 打开[本机管理台](http://127.0.0.1:8787)。首次启动时，终端会显示一次部署者访问令牌，粘贴后即可登录。在「会话」里给 Aster 发消息或图片。本机模拟可以学习明确解释的黑话、重复表达、人物自述、承诺和表情使用情境。要自由对话，在「模型服务」里添加、保存配置，再点击「使用此服务」。每个会话单独选用服务。未绑定服务的本机会话可用于模拟。替换模型配置后，需在相应会话重新选用。模型密钥留在本地服务配置，与主体档案分开。后续更换服务时，可以先在检查点比较并逐项核对，再切换或回退。[会话模型切换与回退](providers.zh-CN.md#switch-model)

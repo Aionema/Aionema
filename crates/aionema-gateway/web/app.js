@@ -605,12 +605,16 @@ const personality = (() => {
   const panel = $("personality-panel"),
     dialog = $("personality-dialog"),
     change = $("personality-change"),
+    restore = $("personality-restore"),
+    install = $("personality-install"),
+    progress = $("personality-progress"),
     consent = $("personality-consent"),
     confirm = $("personality-confirm"),
     cancel = $("personality-cancel"),
     feedback = $("personality-feedback"),
     shortcut = $("model-shortcut");
-  let current = null;
+  let current = null,
+    timer;
 
   function active(s) {
     return (
@@ -622,9 +626,17 @@ const personality = (() => {
       !store.continuity
     );
   }
+  function stopPolling() {
+    clearTimeout(timer);
+    timer = null;
+  }
   function reset() {
+    stopPolling();
     current = null;
     if (dialog.open) dialog.close();
+    restore.hidden = install.hidden = progress.hidden = true;
+    $("personality-transfer").append(progress);
+    replace("personality-sources");
     consent.checked = false;
     panel.hidden = true;
     change.disabled = true;
@@ -633,7 +645,7 @@ const personality = (() => {
     $("personality-paused").hidden = true;
     replace("personality-paused");
     $("personality-refresh").hidden = true;
-    $("personality-status").classList.remove("saved");
+    $("personality-status").classList.remove("saved", "pending");
     $("personality-details").open = false;
     $("personality-details").hidden = $("personality-summary").hidden = true;
     for (const id of [
@@ -647,6 +659,110 @@ const personality = (() => {
       "feedback",
     ])
       replace("personality-" + id);
+  }
+  function canDownload({ available, download }) {
+    return (
+      !available &&
+      download?.supported === true &&
+      ["not_installed", "failed"].includes(download.status) &&
+      Number.isSafeInteger(download.total) &&
+      download.total > 0
+    );
+  }
+  function size(bytes) {
+    return (bytes / 1048576).toFixed(1) + " MiB";
+  }
+  function source(repo, revision) {
+    const link = el("a", repo);
+    link.href =
+      "https://huggingface.co/" +
+      repo.split("/").map(encodeURIComponent).join("/") +
+      (/^[0-9a-f]{40}$/.test(revision) ? "/tree/" + revision : "");
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  }
+  function showProgress(download, submitted) {
+    const { total, bytes, status } = download;
+    const bar = $("personality-bytes");
+    const checking = status === "ready" || bytes >= total;
+    $("personality-step").textContent =
+      status === "ready"
+        ? "文件已就绪，正在核对本会话授权…"
+        : checking
+          ? "正在校验模型文件…"
+          : "正在下载模型文件…";
+    bar.max = total || 1;
+    bar.value = bytes;
+    $("personality-size").textContent =
+      size(bytes) +
+      " / " +
+      size(total) +
+      " · " +
+      Math.floor(bar.position * 100) +
+      "%";
+    const container = $(
+      submitted && dialog.open
+        ? "personality-transfer-dialog"
+        : "personality-transfer",
+    );
+    if (progress.parentElement !== container) container.append(progress);
+    progress.hidden = false;
+  }
+  function poll(s, submitted) {
+    stopPolling();
+    const check = async () => {
+      const ticket = timer;
+      if (
+        !active(s) ||
+        s.busy !== submitted ||
+        (!submitted && store.view !== "models")
+      )
+        return;
+      try {
+        const data = await api(s.path);
+        if (!active(s) || timer !== ticket || s.busy !== submitted) return;
+        if (submitted) {
+          // A shared download becoming ready never authorizes a room. Only
+          // the original POST can commit and report a change to this room.
+          if (
+            data.download?.status === "downloading" ||
+            data.download?.status === "ready"
+          )
+            showProgress(data.download, true);
+        } else if (data.download?.status !== "downloading") {
+          progress.hidden = true;
+          display(s, data);
+          if (data.available) refreshProbes(s);
+          return;
+        } else {
+          showProgress(data.download, false);
+        }
+      } catch (error) {
+        if (!active(s) || timer !== ticket || s.busy !== submitted) return;
+        if (error.status === 403 || error.status === 404) {
+          reset();
+          status("此会话已不可访问，请重新核对授权。");
+          return;
+        }
+        $("personality-step").textContent = "正在重新读取下载进度…";
+      }
+      timer = setTimeout(check, 1200);
+    };
+    timer = setTimeout(check, 700);
+  }
+  async function refreshProbes(s) {
+    try {
+      const state = await api("/api/state");
+      if (!active(s) || state.life !== s.life) return;
+      store.ethosProbe = state.ethos_probe;
+      store.ethosTextProbe = state.ethos_text_probe;
+      $("ethos-open").hidden = !store.research || store.ethosProbe !== "ready";
+      $("ethos-fault").hidden =
+        !store.research || store.ethosProbe !== "invalid";
+    } catch {
+      // Reloading the console also refreshes the optional research probe.
+    }
   }
   function unbound(roomId, structured = false) {
     const room = store.rooms.find((v) => v.id === roomId);
@@ -668,11 +784,16 @@ const personality = (() => {
     return { name: "未绑定外部模型", description: "仅收件，不自动回复。" };
   }
   function unavailable(s) {
-    if (!s.data.available)
+    if (!s.data.available && !canDownload(s.data)) {
+      if (s.data.download?.status === "manual")
+        return "请检查手动配置的 Ethos5M 和 E5 目录。本机不会自动覆盖这些文件。";
+      if (s.data.download?.status === "downloading")
+        return "本机正在下载共享文件，完成后各会话仍按各自的授权运行。";
       return (
         "本机缺少可用且匹配的 Ethos5M 权重或 E5 文本资产。" +
         (s.data.model ? "" : "还需为本会话绑定外部模型。")
       );
+    }
     if (!s.data.model) return "请先为本会话绑定外部模型。";
     if (!store.profiles.items.some((p) => p.name === s.data.model))
       return "当前模型配置已失效或已更改，请重新核对模型服务。";
@@ -690,7 +811,7 @@ const personality = (() => {
       }),
     );
   }
-  function display(s, data) {
+  function matches(s, data) {
     const sameRoom = [
       "platform",
       "account",
@@ -698,21 +819,26 @@ const personality = (() => {
       "conversation",
       "topic",
     ].every((key) => data.scope?.[key] === s.room.scope[key]);
-    if (
-      data.life !== s.life ||
-      !sameRoom ||
-      !Number.isSafeInteger(data.version) ||
-      !Number.isSafeInteger(data.model_version)
-    )
+    return (
+      data.life === s.life &&
+      sameRoom &&
+      Number.isSafeInteger(data.version) &&
+      Number.isSafeInteger(data.model_version)
+    );
+  }
+  function display(s, data) {
+    if (!matches(s, data))
       throw new Error("主体或会话版本已变化，请重新读取。");
     s.data = data;
     const fault = unavailable(s);
-    const paused = data.enabled && !!fault;
+    const paused = data.enabled && (!data.available || !!fault);
     change.textContent = data.enabled ? "停用 Ethos5M" : "启用 Ethos5M";
     change.disabled =
       !!store.research ||
       store.lifecycle !== "active" ||
       (!data.enabled && !!fault);
+    restore.hidden = !data.enabled || !canDownload(data);
+    restore.disabled = change.disabled || !!fault;
     const model = data.model || unbound(s.room.id).name;
     shortcut.textContent = data.enabled
       ? "Ethos5M · " + (paused ? "规划暂停" : model)
@@ -727,7 +853,14 @@ const personality = (() => {
     const record = [
       ["发送权限", s.room.can_send ? "允许发送" : "仅接收"],
       ["模型绑定", "v" + data.model_version],
-      ["本机文本资产", data.available ? "已校验" : "未配置或不匹配"],
+      [
+        "本机文本资产",
+        data.available
+          ? "已校验"
+          : canDownload(data)
+            ? "待下载"
+            : "未配置或不匹配",
+      ],
     ];
     if (data.operator) record.push(["操作人", data.operator]);
     if (data.updated_at) record.push(["更新时间", date(data.updated_at)]);
@@ -742,14 +875,35 @@ const personality = (() => {
       : data.version
         ? "Ethos5M 已停用，下次启用时从头开始。"
         : "Ethos5M 可在本机维护本会话的人格状态。";
-    $("personality-note").textContent = description;
+    const hint = canDownload(data)
+      ? data.enabled
+        ? "请重新下载本机模型文件，已纳入的消息会保留。"
+        : "确认授权后将从 Hugging Face 下载 " +
+          size(data.download.total) +
+          " 的模型文件。"
+      : "";
+    $("personality-note").textContent = description + hint;
+    $("personality-status").classList.remove("pending", "saved");
     $("personality-paused").hidden = !paused || !!store.research;
-    $("personality-paused").textContent = paused ? description + fault : "";
+    $("personality-paused").textContent = paused
+      ? description + (fault || hint)
+      : "";
     $("personality-status").textContent = store.research
       ? "退出研究模式后才能更改本会话人格。"
       : store.lifecycle !== "active"
         ? "唤醒主体后才能更改本会话人格。"
-        : fault;
+        : fault ||
+          (data.download?.status === "failed"
+            ? data.download.error || "下载失败，可重新确认后重试。"
+            : "");
+    if (
+      !data.available &&
+      data.download?.status === "downloading" &&
+      store.view === "models"
+    ) {
+      showProgress(data.download, false);
+      poll(s, false);
+    }
     if (store.view === "models")
       renderModelRows(s.room.id, store.profiles.versions?.[s.room.id] || 0);
   }
@@ -774,7 +928,11 @@ const personality = (() => {
     $("personality-note").textContent = "正在读取人格设置…";
     try {
       const data = await api(s.path);
-      if (active(s)) display(s, data);
+      if (active(s)) {
+        display(s, data);
+        if (data.available && store.ethosTextProbe !== "ready")
+          refreshProbes(s);
+      }
     } catch (error) {
       if (!active(s)) return;
       $("personality-note").textContent = "无法确认本会话的人格设置。";
@@ -786,46 +944,105 @@ const personality = (() => {
   document.addEventListener("aionema-session-ended", reset);
   $("personality-refresh").onclick = () =>
     initialize().catch((e) => status(e.message));
-  change.onclick = () => {
-    const s = current;
-    if (!active(s) || store.view !== "models" || !s.data || change.disabled)
-      return;
-    const enabling = !s.data.enabled;
+  function prompt(s, repair, failure = "") {
+    if (!active(s) || store.view !== "models" || !s.data || s.busy) return;
+    const enable = !s.data.enabled || repair;
+    const download = enable && canDownload(s.data);
+    if (repair && (!download || !s.data.enabled || restore.disabled)) return;
+    if (change.disabled) return;
+    s.repair = repair;
+    // Keep the exact offer shown to the operator. A background progress
+    // refresh must not change its version, intent or network permission.
+    const { life, version, model_version } = s.data;
+    s.offer = { life, version, enabled: enable, model_version };
+    if (download) s.offer.download = true;
     const profile = store.profiles.items.find((p) => p.name === s.data.model);
-    $("personality-prompt").textContent = enabling
-      ? "启用 Ethos5M 人格"
-      : "停用 Ethos5M 人格";
-    $("personality-target").textContent =
-      roomLabel(s.room) +
-      " · " +
-      (profile ? modelName(profile) : s.data.model || "未绑定外部模型") +
-      " · 模型绑定 v" +
-      s.data.model_version;
-    $("personality-start").hidden = !enabling;
-    $("personality-stop").hidden = enabling;
+    $("personality-prompt").textContent = repair
+      ? "重新下载人格模型"
+      : enable
+        ? "启用 Ethos5M 人格"
+        : "停用 Ethos5M 人格";
+    replace(
+      "personality-target",
+      roomLabel(s.room),
+      el(
+        "span",
+        (profile ? modelName(profile) : s.data.model || "未绑定外部模型") +
+          " · 模型绑定 v" +
+          s.data.model_version,
+      ),
+    );
+    $("personality-start").hidden = !enable;
+    $("personality-stop").hidden = enable;
     $("personality-after-stop").textContent = s.data.model
       ? "当前外部模型仍负责规划和回答，后续消息仍可能产生费用。"
       : unbound(s.room.id, true).description;
-    feedback.textContent = "";
+    $("personality-continuity").textContent = repair
+      ? "只恢复本机模型文件，保留当前人格版本和已纳入的消息。"
+      : "Ethos5M 在本机维护人格，只用本会话启用后收到的新消息更新。";
+    install.hidden = !download;
+    if (download) {
+      const d = s.data.download;
+      $("personality-install-title").textContent =
+        "Ethos5M 与 E5 · " + size(d.total);
+      replace(
+        "personality-sources",
+        source(d.repo, d.revision),
+        source(d.e5_repo || "intfloat/multilingual-e5-small", d.e5_revision),
+      );
+    }
+    $("personality-terms").textContent = download
+      ? "我同意联网下载，授权本会话向外部模型发送人格摘要，了解调用费用。"
+      : "我授权本会话使用人格摘要并调用外部模型，了解可能产生的费用。";
+    feedback.classList.remove("pending");
+    feedback.textContent = failure;
     consent.checked = false;
-    consent.disabled = !enabling;
+    consent.disabled = !enable;
     cancel.disabled = false;
-    confirm.textContent = enabling ? "授权并启用" : "确认停用";
-    confirm.disabled = enabling;
-    dialog.showModal();
-    $("personality-prompt").focus();
+    cancel.textContent = "取消";
+    confirm.hidden = false;
+    confirm.textContent = repair
+      ? "确认下载"
+      : !enable
+        ? "确认停用"
+        : failure
+          ? "重试并启用"
+          : "授权并启用";
+    confirm.disabled = enable;
+    if (!dialog.open) dialog.showModal();
+    (failure ? feedback : $("personality-prompt")).focus();
+  }
+  change.onclick = async () => {
+    // A repair may continue in the background. The operator can still
+    // revoke consent after re-reading the current room and generation.
+    if (current?.busy && current.repair) {
+      const previous = current;
+      await load();
+      if (current?.room.id !== previous.room.id || !current?.data?.enabled)
+        return;
+    }
+    prompt(current, false);
   };
+  restore.onclick = () => prompt(current, true);
   consent.onchange = () => {
     confirm.disabled = !consent.checked || !!current?.busy;
   };
   cancel.onclick = () => dialog.close();
   dialog.addEventListener("cancel", (e) => {
-    if (current?.busy) e.preventDefault();
+    if (current?.busy && !current.downloading) e.preventDefault();
   });
   dialog.addEventListener("close", () => {
-    if (!dialog.open) {
-      consent.checked = false;
-      $("personality-target").textContent = "";
+    if (dialog.open) return;
+    consent.checked = false;
+    $("personality-target").textContent = "";
+    $("personality-transfer").append(progress);
+    if (current?.busy && current.downloading) {
+      if (current.repair) change.disabled = false;
+      $("personality-status").classList.add("pending");
+      $("personality-note").textContent = current.repair
+        ? "正在恢复本机模型文件，保留原有人格状态。"
+        : "文件校验后会再次核对本会话授权。";
+      $("personality-status").textContent = "下载在后台继续。";
     }
   });
   $("personality-form").onsubmit = async (e) => {
@@ -839,44 +1056,90 @@ const personality = (() => {
       !s.data ||
       s.busy ||
       confirm.disabled ||
-      (!s.data.enabled && (!consent.checked || unavailable(s)))
+      store.lifecycle !== "active"
     )
       return;
-    const { life, version, enabled, model_version } = s.data;
+    const { enabled: enable, version, model_version } = s.offer;
+    if (enable && (!consent.checked || unavailable(s))) return;
+    s.downloading = !!s.offer.download;
     s.busy = true;
-    confirm.disabled = cancel.disabled = consent.disabled = true;
+    change.disabled =
+      restore.disabled =
+      confirm.disabled =
+      consent.disabled =
+        true;
+    cancel.disabled = !s.downloading;
+    feedback.classList.add("pending");
     feedback.textContent = "正在保存…";
+    if (s.downloading) {
+      $("personality-start").hidden = confirm.hidden = true;
+      cancel.textContent = "收起进度";
+      feedback.textContent =
+        "收起后仍会在后台下载。文件校验后会再次核对本会话授权。";
+      showProgress({ ...s.data.download, bytes: 0 }, true);
+      cancel.focus();
+      poll(s, true);
+    }
     try {
-      const result = await api(s.path, "POST", {
-        life,
-        version,
-        enabled: !enabled,
-        model_version,
-      });
+      const result = await api(s.path, "POST", s.offer);
       if (!active(s)) return;
-      if (result.enabled === enabled)
-        throw new Error("设置未更新，请重新读取。");
+      stopPolling();
+      s.busy = false;
+      progress.hidden = true;
+      if (
+        result.enabled !== enable ||
+        result.model_version !== model_version ||
+        (s.repair &&
+          (result.version !== version ||
+            result.binding_sha256 !== s.data.binding_sha256)) ||
+        (s.downloading && !result.available)
+      )
+        throw new Error("设置已变化，请重新核对。");
       display(s, result);
-      dialog.close();
-      status("");
+      if (dialog.open) {
+        dialog.close();
+        status("");
+        change.focus();
+      }
       if (!$("personality-status").textContent) {
         $("personality-status").classList.add("saved");
-        $("personality-status").textContent = enabled
-          ? "已改用结构化人格。"
-          : "本会话已启用 Ethos5M。";
+        $("personality-status").textContent = s.repair
+          ? "已恢复模型文件，本会话人格版本不变。"
+          : !enable
+            ? "已改用结构化人格。"
+            : "本会话已启用 Ethos5M。";
       }
-      change.focus();
+      if (s.downloading) refreshProbes(s);
     } catch (error) {
       if (!active(s)) return;
+      stopPolling();
+      s.busy = false;
+      progress.hidden = true;
+      if (s.downloading && error.status === 502) {
+        const updated = await api(s.path).catch(() => null);
+        if (!active(s)) return;
+        if (
+          updated &&
+          matches(s, updated) &&
+          updated.version === version &&
+          updated.model_version === model_version &&
+          updated.enabled === s.repair &&
+          canDownload(updated)
+        ) {
+          display(s, updated);
+          const failure = updated.download.error || error.message;
+          if (dialog.open) prompt(s, s.repair, failure);
+          else $("personality-status").textContent = failure;
+          return;
+        }
+      }
       dialog.close();
       status(
         error.status === 409
-          ? "人格或模型版本已变化，请重新核对并确认。"
+          ? "人格或模型版本已变化，或本机正在下载。请重新核对后确认。"
           : error.message,
       );
       await initialize().catch((e) => status(e.message));
-    } finally {
-      s.busy = false;
     }
   };
   return { load, reset, unbound };

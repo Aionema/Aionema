@@ -14,6 +14,7 @@ use aionema_runtime::ethos::{
 };
 use axum::extract::rejection::JsonRejection;
 use serde::de::DeserializeOwned;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -60,26 +61,121 @@ impl Model {
 pub(super) struct Backend {
     model: Model,
     slot: Semaphore,
+    managed: bool,
+    installed: OnceLock<Model>,
+    transfer: Mutex<Transfer>,
 }
+
+#[derive(Default)]
+struct Transfer {
+    fetching: bool,
+    bytes: u64,
+    error: Option<String>,
+}
+
 impl Backend {
+    fn current(&self) -> &Model {
+        self.installed.get().unwrap_or(&self.model)
+    }
+
     pub(super) fn bundle(&self) -> Option<&Bundle> {
-        match &self.model {
+        match self.current() {
             Model::Text(bundle) => Some(bundle),
             _ => None,
         }
     }
 
-    pub(super) fn configured(shadow: bool) -> Self {
-        let model = std::env::var_os("AIONEMA_ETHOS_BUNDLE")
-            .filter(|_| !shadow)
-            .map_or(Model::Unconfigured, |path| Model::open(Path::new(&path)));
+    pub(super) fn configured(shadow: bool, data: &Path) -> Self {
+        let manual = std::env::var_os("AIONEMA_ETHOS_BUNDLE");
+        let managed = !shadow && manual.is_none() && std::env::var_os("AIONEMA_ETHOS_E5").is_none();
+        let mut transfer = Transfer::default();
+        let model = if managed {
+            match hub::cached(data) {
+                Ok(Some(bundle)) => Model::Text(Box::new(bundle)),
+                Ok(None) => Model::Unconfigured,
+                Err(message) => {
+                    transfer.error = Some(message);
+                    Model::Unconfigured
+                }
+            }
+        } else {
+            manual
+                .filter(|_| !shadow)
+                .map_or(Model::Unconfigured, |path| Model::open(Path::new(&path)))
+        };
         Self {
             model,
             slot: Semaphore::new(1),
+            managed,
+            installed: OnceLock::new(),
+            transfer: Mutex::new(transfer),
         }
     }
+
+    pub(super) fn download_status(&self) -> Value {
+        let transfer = self.transfer.lock().unwrap_or_else(|e| e.into_inner());
+        let total = hub::total_bytes();
+        let (repo, revision, e5_repo, e5_revision) = hub::metadata();
+        let ready = self.bundle().is_some();
+        let status = if !self.managed {
+            "manual"
+        } else if ready {
+            "ready"
+        } else if transfer.fetching {
+            "downloading"
+        } else if transfer.error.is_some() {
+            "failed"
+        } else {
+            "not_installed"
+        };
+        json!({"supported":self.managed && total!=0,"status":status,"total":total,
+            "bytes":if ready {total}else{transfer.bytes},"error":transfer.error,
+            "repo":repo,"revision":revision,"e5_repo":e5_repo,"e5_revision":e5_revision})
+    }
+
+    /// This operation owns no account/ledger lock. Downloaded assets are shared,
+    /// but installation never enables a room by itself.
+    pub(super) fn install(&self, data: &Path) -> Result<(), HostError> {
+        if !self.managed {
+            return Err(HostError::Bad("已设置手动模型路径，不能自动覆盖。"));
+        }
+        {
+            let mut state = self.transfer.lock().unwrap_or_else(|e| e.into_inner());
+            if self.bundle().is_some() {
+                return Ok(());
+            }
+            if state.fetching {
+                return Err(StoreError::Research("本机正在下载模型，请等待安装完成。").into());
+            }
+            *state = Transfer {
+                fetching: true,
+                ..Default::default()
+            };
+        }
+        let result = hub::install(data, |done, total| {
+            self.transfer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .bytes = done.min(total);
+        });
+        let mut state = self.transfer.lock().unwrap_or_else(|e| e.into_inner());
+        state.fetching = false;
+        match result {
+            Ok(bundle) => {
+                self.installed
+                    .set(Model::Text(Box::new(bundle)))
+                    .map_err(|_| StoreError::Stale)?;
+                Ok(())
+            }
+            Err(error) => {
+                state.error = Some(error.clone());
+                Err(HostError::ModelDownload(error))
+            }
+        }
+    }
+
     pub(super) fn status(&self) -> (&'static str, &'static str) {
-        match &self.model {
+        match self.current() {
             Model::Unconfigured => ("unconfigured", "unconfigured"),
             Model::Invalid => ("invalid", "unconfigured"),
             Model::Encoded {
@@ -285,7 +381,7 @@ fn run<S: Input>(
             "本机探针正在计算，请稍后重试。",
         ));
     };
-    let result = x.sample.compute(&app.ethos.model, &basis, &cancel);
+    let result = x.sample.compute(app.ethos.current(), &basis, &cancel);
     // Reopen both stores at the result boundary: erasure, expiry, logout and branch closure
     // must discard a finished result, even if the request was authorized when it started.
     // The sample has no mainline inputs. Changes in other rooms do not invalidate this branch.
