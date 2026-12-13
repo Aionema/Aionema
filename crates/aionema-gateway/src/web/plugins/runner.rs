@@ -89,6 +89,7 @@ pub(super) struct Invocation<'a> {
     pub text: &'a str,
     pub roles: &'a [&'a str],
     pub group_id: Option<&'a str>,
+    pub event: Option<&'a events::Notice>,
 }
 
 pub(super) fn run(
@@ -101,15 +102,38 @@ pub(super) fn run(
     package.validate()?;
     let manifest = &package.manifest;
     manifest.validate_config(config)?;
-    let limit = if hook(call.kind) { 16 * 1024 } else { 4096 };
+    let observing = subscription(call.kind);
+    let limit = if hook(call.kind) || call.kind == "message_observed" {
+        16 * 1024
+    } else {
+        4096
+    };
     if !manifest.component(call.kind, call.name) || call.text.len() > limit {
         return Err(HostError::Bad(
-            "请选择已注册的组件。钩子输入上限为 16 KiB，其他组件为 4 KiB。",
+            "请选择已注册的组件。消息和钩子输入上限为 16 KiB，其他组件为 4 KiB。",
         ));
     }
     let id = uuid::Uuid::new_v4().to_string();
     let mut request = json!({"protocol":1,"request_id":id,"action":"invoke",
         "kind":call.kind,"name":call.name,"text":call.text,"config":config,"storage":storage});
+    if observing != call.event.is_some() {
+        return Err(INVALID);
+    }
+    if let Some(event) = call.event {
+        if !manifest.allows(call.kind)
+            || !storage.is_empty()
+            || (event.status.is_some() != (call.kind == "delivery_recorded"))
+            || (event.status.is_some() && !call.text.is_empty())
+            || (event.status != Some("delivered")
+                && manifest
+                    .components
+                    .iter()
+                    .any(|c| c.delivered_only && c.name == call.name && c.kind == call.kind))
+        {
+            return Err(INVALID);
+        }
+        request["event"] = serde_json::to_value(event)?;
+    }
     for field in &manifest.settings {
         if field.kind == "number" {
             request["config"][&field.key] = json!(config[&field.key].as_f64().ok_or(INVALID)?);
@@ -171,7 +195,8 @@ pub(super) fn run(
         || (!hook(call.kind) && !result.text.is_empty() && !manifest.allows("reply"))
         || (!result.logs.is_empty() && !manifest.allows("log"))
         || (!result.storage.is_empty() && !manifest.allows("storage"))
-        || (hook(call.kind) && !result.storage.is_empty())
+        || ((hook(call.kind) || observing) && !result.storage.is_empty())
+        || (observing && !result.text.is_empty())
         || (result.blocked
             && (!matches!(call.kind, "after_reply" | "before_send") || !result.text.is_empty()))
         || (matches!(call.kind, "after_reply" | "before_send")

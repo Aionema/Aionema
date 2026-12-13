@@ -281,3 +281,106 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
         .collect::<Vec<_>>();
     assert_eq!(replies, ["Assistant: Sky live", "Sky live"]);
 }
+
+fn observer(host: &Host) -> Value {
+    host.get("/api/plugins?q=demo.observer")
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap()["items"][0]
+        .clone()
+}
+
+fn wait_observers(host: &Host, observations: u64, receipts: u64) -> Value {
+    let end = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let item = observer(host);
+        let rows = &item["observers"];
+        if rows[0]["completed"] == observations && rows[1]["completed"] == receipts {
+            for i in [0, 1] {
+                assert_eq!(rows[i]["failed"], 0);
+                assert_eq!(rows[i]["dropped"], 0);
+            }
+            return rows.clone();
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "unexpected observer results: {rows}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn subscriptions_follow_committed_messages_and_receipt_changes_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    if listing(&host)["python"] != true {
+        return;
+    }
+    let pkg = json!({
+        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/observer/manifest.json")).unwrap(),
+        "code":include_str!("../../../../sdk/python/examples/observer/plugin.py")
+    });
+    let mut invalid = pkg.clone();
+    invalid["manifest"]["capabilities"] = json!(["log", "message_observed"]);
+    assert_eq!(host.post("/api/plugins/import", invalid).status(), 400);
+    assert_eq!(host.post("/api/plugins/import", pkg).status(), 204);
+    let change = |op| {
+        assert_eq!(
+            host.post(MANAGE, action(&observer(&host), op)).status(),
+            204
+        )
+    };
+    change("install");
+    change("enable");
+    let item = observer(&host);
+    let check = host.post(
+        INVOKE,
+        json!({"key":item["key"],"version_token":item["version_token"],
+        "name":"receipt","kind":"delivery_recorded","text":"rejected"}),
+    );
+    let out: Value = check.error_for_status().unwrap().json().unwrap();
+    assert!(out["logs"][0].as_str().unwrap().contains("rejected"));
+    assert_eq!(out["text"], "");
+    wait_observers(&host, 0, 0);
+    let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    for _ in 0..2 {
+        assert!(host.send(&room, "a", "Hello", None)["delivery"]["delivered"].is_string());
+    }
+    assert_eq!(wait_observers(&host, 1, 1)[1]["last_status"], "delivered");
+    host.send(&room, "control", "/source", None);
+    let new:Value=host.post("/api/rooms",json!({
+        "platform":"bridge","account":"north","conversation":"synthetic-private","direct":true
+    })).json().unwrap();
+    let body = json!({"room":new["id"],"id":"m","speaker":"private-id","display":"Guest","text":"private-text","addressed":true});
+    for _ in 0..2 {
+        host.bridge("/gateway/messages", body.clone());
+    }
+    let rows = wait_observers(&host, 2, 2);
+    assert_eq!(rows[1]["last_status"], "uncertain");
+    for _ in 0..2 {
+        host.bridge(
+            "/gateway/receipts",
+            json!({"room":new["id"],"id":"m","receipt":"private-ref"}),
+        );
+    }
+    let final_rows = wait_observers(&host, 2, 3);
+    assert_eq!(final_rows[1]["last_status"], "delivered");
+    assert!(!final_rows.to_string().contains("private"));
+    change("disable");
+    drop(host);
+    let host = Host::start(dir.path());
+    assert_eq!(
+        host.post(MANAGE, action(&observer(&host), "enable"))
+            .status(),
+        204
+    );
+    host.bridge("/gateway/messages", body);
+    host.bridge(
+        "/gateway/receipts",
+        json!({"room":new["id"],"id":"m","receipt":"private-ref"}),
+    );
+    host.send(&room, "next", "Hello", None);
+    wait_observers(&host, 1, 1);
+}

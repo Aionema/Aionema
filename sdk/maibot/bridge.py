@@ -17,14 +17,15 @@ import os
 from pathlib import Path
 import re
 import sys
-from types import ModuleType, SimpleNamespace
+from types import MappingProxyType, ModuleType, SimpleNamespace
 import warnings
 
 STREAM = "local-command"
 NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 RESERVED_MODULE = re.compile(r"plugin|bridge|aionema_plugin|con|prn|aux|nul|(?:com|lpt)[0-9]", re.I)
-KINDS = {"Command": "command", "Tool": "tool", "EventHandler": "event"}
+KINDS = {"Command": "command", "Tool": "tool"}
+HANDLERS = KINDS.keys() | {"EventHandler", "HookHandler"}
 SKIP = {"HomeCard", "API", "Action", "LLMProvider", "MessageGateway"}
 HOOKS = {
     "maisaka.planner.before_request": "filter_history",
@@ -39,7 +40,16 @@ HOOK_ARGS = {
     "after_reply": {"response"}, "before_send": {"message"},
 }
 POST_HOOKS = {"after_reply", "before_send"}
+EVENT_KINDS = {"ON_MESSAGE": "message_observed", "AFTER_SEND": "delivery_recorded"}
+DELIVERY_HOOK = "send_service.after_send"
+EVENT_ARGS = {
+    "message_observed": {"message", "event", "text", "message_text", "raw_message", "plain_text"},
+    "delivery_recorded": {"message", "event", "status"},
+}
 SCOPES = {"stream_id", "chat_id", "session_id"}
+PRIVATE_FIELDS = SCOPES | {"user_id", "user_info", "sender", "sender_id", "group_id", "group_info",
+                           "recipient", "recipient_id", "bot_id", "account_id", "request_id",
+                           "api_key", "access_token", "token", "secret"}
 MESSAGE_ARGS = SCOPES | {"text", "message", "message_text", "raw_message", "plain_text"}
 COMMAND_ARGS = MESSAGE_ARGS | {"args", "match", "matched_groups", "groups", "command", "command_name"}
 RESERVED = SCOPES | {"self", "ctx", "context", "message_id", "platform", "sender",
@@ -48,16 +58,17 @@ RESERVED = SCOPES | {"self", "ctx", "context", "message_id", "platform", "sender
 SDK_MODULES = {"maibot_sdk", "maibot_sdk.types", "maibot_sdk.config",
                "maibot_sdk.components", "maibot_sdk.plugin", "maibot_sdk.context"}
 ENUMS = {
-    "EventType": "ON_MESSAGE ON_MESSAGE_PRE_PROCESS ON_MESSAGE_POST_PROCESS ON_START ON_STOP",
+    "EventType": ("ON_MESSAGE AFTER_SEND ON_MESSAGE_PRE_PROCESS ON_MESSAGE_POST_PROCESS ON_START ON_STOP "
+                  "ON_PLAN POST_LLM AFTER_LLM POST_SEND_PRE_PROCESS POST_SEND UNKNOWN"),
     "ToolParamType": "STRING INT INTEGER FLOAT NUMBER BOOLEAN BOOL ARRAY OBJECT LIST DICT",
     "HookOrder": "EARLY NORMAL LATE FIRST LAST",
-    "HookMode": "BLOCKING ASYNC NON_BLOCKING",
+    "HookMode": "BLOCKING ASYNC NON_BLOCKING OBSERVE",
     "ErrorPolicy": "SKIP LOG ABORT RAISE CONTINUE BLOCK",
     "ActivationType": "ALWAYS KEYWORD RANDOM NEVER",
     "ChatMode": "NORMAL FOCUS ALL",
 }
-SDK_NAMES = set(ENUMS) | set(KINDS) | SKIP | {
-    "MaiBotPlugin", "PluginConfigBase", "Field", "ToolParameterInfo", "HookHandler",
+SDK_NAMES = set(ENUMS) | HANDLERS | SKIP | {
+    "MaiBotPlugin", "PluginConfigBase", "Field", "ToolParameterInfo",
     "CONFIG_RELOAD_SCOPE_SELF", "PluginContext", "logger", "get_logger",
 }
 # Reject known dependencies on external services, local files or host internals.
@@ -194,7 +205,8 @@ class Source:
         self.aliases = {}
         self.constants = {}
         self.classes = {n.name: n for n in self.tree.body if isinstance(n, ast.ClassDef)}
-        self.exports = (self.classes.keys() | {n.name for n in functions(self.tree.body)}
+        self.functions = {fn.name: fn for fn in functions(self.tree.body)}
+        self.exports = (self.classes.keys() | self.functions.keys()
                         | {name for name, _ in assignments(self.tree.body)})
 
 
@@ -243,6 +255,8 @@ class Plan:
                         self.notes.add(tag + " declarations are inactive.")
                     elif tag == "HookHandler":
                         self.register_hook(method, decorator)
+                    elif tag == "EventHandler":
+                        self.register_event(method, decorator)
                     elif tag in KINDS:
                         self.register(method, decorator, KINDS[tag])
         require(1 <= len(self.components) <= 16)
@@ -250,7 +264,12 @@ class Plan:
         self.settings({})
         self.notes.add("Static interface check only. Trusted local code, one invocation, one text candidate at most.")
         if any(kind in ("tool", "event") for kind, _ in self.components):
-            self.notes.add("Tools and events support manual simulation only.")
+            self.notes.add("Tools and untyped events support manual simulation only.")
+        if any(kind in EVENT_ARGS for kind, _ in self.components):
+            self.notes.add("Subscriptions are read-only. No stream IDs, sender or recipient identities, "
+                           "sending, storage, interception or ordering.")
+        if any(kind == "delivery_recorded" for kind, _ in self.components):
+            self.notes.add("After-send observers receive confirmed deliveries only, without sent text.")
         if any(kind in HOOK_ARGS for kind, _ in self.components):
             self.notes.add("Hooks cannot send or access storage. Host validation and failure policy apply.")
 
@@ -459,17 +478,45 @@ class Plan:
             return node.attr.lower()
         return self.literal(node)
 
+    def register_event(self, method, decorator):
+        event = keyword(decorator, "event_type")
+        intercept = keyword(decorator, "intercept_message")
+        if intercept is not None and self.literal(intercept) is not False:
+            self.notes.add("Intercepting EventHandler declarations are inactive.")
+            return
+        if event is None:
+            self.register(method, decorator, "event")
+            return
+        if (not isinstance(event, ast.Attribute) or self.sdk(event.value) != "EventType"
+                or event.attr not in EVENT_KINDS):
+            self.notes.add("Only explicit EventType.ON_MESSAGE and EventType.AFTER_SEND are supported.")
+            return
+        weight = keyword(decorator, "weight")
+        if weight is not None:
+            value = self.literal(weight)
+            require(type(value) is int and value == 0)
+        self.register(method, decorator, EVENT_KINDS[event.attr])
+
     def register_hook(self, method, decorator):
         point = self.literal(decorator.args[0] if decorator.args else keyword(decorator, "hook"))
-        if type(point) is not str or point not in HOOKS:
+        if type(point) is not str or (point not in HOOKS and point != DELIVERY_HOOK):
             self.notes.add("Unknown HookHandler declarations are inactive.")
             return
-        mode = self.enum_option(decorator, "mode", "HookMode", "blocking")
-        require(mode == "blocking")
         timeout = keyword(decorator, "timeout_ms")
         if timeout is not None:
             ms = self.literal(timeout)
             require(type(ms) is int and 0 <= ms <= 2**31 - 1)
+        if point == DELIVERY_HOOK:
+            mode = keyword(decorator, "mode")
+            if not (isinstance(mode, ast.Attribute) and self.sdk(mode.value) == "HookMode"
+                    and mode.attr == "OBSERVE"):
+                self.notes.add("send_service.after_send requires explicit HookMode.OBSERVE.")
+                return
+            require(self.enum_option(decorator, "order", "HookOrder", "normal") == "normal")
+            require(self.enum_option(decorator, "error_policy", "ErrorPolicy", "skip") == "skip")
+            self.register(method, decorator, "delivery_recorded")
+            return
+        require(self.enum_option(decorator, "mode", "HookMode", "blocking") == "blocking")
         self.notes.add("The host withholds failed edits. Blocking handlers get at most five seconds.")
         order = self.enum_option(decorator, "order", "HookOrder", 0)
         if type(order) is str:
@@ -479,10 +526,13 @@ class Plan:
 
     def register(self, method, decorator, kind, order=None):
         require(len(decorator.args) <= 1 and all(k.arg is not None for k in decorator.keywords))
-        positional = decorator.args[0] if decorator.args and order is None else None
+        hook = self.sdk(decorator.func) == "HookHandler"
+        require(len({k.arg for k in decorator.keywords}) == len(decorator.keywords))
+        require(not decorator.args or keyword(decorator, "hook" if hook else "name") is None)
+        positional = decorator.args[0] if decorator.args and not hook else None
         declared = keyword(decorator, "name", positional)
         name = self.literal(declared)
-        if order is not None and (declared is None or name == ""):
+        if hook and (declared is None or name == ""):
             name = method.name
         name = key(name)
         require((kind, name) not in self.components)
@@ -490,13 +540,17 @@ class Plan:
         if desc is MISSING:
             desc = self.literal(keyword(decorator, "brief_description"))
         # A scoped declaration cannot be reproduced without the original host's identities.
-        if kind == "command" or order is not None:
+        if kind == "command" or hook or kind in EVENT_ARGS:
             options = {"name", "description", "brief_description", "platforms",
                        "allowed_session", "chat_scope", "operator_only"}
-            options.update({"pattern", "aliases", "usage", "examples", "help"} if kind == "command"
-                           else {"hook", "mode", "order", "error_policy", "timeout_ms"})
+            if hook:
+                options.update({"hook", "mode", "order", "error_policy", "timeout_ms"})
+            elif kind in EVENT_ARGS:
+                options.update({"event_type", "intercept_message", "weight"})
+            else:
+                options.update({"pattern", "aliases", "usage", "examples", "help"})
             require(all(arg.arg in options for arg in decorator.keywords))
-            require(all(isinstance(d, ast.Call) and self.sdk(d.func) in KINDS.keys() | {"HookHandler"}
+            require(all(isinstance(d, ast.Call) and self.sdk(d.func) in HANDLERS
                         for d in method.decorator_list))
         operator = keyword(decorator, "operator_only")
         require(operator is None or self.literal(operator) is False)
@@ -507,15 +561,6 @@ class Plan:
                 require(self.literal(restriction) is None)
         scope = keyword(decorator, "chat_scope")
         require(scope is None or self.literal(scope) == "all")
-        if kind == "event":
-            event = keyword(decorator, "event_type")
-            intercept = keyword(decorator, "intercept_message")
-            if (intercept is not None and self.literal(intercept) is not False) or (
-                event is not None and attributes(event)[-1:] != ["ON_MESSAGE"]
-                and self.literal(event) not in ("ON_MESSAGE", "on_message")
-            ):
-                self.notes.add("Only non-intercepting ON_MESSAGE event handlers are exposed.")
-                return
         pattern = keyword(decorator, "pattern")
         pattern = "" if pattern is None else text(self.literal(pattern), 512)
         captures = set(re.compile(pattern).groupindex) if pattern else set()
@@ -527,6 +572,9 @@ class Plan:
             require(required <= COMMAND_ARGS | captures)
         elif order is not None:
             require(required <= HOOK_ARGS[kind])
+        elif kind in EVENT_ARGS:
+            allowed = EVENT_ARGS[kind] | (set() if hook else {"event_type"})
+            require({arg.arg for arg in args.args[1:] + args.kwonlyargs} <= allowed)
         elif kind == "event":
             require(required <= MESSAGE_ARGS | {"event_type"})
         else:
@@ -541,10 +589,48 @@ class Plan:
                 ["ctx", "send"], ["ctx", "storage"]) for n in body))
             component["order"] = order
             self.capabilities.add(kind)
+        elif kind in EVENT_ARGS:
+            self.check_observer(method, kind)
+            if kind == "delivery_recorded":
+                component["delivered_only"] = True
+            self.capabilities.add(kind)
         elif kind != "event" or any(isinstance(n, ast.Return) and n.value is not None
                                     and self.literal(n.value) is not None for n in body):
             self.capabilities.add("reply")
         self.components[kind, name] = (method.name, pattern, component)
+
+    def check_observer(self, method, kind):
+        """Check the handler, lifecycle and statically identifiable direct helpers."""
+        unavailable = PRIVATE_FIELDS
+        if kind == "delivery_recorded":
+            unavailable = unavailable | {"text", "raw_message", "plain_text", "processed_plain_text",
+                                         "message_text", "response", "content"}
+        methods = {fn.name: fn for fn in functions(self.plugin.body)}
+        pending = [method, methods.get("on_load"), methods.get("on_unload")]
+        seen = set()
+        while pending:
+            fn = pending.pop()
+            if fn is None or fn in seen:
+                continue
+            seen.add(fn)
+            for node in (n for line in fn.body for n in ast.walk(line)):
+                if isinstance(node, ast.Return) and fn is method:
+                    require(node.value is None or self.literal(node.value) is None)
+                elif isinstance(node, ast.Attribute):
+                    require(node.attr not in unavailable and attributes(node)[-2:] not in (
+                        ["ctx", "send"], ["ctx", "storage"]))
+                elif isinstance(node, ast.Subscript):
+                    require(self.literal(node.slice) not in unavailable)
+                elif isinstance(node, ast.Call):
+                    chain = attributes(node.func)
+                    if chain[:1] == ["self"] and len(chain) == 2:
+                        pending.append(methods.get(chain[1]))
+                    else:
+                        pending.append(self.lookup(node.func, "functions", None))
+                    if node.args and chain[-1:] in (["get"], ["pop"], ["setdefault"]):
+                        require(self.literal(node.args[0]) not in unavailable)
+                    if chain == ["getattr"] and len(node.args) > 1:
+                        require(self.literal(node.args[1]) not in unavailable | {"send", "storage"})
 
     def report(self):
         if self.missing:
@@ -750,8 +836,20 @@ def ignore(*args, **kwargs):
     return lambda fn: fn
 
 
+def event_handler(name, *, event_type=MISSING, intercept_message=False, **options):
+    if intercept_message is not False:
+        return ignore()
+    if event_type is MISSING:
+        return decorator("event")(name, **options)
+    if type(event_type) is not sys.modules["maibot_sdk"].EventType or event_type.name not in EVENT_KINDS:
+        return ignore()
+    return decorator(EVENT_KINDS[event_type.name])(name, event_type=event_type, **options)
+
+
 def hook_handler(hook, *, name=None, **options):
     kind = HOOKS.get(hook)
+    if hook == DELIVERY_HOOK and options.get("mode") is sys.modules["maibot_sdk"].HookMode.OBSERVE:
+        kind = "delivery_recorded"
     if kind is None:
         return ignore()
     def attach(fn):
@@ -773,6 +871,7 @@ def facade(logger):
     sdk.get_logger = lambda *a, **k: logger
     for name, kind in KINDS.items():
         setattr(sdk, name, decorator(kind))
+    sdk.EventHandler = event_handler
     for name in SKIP:
         setattr(sdk, name, ignore)
     for name, members in ENUMS.items():
@@ -920,17 +1019,33 @@ def hook_result(kind, value, body, hook):
     return {"text": answer, "blocked": False}
 
 
-def arguments(fn, kind, name, pattern, options, body, hook):
+def event_args(kind, options, body, event):
+    message = {key: event[key] for key in ("message_id", "platform", "audience")}
+    values = {"event": MappingProxyType(event), "message": MappingProxyType(message)}
+    if "event_type" in options:
+        values["event_type"] = options["event_type"]
+    if kind == "message_observed":
+        message.update(raw_message=body, processed_plain_text=body)
+        values.update(text=body, message_text=body, plain_text=body, raw_message=body)
+    else:
+        values["status"] = message["status"] = event["status"]
+    return values
+
+
+def arguments(fn, kind, name, pattern, options, request):
+    body = request["text"]
     if kind == "command":
         values = command_args(name, pattern, options, body)
     elif kind == "tool":
         values = tool_args(options, body)
     elif kind in HOOK_ARGS:
-        values = hook_args(kind, body, hook)
+        values = hook_args(kind, body, request["hook"])
+    elif kind in EVENT_ARGS:
+        values = event_args(kind, options, body, request["event"])
     else:
         values = dict(plain_text=body, text=body, message=body, message_text=body,
                       raw_message=body, event_type=options.get("event_type", "on_message"))
-    if kind not in HOOK_ARGS:
+    if kind not in HOOK_ARGS and kind not in EVENT_ARGS:
         values.update(dict.fromkeys(SCOPES, STREAM))
     sig = inspect.signature(fn)
     if not any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
@@ -979,7 +1094,19 @@ def parse(plan, raw):
     request = decode(raw)
     fields = {"protocol", "request_id", "action", "kind", "name", "text", "config", "storage"}
     kind = request["kind"]
-    if kind in HOOK_ARGS:
+    if kind in EVENT_ARGS:
+        fields.add("event")
+        event = request["event"]
+        require(kind in plan.capabilities and request["storage"] == {})
+        require(type(event) is dict and event.keys() == {"id", "message_id", "platform", "audience", "status"})
+        for field in ("id", "message_id"):
+            require(re.fullmatch(r"[a-f0-9]{64}", text(event[field], 64)))
+        require(text(event["platform"], 128).strip() and event["audience"] in ("group", "direct"))
+        if kind == "message_observed":
+            require(event["status"] is None)
+        else:
+            require(event["status"] == "delivered" and request["text"] == "")
+    elif kind in HOOK_ARGS:
         fields.add("hook")
         hook = request["hook"]
         require(type(hook) is dict and hook.keys() == {"roles", "group_id"} and request["storage"] == {})
@@ -991,7 +1118,7 @@ def parse(plan, raw):
     require(type(request["protocol"]) is int and request["protocol"] == 1
             and request["action"] == "invoke" and text(request["request_id"], 512).strip())
     require((request["kind"], request["name"]) in plan.components)
-    text(request["text"], 16384 if kind in HOOK_ARGS else 4096)
+    text(request["text"], 16384 if kind in HOOK_ARGS or kind == "message_observed" else 4096)
     request["config"] = plan.settings(request["config"])
     request["storage"] = storage(request["storage"])
     require("storage" in plan.capabilities or not request["storage"])
@@ -1019,8 +1146,10 @@ async def invoke(plan, request):
             setattr(target, path[-1], section[path[-1]])
         plugin.config = instance
     send = Candidate(kind)
-    ctx = SimpleNamespace(logger=logger, send=send, config=ConfigView(config))
-    if kind not in HOOK_ARGS and "storage" in plan.capabilities:
+    ctx = SimpleNamespace(logger=logger, config=ConfigView(config))
+    if kind not in EVENT_ARGS:
+        ctx.send = send
+    if kind not in HOOK_ARGS and kind not in EVENT_ARGS and "storage" in plan.capabilities:
         ctx.storage = request["storage"]
     plugin.ctx = ctx
     method, expected, _ = plan.components[kind, name]
@@ -1031,11 +1160,11 @@ async def invoke(plan, request):
     options = tags[0][3]
     require(options.get("operator_only", False) is False and options.get("chat_scope", "all") == "all"
             and all(options.get(field) in (None, [], ()) for field in ("allowed_session", "platforms")))
-    kwargs = arguments(fn, *tags[0], request["text"], request.get("hook"))
+    kwargs = arguments(fn, *tags[0], request)
     await call(plugin.on_load)
     try:
-        send.active = kind not in HOOK_ARGS
-        timeout = options.get("timeout_ms", 0) if kind in HOOK_ARGS else 0
+        send.active = kind not in HOOK_ARGS and kind not in EVENT_ARGS
+        timeout = options.get("timeout_ms", 0) if kind in HOOK_ARGS or kind in EVENT_ARGS else 0
         require(type(timeout) is int and timeout >= 0)
         if timeout:
             # The Rust worker independently caps the entire process, including
@@ -1052,6 +1181,9 @@ async def invoke(plan, request):
     require(not send.rejected and (not logger.lines or "log" in plan.capabilities))
     outcome = dict(protocol=1, request_id=request["request_id"],
                    storage=storage(request["storage"]), logs=logger.lines)
+    if kind in EVENT_ARGS:
+        require(value is None and send.message is None and not outcome["storage"])
+        return outcome | {"text": ""}
     if kind in HOOK_ARGS:
         require(send.message is None and kind in plan.capabilities)
         return outcome | hook_result(kind, value, request["text"], request["hook"])

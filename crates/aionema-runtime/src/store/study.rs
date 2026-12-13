@@ -77,7 +77,7 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 14 {
         super::personality_study::migrate(tx)?;
     }
-    if version <= 16 {
+    if version <= 17 {
         super::plugins::migrate(tx)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

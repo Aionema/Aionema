@@ -59,9 +59,36 @@
     },
   };
   const isHook = (kind) => Object.hasOwn(hooks, kind);
+  const deliveryStatuses = {
+    uncertain: "结果未知",
+    delivered: "已送达",
+    rejected: "已拒绝",
+    suppressed: "已拦截",
+  };
+  const observers = {
+    message_observed: {
+      label: "新消息",
+      permission: "订阅普通消息正文",
+      fields: "本条普通消息的正文",
+      input: "模拟普通消息（最多 16 KiB）",
+    },
+    delivery_recorded: {
+      label: "投递回执",
+      permission: "订阅投递状态",
+      fields:
+        "投递状态（" + Object.values(deliveryStatuses).join("、") + "），不含正文",
+      input: "模拟投递状态",
+    },
+  };
+  const isObserver = (kind) => Object.hasOwn(observers, kind);
+  const deliveredOnly = (c) =>
+    c.kind === "delivery_recorded" && c.delivered_only === true;
+  const automatic = { ...hooks, ...observers };
+  const trigger = (kind) =>
+    Object.hasOwn(automatic, kind) ? automatic[kind] : null;
   const components = { command: "命令", tool: "工具", event: "事件" };
   function componentName(c) {
-    const label = isHook(c.kind) ? hooks[c.kind].label : components[c.kind];
+    const label = trigger(c.kind)?.label ?? components[c.kind];
     return label + " · " + c.name;
   }
   const categories = new Map(
@@ -70,7 +97,7 @@
   const categoryName = (item) => categories.get(item.category) || "其他";
   const permissions = {
     reply: "在触发命令的会话回复",
-    log: "写入插件日志",
+    log: "返回运行日志",
     storage: "按来源读写插件数据",
     "config.get": "读取插件配置",
     "send.text": "发送文本",
@@ -85,7 +112,8 @@
   const permissionText = (values) =>
     values
       .map((v) => {
-        if (isHook(v)) return hooks[v].permission;
+        const action = trigger(v);
+        if (action) return action.permission;
         return Object.hasOwn(permissions, v) ? permissions[v] : v;
       })
       .join("、") || "未声明";
@@ -363,7 +391,7 @@
       String(status.value === "compatible"),
     );
   }
-  async function load(s, success = "", focus = false) {
+  async function load(s, success = "", focus = false, refresh = null) {
     if (!active(s)) return;
     stopSearch(s);
     const controller = new AbortController();
@@ -381,10 +409,12 @@
     selectView(s);
     list.inert = true;
     list.setAttribute("aria-busy", "true");
-    count.textContent = "正在读取本机目录…";
-    $("plugins-pages").hidden = true;
-    $("plugins-retry").hidden = true;
-    message(notice, "");
+    if (!refresh) {
+      count.textContent = "正在读取本机目录…";
+      $("plugins-pages").hidden = true;
+      $("plugins-retry").hidden = true;
+      message(notice, "");
+    }
     try {
       if (Array.from(search.value.trim()).length > 120)
         throw new Error("搜索词最多 120 个字符。");
@@ -398,13 +428,18 @@
       if (!valid()) return;
       if (!data.items.length && data.total && s.page > 1) {
         s.page = 1;
-        return load(s, success, focus);
+        return load(s, success, focus, refresh);
       }
       display(s, data);
       if (dialog.open && detail) {
         const updated = data.items.find((v) => v.key === detail.item.key);
-        if (updated) show(s, updated, success);
-        else dialog.close();
+        if (!updated) dialog.close();
+        else if (
+          refresh === detail &&
+          updated.version_token === detail.item.version_token
+        )
+          detail.renderObservers(updated);
+        else show(s, updated, success);
       }
       if (!dialog.open) {
         message(notice, success);
@@ -412,6 +447,10 @@
       }
     } catch (error) {
       if (!valid() || stale(error)) return;
+      if (refresh && detail === refresh && dialog.open) {
+        message(feedback, error.message, true);
+        return;
+      }
       dialog.close();
       clearDetail();
       list.replaceChildren();
@@ -531,10 +570,95 @@
     section.append(el("h3", "聊天钩子"), effects);
     body.append(section);
   }
-  function componentList(item) {
+  function observerStats(c, records) {
+    const record = records?.find((r) => r.kind === c.kind && r.name === c.name);
+    if (!record || !(record.completed || record.failed || record.dropped))
+      return el("p", "暂无运行记录", "small");
+    const stats = el("div", undefined, "plugin-observer-stats");
+    for (const [label, value] of [
+      ["完成", record.completed],
+      ["失败", record.failed],
+      ["丢弃", record.dropped],
+    ])
+      stats.append(el("span", label + " " + value));
+    if (record.last_at != null)
+      stats.append(el("span", "最近一次 " + date(record.last_at)));
+    if (Object.hasOwn(deliveryStatuses, record.last_status))
+      stats.append(
+        el("span", "最近回执 · " + deliveryStatuses[record.last_status]),
+      );
+    return stats;
+  }
+  function observerAccess(body, d) {
+    const subscriptions = d.item.components.filter((c) => isObserver(c.kind));
+    if (!subscriptions.length) return;
+    const section = el("section"),
+      heading = el("div", undefined, "rowhead"),
+      fields = el("dl", undefined, "plugin-meta"),
+      rows = el("div");
+    section.id = "plugin-observers";
+    heading.append(el("h3", "事件订阅"));
+    section.append(
+      heading,
+      el(
+        "p",
+        "启用后自动接收该主体全部获准会话的事件。订阅只读，不能发送或修改消息，也不能写入插件存储。",
+        "small",
+      ),
+      fields,
+    );
+    fields.append(
+      el("dt", "共有字段"),
+      el("dd", "平台、会话类型（群聊或私聊）、不透明的事件 ID 和消息 ID"),
+    );
+    for (const kind of new Set(subscriptions.map((c) => c.kind))) {
+      const restricted = subscriptions
+        .filter((c) => c.kind === kind)
+        .every(deliveredOnly);
+      fields.append(
+        el("dt", observers[kind].label),
+        el("dd", restricted ? "已送达状态，不含正文" : observers[kind].fields),
+      );
+    }
+    if (d.item.enabled) {
+      const reload = button("重新读取", async () => {
+        if (!active(d.session) || detail !== d || d.session.busy) return;
+        reload.disabled = true;
+        reload.textContent = "读取中…";
+        message(feedback, "");
+        await load(d.session, "", false, d);
+        reload.textContent = "重新读取";
+        reload.disabled = false;
+      });
+      reload.id = "plugin-observers-reload";
+      heading.append(reload);
+      section.append(
+        el("p", "运行统计 · 本次服务启动至今 · 当前授权版本", "small"),
+      );
+      rows.setAttribute("aria-live", "polite");
+    }
+    d.renderObservers = (item) => {
+      rows.replaceChildren();
+      for (const c of subscriptions) {
+        const row = el("div", undefined, "plugin-component");
+        row.append(el("strong", componentName(c)));
+        if (deliveredOnly(c))
+          row.append(el("span", "仅监听送达", "plugin-badge"));
+        row.append(el("p", c.description, "small"));
+        if (item.enabled) row.append(observerStats(c, item.observers));
+        rows.append(row);
+      }
+    };
+    d.renderObservers(d.item);
+    section.append(rows);
+    body.append(section);
+  }
+  function componentList(body, item) {
+    const components = item.components.filter((c) => !isObserver(c.kind));
+    if (!components.length) return;
     const section = el("section");
     section.append(el("h3", "组件"));
-    if (item.components.some((c) => isHook(c.kind)))
+    if (components.some((c) => isHook(c.kind)))
       section.append(
         el(
           "p",
@@ -542,7 +666,7 @@
           "small",
         ),
       );
-    for (const c of item.components) {
+    for (const c of components) {
       const row = el("div", undefined, "plugin-component");
       row.append(el("strong", componentName(c)));
       if (isHook(c.kind))
@@ -557,7 +681,7 @@
       }
       section.append(row);
     }
-    return section;
+    body.append(section);
   }
   function settings(d) {
     const section = el("section", undefined, "fields");
@@ -722,6 +846,11 @@
           : "已改写";
       add("处理前", input || "空");
       add("处理后", data.blocked ? "不发送" : data.text || "空");
+    } else if (isObserver(kind)) {
+      status = "合成事件调试完成";
+      if (kind === "delivery_recorded")
+        add("投递状态", deliveryStatuses[input]);
+      else add("消息文本", input || "空");
     } else {
       status = "调试完成";
       add("返回内容", data.text || "无文本返回");
@@ -738,12 +867,15 @@
     const fields = el("div", undefined, "fields");
     const select = el("select"),
       text = el("textarea"),
+      delivery = el("select"),
+      hint = el("p", undefined, "small"),
       output = el("div");
     select.id = "plugin-component";
     text.id = "plugin-input";
     text.rows = 3;
     text.autocomplete = "off";
     text.spellcheck = false;
+    delivery.id = "plugin-delivery-status";
     output.id = "plugin-output";
     output.setAttribute("role", "status");
     for (const [i, c] of d.item.components.entries())
@@ -754,9 +886,13 @@
         const s = d.session;
         if (!active(s) || detail !== d || d.invocation || s.busy || !box.open)
           return;
-        let input = text.value;
         const component = d.item.components[select.selectedIndex];
-        const maxBytes = isHook(component.kind) ? 16384 : 4096;
+        let input =
+          component.kind === "delivery_recorded" ? delivery.value : text.value;
+        const maxBytes =
+          isHook(component.kind) || component.kind === "message_observed"
+            ? 16384
+            : 4096;
         if (bytes(input) > maxBytes) {
           output.textContent = "模拟输入最多 " + maxBytes + " 字节。";
           return;
@@ -822,12 +958,27 @@
     const componentLabel = el("label", "选择组件"),
       inputLabel = el("label");
     componentLabel.htmlFor = select.id;
-    inputLabel.htmlFor = text.id;
     text.oninput = erase;
+    delivery.onchange = erase;
     select.onchange = () => {
       erase();
-      const { kind } = d.item.components[select.selectedIndex];
-      inputLabel.textContent = isHook(kind) ? hooks[kind].input : "模拟输入";
+      const component = d.item.components[select.selectedIndex];
+      const { kind } = component;
+      const receipt = kind === "delivery_recorded";
+      delivery.hidden = !receipt;
+      text.hidden = receipt;
+      delivery.replaceChildren();
+      if (receipt) {
+        for (const [value, label] of Object.entries(deliveryStatuses))
+          if (!deliveredOnly(component) || value === "delivered")
+            delivery.append(new Option(label + " · " + value, value));
+        delivery.selectedIndex = 0;
+      }
+      inputLabel.htmlFor = receipt ? delivery.id : text.id;
+      inputLabel.textContent = trigger(kind)?.input ?? "模拟输入";
+      hint.textContent = isObserver(kind)
+        ? "用合成事件和已保存的配置调试订阅。"
+        : "用已保存的配置和临时空存储试运行。结果仅在这里预览。";
       text.value = "";
       text.placeholder = kind === "filter_history" ? "user,assistant,user" : "";
       text.autocapitalize = kind === "filter_history" ? "none" : "sentences";
@@ -837,18 +988,16 @@
       if (!box.open) {
         erase();
         text.value = "";
+        delivery.selectedIndex = 0;
       }
     };
     fields.append(
-      el(
-        "p",
-        "用已保存的配置和临时空存储试运行。结果仅在这里预览。",
-        "small",
-      ),
+      hint,
       componentLabel,
       select,
       inputLabel,
       text,
+      delivery,
       run,
       output,
     );
@@ -876,6 +1025,7 @@
       metadata(item),
     );
     hookAccess(body, item);
+    observerAccess(body, d);
     if (candidate)
       body.append(
         el(
@@ -942,7 +1092,7 @@
       body.append(
         el("p", "更新或回退会停用插件并清空各会话的插件数据。", "small"),
       );
-    if (item.components.length) body.append(componentList(item));
+    componentList(body, item);
     if (
       allowed &&
       item.installed &&

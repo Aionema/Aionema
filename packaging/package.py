@@ -133,7 +133,8 @@ def binary(output, platform, target, bin_dir):
         for path in ("pyproject.toml", "build_sdk.py", "aionema_plugin/__init__.py",
                      "aionema_plugin/__main__.py", "examples/starlight/manifest.json",
                      "examples/starlight/plugin.py", "examples/hooks/manifest.json",
-                     "examples/hooks/plugin.py"):
+                     "examples/hooks/plugin.py", "examples/observer/manifest.json",
+                     "examples/observer/plugin.py"):
             (sdk / path).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / "sdk" / "python" / path, sdk / path)
         notices(folder, target)

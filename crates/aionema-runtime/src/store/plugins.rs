@@ -7,6 +7,54 @@ use std::collections::BTreeMap;
 
 pub type Storage = BTreeMap<String, String>;
 
+/// Minimal projection for a read-only subscriber. Receipts never include
+/// message content, account identifiers or adapter references.
+pub struct Observation {
+    pub platform: String,
+    pub audience: aionema_life::Audience,
+    pub text: String,
+}
+
+impl Ledger {
+    /// Resolve a queued reference only while the original observation is
+    /// still usable. Re-enabling a source cannot revive an earlier grant.
+    pub fn plugin_observation(
+        &self,
+        life: LifeId,
+        id: &str,
+        admitted: i64,
+        with_text: bool,
+        clock: &impl Clock,
+    ) -> Result<Option<Observation>> {
+        let tx = self.connection.unchecked_transaction()?;
+        let s = Self::read(&tx)?;
+        let at = clock.now();
+        if s.birth().life_id != life || s.revision() < admitted || !s.allows_chat_hooks(id) {
+            return Ok(None);
+        }
+        let event = s.event(id).ok_or(StoreError::Stale)?;
+        if editor::locked(&tx, &event.scope, at)?
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation='activate')
+                    OR EXISTS(SELECT 1 FROM plugin_source_revocations WHERE room=?2 AND revision>?1)",
+                params![admitted,crate::social::room_key(&event.scope)],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Observation {
+            platform: event.scope.platform.clone(),
+            audience: event.scope.audience.clone(),
+            text: if with_text {
+                event.text.clone()
+            } else {
+                String::new()
+            },
+        }))
+    }
+}
+
 impl Snapshot {
     /// Never expose control messages, withdrawn evidence or confidential turns
     /// to an installed handler, even when the owner has enabled it globally.
@@ -29,7 +77,9 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
         room TEXT NOT NULL,plugin TEXT NOT NULL,generation TEXT NOT NULL,
         storage TEXT NOT NULL,basis TEXT NOT NULL,PRIMARY KEY(room,plugin));
         CREATE TABLE IF NOT EXISTS plugin_command_calls(
-        event TEXT PRIMARY KEY,room TEXT NOT NULL,plugin TEXT NOT NULL,generation TEXT NOT NULL);",
+        event TEXT PRIMARY KEY,room TEXT NOT NULL,plugin TEXT NOT NULL,generation TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS plugin_source_revocations(
+        room TEXT PRIMARY KEY,revision INTEGER NOT NULL);",
     )?;
     Ok(())
 }
@@ -387,8 +437,17 @@ pub(super) fn retire(
         return Ok(());
     }
     if state.lifecycle == Lifecycle::Terminated {
-        tx.execute_batch("DELETE FROM plugin_command_state; DELETE FROM plugin_command_calls;")?;
+        tx.execute_batch("DELETE FROM plugin_command_state; DELETE FROM plugin_command_calls; DELETE FROM plugin_source_revocations;")?;
         return Ok(());
+    }
+    if operation == "grant_chat_scope" {
+        if let Some(scope) = scope.filter(|sc| !state.subject.grant(sc).is_some_and(|g| g.can_send))
+        {
+            tx.execute(
+                "INSERT OR REPLACE INTO plugin_source_revocations VALUES(?1,?2)",
+                params![crate::social::room_key(scope), state.revision + 1],
+            )?;
+        }
     }
     let room = scope.map(serde_json::to_string).transpose()?;
     let mut q = tx.prepare(

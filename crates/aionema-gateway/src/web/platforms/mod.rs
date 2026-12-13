@@ -225,7 +225,8 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<Json<Va
         let (attachment, platform_media) = image
             .map(|m| (Some(m.content), m.handle))
             .unwrap_or_default();
-        ledger.receive_chat(
+        let listeners = plugins::Batch::incoming(app, &ledger);
+        let inserted = ledger.receive_chat(
             ChatInput {
                 id: id.clone(),
                 scope: msg.scope.clone(),
@@ -244,6 +245,7 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<Json<Va
             },
             &WallClock,
         )?;
+        listeners.observed(app, &ledger, &id, inserted);
     }
     let status = if let Some(action) = plan_chat(app, &mut ledger, &msg.scope, &id)? {
         let data = if let Some(media) = action.media {
@@ -286,8 +288,9 @@ async fn qq(
     d.authenticate(&headers, &body)?;
     let event: Value =
         serde_json::from_slice(&body).map_err(|_| HostError::Bad("invalid OneBot event"))?;
-    let _turn = app.serial.clone().lock_owned().await;
+    let turn = app.serial.clone().lock_owned().await;
     blocking(move || {
+        let _turn = turn;
         app.platforms
             .onebot
             .as_ref()
@@ -312,8 +315,9 @@ async fn tg(
     let Some(event) = d.incoming(&update)? else {
         return Ok(Json(json!({"accepted":false,"reason":"ignored_update"})));
     };
-    let _turn = app.serial.clone().lock_owned().await;
+    let turn = app.serial.clone().lock_owned().await;
     blocking(move || {
+        let _turn = turn;
         process(
             &app,
             app.platforms.telegram.as_ref().expect("configured driver"),

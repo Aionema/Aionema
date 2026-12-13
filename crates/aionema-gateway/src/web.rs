@@ -567,23 +567,29 @@ fn handoff(
     id: &str,
     sender: &mut impl Sender,
 ) -> Result<Option<DeliveryStatus>, HostError> {
-    app.settings()?
-        .with_registry(ledger, None, |conn, _, ledger| {
-            if plugins::suppressed(conn, ledger, id)?
-                || ledger.suppress_unavailable_chat(
-                    id,
-                    app.local_simulation,
-                    personality::binding(app),
-                    &WallClock,
-                )?
-            {
-                return Ok(Some(DeliveryStatus::Suppressed));
-            }
-            let lease = ledger.acquire(config::now() + 60_000, &WallClock)?;
-            let sent = ledger.dispatch(id, &lease, &WallClock, sender);
-            ledger.release(&lease, &WallClock)?;
-            Ok(sent?)
-        })
+    let (listeners, prior, status) =
+        app.settings()?
+            .with_registry(ledger, None, |conn, _, ledger| {
+                let listeners = plugins::Batch::receipt(conn, ledger);
+                let prior = ledger.delivery_status(id)?;
+                let status = if plugins::suppressed(conn, ledger, id)?
+                    || ledger.suppress_unavailable_chat(
+                        id,
+                        app.local_simulation,
+                        personality::binding(app),
+                        &WallClock,
+                    )? {
+                    Some(DeliveryStatus::Suppressed)
+                } else {
+                    let lease = ledger.acquire(config::now() + 60_000, &WallClock)?;
+                    let sent = ledger.dispatch(id, &lease, &WallClock, sender);
+                    ledger.release(&lease, &WallClock)?;
+                    sent?
+                };
+                Ok((listeners, prior, status))
+            })?;
+    plugins::delivery(app, ledger, id, listeners, prior.as_ref(), status.as_ref());
+    Ok(status)
 }
 fn respond(
     app: &App,
@@ -606,8 +612,9 @@ async fn send(
     Route(room): Route<String>,
     Json(x): Json<SendMessage>,
 ) -> Result<Json<Value>, HostError> {
-    let _turn = app.serial.clone().lock_owned().await;
+    let turn = app.serial.clone().lock_owned().await;
     blocking(move || {
+        let _turn = turn;
         let mut ledger = app.ledger()?;
         let scope = resolve(&ledger, &room)?;
         if ledger.editor_status(&who, &scope, &WallClock)?.is_some() {
@@ -632,9 +639,11 @@ async fn send(
         };
         // Bind only the first accepted local observation to this account generation.
         // Release the settings transaction before a provider or delivery can run.
-        app.settings()?.with_branch_operator(&who, |identity| {
+        let listeners = plugins::Batch::incoming(&app, &ledger);
+        let inserted = app.settings()?.with_branch_operator(&who, |identity| {
             Ok(ledger.receive_owned_chat(identity, input, &WallClock)?)
         })?;
+        listeners.observed(&app, &ledger, &id, inserted);
         let result = respond(&app, &mut ledger, &scope, &id, &mut ConsoleSender)?;
         let snap = ledger.snapshot()?;
         let decision = if matches!(result, Some(DeliveryStatus::Suppressed)) {
@@ -760,8 +769,9 @@ async fn ingress(
     Json(x): Json<BridgeMessage>,
 ) -> Result<Json<Value>, HostError> {
     bridge_auth(&app, &h)?;
-    let _turn = app.serial.clone().lock_owned().await;
+    let turn = app.serial.clone().lock_owned().await;
     blocking(move || {
+        let _turn = turn;
         let mut ledger = app.ledger()?;
         let scope = resolve(&ledger, &x.room)?;
         if scope.platform != "bridge" {
@@ -769,7 +779,8 @@ async fn ingress(
         }
         let id = event_id(&scope, &x.id)?;
         let source_request = matches!(x.text.trim(), "/source" | "/源码");
-        ledger.receive_chat(
+        let listeners = plugins::Batch::incoming(&app, &ledger);
+        let inserted = ledger.receive_chat(
             ChatInput {
                 platform_fingerprint: None,
                 reply_to: None,
@@ -785,6 +796,7 @@ async fn ingress(
             },
             &WallClock,
         )?;
+        listeners.observed(&app, &ledger, &id, inserted);
         let mut sender = Handoff::default();
         let status = respond(&app, &mut ledger, &scope, &id, &mut sender)?;
         let attachment = sender
@@ -813,7 +825,9 @@ async fn confirm(
     Json(x): Json<Confirmation>,
 ) -> Result<Json<Value>, HostError> {
     bridge_auth(&app, &h)?;
+    let turn = app.serial.clone().lock_owned().await;
     blocking(move || {
+        let _turn = turn;
         let mut ledger = app.ledger()?;
         let scope = resolve(&ledger, &x.room)?;
         if scope.platform != "bridge" {
@@ -829,9 +843,21 @@ async fn confirm(
                 Receipt::Delivered(self.0.clone())
             }
         }
-        Ok(Json(
-            json!({"status":ledger.reconcile(&id,&WallClock,&mut Confirm(x.receipt))?}),
-        ))
+        let (listeners, before, status) = app.settings()?.with_plugin_host(|conn| {
+            let listeners = plugins::Batch::receipt(conn, &ledger);
+            let before = ledger.delivery_status(&id)?;
+            let status = ledger.reconcile(&id, &WallClock, &mut Confirm(x.receipt))?;
+            Ok((listeners, before, status))
+        })?;
+        plugins::delivery(
+            &app,
+            &ledger,
+            &id,
+            listeners,
+            before.as_ref(),
+            status.as_ref(),
+        );
+        Ok(Json(json!({"status":status})))
     })
     .await
 }

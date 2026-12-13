@@ -115,6 +115,31 @@ pub(super) fn hooks(c: &Connection, life: &str) -> Result<Vec<Install>, HostErro
     Ok(entries)
 }
 
+/// Freeze the list of subscriber generations, without copying plugin code or
+/// actor data into the notification queue.
+pub(super) fn subscribers(
+    c: &Connection,
+    life: &str,
+    kind: &str,
+) -> Result<Vec<events::Listener>, HostError> {
+    let mut stmt = c.prepare(
+        "SELECT plugin,json_extract(record,'$.generation'),json_extract(entry.value,'$.name'),
+         coalesce(json_extract(entry.value,'$.delivered_only'),0)
+         FROM plugin_installs,json_each(record,'$.current.package.manifest.components') AS entry
+         WHERE life=?1 AND json_extract(record,'$.enabled')=1
+         AND json_extract(entry.value,'$.kind')=?2 ORDER BY plugin,entry.key",
+    )?;
+    let rows = stmt.query_map(params![life, kind], |r| {
+        Ok(events::Listener {
+            plugin: r.get(0)?,
+            generation: r.get(1)?,
+            name: r.get(2)?,
+            delivered_only: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Never pick by installation order when more than one plugin owns a name.
 pub(super) fn resolve_command(
     c: &Connection,
@@ -414,10 +439,15 @@ impl Listing {
                 .chain(self.aliases.iter())
                 .any(|v| v.to_lowercase().contains(query)))
     }
-    fn view(&self, life: &str) -> Result<Value, HostError> {
+    fn view(&self, life: &str, observers: &events::Observers) -> Result<Value, HostError> {
         let i = self.installed.as_ref();
         let m = i.map_or(&self.meta, |v| &v.package().manifest);
         let mut row = serde_json::to_value(m)?;
+        row["observers"] = if let Some(item) = i {
+            observers.stats(item)
+        } else {
+            json!([])
+        };
         let tested = self.remote.as_ref().and_then(compat::tested);
         let proof = i.and_then(|v| v.package().upstream.as_ref());
         let files = proof
@@ -541,6 +571,7 @@ pub(super) fn search(
     life: &str,
     query: Search,
     python: bool,
+    observers: &events::Observers,
 ) -> Result<Value, HostError> {
     if query.q.chars().count() > 120 {
         return Err(HostError::Bad("搜索词最多 120 个字符。"));
@@ -574,7 +605,7 @@ pub(super) fn search(
         .iter()
         .skip((page - 1).saturating_mul(PAGE))
         .take(PAGE)
-        .map(|i| i.view(life))
+        .map(|i| i.view(life, observers))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(
         json!({"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,

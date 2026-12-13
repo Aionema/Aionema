@@ -2,6 +2,8 @@
 //! A separate, explicit grant is scoped to a life across all of its current and future conversations.
 mod catalog;
 mod compat;
+mod events;
+pub(super) use events::{Batch, delivery};
 mod hooks;
 pub(super) use hooks::decide;
 mod market;
@@ -16,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 
 #[derive(Default)]
 pub(super) struct Host {
+    observers: events::Observers,
     python: OnceLock<Option<PathBuf>>,
     syncing: Mutex<()>,
     executing: Mutex<()>,
@@ -83,6 +86,7 @@ async fn list(
                 key,
                 q,
                 app.plugins.python().is_some(),
+                &app.plugins.observers,
             )?))
         })
     })
@@ -186,6 +190,7 @@ async fn invoke(
         };
         let install = prepare()?;
         let storage = runner::Storage::new();
+        let event = events::Notice::synthetic(&data.kind, &data.text)?;
         let history = data.kind == "filter_history";
         let roles = if history && !data.text.trim().is_empty() {
             let roles = data.text.split(',').map(str::trim).collect::<Vec<_>>();
@@ -208,9 +213,14 @@ async fn invoke(
             runner::Invocation {
                 kind: &data.kind,
                 name: &data.name,
-                text: if history { "" } else { &data.text },
+                text: if history || data.kind == "delivery_recorded" {
+                    ""
+                } else {
+                    &data.text
+                },
                 roles: &roles,
                 group_id: None,
+                event: event.as_ref(),
             },
         )?;
         let fresh = prepare()?;
@@ -271,6 +281,7 @@ pub(super) fn plan(
             text: &claim.text,
             roles: &[],
             group_id: None,
+            event: None,
         },
     )?;
     app.settings()?.with_plugin_host(|c| {

@@ -59,6 +59,9 @@
 !/sdk/python/tests/
 !/sdk/python/tests/test_sdk.py
 !/sdk/python/examples/
+!/sdk/python/examples/observer/
+!/sdk/python/examples/observer/manifest.json
+!/sdk/python/examples/observer/plugin.py
 !/sdk/python/examples/hooks/
 !/sdk/python/examples/hooks/manifest.json
 !/sdk/python/examples/hooks/plugin.py

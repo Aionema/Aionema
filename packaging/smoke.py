@@ -584,6 +584,8 @@ def native(package):
         assert (folder / "sdk" / "python" / "aionema_plugin" / "__main__.py").is_file()
         assert (folder / "sdk" / "python" / "examples" / "hooks" / "manifest.json").is_file()
         assert (folder / "sdk" / "python" / "examples" / "hooks" / "plugin.py").is_file()
+        assert (folder / "sdk" / "python" / "examples" / "observer" / "manifest.json").is_file()
+        assert (folder / "sdk" / "python" / "examples" / "observer" / "plugin.py").is_file()
         assert "GNU AFFERO GENERAL PUBLIC LICENSE" in (folder / "LICENSE").read_text()
         source_info = (folder / "SOURCE.txt").read_text().splitlines()
         source_revision = next(line.split(": ", 1)[1] for line in source_info if line.startswith("Revision: "))

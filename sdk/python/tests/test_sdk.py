@@ -12,6 +12,7 @@ from aionema_plugin import HookResult, Plugin, PluginError, Storage
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "examples" / "starlight"
 HOOKS = ROOT / "examples" / "hooks"
+OBSERVER = ROOT / "examples" / "observer"
 
 
 def hook_request(kind):
@@ -87,6 +88,87 @@ class PluginTests(unittest.TestCase):
             self.assertEqual(event["text"], "")
             self.assertEqual(event["logs"], ["Chat observation received."])
             self.cli("run", target, "--config", '{"step":true}', success=False)
+
+    def test_packed_observer_and_subscription_scaffolds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "observer.aionema-plugin"
+            self.cli("pack", OBSERVER, "-o", target)
+            self.cli("check", target)
+            message = ("message_observed", "--text", "星", "--audience", "direct")
+            receipt = ("delivery_recorded", "--status", "rejected", "--platform", "sample")
+            for args, log in ((message, "Observed direct message (3 bytes)."),
+                              (receipt, "Delivery status on sample is rejected.")):
+                source = Path(temp) / args[0]
+                self.cli("new", source, "--kind", args[0])
+                self.cli("run", source, "--kind", *args)
+                result = json.loads(self.cli("run", target, "--kind", *args))
+                self.assertEqual((result["text"], result["storage"], result["logs"]), ("", {}, [log]))
+            for args in (("delivery_recorded",), (*receipt, "--text", "hidden"),
+                         (*message, "--status", "delivered"), (*message, "--platform", "")):
+                self.cli("run", target, "--kind", *args, success=False)
+            self.cli("run", SAMPLE, "--kind", "message_observed", success=False)
+            self.cli("run", SAMPLE, "--kind", "event", "--audience", "direct", success=False)
+
+    def test_subscription_declarations_and_response_validation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "observer.aionema-plugin"
+            self.cli("pack", OBSERVER, "-o", path)
+            package = json.loads(path.read_bytes())
+            manifest = package["manifest"]
+            component = manifest["components"][0]
+            component["order"] = 0
+            path.write_text(json.dumps(package), encoding="utf-8")
+            self.cli("check", path, success=False)
+            del component["order"]
+            manifest["capabilities"].remove("message_observed")
+            path.write_text(json.dumps(package), encoding="utf-8")
+            self.cli("check", path, success=False)
+            manifest["capabilities"].extend(["message_observed", "reply", "storage"])
+            code = package["code"]
+            package["code"] = code.replace(', on="message_observed"', '')
+            path.write_text(json.dumps(package), encoding="utf-8")
+            self.cli("check", path, success=False)
+            response = {"protocol": 1, "request_id": "local-simulation", "text": "", "logs": [], "storage": {}}
+            for change in ({"text": "replacement"}, {"storage": {"k": "v"}}, {"blocked": True}):
+                frame = json.dumps({**response, **change}).encode() + b"\n"
+                package["code"] = code + f"\nplugin.serve = lambda pipe: pipe.write({frame!r})\n"
+                path.write_text(json.dumps(package), encoding="utf-8")
+                self.cli("run", path, "--kind", "message_observed", success=False)
+
+    def test_subscriptions_require_exact_read_only_inputs_and_no_return_value(self):
+        plugin = Plugin()
+        event = {"id": "0" * 64, "message_id": "a" * 64, "platform": "local",
+                 "audience": "direct", "status": None}
+        request = {"protocol": 1, "request_id": "test", "action": "invoke", "kind": "message_observed",
+                   "name": "sample", "text": "星" * 5461 + "!", "config": {}, "storage": {}, "event": event}
+
+        @plugin.event("sample", on="message_observed")
+        @plugin.event("sample", on="delivery_recorded")
+        def watch(ctx):
+            self.assertEqual(ctx.event.message_id, event["message_id"])
+            self.assertEqual(ctx.text, request["text"] if ctx.event.status is None else "")
+            with self.assertRaises(AttributeError):
+                ctx.event.id = "changed"
+            with self.assertRaises(PluginError):
+                ctx.storage["word"] = "denied"
+            return result
+
+        result = None
+        plugin.invoke(request)
+        for status in ("delivered", "rejected", "suppressed", "uncertain"):
+            plugin.invoke({**request, "kind": "delivery_recorded", "text": "",
+                           "event": {**event, "status": status}})
+        for change in ({"id": "A" * 64}, {"message_id": "f" * 63}, {"platform": "星" * 43},
+                       {"audience": "private"}, {"status": "delivered"}, {"sender": "unexpected"}):
+            with self.assertRaises(PluginError):
+                plugin.invoke({**request, "event": {**event, **change}})
+        for change in ({"text": request["text"] + "!"}, {"storage": {"k": "v"}}, {"hook": {}},
+                       {"event": {}}, {"kind": "delivery_recorded", "text": ""}):
+            with self.assertRaises(PluginError):
+                plugin.invoke({**request, **change})
+        for result in ("", "text", HookResult.block()):
+            with self.assertRaises(PluginError):
+                plugin.invoke(request)
 
     def test_packed_hook_example(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1263,6 +1263,18 @@ dialog::backdrop {
   display: inline-block;
   margin-left: 8px;
 }
+#plugin-observers p {
+  margin: 4px 0;
+}
+.plugin-observer-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 8px 12px;
+  background: var(--paper);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
 #plugin-debug summary {
   cursor: pointer;
   min-height: 44px;

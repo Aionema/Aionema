@@ -42,7 +42,7 @@ impl Chain<'_> {
                     .map(move |c| (owner, c))
             })
             .collect::<Vec<_>>();
-        stage.sort_by_key(|(owner, c)| (c.order, owner.id(), c.name.as_str()));
+        stage.sort_by_key(|(owner, c)| (c.order.unwrap_or_default(), owner.id(), c.name.as_str()));
         stage
     }
 
@@ -79,6 +79,7 @@ impl Chain<'_> {
                 text,
                 roles,
                 group_id,
+                event: None,
             },
         )
     }

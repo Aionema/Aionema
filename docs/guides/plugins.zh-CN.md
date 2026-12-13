@@ -2,7 +2,7 @@
 
 [English](plugins.en.md) · [文档首页](../README.md) · [部署指南](deploy.zh-CN.md) · [聊天指南](chat.zh-CN.md)
 
-适用于 `main`、`0.1.0-alpha.20` 和原生 Python SDK `1.1.0`。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
+适用于 `main` 和原生 Python SDK `1.2.0`。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
 
 ## 安装和启用
 
@@ -35,7 +35,7 @@
 | 工具 `count` | 留空 | 返回 0，即使真实聊天已累计星星 |
 | 事件 `observe` | `A synthetic observation` | 只输出日志 `Chat observation received.` |
 
-聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名或命令名为宿主保留的 `source`、`knowledge` 时请用完整命令。明确的插件命令由宿主直接分派，跳过普通聊天钩子。工具和事件通过手工模拟调用。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。[平台接入](platforms.zh-CN.md)
+聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名或命令名为宿主保留的 `source`、`knowledge` 时请用完整命令。明确的插件命令由宿主直接分派，跳过普通聊天钩子。工具和未指定订阅类型的事件可在调试面板手工运行。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。[平台接入](platforms.zh-CN.md)
 
 ## 在市场直装 MaiBot 插件
 
@@ -65,7 +65,7 @@
 
 兼容层支持部分 v2 声明、嵌套配置和同目录相对导入，最多 8 个附加 Python 模块。每个源文件不超过 128 KiB，源码合计不超过 512 KiB。安装后可在详情中核对附加文件名和 SHA-256。已映射的阻塞式钩子包括 `maisaka.planner.before_request` 对应角色筛选，`maisaka.replyer.before_request` 对应规划提示，`maisaka.reply.before_post_process` 或 `maisaka.replyer.before_post_process` 对应回复后处理，`send_service.before_send` 对应发送前文本处理。可用组件以安装详情为准。额外依赖、私有宿主接口、专用数据库、其他钩子、平台适配器和 WebUI 扩展不在此范围。每次调用使用独立进程，模块内存和计时器不会跨调用保留。
 
-对已支持的阻塞式 [MaiBot 钩子](https://docs.maibot.chat/develop/plugin/hooks)，省略或留空名称时使用方法名。两个文本处理阶段都可返回 `{"action":"abort"}` 来停止后续处理并拦截回复。`custom_result` 中的原因不会发到聊天里。正数 `timeout_ms` 可缩短异步处理函数的等待时间，整个进程仍受宿主 5 秒上限约束。异常按恒宇宿主规则处理。暂未映射仅观察模式。
+对已支持的阻塞式 [MaiBot 钩子](https://docs.maibot.chat/develop/plugin/hooks)，省略或留空名称时使用方法名。两个文本处理阶段都可返回 `{"action":"abort"}` 来停止后续处理并拦截回复。`custom_result` 中的原因不会发到聊天里。正数 `timeout_ms` 可缩短异步处理函数的等待时间，整个进程仍受宿主 5 秒上限约束。异常按恒宇宿主规则处理。只读订阅见[事件订阅](#subscriptions)。
 
 ## 管理已有安装
 
@@ -148,3 +148,28 @@ python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Re
 自动钩子只处理已唤醒主体在获准发送的来源会话中的普通消息。明确命令、已撤回或已被更正替代的输入、保密消息和离线影子都跳过这条路径。钩子能影响本轮模型看到的内容和回复草稿，不能直接修改主线人格、学习或记忆，不能选择媒体、改变目标、主动发言或把沉默改成回复。即使同一插件中的命令有存储权限，钩子也不能读取或写入插件存储。记录日志须声明 `log`。
 
 每次调用**限时 5 秒**。准备阶段失败时停止本次模型请求。回复处理失败时，宿主不会把未经处理的草稿发出去。交付前会再次核对授权、插件版本和已启用的钩子，停用或重新配置可能使正在处理的回复失效。若出现意外沉默，可先停用相关插件，核对配置，再用合成输入复现。不要在配置、示例或日志中放入真实凭据和私聊资料。
+
+<a id="subscriptions"></a>
+
+## 订阅新消息和投递回执
+
+想知道恒宇收到了多少条消息、哪些回复已送达，可以安装 [demo.observer](../../sdk/python/examples/observer/plugin.py)。在 `sdk/python` 下打包并分别模拟两种事件。
+
+```sh
+python3 -m aionema_plugin pack examples/observer -o observer.aionema-plugin
+python3 -m aionema_plugin run examples/observer --kind message_observed --audience direct --text "星"
+python3 -m aionema_plugin run examples/observer --kind delivery_recorded --platform local --status delivered
+```
+
+导入、安装并授权后，在管理台「会话」发送 `Hello`。回到插件详情的「事件订阅」，点「重新读取」。如果本次回复已送达，两个组件应各多一次完成记录。调试面板的合成调用单独显示日志，运行统计只计自动事件。
+
+| 订阅类型与同名权限 | 触发时机 | 处理函数收到的数据 |
+| --- | --- | --- |
+| `message_observed` | 获准的普通消息首次入账 | `ctx.text` 为本条原文，最多 16 KiB。没有附件或历史。 |
+| `delivery_recorded` | 一次发送有了结果，或待确认的投递收到确认 | `ctx.event.status` 是 `uncertain`、`delivered`、`rejected` 或 `suppressed`。正文为空。 |
+
+用 `@plugin.event("watch", on="message_observed")` 注册处理函数。在[清单](../../sdk/python/examples/observer/manifest.json)中声明同名组件和权限。两个订阅的 `ctx.event` 都含平台、会话类型和两个不透明编号。`message_id` 关联当前授权版本中同一条消息的多次事件，`id` 区分收件和各次状态变化。`uncertain` 表示结果未知。之后确认送达，会再收到一次 `delivered`。重复入站与重复确认不会重复通知。
+
+订阅以只读方式在后台执行，处理函数返回 `None`。要改写或拦截回复，请使用聊天钩子。显式命令、保密或已撤回的输入跳过订阅。队列最多等待 128 次调用，执行前复核来源和授权。队满时丢弃新任务，重启后接收新事件。管理台按本次启动和当前授权版本汇总完成、失败与丢弃次数。
+
+兼容层可识别显式订阅 `EventType.ON_MESSAGE` 的非拦截处理器。`EventType.AFTER_SEND` 和观察模式的 `send_service.after_send` 只接收已送达状态。仅接入使用上述字段的处理器。参考 [MaiBot 事件](https://docs.maibot.chat/develop/plugin/event-handlers)和 [Hook](https://docs.maibot.chat/develop/plugin/hooks)。

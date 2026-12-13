@@ -12,12 +12,15 @@ import sys
 from types import MappingProxyType
 from typing import BinaryIO, Callable, Iterator, Mapping, MutableMapping
 
-__all__ = ["Config", "Context", "HookResult", "Plugin", "PluginError", "Storage"]
-__version__ = "1.1.0"
+__all__ = ["Config", "Context", "Event", "HookResult", "Plugin", "PluginError", "Storage"]
+__version__ = "1.2.0"
 
 _POST_HOOKS = ("after_reply", "before_send")
 _HOOKS = ("filter_history", "before_plan", *_POST_HOOKS)
-_KINDS = ("command", "tool", "event", *_HOOKS)
+_EVENTS = ("message_observed", "delivery_recorded")
+_AUDIENCES = ("group", "direct")
+_STATUSES = ("uncertain", "delivered", "rejected", "suppressed")
+_KINDS = ("command", "tool", "event", *_HOOKS, *_EVENTS)
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _OUTPUT_LIMIT = 64 * 1024
 _INPUT_LIMIT = 256 * 1024
@@ -117,13 +120,13 @@ class Storage(MutableMapping[str, str]):
         return self._data[_key(key)]
 
     def __setitem__(self, key: str, value: str) -> None:
-        _require(not self._read_only, "hooks cannot write storage")
+        _require(not self._read_only, "storage is read-only")
         updated = {**self._data, _key(key): _text(value, 1024, "storage value")}
         self._check(updated)
         self._data = updated
 
     def __delitem__(self, key: str) -> None:
-        _require(not self._read_only, "hooks cannot write storage")
+        _require(not self._read_only, "storage is read-only")
         del self._data[_key(key)]
 
     def __iter__(self) -> Iterator[str]:
@@ -167,6 +170,17 @@ class Config(Mapping[str, _Setting]):
 
 
 @dataclass(frozen=True, slots=True)
+class Event:
+    """Metadata for a message or receipt. Only receipts have a status."""
+
+    id: str
+    message_id: str
+    platform: str
+    audience: str
+    status: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class Context:
     """One immutable observation, validated settings and scoped proposal channels."""
 
@@ -179,6 +193,7 @@ class Context:
     log: Callable[[str], None]
     roles: tuple[str, ...] = ()
     group_id: str | None = None
+    event: Event | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +212,34 @@ class HookResult:
     def block(cls) -> HookResult:
         """Stop the outgoing reply at after_reply or before_send."""
         return cls(blocked=True)
+
+
+def _event_kind(on: str | None) -> str:
+    _require(on is None or on in _EVENTS, "unknown event subscription")
+    return "event" if on is None else on
+
+
+def _event_input(request: Mapping) -> Event:
+    event = request["event"]
+    _require(isinstance(event, Mapping)
+             and event.keys() == {"id", "message_id", "platform", "audience", "status"},
+             "unexpected event fields")
+    _require(not request["storage"], "subscriptions cannot access storage")
+    for key in ("id", "message_id"):
+        _require(type(event[key]) is str and re.fullmatch(r"[a-f0-9]{64}", event[key]),
+                 f"event {key} must contain 64 lowercase hex digits")
+    _require(bool(_text(event["platform"], 128, "platform").strip()), "platform is required")
+    _require(event["audience"] in _AUDIENCES, "invalid event audience")
+    if request["kind"] == "message_observed":
+        _require(event["status"] is None, "message_observed requires a null status")
+    else:
+        _require(event["status"] in _STATUSES, "delivery_recorded requires a delivery status")
+        _require(request["text"] == "", "delivery_recorded requires empty text")
+    return Event(**event)
+
+
+def _input_text(kind: str, value: object) -> str:
+    return _text(value, 16384 if kind in _HOOKS or kind == "message_observed" else 4096, "input")
 
 
 def _hook_input(request: Mapping) -> tuple[tuple[str, ...], str | None]:
@@ -263,9 +306,13 @@ class Plugin:
         """Register a tool returning a text result for the host."""
         return self._register("tool", name)
 
-    def event(self, name: str) -> Callable[[Handler], Handler]:
-        """Register an observation handler. Return None for no text candidate."""
-        return self._register("event", name)
+    def event(self, name: str, *, on: str | None = None) -> Callable[[Handler], Handler]:
+        """Subscribe to message_observed or delivery_recorded. Omit on for simulation only.
+
+        Subscriptions receive read-only metadata in ctx.event and must return None.
+        Only message_observed receives the original message in ctx.text.
+        """
+        return self._register(_event_kind(on), name)
 
     def hook(self, kind: str, name: str, *, order: int = 0) -> Callable[[Handler], Handler]:
         """Register a hook. The host schedules lower manifest orders first."""
@@ -277,8 +324,9 @@ class Plugin:
         """Simulate a single host call. The input mapping is never mutated."""
         _require(isinstance(request, Mapping), "expected an invocation object")
         is_hook = request.get("kind") in _HOOKS
-        _require(request.keys() == (_FIELDS | {"hook"} if is_hook else _FIELDS),
-                 "unexpected invocation fields")
+        is_event = request.get("kind") in _EVENTS
+        extra = {"hook"} if is_hook else {"event"} if is_event else set()
+        _require(request.keys() == _FIELDS | extra, "unexpected invocation fields")
         _require(type(request["protocol"]) is int and request["protocol"] == 1
                  and request["action"] == "invoke", "unsupported protocol or action")
         request_id = _text(request["request_id"], 512, "request ID")
@@ -289,17 +337,20 @@ class Plugin:
         _require(isinstance(config, Mapping) and len(config) <= 16, "invalid configuration")
         settings = Config(MappingProxyType({_key(k): _setting(v) for k, v in config.items()}))
         _require(len(_encode(dict(settings))) <= _CONFIG_LIMIT, "configuration exceeds 128 KiB")
-        storage = Storage(request["storage"], read_only=is_hook)
+        storage = Storage(request["storage"], read_only=is_hook or is_event)
         roles, group_id = _hook_input(request) if is_hook else ((), None)
-        text = _text(request["text"], 16384 if is_hook else 4096, "input")
+        event = _event_input(request) if is_event else None
+        text = _input_text(kind, request["text"])
         logs: list[str] = []
 
         def log(message: str) -> None:
             _require(len(logs) < 8, "at most eight log entries are allowed")
             logs.append(_text(message, 512, "log entry"))
 
-        ctx = Context(request_id, kind, name, text, settings, storage, log, roles, group_id)
+        ctx = Context(request_id, kind, name, text, settings, storage, log, roles, group_id, event)
         result = self._handlers[kind, name](ctx)
+        if is_event:
+            _require(result is None and not storage, "subscriptions must return None and leave storage empty")
         response = {
             "protocol": 1,
             "request_id": request_id,

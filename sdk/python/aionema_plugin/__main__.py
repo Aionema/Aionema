@@ -15,8 +15,9 @@ import tempfile
 import unicodedata
 
 from . import (
-    PluginError, Storage, _CONFIG_LIMIT, _HOOKS, _INPUT_LIMIT, _KINDS, _OUTPUT_LIMIT, _check_hook_output,
-    _decode, _encode, _hook_input, _key, _order, _require, _setting, _text, __version__,
+    PluginError, Storage, _AUDIENCES, _CONFIG_LIMIT, _EVENTS, _HOOKS, _INPUT_LIMIT, _KINDS,
+    _OUTPUT_LIMIT, _STATUSES, _check_hook_output, _decode, _encode, _event_input, _event_kind,
+    _hook_input, _input_text, _key, _order, _require, _setting, _text, __version__,
 )
 
 FORMAT = "aionema.plugin.v1"
@@ -26,15 +27,20 @@ MANIFEST_LIMIT = 64 * 1024
 PACKAGE_LIMIT = 512 * 1024
 _ID = re.compile(r"[a-z][a-z0-9._-]{2,79}")
 _VERSION = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:\.(?:0|[1-9][0-9]{0,9})){2}")
-_SCAFFOLD = '''from aionema_plugin import Context, Plugin
+_PREAMBLE = '''from aionema_plugin import Context, Plugin
 
 plugin = Plugin()
 
 
-@plugin.command("hello")
+'''
+_SCAFFOLD = _PREAMBLE + '''@plugin.command("hello")
 def hello(ctx: Context) -> str:
     name = ctx.text.strip()[:64] or "world"
     return f"{ctx.config.text('greeting')}, {name}!"
+'''
+_OBSERVER = _PREAMBLE + '''@plugin.event("watch", on="{kind}")
+def watch(ctx: Context) -> None:
+    ctx.log(f"{{ctx.kind}} ({{ctx.event.audience}})")
 '''
 
 
@@ -76,7 +82,8 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
     tags = _list(m["tags"], "tags", 8)
     for tag in tags:
         _label(tag, "tag", 40)
-    allowed = ("reply", "storage", "log", *_HOOKS)
+    stages = (*_HOOKS, *_EVENTS)
+    allowed = ("reply", "storage", "log", *stages)
     caps = _list(m["capabilities"], "capabilities", len(allowed))
     _require(all(cap in allowed for cap in caps)
              and len(set(caps)) == len(caps), "invalid or repeated capability")
@@ -87,12 +94,13 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
         _require(kind in _KINDS and (kind, name) not in components,
                  "invalid or repeated component")
         order = _order(entry.get("order", 0))
+        _require(kind not in _EVENTS or "order" not in entry, "subscriptions do not accept order")
         _require(kind in _HOOKS or order == 0, "only hooks accept a nonzero order")
         _label(entry["description"], "component description", 200)
         components[kind, name] = order
     _require(components, "declare at least one component")
-    _require(set(caps).intersection(_HOOKS) == {kind for kind, _ in components if kind in _HOOKS},
-             "each hook stage must have a matching capability and component")
+    _require(set(caps).intersection(stages) == {kind for kind, _ in components if kind in stages},
+             "each hook or subscription must have a matching capability and component")
     keys = set()
     for entry in _list(m["settings"], "settings", 16):
         _fields(entry, "key label kind default", "setting")
@@ -109,15 +117,18 @@ def _decorator(method: str, call: ast.Call) -> tuple[str, str, int]:
     names = ("kind", "name") if method == "hook" else ("name",)
     _require(len(call.args) <= len(names), "too many decorator arguments")
     values = dict(zip(names, call.args))
+    optional = {"event": "on", "hook": "order"}.get(method)
     for keyword in call.keywords:
-        _require(keyword.arg not in values and (keyword.arg in names or
-                 (method == "hook" and keyword.arg == "order")), "unexpected decorator keyword")
+        _require(keyword.arg is not None and keyword.arg not in values
+                 and (keyword.arg in names or keyword.arg == optional), "unexpected decorator keyword")
         values[keyword.arg] = keyword.value
     _require(all(name in values for name in names), "missing decorator argument")
     try:
         args = {key: ast.literal_eval(value) for key, value in values.items()}
     except (ValueError, TypeError):
-        raise PluginError("use literal names and orders in component decorators") from None
+        raise PluginError("use literal arguments in component decorators") from None
+    if method == "event":
+        return _event_kind(args.get("on")), _key(args["name"]), 0
     if method == "hook":
         _require(args["kind"] in _HOOKS, "unknown hook")
     return args.get("kind", method), _key(args["name"]), _order(args.get("order", 0))
@@ -163,7 +174,7 @@ def _package(path: Path) -> dict:
     return package
 
 
-def _new(path: Path, identifier: str | None) -> None:
+def _new(path: Path, identifier: str | None, kind: str) -> None:
     stem = re.sub(r"[^a-z0-9._-]", "-", path.absolute().name.lower()).strip(".-_") or "hello"
     default = stem if "." in stem and _ID.fullmatch(stem) else "demo." + stem[:75]
     manifest = {
@@ -174,7 +185,14 @@ def _new(path: Path, identifier: str | None) -> None:
         "settings": [{"key": "greeting", "label": "Greeting", "kind": "text", "default": "Hello"}],
         "capabilities": ["reply"],
     }
-    _manifest(manifest)
+    code = _SCAFFOLD
+    if kind in _EVENTS:
+        description = "Observe incoming messages." if kind == "message_observed" else "Observe delivery status."
+        manifest.update(name="Observer", description=description, tags=["event"],
+                        components=[{"kind": kind, "name": "watch", "description": description}],
+                        settings=[], capabilities=[kind, "log"])
+        code = _OBSERVER.format(kind=kind)
+    _check_code(code, _manifest(manifest))
     _require(not path.is_symlink(), "choose a real directory")
     path.mkdir(parents=True, exist_ok=True)
     _require(not any(os.path.lexists(path / f) for f in ("manifest.json", "plugin.py")),
@@ -182,7 +200,7 @@ def _new(path: Path, identifier: str | None) -> None:
     with (path / "manifest.json").open("x", encoding="utf-8", newline="\n") as out:
         out.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     with (path / "plugin.py").open("x", encoding="utf-8", newline="\n") as out:
-        out.write(_SCAFFOLD)
+        out.write(code)
     print(f"Created {manifest['id']} in {path}")
 
 
@@ -214,13 +232,25 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
     request = {
         "protocol": 1, "request_id": "local-simulation", "action": "invoke",
         "kind": args.kind, "name": args.name or options[0],
-        "text": _text(args.text, 16384 if args.kind in _HOOKS else 4096, "input"), "config": config, "storage": storage,
+        "text": _input_text(args.kind, args.text), "config": config, "storage": storage,
     }
     is_hook = args.kind in _HOOKS
+    is_event = args.kind in _EVENTS
     _require(args.kind == "filter_history" or args.roles is None,
              "only filter_history accepts --roles")
     _require(args.kind == "before_send" or args.group_id is None,
              "only before_send accepts --group-id")
+    _require(is_event or (args.platform is None and args.audience is None),
+             "only subscriptions accept --platform and --audience")
+    _require((args.kind == "delivery_recorded") == (args.status is not None),
+             "supply --status exactly for delivery_recorded")
+    if is_event:
+        request["event"] = {
+            "id": "a" * 64, "message_id": "b" * 64,
+            "platform": "local" if args.platform is None else args.platform,
+            "audience": args.audience or "group", "status": args.status,
+        }
+        _event_input(request)
     if is_hook:
         request["hook"] = {
             "group_id": args.group_id,
@@ -254,6 +284,8 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
         _text(entry, 512, "log entry")
     if is_hook:
         _check_hook_output(args.kind, request["text"], roles, result)
+    elif is_event:
+        _require(not result["text"] and not result["storage"], "subscriptions are read-only")
     else:
         _require(not result["text"] or "reply" in caps, "reply capability not declared")
     _require(not result["storage"] or "storage" in caps, "storage capability not declared")
@@ -265,9 +297,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aionema_plugin", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="action", required=True)
-    new = commands.add_parser("new", help="create a starter command")
+    new = commands.add_parser("new", help="create a starter command or subscription")
     new.add_argument("path", type=Path, metavar="DIR")
     new.add_argument("--id", dest="identifier", help="plugin ID, for example demo.hello")
+    new.add_argument("--kind", choices=("command", *_EVENTS), default="command")
     for name, description in (
         ("check", "inspect a manifest and Python syntax without running the plugin"),
         ("pack", "write a UTF-8 .aionema-plugin file without running the plugin"),
@@ -283,6 +316,9 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--text", default="", help="synthetic input text")
             cmd.add_argument("--roles", help='filter_history only, e.g. ["user","assistant"]')
             cmd.add_argument("--group-id", help="before_send only, omit for private chat")
+            cmd.add_argument("--platform", help="subscription platform (default local)")
+            cmd.add_argument("--audience", choices=_AUDIENCES, help="subscription audience (default group)")
+            cmd.add_argument("--status", choices=_STATUSES, help="required for delivery_recorded only")
             cmd.add_argument("--config", default="{}", help="JSON configuration overrides")
             cmd.add_argument("--storage", default="{}", help="JSON map of string values")
     return parser
@@ -292,7 +328,7 @@ def main() -> int:
     args = _parser().parse_args()
     try:
         if args.action == "new":
-            _new(args.path, args.identifier)
+            _new(args.path, args.identifier, args.kind)
             return 0
         package = _package(args.path)
         manifest = package["manifest"]

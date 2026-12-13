@@ -11,10 +11,15 @@ pub(super) struct Component {
     pub kind: String,
     pub name: String,
     pub description: String,
-    #[serde(default)]
-    pub order: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivered_only: bool,
 }
 
+pub(super) fn subscription(kind: &str) -> bool {
+    matches!(kind, "message_observed" | "delivery_recorded")
+}
 pub(super) fn hook(kind: &str) -> bool {
     matches!(
         kind,
@@ -184,11 +189,16 @@ impl Package {
             && m.tags.iter().all(|t| label(t, 40))
             && (1..=16).contains(&m.components.len())
             && m.components.iter().all(|c| {
-                (if hook(&c.kind) {
-                    (-100..=100).contains(&c.order) && m.allows(&c.kind)
-                } else {
-                    c.order == 0 && matches!(c.kind.as_str(), "command" | "tool" | "event")
-                }) && valid_name(&c.name)
+                (!c.delivered_only || (self.upstream.is_some() && c.kind == "delivery_recorded"))
+                    && (if hook(&c.kind) {
+                        (-100..=100).contains(&c.order.unwrap_or_default()) && m.allows(&c.kind)
+                    } else if subscription(&c.kind) {
+                        c.order.is_none() && m.allows(&c.kind)
+                    } else {
+                        c.order.unwrap_or_default() == 0
+                            && matches!(c.kind.as_str(), "command" | "tool" | "event")
+                    })
+                    && valid_name(&c.name)
                     && label(&c.description, 200)
                     && components.insert((&c.kind, &c.name))
             })
@@ -201,7 +211,8 @@ impl Package {
             })
             && m.capabilities.iter().all(|c| {
                 (matches!(c.as_str(), "reply" | "storage" | "log")
-                    || (hook(c) && m.components.iter().any(|entry| &entry.kind == c)))
+                    || ((hook(c) || subscription(c))
+                        && m.components.iter().any(|entry| &entry.kind == c)))
                     && capabilities.insert(c)
             })
             && !self.code.trim().is_empty()

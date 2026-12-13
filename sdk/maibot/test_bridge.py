@@ -79,6 +79,41 @@ def handler(body, point="send_service.before_send"):
 
 HOOK = {"roles": [], "group_id": None}
 HISTORY = {"roles": ["assistant", "user", "assistant", "user"], "group_id": None}
+MESSAGE = {"id": "a" * 64, "message_id": "b" * 64, "platform": "local", "audience": "direct", "status": None}
+DELIVERY = dict(MESSAGE, id="c" * 64, status="delivered")
+OBSERVERS = '''
+from maibot_sdk import EventHandler, HookHandler, MaiBotPlugin
+from maibot_sdk.types import EventType as Event, HookMode
+
+class Observers(MaiBotPlugin):
+    @EventHandler("watch", event_type=Event.ON_MESSAGE, intercept_message=False)
+    async def watch(self, message, event_type, event, **kwargs):
+        assert event_type is Event.ON_MESSAGE
+        assert set(kwargs) == {"text", "message_text", "raw_message", "plain_text"}
+        assert message["raw_message"] == message["processed_plain_text"] == kwargs["plain_text"]
+        assert set(message) == {"message_id", "platform", "audience", "raw_message", "processed_plain_text"}
+        assert event["message_id"] == message["message_id"] and event["status"] is None
+        assert not hasattr(self.ctx, "storage") and not hasattr(self.ctx, "send")
+        self.ctx.logger.debug("observed %s", len(message["raw_message"]))
+
+    @EventHandler("receipt", event_type=Event.AFTER_SEND)
+    def receipt(self, message, **kwargs):
+        assert kwargs["event_type"] is Event.AFTER_SEND
+        assert set(kwargs) == {"event_type", "event", "status"}
+        self.report(message)
+
+    @HookHandler("send_service.after_send", mode=HookMode.OBSERVE)
+    async def audit(self, **kwargs):
+        assert set(kwargs) == {"message", "event", "status"}
+        self.report(kwargs["message"])
+
+    def report(self, message):
+        assert set(message) == {"message_id", "platform", "audience", "status"}
+        self.ctx.logger.info("status %s", message["status"])
+
+def create_plugin():
+    return Observers()
+'''
 
 
 class BridgeTests(unittest.TestCase):
@@ -123,7 +158,7 @@ class BridgeTests(unittest.TestCase):
         doc = self.call(EXAMPLE.replace("DEFAULT =", "raise RuntimeError('secret-marker')\nDEFAULT ="),
                         probe=True)
         self.assertEqual([x["name"] for x in doc["components"]], ["greet", "add", "observe"])
-        self.assertEqual(doc["capabilities"], ["log", "reply"])
+        self.assertEqual(doc["capabilities"], ["log", "message_observed", "reply"])
         self.assertEqual({x["key"]: x["default"] for x in doc["settings"]},
                          {"names_salutation": "Welcome", "names_loud": False, "points": 4})
         self.assertTrue(doc["limitations"])
@@ -349,9 +384,66 @@ def create_plugin():
         self.assertEqual(data["text"], "12")
         for raw in ('{"n":true}', '{"n":3,"stream_id":"other"}', '{"n":1,"n":2}', '{}'):
             self.call(EXAMPLE, kind="tool", name="add", text=raw, ok=False)
-        event = self.call(EXAMPLE, kind="event", name="observe", text="night")
+        untyped = EXAMPLE.replace(", event_type=EventType.ON_MESSAGE", "")
+        self.assertEqual(self.call(untyped, probe=True)["capabilities"], ["log", "reply"])
+        self.call(untyped, kind="message_observed", event=MESSAGE, name="observe", ok=False)
+        event = self.call(untyped, kind="event", name="observe", text="night")
         self.assertEqual(event["text"], "")
         self.assertIn("length 5", event["logs"])
+
+    def test_explicit_read_only_subscriptions(self):
+        info = self.call(OBSERVERS, probe=True)
+        self.assertEqual(info["capabilities"], ["delivery_recorded", "log", "message_observed"])
+        self.assertEqual([(c["name"], c["kind"], c.get("delivered_only")) for c in info["components"]],
+                         [("watch", "message_observed", None), ("receipt", "delivery_recorded", True),
+                          ("audit", "delivery_recorded", True)])
+        self.assertFalse(any("order" in c for c in info["components"]))
+        result = self.call(OBSERVERS, kind="message_observed", name="watch", text="星" * 5461, event=MESSAGE)
+        self.assertEqual((result["text"], result["storage"], result["logs"]), ("", {}, ["observed 5461"]))
+        for name in ("receipt", "audit"):
+            result = self.call(OBSERVERS, kind="delivery_recorded", name=name, event=DELIVERY)
+            self.assertEqual((result["text"], result["storage"], result["logs"]), ("", {}, ["status delivered"]))
+            for status in ("uncertain", "rejected", "suppressed", None):
+                self.call(OBSERVERS, kind="delivery_recorded", name=name, event=dict(DELIVERY, status=status),
+                          ok=False)
+        self.call(OBSERVERS, kind="delivery_recorded", name="receipt", event=DELIVERY, text="hidden", ok=False)
+        self.call(EXAMPLE, kind="event", name="observe", ok=False)
+
+    def test_subscription_scope_and_payload_validation(self):
+        params = dict(kind="message_observed", name="watch", event=MESSAGE)
+        for change in ({"event": None}, {"event": DELIVERY}, {"storage": {"k": "v"}}, {"hook": HOOK},
+                       {"text": "星" * 5462}, {"event": dict(MESSAGE, stream_id="secret-marker")},
+                       {"event": dict(MESSAGE, platform="星" * 43)}, {"event": dict(MESSAGE, audience="other")},
+                       {"event": dict(MESSAGE, id="A" * 64)}, {"event": dict(MESSAGE, message_id="short")}):
+            self.call(OBSERVERS, ok=False, **(params | change))
+        for before, after in (("message, event_type", "message, stream_id, event_type"),
+                              ("intercept_message=False", "user_id='123'"),
+                              ("intercept_message=False", "weight=50"),
+                              ('len(message["raw_message"])', "message.get('user_info')"),
+                              ('len(message["raw_message"])', "kwargs['stream_id']"),
+                              ('message["status"]', "message['recipient_id']"),
+                              ('message["status"]', "message.get('raw_message')"),
+                              ('message["status"]', "message.get('api_key')"),
+                              ("self.report(message)", "return {'action':'abort'}"),
+                              ("self.report(message)", "self.ctx.storage['k'] = 'v'"),
+                              ("self.report(message)", "self.ctx.send.text('no', 'local-command')")):
+            with self.subTest(after=after):
+                self.call(OBSERVERS.replace(before, after), probe=True, ok=False)
+        lifecycle = OBSERVERS.replace("    def report", "    def on_load(self): self.ctx.storage.clear()\n"
+                                                       "    def report")
+        self.call(lifecycle, probe=True, ok=False)
+        helper = "from .helper import read\n" + OBSERVERS.replace("self.report(message)", "read(message)")
+        self.call(helper, modules={"helper": "def read(m): return m['stream_id']"}, probe=True, ok=False)
+        for before, after, name in (("intercept_message=False", "intercept_message=True", "watch"),
+                                    ("Event.ON_MESSAGE,", "'on_message',", "watch"),
+                                    ("Event.AFTER_SEND)", "Event.POST_SEND)", "receipt"),
+                                    ("HookMode.OBSERVE", "HookMode.BLOCKING", "audit"),
+                                    ("HookMode.OBSERVE", "'observe'", "audit")):
+            info = self.call(OBSERVERS.replace(before, after), probe=True)
+            self.assertNotIn(name, [c["name"] for c in info["components"]])
+        for field in ("message", "event"):
+            code = OBSERVERS.replace("assert event_type is Event.ON_MESSAGE", f"{field}['platform'] = 'other'")
+            self.call(code, ok=False, **params)
 
     def test_alias_group_and_unregistered_hook(self):
         plugin = '''

@@ -2,7 +2,7 @@
 
 [简体中文](plugins.zh-CN.md) · [Docs](../README.md) · [Deployment](deploy.en.md) · [Chat](chat.en.md)
 
-For `main` and `0.1.0-alpha.20` with the native Python SDK `1.1.0`. Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
+For `main` with the native Python SDK `1.2.0`. Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
 
 ## Installation and activation
 
@@ -35,7 +35,7 @@ Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → D
 | Tool `count` | Leave blank | Returns 0 even if a live chat has collected stars |
 | Event `observe` | `A synthetic observation` | Logs `Chat observation received.` without a text reply |
 
-In chat, use `/plugin-id:command arguments`. A unique enabled command also accepts `/starlight Mira` or `/birthday`. Use the qualified form for duplicate names and for commands named `source` or `knowledge`, which the host reserves. Explicit commands go directly to their handler and bypass ordinary chat hooks. Tools and events are available through manual simulation. For live platforms, bind an external model to the life and grant the originating conversation permission to send. [Platform setup](platforms.en.md)
+In chat, use `/plugin-id:command arguments`. A unique enabled command also accepts `/starlight Mira` or `/birthday`. Use the qualified form for duplicate names and for commands named `source` or `knowledge`, which the host reserves. Explicit commands go directly to their handler and bypass ordinary chat hooks. Tools and events without an explicit subscription run in the debugger. For live platforms, bind an external model to the life and grant the originating conversation permission to send. [Platform setup](platforms.en.md)
 
 ## Install a MaiBot plugin
 
@@ -65,7 +65,7 @@ If sync fails, the last successful local snapshot remains searchable. Clear **�
 
 The adapter recognizes selected v2 declarations, including nested settings and relative imports of up to eight sibling Python modules. Each source file is limited to 128 KiB and combined source to 512 KiB. Check the extra file names and SHA-256 values in Details after installation. Supported blocking hooks map `maisaka.planner.before_request` to role filtering, `maisaka.replyer.before_request` to a planning hint, `maisaka.reply.before_post_process` or `maisaka.replyer.before_post_process` to reply editing and `send_service.before_send` to outgoing text. Inspect the installed components. Extra dependencies, private host APIs, custom databases, other hook interfaces, adapters and WebUI extensions are outside this support. Each call starts a fresh process, so module state and timers do not carry over.
 
-For supported blocking [MaiBot hooks](https://docs.maibot.chat/develop/plugin/hooks), an omitted or empty name uses the method name. At either text editing stage, returning `{"action":"abort"}` stops the chain and withholds the reply. A reason in `custom_result` never becomes a message. Positive `timeout_ms` values can shorten the wait for async handlers. The host still caps the entire worker at five seconds. Host failure handling takes precedence over upstream error policies. Observe-only subscriptions are not yet mapped.
+For supported blocking [MaiBot hooks](https://docs.maibot.chat/develop/plugin/hooks), an omitted or empty name uses the method name. At either text editing stage, returning `{"action":"abort"}` stops the chain and withholds the reply. A reason in `custom_result` never becomes a message. Positive `timeout_ms` values can shorten the wait for async handlers. The host still caps the entire worker at five seconds. Host failure handling takes precedence over upstream error policies. See [read-only subscriptions](#subscriptions) for observer support.
 
 ## Manage installed plugins
 
@@ -148,3 +148,28 @@ On a fresh test life using local console simulation, send `Hello` in Chat and ch
 Automatic hooks run for eligible ordinary messages on the active life in conversations authorized to send. They skip explicit commands, withdrawn or superseded input, confidential turns and offline shadows. Hooks can affect this turn’s model view and draft. They cannot directly change the life’s personality, learning or memory, select media, change the destination, initiate a reply or override silence. They have no plugin storage access, even if a command in the same plugin uses storage. Logging requires `log`.
 
 Each invocation has a **five-second timeout**. A failed preparation stops the model request. A failed reply edit withholds the draft. The host checks authorization, plugin revisions and the active hook set again before handoff. Disabling or reconfiguring a hook can invalidate an in-flight reply. If replies stop unexpectedly, disable the suspect plugin, check its settings and reproduce with synthetic input. Keep credentials and private conversations out of settings, examples and logs.
+
+<a id="subscriptions"></a>
+
+## Subscribe to messages and delivery updates
+
+Install [demo.observer](../../sdk/python/examples/observer/plugin.py) to count incoming messages and check delivery outcomes. From `sdk/python`, pack the example and simulate both events.
+
+```sh
+python3 -m aionema_plugin pack examples/observer -o observer.aionema-plugin
+python3 -m aionema_plugin run examples/observer --kind message_observed --audience direct --text "Star"
+python3 -m aionema_plugin run examples/observer --kind delivery_recorded --platform local --status delivered
+```
+
+Import, install and enable it. Send `Hello` in the console, open the plugin details and choose **重新读取** (Refresh) in **事件订阅** (Subscriptions). A delivered reply adds one completion to each component. The debugger shows logs for simulations separately from automatic counts.
+
+| Subscription and required capability | Trigger | Handler input |
+| --- | --- | --- |
+| `message_observed` | First commit of an eligible ordinary message | `ctx.text` holds just the current text, up to 16 KiB. |
+| `delivery_recorded` | An attempted delivery reports an outcome or a pending one receives confirmation | `ctx.event.status` is `uncertain`, `delivered`, `rejected` or `suppressed`. The text is empty. |
+
+Register a handler with `@plugin.event("watch", on="message_observed")`. Declare the matching component and capability in the [manifest](../../sdk/python/examples/observer/manifest.json). Both subscriptions receive the platform, audience and two opaque IDs through `ctx.event`. The `message_id` links events for one message under the current grant. The `id` distinguishes the observation and each outcome. An `uncertain` delivery may later produce a `delivered` notification. Duplicate messages and repeated confirmations add no notifications.
+
+Subscribers run in the background, have read-only access and return `None`. Use a chat hook to edit or hold a reply. Explicit commands, confidential inputs and withdrawn messages are excluded. The queue holds up to 128 pending calls and drops new work when full. The host checks sources and grants before execution. Restarts begin with an empty queue. The console reports completions, failures and drops for the current process and grant.
+
+The adapter recognizes explicit non-intercepting `EventType.ON_MESSAGE` declarations. `EventType.AFTER_SEND` and observe-mode `send_service.after_send` receive confirmed deliveries only. Handlers must work with the available fields. See [MaiBot events](https://docs.maibot.chat/develop/plugin/event-handlers) and [hooks](https://docs.maibot.chat/develop/plugin/hooks).

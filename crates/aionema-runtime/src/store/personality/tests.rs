@@ -227,6 +227,67 @@ impl Model for Planner {
 }
 
 #[test]
+fn read_only_plugin_events_recheck_their_own_source_before_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life"), false);
+    observe(&mut db, "first", "Only this text");
+    let snap = db.snapshot().unwrap();
+    let life = snap.birth().life_id;
+    let revision = snap.revision();
+    let allowed = |db: &Ledger, with_text| {
+        db.plugin_observation(life, "first", revision, with_text, &NOW)
+            .unwrap()
+    };
+    assert_eq!(allowed(&db, true).unwrap().text, "Only this text");
+    assert!(allowed(&db, false).unwrap().text.is_empty());
+    db.grant_chat_scope(
+        Grant {
+            scope: other(),
+            can_send: false,
+        },
+        &NOW,
+    )
+    .unwrap();
+    assert!(allowed(&db, true).is_some());
+    for can_send in [false, true] {
+        db.grant_chat_scope(
+            Grant {
+                scope: room(),
+                can_send,
+            },
+            &NOW,
+        )
+        .unwrap();
+        assert!(allowed(&db, true).is_none());
+    }
+    observe(&mut db, "confidential", "Keep this private");
+    assert!(
+        db.plugin_observation(
+            life,
+            "confidential",
+            db.snapshot().unwrap().revision(),
+            true,
+            &NOW
+        )
+        .unwrap()
+        .is_none()
+    );
+    observe(&mut db, "next", "The sky is clear.");
+    let rev = db.snapshot().unwrap().revision();
+    assert!(
+        db.plugin_observation(life, "next", rev, true, &NOW)
+            .unwrap()
+            .is_some()
+    );
+    observe(&mut db, "hold", "/knowledge hold next");
+    assert!(
+        db.plugin_observation(life, "next", rev, true, &NOW)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn scheduled_hooks_claim_once_before_the_quote_and_recheck_grants_at_delivery() {
     for fail_quote in [false, true] {
         let dir = tempfile::tempdir().unwrap();
