@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
 aionema-life.workspace = true
 aionema-memory.workspace = true
 serde.workspace = true

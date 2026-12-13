@@ -10,6 +10,22 @@
 
 <a id="switch-model"></a>
 
+<a id="task-models"></a>
+
+## 为识图和检索选择模型
+
+在「模型服务 → 添加服务」中保存模型 ID、接口根地址和凭据。用不同名称区分服务。在「模型分工」中为每项任务选择服务并点「试测」。核对预览、返回模型、耗时、用量和向量维数，再点「应用」。试测会向所选服务发送合成样本，按服务商规则计费。
+
+| 任务 | 试测样本 | 支持的接口 |
+| --- | --- | --- |
+| 视觉理解 | 128 × 128 蓝底红圆 PNG | OpenAI Responses、支持图像输入的 Chat Completions、Qwen、DeepSeek Flash 视觉模型、Gemini |
+| 文字向量 | 英文短句 `A red circle on a blue square.` | OpenAI、兼容服务或 Qwen 的 `/embeddings`，Gemini `embedContent` |
+| 图片向量 | 同一张 PNG | 支持 vLLM 多模态扩展的兼容服务，或 Gemini 的 `gemini-embedding-2` |
+
+选择「OpenAI 兼容」时填服务根地址，例如 `http://127.0.0.1:8000/v1`。图片向量要求 `/embeddings` 接受含 `image_url` 的 `messages` 并返回 `data[0].embedding`。接口由所选模型的实际试测确认。[vLLM 文档](https://docs.vllm.ai/en/v0.13.0/serving/openai_compatible_server/) · [Gemini 嵌入](https://ai.google.dev/gemini-api/docs/embeddings)
+
+三个任务按人格独立保存。试测失败时保留先前的绑定。修改同名服务后须重新试测并应用。「停用」仅解除当前任务。这个版本提供配置与样本验证，日常消息和图片尚未进入这些任务。规划模型与 Ethos5M 的固定编码器保持原有配置。
+
 ## 切换主体的模型服务
 
 1. 管理员登录后打开「模型服务」，保存现用和候选配置。首次绑定可以直接选「使用此服务」，也可以选「先模拟比较」。当前选中的会话只决定比较取样范围。切换取样会话不会改变主体的模型绑定。

@@ -58,6 +58,7 @@ impl Settings {
           CREATE TABLE IF NOT EXISTS operators (name TEXT PRIMARY KEY, digest BLOB NOT NULL UNIQUE, owner INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS sessions (digest BLOB PRIMARY KEY, name TEXT NOT NULL REFERENCES operators(name) ON DELETE CASCADE, expires INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, config TEXT NOT NULL, secret TEXT);
+          CREATE TABLE IF NOT EXISTS model_tasks(life TEXT NOT NULL,task TEXT NOT NULL,version INTEGER NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,task));
           CREATE TABLE IF NOT EXISTS plugin_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1), refreshed INTEGER NOT NULL, snapshot TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS plugin_packages(id TEXT PRIMARY KEY, package TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS plugin_installs(life TEXT NOT NULL,plugin TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,plugin));

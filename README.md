@@ -48,7 +48,11 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 **Two people, one name.** When two members share a display name, Aster can recall each person’s own promise. Ask about the shared name and it can ask which person you mean. [Group chat example](docs/guides/chat.en.md#speaker-recall)
 
+**识图和检索各用合适的模型。** 分别试测视觉理解、文字向量和图片向量，用同一份合成样本比较输出与用量。[模型分工](docs/guides/providers.zh-CN.md#task-models)
+
 **同一个人格，走进不同的聊天。** 私聊里的一件开心事，可以改变 Aster 在群里说话时的心情。它在所有群聊和私聊里共享同一条人格状态，原始对话仍按来源和授权取用。模型、学习策略和插件只需为这个 LifeId 配置一次。
+
+**Choose a model for each task.** Test vision, text embeddings and image embeddings separately. Compare results and usage with fixed samples. [Assign models](docs/guides/providers.en.md#task-models)
 
 **One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
 

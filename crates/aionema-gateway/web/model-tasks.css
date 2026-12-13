@@ -1,0 +1,82 @@
+#model-tasks {
+  margin-top: 24px;
+  overflow-wrap: anywhere;
+}
+#model-tasks .rowhead {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+#model-tasks .detail-title {
+  margin: 0;
+}
+#model-tasks p {
+  margin: 4px 0;
+}
+.model-task {
+  display: grid;
+  grid-template-columns: minmax(140px, 23%) minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.model-task h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.model-task-controls {
+  display: flex;
+  gap: 8px;
+}
+.model-task-controls select {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  text-overflow: ellipsis;
+}
+.model-task-controls button {
+  flex-shrink: 0;
+}
+.model-task-active,
+.model-task-feedback,
+.model-task-result {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.model-task-active,
+.model-task-feedback,
+.model-task-result summary {
+  color: var(--action);
+}
+.model-task-feedback:empty {
+  display: none;
+}
+.model-task-result {
+  margin-top: 10px;
+}
+.model-task-result summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 4px;
+}
+.model-task-result code {
+  font-size: 13px;
+  user-select: all;
+}
+@media (max-width: 760px) {
+  .model-task {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding-inline: 0;
+  }
+  .model-task-controls {
+    flex-wrap: wrap;
+  }
+  .model-task-controls select {
+    flex-basis: 100%;
+    font-size: 16px;
+  }
+  .model-task-controls button {
+    flex: 1;
+    padding-inline: 8px;
+  }
+}

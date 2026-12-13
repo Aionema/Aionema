@@ -120,6 +120,7 @@ version = "0.1.0-alpha.21"
 dependencies = [
  "aionema-life",
  "aionema-memory",
+ "base64 0.22.1",
  "image",
  "reqwest",
  "rusqlite",

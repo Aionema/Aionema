@@ -15,21 +15,9 @@ impl Settings {
             .ok_or(HostError::Bad("missing settings directory"))?;
         Ok(Ledger::open(crate::life_path(dir))?)
     }
-    pub(crate) fn with_registry<T>(
-        &self,
-        ledger: &mut Ledger,
-        who: Option<&EditorIdentity>,
-        operation: impl FnOnce(&Connection, &Registry, &mut Ledger) -> Result<T, HostError>,
-    ) -> Result<T, HostError> {
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        if let Some(who) = who {
-            Self::login_expiry(&tx, who)?;
-        }
+    pub(crate) fn registry(conn: &Connection) -> Result<Registry, HostError> {
         let registry = {
-            let mut query=tx.prepare("SELECT p.name,v.generation,json_extract(p.config,'$.provider'),json_extract(p.config,'$.model')
+            let mut query=conn.prepare("SELECT p.name,v.generation,json_extract(p.config,'$.provider'),json_extract(p.config,'$.model')
                 FROM profiles p JOIN profile_versions v ON p.name=v.name")?;
             query
                 .query_map([], |r| {
@@ -46,6 +34,22 @@ impl Settings {
                 })?
                 .collect::<rusqlite::Result<Registry>>()?
         };
+        Ok(registry)
+    }
+    pub(crate) fn with_registry<T>(
+        &self,
+        ledger: &mut Ledger,
+        who: Option<&EditorIdentity>,
+        operation: impl FnOnce(&Connection, &Registry, &mut Ledger) -> Result<T, HostError>,
+    ) -> Result<T, HostError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if let Some(who) = who {
+            Self::login_expiry(&tx, who)?;
+        }
+        let registry = Self::registry(&tx)?;
         ledger.sync_model_registry(&registry, &crate::WallClock)?;
         let value = operation(&tx, &registry, ledger)?;
         tx.commit()?;
@@ -64,6 +68,20 @@ impl Settings {
         conn: &Connection,
         profile: &ModelRef,
         scope: &Scope,
+        cap: Option<u32>,
+    ) -> Result<ApiModel, HostError> {
+        Self::connect_scopes(conn, profile, vec![scope.clone()], cap)
+    }
+    pub(crate) fn connect_task_pin(
+        conn: &Connection,
+        profile: &ModelRef,
+    ) -> Result<ApiModel, HostError> {
+        Self::connect_scopes(conn, profile, vec![], None)
+    }
+    fn connect_scopes(
+        conn: &Connection,
+        profile: &ModelRef,
+        scopes: Vec<Scope>,
         cap: Option<u32>,
     ) -> Result<ApiModel, HostError> {
         let (encoded, key): (String, Option<String>) = conn
@@ -87,7 +105,7 @@ impl Settings {
         let profiles: Profiles =
             serde_json::from_value(json!({"providers":{&profile.name:config}}))?;
         profiles
-            .connect_with(&profile.name, vec![scope.clone()], |_| key)
+            .connect_with(&profile.name, scopes, |_| key)
             .map_err(|_| HostError::Bad("invalid selected model profile"))
     }
     pub(crate) fn profiles_for(&self, ledger: &mut Ledger) -> Result<Value, HostError> {

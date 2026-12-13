@@ -54,6 +54,7 @@ function status(text) {
   $("status").hidden = !text;
 }
 function loginView() {
+  window.modelTasks.reset();
   store.owner = store.dailyReady = false;
   $("plugins-nav").hidden = $("plugins").hidden = true;
   if (store.view === "plugins") store.view = "chat";
@@ -318,6 +319,7 @@ function navigate(view) {
   }[view];
   document.dispatchEvent(new Event("aionema-plugins-context"));
   if (view === "models") renderModels();
+  else window.modelTasks.reset();
   if (view === "platforms") renderPlatforms();
 }
 function mediaUrl(m, branch = false) {
@@ -336,6 +338,7 @@ function media(m, alt, branch = false) {
   return img;
 }
 async function reload() {
+  window.modelTasks.reset();
   store.dailyReady = false;
   $("add-model").disabled = true;
   $("profile-list").inert = $("binding-history").inert = true;
@@ -1507,6 +1510,7 @@ function renderModelRows(room, version) {
   );
 }
 function renderModels() {
+  window.modelTasks.render();
   const room = store.room;
   const generation = ++bindingFetch;
   $("profile-list").inert = $("binding-history").inert = !canManageLife();

@@ -2,6 +2,7 @@
 
 #[cfg(feature = "ethos5m")]
 mod personality;
+pub mod tasks;
 mod wire;
 
 use crate::store::study::{StudyChoice, StudyInput, StudyModel};

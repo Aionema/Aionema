@@ -10,6 +10,22 @@ Run Aster’s star-chart conversation with your chosen model. The replay sends t
 
 <a id="switch-model"></a>
 
+<a id="task-models"></a>
+
+## Choose models for vision and retrieval
+
+In **Models → Add service**, save a model ID, API base and credentials under a distinct name. In the task panel, select a service for each task and run a test. Review the returned model, preview, latency, usage and dimensions before applying the selection. Tests send synthetic samples to the selected service and may incur charges.
+
+| Task | Sample | Interfaces |
+| --- | --- | --- |
+| Vision | A 128 × 128 PNG of a red circle on blue | OpenAI Responses, image-capable Chat Completions, Qwen, DeepSeek Flash vision models and Gemini |
+| Text embeddings | `A red circle on a blue square.` | OpenAI, compatible services or Qwen at `/embeddings`, and Gemini `embedContent` |
+| Image embeddings | The same PNG | Compatible services with the vLLM multimodal extension, or Gemini `gemini-embedding-2` |
+
+For OpenAI-compatible servers, specify the API base, such as `http://127.0.0.1:8000/v1`. The image embedding endpoint must accept `messages` containing an `image_url` at `/embeddings` and return `data[0].embedding`. Use a probe to verify the model. [vLLM documentation](https://docs.vllm.ai/en/v0.13.0/serving/openai_compatible_server/) · [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings)
+
+Each life stores three independent assignments. A failed test preserves the previous binding. Editing a service requires a fresh test and a new confirmation. Disabling a task clears just that assignment. This version supports configuration and sample probes. Live conversations and images stay outside these tasks. The chat planner and the fixed Ethos5M encoder keep their settings.
+
 ## Change the model for a life
 
 1. Sign in as an administrator. Open **模型服务** and save the profiles you want to compare. For the first binding, select **使用此服务** to connect directly, or **先模拟比较** to compare first. The selected room supplies the comparison evidence. Choosing a different room leaves the active binding unchanged.
