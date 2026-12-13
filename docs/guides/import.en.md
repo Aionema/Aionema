@@ -40,6 +40,25 @@ A v1 `.lifebundle` is a readable ZIP. Keep it private. Anyone holding the file c
 
 ![Inspecting restored rooms in a synthetic life archive](../../assets/screens/life-archive.png)
 
+<a id="personality-continuation"></a>
+
+### Continue an Ethos5M trajectory on a new host
+
+**Availability**　Build from `main` on both hosts for v2 support. The alpha.17 packages handle v1. Stop the host and back up the entire data directory before upgrading. The main branch uses ledger schema 16. Use a pre-upgrade backup to return to an older binary.
+
+1. In **生命档案**, select **附带 Ethos5M 延续信息** before downloading. The exporter produces v2 when at least one room has eligible observations. The default export and an empty selection produce v1.
+2. Restore the file normally on the destination. The source machine can be offline. Check the number of eligible rooms and start the restored life from its displayed directory. This imports no active personality grants, external models or platform sending authority.
+3. [Bind an external model](providers.en.md#switch-model) in the original room. Rooms with a binding history use **比较后切换**, which makes separate comparison requests to the selected service. Open **模型服务 → 本会话人格 → 启用 Ethos5M**. With the matching Ethos5M and E5 assets, choose continuation and review the count. The public pair supports first-use downloads.
+4. Confirm to replay locally, then check the [eight readings](ethos.en.md#state-readout). Replay sends no historical messages to the planner or chat platform. If the fingerprints differ, restore the original files and restart, or explicitly choose a fresh state. Starting fresh discards that room’s pending selection on this host. The original archive remains intact.
+
+For the CLI, append the opt-in flag to the export command. Inspection and restore use the same commands as above.
+
+```sh
+./aionema-import life-export /path/to/data/life.db Aster-v2.lifebundle --with-personality
+```
+
+The v2 index holds eligible observation IDs, a model binding and a checksum for each room of this life. Withdrawn, confidential or superseded observations are excluded. Weights, caches, research trials and sending credentials stay on the source host. Both formats contain unencrypted private history. Transfer files only between trusted devices. Floating-point results may vary slightly across machines.
+
 ## Review a file
 
 1. In the learning library (学习目录), choose **从文件导入**. The browser accepts files up to 2 MiB and 2,000 items. Larger inputs use the local executable.

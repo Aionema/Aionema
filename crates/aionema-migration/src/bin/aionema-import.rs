@@ -19,7 +19,9 @@ const HELP: &str = concat!(
     "aionema-import apply LEDGER FILE MAPPING.json RECEIPT\n",
     "aionema-import continuity-plan CUSTODY SOURCE DECLARATION.json MAPPING.json\n",
     "aionema-import continuity-apply CUSTODY SOURCE DECLARATION.json MAPPING.json RECEIPT\n",
-    "aionema-import life-export LEDGER ARCHIVE.lifebundle\n",
+    "aionema-import life-export LEDGER ARCHIVE.lifebundle [--with-personality]\n",
+    "    By default exports v1. The flag includes eligible personality replay data in v2.\n",
+    "    If no room qualifies, the archive remains v1. Local permissions do not transfer.\n",
     "aionema-import life-restore ARCHIVE.lifebundle [DATA_DIRECTORY]\n",
     "    Defaults to ./aionema-restored/<LifeId>/life.db. Checks run automatically.\n",
     "aionema-import life-inspect ARCHIVE.lifebundle    (optional, read-only)\n",
@@ -107,10 +109,14 @@ fn run(a: &[String]) -> Result<Value> {
             mapping,
             receipt,
         ] => continuity_command(custody, source, declaration, mapping, Some(receipt)),
+        ["life-export", _, "--with-personality"] => Err(Error::Invalid(HELP)),
         ["life-export", ledger, output] => Ok(serde_json::to_value(lifebundle::export_file(
             Path::new(ledger),
             Path::new(output),
         )?)?),
+        ["life-export", ledger, output, "--with-personality"] => Ok(serde_json::to_value(
+            lifebundle::export_file_with_personality(Path::new(ledger), Path::new(output))?,
+        )?),
         ["life-inspect", file] => Ok(serde_json::to_value(lifebundle::inspect_file(Path::new(
             file,
         ))?)?),

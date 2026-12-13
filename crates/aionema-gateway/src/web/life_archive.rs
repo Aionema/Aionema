@@ -47,7 +47,18 @@ fn read_registered(path: &Path, life: LifeId) -> Result<Ledger, HostError> {
     Ok(db)
 }
 
-async fn export(State(app): State<App>, headers: HeaderMap) -> Result<Response, HostError> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportOptions {
+    #[serde(default)]
+    personality: bool,
+}
+
+async fn export(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(options): Query<ExportOptions>,
+) -> Result<Response, HostError> {
     let token = cookie(&headers).ok_or(HostError::Unauthorized)?.to_owned();
     let _slot = app
         .archive_slots
@@ -56,7 +67,11 @@ async fn export(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
         .map_err(|_| HostError::Bad(BUSY))?;
     blocking(move || {
         let path = life_path(&app.data);
-        let (manifest, bytes) = lifebundle::encode(&path)?;
+        let (manifest, bytes) = if options.personality {
+            lifebundle::encode_with_personality(&path)?
+        } else {
+            lifebundle::encode(&path)?
+        };
         if bytes.len() > UPLOAD_LIMIT || manifest.expanded_size()? > EXPANDED_LIMIT {
             return Err(HostError::Bad(
                 "档案超过网页传输上限，请使用本机 life-export。",
@@ -111,7 +126,8 @@ async fn restore(
             Ok(Json(json!({
                 "life": life, "name": s.birth().profile.name, "directory": result.data_directory,
                 "disposition": result.disposition, "snapshot_at_ms": s.committed_at(),
-                "revision": s.revision(), "current": current, "shadow": s.is_shadow()
+                "revision": s.revision(), "current": current, "shadow": s.is_shadow(),
+                "personality_rooms":s.pending_personality_rooms()
             })))
         })
     })
@@ -139,7 +155,7 @@ async fn info(
         Ok(Json(json!({
             "life": life, "name": s.birth().profile.name, "directory": dir.canonicalize()?,
             "snapshot_at_ms": s.committed_at(), "revision": s.revision(), "current": current,
-            "shadow": s.is_shadow(), "rooms": rooms
+            "shadow": s.is_shadow(), "rooms": rooms, "personality_rooms":s.pending_personality_rooms()
         })))
     })
     .await

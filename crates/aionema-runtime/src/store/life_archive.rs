@@ -12,6 +12,7 @@ use aionema_life::{Grant, Scope};
 use std::collections::{BTreeMap, BTreeSet};
 
 const VERSION: u16 = 1;
+const WITH_PERSONALITY: u16 = 2;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,6 +192,11 @@ impl ValidatedArchive {
 }
 
 impl NativeArchive {
+    /// Version 2 adds a dormant replay index to the head snapshot only.
+    pub fn version(&self) -> u16 {
+        self.version
+    }
+
     /// Validate once, retaining ownership of the exact records covered by the summary.
     pub fn validated(self) -> Result<(ArchiveInfo, ValidatedArchive)> {
         let info = self.info()?;
@@ -217,8 +223,13 @@ impl NativeArchive {
 
     /// Verify the payload against a clean native schema before exposing manifest metadata.
     pub fn info(&self) -> Result<ArchiveInfo> {
+        let expected = if self.snapshot.subject.continuations.is_empty() {
+            VERSION
+        } else {
+            WITH_PERSONALITY
+        };
         require(
-            self.version == VERSION
+            self.version == expected
                 && self.wall_floor >= self.snapshot.committed_at
                 && self.exclusions.len() == OMITTED.len()
                 && OMITTED
@@ -245,6 +256,12 @@ impl NativeArchive {
             .map(|(k, v)| (k.clone(), v.len()))
             .collect();
         counts.insert("events".into(), self.snapshot.subject.events.len());
+        if self.version == WITH_PERSONALITY {
+            counts.insert(
+                "personality_rooms".into(),
+                self.snapshot.subject.continuations.len(),
+            );
+        }
         counts.insert("trace".into(), self.snapshot.trace().len());
         for (k, v) in &self.exclusions {
             counts.insert(format!("omitted_{k}"), *v);
@@ -276,6 +293,16 @@ impl NativeArchive {
 impl Ledger {
     /// Capture one SQLite read snapshot. Privacy cleanup and capability removal use an isolated copy.
     pub fn export_life_archive(&self) -> Result<NativeArchive> {
+        self.export_native(false)
+    }
+
+    /// Preserve eligible observation references for same-life reconstruction.
+    /// Never export weights, active consent, model credentials or cached tensors.
+    pub fn export_life_archive_with_personality(&self) -> Result<NativeArchive> {
+        self.export_native(true)
+    }
+
+    fn export_native(&self, with_personality: bool) -> Result<NativeArchive> {
         let source = self.connection.unchecked_transaction()?;
         let mut state = Self::read(&source)?;
         let grants = state.grants().to_vec();
@@ -359,6 +386,11 @@ impl Ledger {
                 }
             }
         }
+        if with_personality && !state.is_shadow() && state.lifecycle() != Lifecycle::Terminated {
+            personality::continuation::capture(&mut state.subject, &grants);
+        } else {
+            state.subject.continuations.clear();
+        }
         portable(&mut state, &grants);
         reflections::prune(&tx, &mut state)?;
         let references = validation::media_references(&state)?;
@@ -394,6 +426,7 @@ impl Ledger {
                 tx.execute("DELETE FROM checkpoints WHERE revision=?1", [revision])?;
                 continue;
             }
+            older.subject.continuations.clear();
             portable(&mut older, &grants);
             reflections::prune(&tx, &mut older)?;
             tx.execute(
@@ -403,7 +436,11 @@ impl Ledger {
         }
         validation::verify(&tx, &state)?;
         Ok(NativeArchive {
-            version: VERSION,
+            version: if state.subject.continuations.is_empty() {
+                VERSION
+            } else {
+                WITH_PERSONALITY
+            },
             wall_floor,
             snapshot: state,
             records: tables::capture(&tx)?,

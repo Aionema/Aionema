@@ -1,6 +1,8 @@
 //! Room-scoped consent and causal inputs for an optional personality readout.
 //! Consent history stores no text copies or tensors. Native observations remain
 //! authoritative for the local derived state in [`super::personality_cache`].
+pub mod continuation;
+
 use super::*;
 use crate::{DecisionPlan, EventKind, Stage};
 use aionema_life::Scope;
@@ -28,18 +30,36 @@ pub struct PersonalitySettings {
     pub operator: Option<String>,
     pub updated_at: Option<i64>,
     pub observations: usize,
+    pub continuation: Option<continuation::Preview>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinuationMode {
+    Resume,
+    Restart,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuationChoice {
+    pub mode: ContinuationMode,
+    pub binding_sha256: String,
+    pub observations: usize,
+    pub checksum: String,
 }
 
 /// Bind consent to the room's displayed versions and the authenticated operator's deadline.
 #[derive(Clone, Copy, Debug)]
-pub struct PersonalityConsent {
+pub struct PersonalityConsent<'a> {
     pub life: LifeId,
     pub version: i64,
     pub model_version: i64,
     pub login_expires_at: i64,
+    pub continuation: Option<&'a ContinuationChoice>,
 }
 
-impl PersonalityConsent {
+impl PersonalityConsent<'_> {
     fn check(&self, state: &Snapshot, scope: &Scope, at: i64) -> Result<()> {
         if at >= self.login_expires_at
             || state.birth().life_id != self.life
@@ -47,6 +67,17 @@ impl PersonalityConsent {
             || state.subject.model_version(scope) != self.model_version
         {
             return Err(StoreError::Stale);
+        }
+        match (
+            continuation::preview(&state.subject, scope),
+            self.continuation,
+        ) {
+            (None, None) => {}
+            (Some(pending), Some(choice))
+                if pending.binding_sha256 == choice.binding_sha256
+                    && pending.observations == choice.observations
+                    && pending.checksum == choice.checksum => {}
+            _ => return Err(StoreError::Stale),
         }
         Ok(())
     }
@@ -228,6 +259,11 @@ impl Subject {
 }
 
 impl Snapshot {
+    /// Archive trajectories awaiting local consent on this installation.
+    pub fn pending_personality_rooms(&self) -> usize {
+        self.subject.continuations.len()
+    }
+
     /// Validate the readout before disclosing the context to a provider, including token counters.
     pub(super) fn check_personality_basis(
         &self,
@@ -286,6 +322,7 @@ impl Snapshot {
         let row = self.subject.personality_control(scope);
         let enabled = self.subject.personality_enabled(scope);
         Ok(PersonalitySettings {
+            continuation: continuation::preview(&self.subject, scope),
             life: self.birth().life_id,
             scope: scope.clone(),
             version: self.subject.personality_version(scope),
@@ -419,7 +456,7 @@ impl Ledger {
         &self,
         who: &EditorIdentity,
         scope: &Scope,
-        consent: PersonalityConsent,
+        consent: PersonalityConsent<'_>,
         clock: &impl Clock,
     ) -> Result<()> {
         let tx = self.connection.unchecked_transaction()?;
@@ -447,7 +484,7 @@ impl Ledger {
         &mut self,
         who: &EditorIdentity,
         scope: &Scope,
-        consent: PersonalityConsent,
+        consent: PersonalityConsent<'_>,
         binding: Option<&str>,
         clock: &impl Clock,
     ) -> Result<PersonalitySettings> {
@@ -456,6 +493,15 @@ impl Ledger {
             consent.check(state, scope, at)?;
             editor::daily_operator(tx, state, who, scope, at)?;
             let old = state.personality(scope)?;
+            let version = consent.version.checked_add(1).ok_or(StoreError::Stale)?;
+            if let Some(choice) = consent.continuation {
+                let resume = choice.mode == ContinuationMode::Resume;
+                let digest = binding.ok_or(StoreError::Stale)?;
+                if resume && choice.binding_sha256 != digest {
+                    return Err(StoreError::Stale);
+                }
+                continuation::consume(&mut state.subject, scope, resume, version)?;
+            }
             if let Some(digest) = binding {
                 if !cfg!(feature = "ethos5m")
                     || digest.len() != 64
@@ -480,7 +526,7 @@ impl Ledger {
                 .retain(|row| row.scope != *scope);
             state.subject.personalities.push(Control {
                 scope: scope.clone(),
-                version: consent.version.checked_add(1).ok_or(StoreError::Stale)?,
+                version,
                 binding_sha256: binding.map(str::to_owned),
                 operator: who.operator.clone(),
                 updated_at: at,

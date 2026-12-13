@@ -85,6 +85,9 @@ pub struct Subject {
     bindings: Vec<store::binding::RoomBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     personalities: Vec<store::personality::Control>,
+    // Inert archive references. They never authorize observation, model use or delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    continuations: Vec<store::personality::continuation::Pending>,
     #[serde(default = "social::legacy")]
     social: social::Social,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,6 +125,7 @@ impl Subject {
             grants: None,
             bindings: vec![],
             personalities: vec![],
+            continuations: vec![],
             social: social::Social::default(),
             persona: None,
             birth: Birth::register(profile, clock.now()).map_err(Error::Birth)?,

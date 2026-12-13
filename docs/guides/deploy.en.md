@@ -4,6 +4,8 @@
 
 Stop the host and back up the entire data directory, including `life.db` and `console.db`, before upgrading. The first launch of alpha.17 upgrades the life ledger to schema 15 and the console settings to schema 2. Keep the two databases together. Access to independent branches depends on the local operator account. Returning to an older binary requires the pre-upgrade copy. Model rollback in the console keeps the current ledger and messages.
 
+Building from `main` enables [optional personality continuation](import.en.md#personality-continuation) and upgrades the ledger to schema 16. Use a fresh directory or back up your data first. The alpha.17 binary cannot open the upgraded ledger.
+
 **Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
 
 **Optional personality model.** When enabling Ethos5M, review the sources and size in the console. Confirmation downloads [the Hugging Face weights](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) and E5 encoder, about 490.6 MiB in total. The files stay in the data directory or persistent Docker volume. [First download and offline reuse](ethos.en.md#first-download)

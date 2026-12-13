@@ -1174,7 +1174,7 @@ dialog::backdrop {
   margin: 8px 0;
   color: var(--muted);
 }
-#personality-start label {
+#personality-start > label {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -1183,12 +1183,37 @@ dialog::backdrop {
   background: var(--pale);
   cursor: pointer;
 }
-#personality-consent {
+#personality-consent,
+#personality-continuation input,
+#life-archive-personality {
   margin: 2px 0 0;
   width: 18px;
   height: 18px;
   flex-shrink: 0;
   accent-color: var(--action);
+}
+#personality-continuation {
+  min-width: 0;
+  margin: 16px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+#personality-continuation legend {
+  font-weight: 600;
+}
+#personality-continuation label,
+#life-archive-option label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding-block: 10px;
+  cursor: pointer;
+}
+#personality-continuation label:has(input:disabled) {
+  color: var(--muted);
+  cursor: default;
 }
 #personality-install {
   background: var(--paper);
@@ -2207,6 +2232,17 @@ dialog::backdrop {
 }
 .life-archive-section p {
   margin: 6px 0 12px;
+}
+#life-archive-option {
+  margin-block: 12px;
+  border-block: 1px solid var(--line);
+}
+#life-archive-option p {
+  margin-top: 0;
+}
+#life-archive-continuation {
+  border-left: 3px solid var(--action);
+  padding: 6px 12px;
 }
 .archive-id,
 #life-archive-result {

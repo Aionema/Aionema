@@ -113,6 +113,7 @@ One observer learns a watchword from another. Both keep their own history. Repla
 | 一键安装或使用 Docker · Install on Windows, macOS or Linux | [部署指南](docs/guides/deploy.zh-CN.md) | [Deployment guide](docs/guides/deploy.en.md) |
 | 交给部署助手 · Ask an assistant to install Aionema | [部署 Prompt](docs/guides/deploy-prompt.zh-CN.md) | [Deployment prompt](docs/guides/deploy-prompt.en.md) |
 | 用一份文件找回同一主体 · Restore the same life from one file | [生命档案](docs/guides/import.zh-CN.md#life-archive) | [Life archives](docs/guides/import.en.md#life-archive) |
+| 换机后延续人格 · Resume personality on a new host (`main`) | [可选人格延续](docs/guides/import.zh-CN.md#personality-continuation) | [Continue Ethos5M](docs/guides/import.en.md#personality-continuation) |
 | 预览并带入 MaiBot 旧资料 · Review legacy profiles, phrases and memories | [旧档导入](docs/guides/import.zh-CN.md) | [Archive import](docs/guides/import.en.md) |
 | 按会话比较、切换和回退模型 · Compare, switch and restore a room model | [模型切换](docs/guides/providers.zh-CN.md#switch-model) | [Switching guide](docs/guides/providers.en.md#switch-model) |
 | 体验聊天回放，保存并唤醒 Aster · Watch the conversation and reopen a saved life | [聊天机器人用户指南](docs/guides/chat.zh-CN.md) | [Chat companion guide](docs/guides/chat.en.md) |

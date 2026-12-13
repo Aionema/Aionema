@@ -609,6 +609,9 @@ const personality = (() => {
     restore = $("personality-restore"),
     install = $("personality-install"),
     progress = $("personality-progress"),
+    continuation = $("personality-continuation"),
+    resume = $("personality-resume"),
+    restart = $("personality-restart"),
     consent = $("personality-consent"),
     confirm = $("personality-confirm"),
     cancel = $("personality-cancel"),
@@ -635,8 +638,16 @@ const personality = (() => {
     clearTimeout(timer);
     timer = null;
   }
+  function clearContinuation() {
+    continuation.hidden = continuation.disabled = true;
+    resume.checked = restart.checked = false;
+    $("personality-mismatch").hidden = true;
+    $("personality-resume-label").textContent = "";
+    $("personality-continuity").textContent = "";
+  }
   function reset() {
     stopPolling();
+    clearContinuation();
     interventions.bind(null);
     closeReadout();
     readout.hidden = true;
@@ -984,6 +995,18 @@ const personality = (() => {
   function display(s, data) {
     if (!matches(s, data))
       throw new Error("主体或会话版本已变化，请重新读取。");
+    const carry = !data.enabled && data.continuation;
+    if (
+      carry &&
+      (!Number.isSafeInteger(carry.observations) ||
+        carry.observations < 0 ||
+        typeof carry.matching !== "boolean" ||
+        typeof carry.binding_sha256 !== "string" ||
+        !carry.binding_sha256 ||
+        typeof carry.checksum !== "string" ||
+        !carry.checksum)
+    )
+      throw new Error("无法确认档案中的人格延续信息，请重新读取。");
     s.data = data;
     interventions.bind(s);
     closeReadout();
@@ -1018,15 +1041,23 @@ const personality = (() => {
     if (data.updated_at) record.push(["更新时间", date(data.updated_at)]);
     if (data.binding_sha256)
       record.push(["资产绑定 SHA-256", data.binding_sha256]);
+    if (carry) record.push(["档案模型指纹", carry.binding_sha256]);
     fields("personality-record", record);
     $("personality-details").hidden = $("personality-summary").hidden = false;
     const description = data.enabled
       ? paused
         ? "人格状态已保留，暂停规划和回答。不会改用本机规则。"
-        : "Ethos5M 仅用启用后本会话的新消息延续人格。切换外部模型会保留人格状态，由新模型接收后续摘要和已授权的聊天上下文。"
-      : data.version
-        ? "Ethos5M 已停用，下次启用时从头开始。"
-        : "Ethos5M 可在本机维护本会话的人格状态。";
+        : "Ethos5M 依照本会话获准的观察延续人格。切换外部模型会保留人格状态，由新模型接收后续摘要和已授权的聊天上下文。"
+      : carry
+        ? "档案中有 " +
+          carry.observations +
+          " 条已获准的观察。" +
+          (carry.matching
+            ? "启用时可选择在本机重放并延续人格。"
+            : "模型指纹不匹配。若要延续，请恢复原版本的 Ethos5M 和 E5 文件，再重启本机服务。")
+        : data.version
+          ? "Ethos5M 已停用，下次启用时从头开始。"
+          : "Ethos5M 可在本机维护本会话的人格状态。";
     const hint = canDownload(data)
       ? data.enabled
         ? "请重新下载本机模型文件，已纳入的消息会保留。"
@@ -1096,6 +1127,18 @@ const personality = (() => {
   document.addEventListener("aionema-session-ended", reset);
   $("personality-refresh").onclick = () =>
     initialize().catch((e) => status(e.message));
+  function chooseContinuation() {
+    const useArchive = resume.checked && !resume.disabled;
+    consent.checked = false;
+    consent.disabled = !useArchive && !restart.checked;
+    confirm.disabled = true;
+    $("personality-continuity").textContent = useArchive
+      ? "在本机用相同版本的模型重放获准观察，再随本会话的新消息更新。"
+      : restart.checked
+        ? "确认启用后将放弃此次延续，只用本会话的新消息更新人格。"
+        : "如要放弃此次延续，请明确选择从新状态开始。";
+  }
+  continuation.onchange = chooseContinuation;
   function prompt(s, repair, failure = "") {
     if (!active(s) || store.view !== "models" || !s.data || s.busy) return;
     const enable = !s.data.enabled || repair;
@@ -1108,6 +1151,7 @@ const personality = (() => {
     // refresh must not change its version, intent or network permission.
     const { life, version, model_version } = s.data;
     s.offer = { life, version, enabled: enable, model_version };
+    s.carry = enable && !repair ? s.data.continuation : null;
     if (download) s.offer.download = true;
     const profile = store.profiles.items.find((p) => p.name === s.data.model);
     $("personality-prompt").textContent = repair
@@ -1130,6 +1174,7 @@ const personality = (() => {
     $("personality-after-stop").textContent = s.data.model
       ? "当前外部模型仍负责规划和回答，后续消息仍可能产生费用。"
       : unbound(s.room.id, true).description;
+    clearContinuation();
     $("personality-continuity").textContent = repair
       ? "只恢复本机模型文件，保留当前人格版本和已纳入的消息。"
       : "Ethos5M 在本机维护人格，只用本会话启用后收到的新消息更新。";
@@ -1162,6 +1207,15 @@ const personality = (() => {
           ? "重试并启用"
           : "授权并启用";
     confirm.disabled = enable;
+    if (s.carry) {
+      continuation.hidden = continuation.disabled = false;
+      $("personality-resume-label").textContent =
+        "延续这 " + s.carry.observations + " 条已获准的观察";
+      $("personality-mismatch").hidden = s.carry.matching;
+      resume.disabled = !s.carry.matching;
+      resume.checked = s.carry.matching;
+      chooseContinuation();
+    }
     if (!dialog.open) dialog.showModal();
     (failure ? feedback : $("personality-prompt")).focus();
   }
@@ -1187,6 +1241,7 @@ const personality = (() => {
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     consent.checked = false;
+    clearContinuation();
     $("personality-target").textContent = "";
     $("personality-transfer").append(progress);
     if (current?.busy && current.downloading) {
@@ -1214,6 +1269,13 @@ const personality = (() => {
       return;
     const { enabled: enable, version, model_version } = s.offer;
     if (enable && (!consent.checked || unavailable(s))) return;
+    if (s.carry) {
+      const { observations, binding_sha256, checksum, matching } = s.carry;
+      const mode = restart.checked ? "restart" : "resume";
+      if (mode === "resume" && (!matching || !resume.checked)) return;
+      s.offer.continuation = { mode, observations, binding_sha256, checksum };
+      continuation.disabled = true;
+    }
     s.downloading = !!s.offer.download;
     s.busy = true;
     change.disabled =
@@ -1223,7 +1285,9 @@ const personality = (() => {
         true;
     cancel.disabled = !s.downloading;
     feedback.classList.add("pending");
-    feedback.textContent = "正在保存…";
+    feedback.textContent = s.offer.continuation?.mode === "resume"
+      ? "正在本机重放档案中的观察，历史越长，所需时间越久…"
+      : "正在保存…";
     if (s.downloading) {
       $("personality-start").hidden = confirm.hidden = true;
       cancel.textContent = "收起进度";
@@ -1254,7 +1318,15 @@ const personality = (() => {
         status("");
         change.focus();
       }
-      if (!$("personality-status").textContent) {
+      if (result.replay) {
+        $("personality-status").textContent =
+          result.replay === "ready"
+            ? "已在本机延续人格，可查看状态读数。"
+            : result.replay === "deferred"
+              ? "已启用并保留原观察。下次收到符合条件的消息时会重新计算。"
+              : "已启用并保留原观察，本次重放失败。请检查本机模型和磁盘空间。";
+        $("personality-status").classList.toggle("saved", result.replay === "ready");
+      } else if (!$("personality-status").textContent) {
         $("personality-status").classList.add("saved");
         $("personality-status").textContent = s.repair
           ? "已恢复模型文件，本会话人格版本不变。"
@@ -1289,7 +1361,9 @@ const personality = (() => {
       dialog.close();
       status(
         error.status === 409
-          ? "人格或模型版本已变化，或本机正在下载。请重新核对后确认。"
+          ? s.carry
+            ? "档案、人格或模型版本可能已变化，请重新核对延续信息。"
+            : "人格或模型版本已变化，或本机正在下载。请重新核对后确认。"
           : error.message,
       );
       await initialize().catch((e) => status(e.message));

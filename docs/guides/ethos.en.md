@@ -49,7 +49,7 @@ The public release uses new synthetic fixtures. The first command checks 92,445 
 
 ### Data and permissions
 
-- Only eligible observations after activation contribute to the current life, account, room and topic. Earlier history is not processed retroactively. Normal access controls on authorized chat history, learned entries and cross-room knowledge still apply.
+- Normal activation starts with new observations in this room. Builds supporting v2 archives also allow [explicit continuation of eligible observations](import.en.md#personality-continuation) from the same life. Chat history, learned entries and cross-room knowledge retain their existing permissions.
 - The frozen encoder, memory projection and recurrent network run locally. The additional `personality` field contains the backend name, eight affect readings and their changes. These uncalibrated signals accompany the ordinary authorized chat context. Hidden tensors, fast weights and neural action rankings remain local.
 - The provider plans and returns any reply in one structured request. If the binding disappears or a call fails, live chat never substitutes a rule-based reply. An interrupted attempt is not automatically repeated. Reconnecting a provider lets new messages proceed. The host processes source and permission commands directly.
 - Choose **解绑模型** to suspend external planning. Choose **停用 Ethos5M** and confirm to return to structured personality with the same selected provider. Re-enabling starts a fresh state. Withdrawal, correction, confidentiality or erasure retires affected sources from future updates. Local erasure cannot recall requests already received by a provider.

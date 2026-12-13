@@ -335,6 +335,34 @@ fn one_file_restores_the_same_life_with_media_history_and_local_governance() {
 }
 
 #[test]
+fn opting_in_without_eligible_observations_preserves_the_v1_file() {
+    let station = Station::new();
+    let ordinary = station.export();
+    let requested = station.root.path().join("requested.lifebundle");
+    let manifest = success(
+        command(&[
+            "life-export".as_ref(),
+            station.source.as_os_str(),
+            requested.as_os_str(),
+            "--with-personality".as_ref(),
+        ])
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(manifest, ordinary);
+    assert_eq!(manifest["version"], 1);
+    assert!(
+        manifest["archive"]["counts"]
+            .get("personality_rooms")
+            .is_none()
+    );
+    assert_eq!(
+        fs::read(requested).unwrap(),
+        fs::read(station.bundle()).unwrap()
+    );
+}
+
+#[test]
 fn malformed_zip_headers_and_unrecognized_data_fail_before_installation() {
     let station = Station::new();
     station.export();
@@ -358,6 +386,22 @@ fn malformed_zip_headers_and_unrecognized_data_fail_before_installation() {
 
     let metadata = member(&source, "manifest.json");
     let data = member(&source, "life.json");
+    // Both versions share one profile and the same two members. A v1 payload
+    // cannot become v2 by relabeling its manifest or claiming an extra room.
+    let mut renamed: lifebundle::Manifest = serde_json::from_slice(&metadata).unwrap();
+    renamed.version = 2;
+    invalid(&pack(&serde_json::to_vec(&renamed).unwrap(), &data, false));
+    renamed.archive.counts.insert("personality_rooms".into(), 1);
+    let mismatch = pack(&serde_json::to_vec(&renamed).unwrap(), &data, false);
+    assert!(
+        lifebundle::inspect_bytes(&mismatch)
+            .unwrap_err()
+            .to_string()
+            .contains("payload version")
+    );
+    invalid(&mismatch);
+    renamed.version = 1;
+    invalid(&pack(&serde_json::to_vec(&renamed).unwrap(), &data, false));
     for name in [
         "hidden/",
         "../life.json",

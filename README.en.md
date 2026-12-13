@@ -77,7 +77,7 @@ The south observer passes a watchword to the north observer. Later, the other ob
 
 Inspect the actual inference settings and check every prediction head against the publisher’s reference vectors. The first trained export passed all five supplied numerical cases.
 
-**Pick up the conversation on another machine.** Export one `.lifebundle` from the console and restore the same life, its memories and conversation history on a new host. The original host can be offline. [Restore a life](docs/guides/import.en.md#life-archive)
+**Pick up the conversation on another machine.** Export one `.lifebundle` from the console and restore the same life, its memories and conversation history on a new host. The original host can be offline. [Restore a life](docs/guides/import.en.md#life-archive) · [Continue personality · main branch](docs/guides/import.en.md#personality-continuation)
 
 **Bring an old phrase into the next conversation.** Select an expression from a MaiBot archive, review the destination and import it. Ask Aster what the phrase means and open the sources beside its reply. Ctrl/Cmd K finds authorized rooms and material from the current conversation. [Review an archive](docs/guides/import.en.md)
 

@@ -2,7 +2,10 @@
 //! Ethos supplies an optional, local personality readout, never a choice or reply.
 use super::*;
 use aionema_life::LifeId;
-use aionema_runtime::store::{Snapshot, personality::PersonalityConsent};
+use aionema_runtime::store::{
+    Snapshot,
+    personality::{ContinuationChoice, ContinuationMode, PersonalityConsent},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,15 +16,17 @@ struct Update {
     model_version: i64,
     #[serde(default)]
     download: bool,
+    continuation: Option<ContinuationChoice>,
 }
 
 impl Update {
-    fn consent(&self, login_expires_at: i64) -> PersonalityConsent {
+    fn consent(&self, login_expires_at: i64) -> PersonalityConsent<'_> {
         PersonalityConsent {
             life: self.life,
             version: self.version,
             model_version: self.model_version,
             login_expires_at,
+            continuation: self.continuation.as_ref(),
         }
     }
 }
@@ -63,6 +68,15 @@ fn status(app: &App, state: &Snapshot, scope: &Scope) -> Result<Json<Value>, Hos
         body["download"] =
             json!({"supported":false,"status":"unavailable","bytes":0,"total":0,"error":null});
     }
+    if let Some(pending) = &settings.continuation {
+        let matched = binding(app) == Some(pending.binding_sha256.as_str());
+        #[cfg(feature = "ethos5m")]
+        let matched = matched
+            || (binding(app).is_none()
+                && pending.binding_sha256 == hub::BINDING
+                && body["download"]["supported"] == true);
+        body["continuation"]["matching"] = json!(matched);
+    }
     Ok(Json(body))
 }
 
@@ -91,6 +105,13 @@ async fn set_settings(
     blocking(move || {
         let mut db = app.ledger()?;
         let scope = resolve(&db, &room)?;
+        let resume = update
+            .continuation
+            .as_ref()
+            .filter(|v| v.mode == ContinuationMode::Resume);
+        if !update.enabled && update.continuation.is_some() {
+            return Err(HostError::Bad("请在启用人格时选择如何处理档案中的观察。"));
+        }
         if update.download {
             if !update.enabled {
                 return Err(HostError::Bad("停用人格时不能请求下载。"));
@@ -99,6 +120,11 @@ async fn set_settings(
             return Err(HostError::Bad("本程序未包含 Ethos5M。"));
             #[cfg(feature = "ethos5m")]
             {
+                if resume.is_some_and(|v| v.binding_sha256 != hub::BINDING) {
+                    return Err(HostError::Bad(
+                        "延续需要档案中记录的模型版本。请先恢复原有文件。",
+                    ));
+                }
                 // Validate login, authority and the selected provider before
                 // spending bandwidth. No database or room lock spans the transfer.
                 app.settings()?
@@ -132,7 +158,8 @@ async fn set_settings(
         }
         // The operator may have signed out, lost access, switched models or
         // entered a research session while files were downloading.
-        app.settings()?
+        let saved = app
+            .settings()?
             .with_registry(&mut db, Some(&who), |conn, _, db| {
                 let state = db.snapshot()?;
                 let model = state.model_binding(&scope)?;
@@ -152,6 +179,11 @@ async fn set_settings(
                     config::Settings::connect_pin(conn, profile, &scope, None)?;
                     let digest = binding(&app)
                         .ok_or(HostError::Bad("本机尚未加载匹配的 Ethos5M 和 E5 资产。"))?;
+                    if resume.is_some_and(|v| v.binding_sha256 != digest) {
+                        return Err(HostError::Bad(
+                            "本机模型版本与原档案不符，已保留待延续的记录。",
+                        ));
+                    }
                     if settings
                         .binding_sha256
                         .as_deref()
@@ -166,9 +198,37 @@ async fn set_settings(
                     None
                 };
                 let consent = update.consent(config::Settings::login_expiry(conn, &who)?);
-                db.set_personality(&who, &scope, consent, pin, &WallClock)?;
-                status(&app, &db.snapshot()?, &scope)
-            })
+                Ok(db.set_personality(&who, &scope, consent, pin, &WallClock)?)
+            })?;
+        // Consent is durable. A cache miss or a failed local reconstruction
+        // must never be reported as a failed grant or trigger a second install.
+        #[cfg(feature = "ethos5m")]
+        let replay = resume.map(|_| {
+            match app
+                .ethos
+                .bundle()
+                .map(|b| db.warm_personality(b, &scope, saved.version))
+            {
+                Some(Ok(true)) => "ready",
+                Some(Ok(false)) => "deferred",
+                _ => "failed",
+            }
+        });
+        #[cfg(not(feature = "ethos5m"))]
+        let replay: Option<&str> = None;
+        app.settings()?.with_operator(&who, || {
+            let current = db.snapshot()?;
+            if current.personality(&scope)?.version != saved.version
+                || current.model_binding(&scope)?.version != update.model_version
+            {
+                return Err(StoreError::Stale.into());
+            }
+            let mut result = status(&app, &current, &scope)?;
+            if let Some(replay) = replay {
+                result.0["replay"] = json!(replay);
+            }
+            Ok(result)
+        })
     })
     .await
 }

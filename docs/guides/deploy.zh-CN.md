@@ -4,6 +4,8 @@
 
 升级前先停止宿主，备份整个数据目录，包括 `life.db` 和 `console.db`。首次启动 alpha.17 会把生命账本升级到 schema 15、管理台设置升级到 schema 2。请将两个数据库一起保管，独立生命分支的访问权限与本机管理员账号绑定。回退旧版程序需使用升级前的副本。管理台里的模型回退沿用当前账本和消息。
 
+从 `main` 构建的版本支持[可选人格延续](import.zh-CN.md#personality-continuation)，会把账本升级到 schema 16。请在新目录试用，或先备份已有数据。alpha.17 无法打开升级后的账本。
+
 **日常对话需要绑定外部模型。** QQ、Telegram 和聊天桥接在未绑定时仅收件和本地学习。绑定后，即使没有点名，获准的普通群消息也会交给该模型判断是否回复，可能产生费用。调用失败不使用本地话术代答。[人格与规划分工](ethos.zh-CN.md#live-personality)
 
 **可选人格模型。** 启用 Ethos5M 时，管理台会显示下载来源和大小。确认后自动获取 [Hugging Face 权重](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 和配套 E5 编码器，总计约 490.6 MiB。模型保存在数据目录，Docker 使用同一持久卷。仅打开管理台不会下载。[首次下载与离线复用](ethos.zh-CN.md#first-download)

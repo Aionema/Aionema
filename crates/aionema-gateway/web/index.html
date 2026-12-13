@@ -570,8 +570,22 @@
         <h3 id="life-export-title">下载当前主体</h3>
         <p id="life-archive-identity" class="archive-id"></p>
         <p>
-          仅导出当前主体的会话和记忆，独立分支留在本机。档案不含临时研究会话和访问令牌，请妥善保管。
+          默认下载 v1 档案，包含当前主体的会话和记忆。独立分支与临时研究会话留在本机。档案不含凭据、发送权限或模型权重，请妥善保管。
         </p>
+        <div id="life-archive-option">
+          <label>
+            <input
+              type="checkbox"
+              id="life-archive-personality"
+              autocomplete="off"
+              aria-describedby="life-archive-option-note"
+            />
+            附带 Ethos5M 延续信息
+          </label>
+          <p id="life-archive-option-note" class="small">
+            存在可延续的记录时生成 v2 档案，仅附加本主体各会话获准观察的引用和模型指纹。恢复后须重新授权，使用相同版本的 Ethos5M 和 E5 在本机重放。
+          </p>
+        </div>
         <button type="button" id="life-archive-export">下载 .lifebundle</button>
       </section>
     </dialog>
@@ -718,6 +732,32 @@
           tabindex="-1"
         ></p>
         <div id="personality-start">
+          <fieldset id="personality-continuation" hidden disabled>
+            <legend>档案中的人格状态</legend>
+            <p id="personality-mismatch" class="feedback" hidden>
+              模型指纹不匹配。若要延续，请先恢复原版本的 Ethos5M 和 E5 文件，重启本机服务后再启用。
+            </p>
+            <label>
+              <input
+                type="radio"
+                name="continuation"
+                id="personality-resume"
+                value="resume"
+                required
+              />
+              <span id="personality-resume-label"></span>
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="continuation"
+                id="personality-restart"
+                value="restart"
+                required
+              />
+              从新状态开始（放弃此次延续）
+            </label>
+          </fieldset>
           <p id="personality-continuity"></p>
           <p>
             本会话选用的外部模型接收已授权的聊天上下文。人格数据只发送状态摘要，换模型后交给新模型。

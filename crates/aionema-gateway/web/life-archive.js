@@ -7,6 +7,7 @@
     file = $("life-archive-file"),
     restore = $("life-archive-restore"),
     download = $("life-archive-export"),
+    includePersonality = $("life-archive-personality"),
     message = $("life-archive-status");
   const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
   let generation = 0,
@@ -27,6 +28,7 @@
   }
   function controls() {
     download.disabled = pending;
+    includePersonality.disabled = pending || !!store.continuity;
     file.disabled = pending || !!store.continuity;
     restore.disabled =
       file.disabled || !file.files[0] || !!fileError(file.files[0]);
@@ -46,6 +48,7 @@
     selection++;
     host = restored = null;
     pending = false;
+    includePersonality.checked = false;
     file.value = "";
     note("");
     replace("life-archive-result");
@@ -57,6 +60,7 @@
     if (dialog.open) return;
     selection++;
     file.value = "";
+    includePersonality.checked = false;
     replace("life-archive-result");
     controls();
   });
@@ -71,6 +75,9 @@
       !value.directory ||
       !Number.isSafeInteger(value.snapshot_at_ms) ||
       !Number.isSafeInteger(value.revision) ||
+      (value.personality_rooms !== undefined &&
+        (!Number.isSafeInteger(value.personality_rooms) ||
+          value.personality_rooms < 0)) ||
       value.current !== (value.life === host) ||
       typeof value.shadow !== "boolean" ||
       (!life &&
@@ -102,6 +109,14 @@
     ];
     for (const [label, value] of values)
       details.append(el("dt", label), el("dd", value));
+    if (record.personality_rooms !== undefined) {
+      const notice = $("life-archive-continuation");
+      notice.hidden = false;
+      notice.textContent = record.personality_rooms
+        ? record.personality_rooms +
+          " 个会话可延续 Ethos5M 人格。启动恢复后的主体，在「模型服务」逐个会话绑定外部模型，再选择「启用 Ethos5M」并确认延续。"
+        : "当前没有可延续 Ethos5M 人格的会话。";
+    }
   }
   function showResult(record) {
     const descriptions = {
@@ -116,10 +131,20 @@
     title.tabIndex = -1;
     const details = el("dl", undefined, "archive-origin");
     details.hidden = true;
-    if (record) showDetails(details, record);
+    const continuation = el("p");
+    continuation.id = "life-archive-continuation";
+    continuation.hidden = true;
     const history = el("div", undefined, "life-archive-history");
-    replace("life-archive-result", title, el("p", text), details, history);
+    replace(
+      "life-archive-result",
+      title,
+      el("p", text),
+      details,
+      continuation,
+      history,
+    );
     if (record) {
+      showDetails(details, record);
       dialog.scrollTop = 0;
       title.focus({ preventScroll: true });
     }
@@ -240,6 +265,8 @@
     $("life-archive-identity").textContent =
       $("life-name").textContent + " · " + host;
     $("life-archive-import").hidden = !!store.continuity;
+    $("life-archive-option").hidden = !!store.continuity;
+    includePersonality.checked = false;
     if (!pending) note("");
     controls();
     dialog.showModal();
@@ -249,12 +276,15 @@
   };
   download.onclick = async () => {
     if (pending || $("workspace").hidden) return;
-    const n = generation;
+    const n = generation,
+      include = includePersonality.checked && !store.continuity;
     pending = true;
     controls();
     note("正在生成当前主体的档案…");
     try {
-      const response = await request(base + "/export");
+      const response = await request(
+        base + "/export" + (include ? "?personality=true" : ""),
+      );
       const type = (response.headers.get("content-type") || "")
         .split(";")[0]
         .trim();
@@ -276,6 +306,7 @@
       link.href = url;
       link.download = "aionema-" + host + ".lifebundle";
       link.click();
+      includePersonality.checked = false;
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       note("已将档案交给浏览器下载。");
     } catch (e) {

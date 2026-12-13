@@ -98,6 +98,50 @@ pub struct PersonalityView {
 
 #[cfg(feature = "ethos5m")]
 impl Ledger {
+    /// Warm a newly authorized, restored trajectory without scheduling a
+    /// decision or repeating a delivery. A concurrent change discards the cache.
+    pub fn warm_personality(
+        &mut self,
+        bundle: &aionema_life::ethos::e5::Bundle,
+        scope: &Scope,
+        expected_version: i64,
+    ) -> Result<bool> {
+        let state = self.snapshot()?;
+        state.active()?;
+        let settings = state.personality(scope)?;
+        if settings.version != expected_version
+            || settings.binding_sha256.as_ref() != Some(&bundle.descriptor.binding_sha256)
+            || state.subject.external_profile(scope).is_none()
+            || settings.observations == 0
+        {
+            return Ok(false);
+        }
+        let events: Vec<_> = state
+            .subject
+            .personality_rows(scope, None)
+            .into_iter()
+            .map(personality::PersonalityEvent::from_observation)
+            .collect();
+        let Some(last) = events.last() else {
+            return Ok(false);
+        };
+        let (_, payload) = crate::ethos::daily::advance(bundle, scope, &events, None)
+            .map_err(|_| Error::Model("人格状态重放失败，原观察仍保留。".into()))?;
+        if payload.is_empty() {
+            return Ok(false);
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = Self::read(&tx)?;
+        if current.birth().life_id != settings.life || current.revision() != state.revision() {
+            return Ok(false);
+        }
+        save_checkpoint(&tx, &settings, &last.id, events.len(), &payload)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Read only a complete, still-authorized observation prefix. Viewing the
     /// panel must never create a checkpoint or trigger text encoding or planning.
     pub fn personality_view(
@@ -224,13 +268,7 @@ impl Ledger {
             return Err(StoreError::Stale);
         }
         if !checkpoint.is_empty() && !state.subject.social.holds.contains_key(id) {
-            tx.execute(
-                "INSERT INTO personality_cache(room,life,generation,binding,last_event,frame_count,payload)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7)
-                 ON CONFLICT(room) DO UPDATE SET life=excluded.life,generation=excluded.generation,
-                 binding=excluded.binding,last_event=excluded.last_event,frame_count=excluded.frame_count,payload=excluded.payload",
-                params![room,life,settings.version,binding,id,count,checkpoint],
-            )?;
+            save_checkpoint(&tx, &settings, id, events.len(), &checkpoint)?;
         } else {
             tx.execute("DELETE FROM personality_cache WHERE room=?1", [&room])?;
         }
@@ -245,4 +283,23 @@ impl Ledger {
         };
         Ok((basis, signal))
     }
+}
+
+#[cfg(feature = "ethos5m")]
+fn save_checkpoint(
+    tx: &Transaction<'_>,
+    settings: &personality::PersonalitySettings,
+    last: &str,
+    count: usize,
+    payload: &[u8],
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO personality_cache(room,life,generation,binding,last_event,frame_count,payload)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(room) DO UPDATE SET life=excluded.life,generation=excluded.generation,
+         binding=excluded.binding,last_event=excluded.last_event,frame_count=excluded.frame_count,payload=excluded.payload",
+        params![serde_json::to_string(&settings.scope)?,settings.life.to_string(),settings.version,
+                settings.binding_sha256,last,count as i64,payload],
+    )?;
+    Ok(())
 }

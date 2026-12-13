@@ -35,7 +35,9 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 15;
+// Version 16 guards the dormant personality index in snapshot JSON. Older
+// writers would otherwise silently discard it on their first ledger change.
+const SCHEMA_VERSION: i64 = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -469,6 +471,9 @@ impl Ledger {
         };
         tx.execute_batch("RELEASE state_change")?;
         if changed {
+            if !snapshot.subject.continuations.is_empty() {
+                personality::continuation::prune(&mut snapshot.subject);
+            }
             personality_cache::retire(&tx, &snapshot, operation, room)?;
             personality_study::retire(&tx, &snapshot, operation, room)?;
             branches::reconcile(&tx, &snapshot, operation, room, at)?;

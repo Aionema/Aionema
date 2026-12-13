@@ -1,5 +1,6 @@
 //! Portable native life archives. ZIP members are verified inputs, never output paths.
-//! V1 contains two compact JSON documents in the native serializer's field order.
+//! Both versions contain two compact JSON documents in the native serializer's field order.
+//! An optional v2 personality replay index belongs to the validated life payload.
 //! SHA-256 checks internal consistency. The file is neither encrypted nor authenticated.
 use super::{Result, bad, portable_zip, read_bounded, sha};
 use aionema_life::LifeId;
@@ -17,7 +18,6 @@ use std::{
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const FORMAT: &str = "aionema-lifebundle";
-const VERSION: u16 = 1;
 const PROFILE: &str = "life-continuation";
 const MANIFEST: &str = "manifest.json";
 const PAYLOAD: &str = "life.json";
@@ -50,6 +50,19 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    fn check_profile(&self) -> Result<()> {
+        let rooms = self.archive.counts.get("personality_rooms").copied();
+        if self.format != FORMAT
+            || self.profile != PROFILE
+            || !matches!((self.version, rooms), (1, None) | (2, Some(1..)))
+        {
+            return Err(bad(
+                "unsupported native life archive format, version or profile",
+            ));
+        }
+        Ok(())
+    }
+
     /// Total uncompressed bytes in the two canonical JSON members.
     pub fn expanded_size(&self) -> Result<u64> {
         self.members
@@ -114,15 +127,22 @@ impl From<RestoreStatus> for Disposition {
 
 /// Encode a single consistent read and return the manifest alongside its ZIP bytes.
 pub fn encode(ledger: &Path) -> Result<(Manifest, Vec<u8>)> {
-    let ledger = Ledger::open_read_only(ledger)?;
-    let archive = ledger.export_life_archive()?;
+    encode_archive(Ledger::open_read_only(ledger)?.export_life_archive()?)
+}
+
+/// Include the eligible personality replay index, falling back to v1 when no room qualifies.
+pub fn encode_with_personality(ledger: &Path) -> Result<(Manifest, Vec<u8>)> {
+    encode_archive(Ledger::open_read_only(ledger)?.export_life_archive_with_personality()?)
+}
+
+fn encode_archive(archive: NativeArchive) -> Result<(Manifest, Vec<u8>)> {
     let payload = serde_json::to_vec(&archive)?;
     if payload.len() as u64 > MAX_PAYLOAD {
         return Err(bad("native life payload exceeds 256 MiB"));
     }
     let manifest = Manifest {
         format: FORMAT.into(),
-        version: VERSION,
+        version: archive.version(),
         profile: PROFILE.into(),
         archive: archive.info()?,
         members: Members {
@@ -132,6 +152,7 @@ pub fn encode(ledger: &Path) -> Result<(Manifest, Vec<u8>)> {
             },
         },
     };
+    manifest.check_profile()?;
     let metadata = serde_json::to_vec(&manifest)?;
     if metadata.len() as u64 > MAX_MANIFEST {
         return Err(bad("native life manifest exceeds 512 KiB"));
@@ -160,11 +181,7 @@ pub fn open_bounded(bytes: &[u8], max_expanded: u64) -> Result<ValidatedBundle> 
     }
     let metadata = zip.read(MANIFEST, MAX_MANIFEST)?;
     let manifest: Manifest = serde_json::from_slice(&metadata)?;
-    if manifest.format != FORMAT || manifest.version != VERSION || manifest.profile != PROFILE {
-        return Err(bad(
-            "unsupported native life archive format, version or profile",
-        ));
-    }
+    manifest.check_profile()?;
     let member = &manifest.members.life;
     if zip.members.get(PAYLOAD) != Some(&member.size) {
         return Err(bad("native life payload size differs from its manifest"));
@@ -177,6 +194,9 @@ pub fn open_bounded(bytes: &[u8], max_expanded: u64) -> Result<ValidatedBundle> 
     }
     let archive: NativeArchive = serde_json::from_slice(&payload)?;
     drop(payload);
+    if archive.version() != manifest.version {
+        return Err(bad("native life payload version differs from its manifest"));
+    }
     // Re-serialize into a streaming digest to reject ignored fields and duplicate map
     // keys without allocating another copy of a potentially large archive.
     if digest(&archive)? != member.sha256 {
@@ -201,7 +221,15 @@ pub fn export_bytes(ledger: &Path) -> Result<Vec<u8>> {
 
 /// Export a new private file. Existing archives are left intact.
 pub fn export_file(ledger: &Path, output: &Path) -> Result<Manifest> {
-    let (manifest, bytes) = encode(ledger)?;
+    persist(output, encode(ledger)?)
+}
+
+/// Export one new private file with personality replay explicitly requested.
+pub fn export_file_with_personality(ledger: &Path, output: &Path) -> Result<Manifest> {
+    persist(output, encode_with_personality(ledger)?)
+}
+
+fn persist(output: &Path, (manifest, bytes): (Manifest, Vec<u8>)) -> Result<Manifest> {
     let dir = parent_dir(output);
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
     temporary.write_all(&bytes)?;

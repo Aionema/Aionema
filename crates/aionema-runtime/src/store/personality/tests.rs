@@ -104,13 +104,14 @@ fn observe(db: &mut Ledger, id: &str, text: &str) {
     assert!(db.observe(message(&room(), id, text), &NOW).unwrap());
 }
 
-fn consent(db: &Ledger, version: i64) -> PersonalityConsent {
+fn consent(db: &Ledger, version: i64) -> PersonalityConsent<'static> {
     let state = db.snapshot().unwrap();
     PersonalityConsent {
         life: state.birth().life_id,
         version,
         model_version: state.subject.model_version(&room()),
         login_expires_at: 500,
+        continuation: None,
     }
 }
 
@@ -521,6 +522,85 @@ mod enabled {
             !db.suppress_unavailable_chat("request", false, Some(HASH), &NOW)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn archive_continuation_is_inert_and_requires_the_approved_prefix_and_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(&dir.path().join("source"), false);
+        observe(&mut db, "before", "Earlier");
+        let life = configure(&mut db, 0, Some(HASH)).unwrap().life;
+        observe(&mut db, "a", "One");
+        observe(&mut db, "b", "Two");
+        db.select_room_model(&room(), 1, None, "owner", &NOW)
+            .unwrap();
+        let archive = db.export_life_archive_with_personality().unwrap();
+        assert_eq!(archive.version(), 2);
+        assert_eq!(archive.info().unwrap().counts["personality_rooms"], 1);
+        let mut forged = serde_json::to_value(&archive).unwrap();
+        forged["snapshot"]["subject"]["continuations"][0]["events"][0] = "before".into();
+        assert!(
+            serde_json::from_value::<life_archive::NativeArchive>(forged)
+                .unwrap()
+                .info()
+                .is_err()
+        );
+        for mode in [ContinuationMode::Resume, ContinuationMode::Restart] {
+            let path = dir.path().join(format!("{mode:?}"));
+            Ledger::restore_life_archive(&path, &archive).unwrap();
+            let mut copy = Ledger::open(&path).unwrap();
+            let settings = copy.snapshot().unwrap().personality(&room()).unwrap();
+            assert_eq!(settings.life, life);
+            assert!(!settings.enabled && settings.binding_sha256.is_none());
+            let pending = settings.continuation.unwrap();
+            assert_eq!(pending.observations, 2);
+            assert_eq!(copy.export_life_archive().unwrap().version(), 1);
+            copy.grant_chat_scope(
+                Grant {
+                    scope: room(),
+                    can_send: true,
+                },
+                &NOW,
+            )
+            .unwrap();
+            let registry = [(pin().name, pin())].into_iter().collect();
+            copy.rollback_room_model(&room(), 2, Some(1), &registry, "owner", &NOW)
+                .unwrap();
+            assert!(configure(&mut copy, 0, Some(HASH)).is_err());
+            let choice = ContinuationChoice {
+                mode,
+                observations: 2,
+                binding_sha256: HASH.into(),
+                checksum: pending.checksum,
+            };
+            let approval = PersonalityConsent {
+                continuation: Some(&choice),
+                ..consent(&copy, 0)
+            };
+            if mode == ContinuationMode::Resume {
+                assert!(
+                    copy.set_personality(
+                        &operator(),
+                        &room(),
+                        approval,
+                        Some(&"b".repeat(64)),
+                        &NOW
+                    )
+                    .is_err()
+                );
+            }
+            let started = copy
+                .set_personality(&operator(), &room(), approval, Some(HASH), &NOW)
+                .unwrap();
+            assert!(started.enabled && started.continuation.is_none());
+            observe(&mut copy, "next", "Next");
+            let expected = if mode == ContinuationMode::Resume {
+                vec!["a", "b", "next"]
+            } else {
+                vec!["next"]
+            };
+            assert_eq!(ids(&copy, "next"), expected);
+        }
     }
 
     #[test]

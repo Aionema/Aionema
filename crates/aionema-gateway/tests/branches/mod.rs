@@ -599,7 +599,7 @@ fn alpha_12_settings_upgrade_keeps_operators_and_sessions_but_never_claims_old_h
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        15
+        16
     );
     let db = Connection::open(&console).unwrap();
     assert_eq!(

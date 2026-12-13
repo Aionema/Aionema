@@ -217,6 +217,10 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
         )?;
     }
     snapshot::verify(db, head, head)?;
+    if !head.subject.continuations.is_empty() {
+        require(!head.is_shadow() && head.lifecycle() != Lifecycle::Terminated)?;
+        personality::continuation::validate(&head.subject)?;
+    }
     let mut q = db.prepare("SELECT revision,snapshot FROM checkpoints")?;
     let mut cur = q.query([])?;
     while let Some(row) = cur.next()? {
@@ -225,6 +229,7 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
         require(
             older.revision == row.get::<_, i64>(0)? && serde_json::to_string(&older)? == encoded,
         )?;
+        require(older.subject.continuations.is_empty())?;
         snapshot::verify(db, &older, head)?;
     }
     projections::verify(db, head)?;
