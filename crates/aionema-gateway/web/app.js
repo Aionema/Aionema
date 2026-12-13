@@ -153,6 +153,11 @@ async function initialize() {
   store.platforms = data.platforms || {};
   store.rooms = data.rooms;
   store.profiles = data.profiles;
+  store.version = data.version || "";
+  $("host-version").textContent = store.version;
+  $("life-archive-version").textContent = store.version
+    ? "本机版本 " + store.version + "。请在相同版本间传递档案。"
+    : "";
   store.lifecycle = data.lifecycle;
   $("life-control").textContent =
     data.lifecycle === "active" ? "暂停主体" : "唤醒主体";

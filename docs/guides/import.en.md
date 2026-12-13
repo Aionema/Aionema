@@ -44,7 +44,7 @@ A v1 `.lifebundle` is a readable ZIP. Keep it private. Anyone holding the file c
 
 ### Continue an Ethos5M trajectory on a new host
 
-**Availability**　Build from `main` on both hosts for v2 support. The alpha.17 packages handle v1. Stop the host and back up the entire data directory before upgrading. The main branch uses ledger schema 16. Use a pre-upgrade backup to return to an older binary.
+Use the same alpha on both hosts. This build supports two archive formats, v1 and v2. Other alpha builds may use different archive and data formats.
 
 1. In **生命档案**, select **附带 Ethos5M 延续信息** before downloading. The exporter produces v2 when at least one room has eligible observations. The default export and an empty selection produce v1.
 2. Restore the file normally on the destination. The source machine can be offline. Check the number of eligible rooms and start the restored life from its displayed directory. This imports no active personality grants, external models or platform sending authority.

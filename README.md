@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.17"><strong>下载预览版 · Download 0.1.0-alpha.17</strong></a>
+  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.18"><strong>下载预览版 · Download 0.1.0-alpha.18</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -53,6 +53,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 **人格如何延续，下一句话由谁决定？** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 首次启用时自动下载，在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [查看八项读数](docs/guides/ethos.zh-CN.md#state-readout) · [用同一条邀请比较两种状态](docs/guides/research.zh-CN.md#personality-study) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
 
 **What changes from one conversation to the next?** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) downloads on first use and maintains an evolving personality state locally. Every live turn goes to the external language model, which considers the personality summary and authorized memories, plans a response and may choose silence. [Enable persistent personality](docs/guides/ethos.en.md#live-personality) · [View eight readings](docs/guides/ethos.en.md#state-readout) · [Try one invitation with two states](docs/guides/research.en.md#personality-study) · [Offline research](docs/guides/ethos.en.md#raw-text)
+
+**换台机器，接着聊。** 从生命档案恢复相同的 LifeId、记忆和旧对话。选择附带人格延续信息后，还能在同版本的另一台机器上重建 Ethos5M 状态。[单文件恢复](docs/guides/import.zh-CN.md#personality-continuation)
+
+**Take Aster with you.** One file restores the same life, memories and conversations on another host running this alpha. Include the optional replay index to reconstruct the room’s Ethos5M state locally. [Restore a life](docs/guides/import.en.md#personality-continuation)
 
 ## 星空下的约定 · A promise under the stars
 
@@ -113,7 +117,7 @@ One observer learns a watchword from another. Both keep their own history. Repla
 | 一键安装或使用 Docker · Install on Windows, macOS or Linux | [部署指南](docs/guides/deploy.zh-CN.md) | [Deployment guide](docs/guides/deploy.en.md) |
 | 交给部署助手 · Ask an assistant to install Aionema | [部署 Prompt](docs/guides/deploy-prompt.zh-CN.md) | [Deployment prompt](docs/guides/deploy-prompt.en.md) |
 | 用一份文件找回同一主体 · Restore the same life from one file | [生命档案](docs/guides/import.zh-CN.md#life-archive) | [Life archives](docs/guides/import.en.md#life-archive) |
-| 换机后延续人格 · Resume personality on a new host (`main`) | [可选人格延续](docs/guides/import.zh-CN.md#personality-continuation) | [Continue Ethos5M](docs/guides/import.en.md#personality-continuation) |
+| 换机后延续人格 · Resume personality on a new host | [可选人格延续](docs/guides/import.zh-CN.md#personality-continuation) | [Continue Ethos5M](docs/guides/import.en.md#personality-continuation) |
 | 预览并带入 MaiBot 旧资料 · Review legacy profiles, phrases and memories | [旧档导入](docs/guides/import.zh-CN.md) | [Archive import](docs/guides/import.en.md) |
 | 按会话比较、切换和回退模型 · Compare, switch and restore a room model | [模型切换](docs/guides/providers.zh-CN.md#switch-model) | [Switching guide](docs/guides/providers.en.md#switch-model) |
 | 体验聊天回放，保存并唤醒 Aster · Watch the conversation and reopen a saved life | [聊天机器人用户指南](docs/guides/chat.zh-CN.md) | [Chat companion guide](docs/guides/chat.en.md) |

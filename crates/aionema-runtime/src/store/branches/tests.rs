@@ -740,75 +740,55 @@ fn owner_ledger_and_child_state_do_not_travel_in_a_native_archive_or_allow_paren
     assert!(restored.snapshot().unwrap().event("later").is_none());
 }
 
-fn schema_twelve(db: &Ledger) {
-    db.connection.execute_batch("DROP TABLE IF EXISTS personality_cache; DROP TABLE independent_history; DROP TABLE independent_lives; DROP TABLE console_source_owners; PRAGMA user_version=12;").unwrap();
-}
-
 #[test]
-fn schema_twelve_v1_archives_restore_and_pristine_previous_copies_can_advance() {
+fn advancing_a_pristine_copy_preserves_history_without_transferring_authorship() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("legacy");
-    let mut old = start(&path);
-    old.receive_chat(input("legacy", DEFINITION), &AT).unwrap();
-    let checkpoint = old.checkpoint().unwrap();
-    schema_twelve(&old);
-    drop(old);
+    let path = dir.path().join("source");
+    let mut source = start(&path);
+    source
+        .receive_chat(input("unattributed", DEFINITION), &AT)
+        .unwrap();
+    let checkpoint = source.checkpoint().unwrap();
+    drop(source);
     let readonly = Ledger::open_read_only(&path).unwrap();
-    let legacy = readonly.export_life_archive().unwrap();
-    assert_eq!(legacy.info().unwrap().life, checkpoint.birth().life_id);
-    assert_eq!(
-        readonly
-            .connection
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        12
-    );
+    let archive = readonly.export_life_archive().unwrap();
+    assert_eq!(archive.info().unwrap().life, checkpoint.birth().life_id);
     drop(readonly);
-    let previous = dir.path().join("copy");
+    let copy = dir.path().join("copy");
     assert_eq!(
-        Ledger::restore_life_archive(&previous, &legacy).unwrap(),
+        Ledger::restore_life_archive(&copy, &archive).unwrap(),
         RestoreStatus::Restored
     );
-    let copy = Ledger::open(&previous).unwrap();
-    schema_twelve(&copy);
-    drop(copy);
-    let mut upgraded = Ledger::open(&path).unwrap();
-    assert_eq!(upgraded.snapshot().unwrap(), checkpoint);
+    let mut reopened = Ledger::open(&path).unwrap();
+    assert_eq!(reopened.snapshot().unwrap(), checkpoint);
     assert_eq!(
-        upgraded
+        reopened
             .load_checkpoint(checkpoint.revision())
             .unwrap()
             .unwrap(),
         checkpoint
     );
     assert!(
-        upgraded
+        reopened
             .branch_candidates(&operator(), &room(), &AT)
             .unwrap()
             .is_empty()
     );
-    observe(&mut upgraded, "attested", PROMISE);
+    observe(&mut reopened, "attested", PROMISE);
+    let sources = reopened
+        .branch_candidates(&operator(), &room(), &AT)
+        .unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].evidence, ["attested"]);
+    let new = reopened.export_life_archive().unwrap();
     assert_eq!(
-        upgraded
-            .branch_candidates(&operator(), &room(), &AT)
-            .unwrap()
-            .len(),
-        1
-    );
-    let new = upgraded.export_life_archive().unwrap();
-    assert_eq!(
-        Ledger::restore_life_archive(&previous, &new).unwrap(),
+        Ledger::restore_life_archive(&copy, &new).unwrap(),
         RestoreStatus::Advanced
     );
-    let restored = Ledger::open_read_only(&previous).unwrap();
-    assert_eq!(
-        restored
-            .connection
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        SCHEMA_VERSION
-    );
-    assert!(restored.snapshot().unwrap().event("attested").is_some());
+    let restored = Ledger::open_read_only(&copy).unwrap();
+    let state = restored.snapshot().unwrap();
+    assert_eq!(state.birth().life_id, checkpoint.birth().life_id);
+    assert!(state.event("unattributed").is_some() && state.event("attested").is_some());
     assert!(
         restored
             .branch_candidates(&operator(), &room(), &AT)

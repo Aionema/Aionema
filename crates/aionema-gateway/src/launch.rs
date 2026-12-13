@@ -59,6 +59,14 @@ pub async fn source() -> Result<Response, HostError> {
     Ok(Redirect::temporary(&source_url()).into_response())
 }
 
+fn package_data(root: PathBuf) -> PathBuf {
+    if env!("CARGO_PKG_VERSION_PRE").starts_with("alpha") {
+        root.join(env!("CARGO_PKG_VERSION"))
+    } else {
+        root
+    }
+}
+
 pub fn data_path(launcher: bool) -> PathBuf {
     if let Some(data) = std::env::var_os("AIONEMA_DATA") {
         return data.into();
@@ -66,21 +74,22 @@ pub fn data_path(launcher: bool) -> PathBuf {
     if launcher {
         #[cfg(target_os = "windows")]
         if let Some(p) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(p).join("Aionema");
+            return package_data(PathBuf::from(p).join("Aionema"));
         }
         #[cfg(target_os = "macos")]
         if let Some(p) = std::env::var_os("HOME") {
-            return PathBuf::from(p).join("Library/Application Support/Aionema");
+            return package_data(PathBuf::from(p).join("Library/Application Support/Aionema"));
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             if let Some(p) = std::env::var_os("XDG_DATA_HOME") {
-                return PathBuf::from(p).join("aionema");
+                return package_data(PathBuf::from(p).join("aionema"));
             }
             if let Some(p) = std::env::var_os("HOME") {
-                return PathBuf::from(p).join(".local/share/aionema");
+                return package_data(PathBuf::from(p).join(".local/share/aionema"));
             }
         }
+        return package_data(PathBuf::from("aionema-data"));
     }
     PathBuf::from("aionema-data")
 }

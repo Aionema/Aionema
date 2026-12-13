@@ -10,7 +10,7 @@
 
 <p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a></p>
 
-**0.1.0-alpha.17 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.17) · [部署指南](docs/guides/deploy.zh-CN.md)
+**0.1.0-alpha.18 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.18) · [部署指南](docs/guides/deploy.zh-CN.md)
 
 ## 聊过的话，有迹可循
 
@@ -71,7 +71,7 @@ Aster 喜欢私下唱歌，却在一次公开表演中被观众取笑。再邀�
 
 训练包里的实际推理参数、投影和参考向量可以直接核对。首份训练权重已通过五组数值参考样本。
 
-**换台机器，接着聊。** 在「生命档案」下载一个文件。把它交给新机器上的恒宇，就能找回同一个主体、它的记忆和旧对话。原机器可以离线。[下载与恢复](docs/guides/import.zh-CN.md#life-archive) · [延续人格 · main 源码](docs/guides/import.zh-CN.md#personality-continuation)
+**换台机器，接着聊。** 在另一台运行同一 alpha 的机器上，用一份档案找回同一个主体、记忆和旧对话。勾选人格延续后，恒宇还能在本机重放获准的观察，重建 Ethos5M 状态。[下载与恢复](docs/guides/import.zh-CN.md#life-archive) · [延续人格](docs/guides/import.zh-CN.md#personality-continuation)
 
 ## 把旧档带进下一段对话
 

@@ -145,8 +145,12 @@ def binary(output, platform, target, bin_dir):
             f"Aionema 恒宇 {VERSION}\n\nExtract the whole archive and run {launcher.name}. "
             "The console opens in your browser. The first launch displays the deployer token once. "
             "Keep the terminal open while using the host.\n\n"
+            "The launcher uses a separate data directory "
+            "for this version unless you set AIONEMA_DATA.\n\n"
             f"完整解压后运行 {launcher.name}，浏览器会打开管理台。首次启动在终端显示部署者令牌，"
             "服务运行时保留该终端。\n\n"
+            "启动器默认使用当前版本独立的数据目录。"
+            "设置 AIONEMA_DATA 可指定其他目录。\n\n"
             f"English: {REPO}/blob/v{VERSION}/docs/guides/deploy.en.md\n"
             f"简体中文: {REPO}/blob/v{VERSION}/docs/guides/deploy.zh-CN.md\n", encoding="utf-8")
         bundle = output / (name + (".zip" if windows or apple else ".tar.gz"))

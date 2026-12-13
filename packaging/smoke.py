@@ -13,6 +13,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -593,7 +594,15 @@ def native(package):
         check_ethos(ethos, tmp)
         check_continuity(exe, importer, tmp)
         port = free_port()
-        env = dict(os.environ, AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_DATA=str(tmp / "life data"), AIONEMA_NO_BROWSER="1")
+        # Exercise the actual launcher defaults in a synthetic user directory.
+        home = tmp / "test home"
+        home.mkdir()
+        env = dict(os.environ, AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_NO_BROWSER="1",
+                   HOME=str(home), LOCALAPPDATA=str(home), XDG_DATA_HOME=str(home))
+        env.pop("AIONEMA_DATA", None)
+        base = home / ("Aionema" if os.name == "nt" else
+                       "Library/Application Support/Aionema" if sys.platform == "darwin" else "aionema")
+        expected_data = base / source_info[0].split()[1]
         env.pop("AIONEMA_ADMIN_TOKEN", None)
         launcher = ["cmd.exe", "/d", "/c", launchers[0].name] if os.name == "nt" else [str(launchers[0])]
         binary_version = subprocess.run([exe, "--version"], env=env, check=True, capture_output=True, text=True).stdout.strip()
@@ -606,11 +615,14 @@ def native(package):
                 try:
                     console = Console(port)
                     console.ready()
+                    assert (expected_data / "life.db").is_file()
+                    assert not (base / "life.db").exists()
                     subprocess.run([exe, "health"], env=env, check=True, capture_output=True)
                     if first:
                         line = next(s for s in log.read_text(encoding="utf-8", errors="replace").splitlines() if s.startswith("First administrator token"))
                         token = line.rsplit(": ", 1)[1]
                     life = console.verify(token, first)
+                    assert console.call("/api/state")["version"] == expected_data.name
                     if first:
                         identity = life
                         # A second launch opens the same service and returns.

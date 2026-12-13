@@ -537,20 +537,16 @@ impl Ledger {
 mod tests {
     use super::*;
     #[test]
-    fn version_one_database_keeps_its_identity_and_snapshot_history() {
+    fn a_reopened_life_keeps_its_identity_and_snapshot_history() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy.db");
+        let path = dir.path().join("life.db");
         let profile = BirthProfile {
-            name: "old life".into(),
+            name: "test life".into(),
             source: "synthetic".into(),
             grants: vec![],
         };
         let mut ledger = Ledger::create(&path, profile, &Timestamp(0), Gate::Relevant).unwrap();
         let checkpoint = ledger.checkpoint().unwrap();
-        // Recreate the schema and JSON shape written by the released P0b store.
-        ledger.connection.execute_batch("DROP TABLE IF EXISTS personality_cache; DROP TABLE model_reviews; DROP TABLE model_changes; DROP TABLE model_registry_import; DROP TABLE reflections; DROP TABLE erased_sources; DROP TABLE platform_ingress; DROP TABLE platform_media; DROP TABLE revoked_editor_logins; DROP TABLE scope_repairs; DROP TABLE catalog_bindings; DROP TABLE research_edits; DROP TABLE research_media; DROP TABLE chat_media; DROP TABLE research_trials; DROP TABLE research_branches; DROP TABLE research_sessions;
-          UPDATE life SET snapshot=json_remove(snapshot,'$.subject.character');
-          UPDATE checkpoints SET snapshot=json_remove(snapshot,'$.subject.character'); PRAGMA user_version=1;").unwrap();
         drop(ledger);
         let reopened = Ledger::open(&path).unwrap();
         assert_eq!(reopened.snapshot().unwrap(), checkpoint);
@@ -558,10 +554,5 @@ mod tests {
             reopened.load_checkpoint(checkpoint.revision()).unwrap(),
             Some(checkpoint)
         );
-        let v: i64 = reopened
-            .connection
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, SCHEMA_VERSION);
     }
 }

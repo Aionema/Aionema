@@ -948,6 +948,13 @@ dialog::backdrop {
 .rail .source-links {
   color: #c1d1d8;
   padding: 8px 0;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+#host-version {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
 }
 @media (max-width: 800px) {
   .rail .source-links {

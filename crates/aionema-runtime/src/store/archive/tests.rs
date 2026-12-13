@@ -504,7 +504,7 @@ fn import_cannot_change_review_state_or_publish_dependents() {
 }
 
 #[test]
-fn concurrent_verification_commits_one_version_and_older_ledger_upgrades_on_write_open() {
+fn concurrent_verification_commits_one_version_after_a_read_only_inspection() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("life");
     let mut db = open(&path);
@@ -514,30 +514,25 @@ fn concurrent_verification_commits_one_version_and_older_ledger_upgrades_on_writ
     released.items[0].item.status = Status::Active;
     let prior = apply(&mut db, &released).results.remove(0).event.unwrap();
     let state = db.checkpoint().unwrap();
-    db.connection
-        .execute_batch(
-            "DROP TABLE IF EXISTS personality_cache; DROP TABLE archive_review_history; DROP TABLE archive_reviews; DROP TABLE archive_message_sources; PRAGMA user_version=9",
-        )
-        .unwrap();
     drop(db);
-    let old = Ledger::open_read_only(&path).unwrap();
-    assert_eq!(old.snapshot().unwrap(), state);
+    let inspection = Ledger::open_read_only(&path).unwrap();
+    assert_eq!(inspection.snapshot().unwrap(), state);
     assert_eq!(
-        old.archive_record(&scope("first"), &prior)
+        inspection
+            .archive_record(&scope("first"), &prior)
             .unwrap()
             .unwrap()
             .material
             .key,
         "prior/7"
     );
-    assert!(old.archive_reviews(&scope("first")).unwrap().is_empty());
-    assert_eq!(
-        old.connection
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        9
+    assert!(
+        inspection
+            .archive_reviews(&scope("first"))
+            .unwrap()
+            .is_empty()
     );
-    drop(old);
+    drop(inspection);
     let mut db = Ledger::open(&path).unwrap();
     assert_eq!(db.load_checkpoint(state.revision()).unwrap(), Some(state));
     let raw = apply(&mut db, &batch()).results.remove(0).event.unwrap();

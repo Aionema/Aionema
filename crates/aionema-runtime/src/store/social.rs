@@ -408,7 +408,7 @@ mod tests {
         );
     }
     #[test]
-    fn old_ledgers_restore_prior_confidentiality_and_open_claims_in_the_normal_read_path() {
+    fn confidentiality_and_open_claims_survive_restart() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("life.db");
         let mut db = start(&path);
@@ -422,14 +422,8 @@ mod tests {
             .unwrap();
         db.observe(msg("a", "open", "Daylamp means morning tide.", None), &at)
             .unwrap();
-        db.connection.execute_batch("DROP TABLE IF EXISTS personality_cache; UPDATE life SET snapshot=json_remove(snapshot,'$.subject.social'); PRAGMA user_version=6;").unwrap();
         drop(db);
         let mut db = Ledger::open(&path).unwrap();
-        let version: i64 = db
-            .connection
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
         for (id, term, visible) in [("q1", "Velvetlamp", false), ("q2", "Daylamp", true)] {
             db.observe(msg("b", id, &format!("What does {term} mean?"), None), &at)
                 .unwrap();

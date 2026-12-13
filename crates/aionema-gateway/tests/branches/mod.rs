@@ -1,7 +1,6 @@
 //! Real console processes, synthetic local accounts and explicitly selected observations.
 use super::bindings::{Endpoint, activate_initial};
 use super::*;
-use rusqlite::Connection;
 use std::net::TcpStream;
 
 const NAME: &str = "望远镜";
@@ -552,74 +551,35 @@ fn logout_after_http_authorization_fences_an_inflight_confirmation() {
 }
 
 #[test]
-fn alpha_12_settings_upgrade_keeps_operators_and_sessions_but_never_claims_old_history() {
+fn reviewer_session_survives_restart_but_authorship_stays_local_to_the_original_account() {
     let dir = tempfile::tempdir().unwrap();
-    let console = dir.path().join("console.db");
-    let life = dir.path().join("life.db");
-    let mut previous = Host::start(dir.path());
-    let reviewer = admin(dir.path(), "add", "reviewer");
-    let login = previous.login(&reviewer);
-    previous.cookie = login.clone();
-    let old = previous.info();
-    let room = old["rooms"][0]["id"].as_str().unwrap();
-    previous.send(room, "legacy", "我会把旧版星图带到集合点", None);
-    let rows = previous.catalog(room);
+    let original = Host::start(dir.path());
+    let before = original.info();
+    let room = before["rooms"][0]["id"].as_str().unwrap();
+    let path = format!("/api/rooms/{room}/branches");
+    original.send(room, "deployer-note", "我会把星图带到集合点", None);
+    let rows = original.catalog(room);
     assert!(!rows.is_empty());
-    drop(previous);
-    // Reconstruct alpha.12's two schemas, keeping the real fixture login and message history.
-    let db = Connection::open(&console).unwrap();
-    db.execute_batch(
-        "DROP TRIGGER register_operator_generation;
-        DROP TABLE operator_generations;
-        PRAGMA user_version=1;",
-    )
-    .unwrap();
-    drop(db);
-    let db = Connection::open(&life).unwrap();
-    db.execute_batch(
-        "DROP TABLE independent_history;
-        DROP TABLE independent_lives;
-        DROP TABLE IF EXISTS personality_cache;
-        DROP TABLE IF EXISTS personality_trials;
-        DROP TABLE console_source_owners;
-        PRAGMA user_version=12;",
-    )
-    .unwrap();
-    drop(db);
+    let owner_sources = accepted(original.get(&path));
+    assert_eq!(owner_sources["sources"].as_array().unwrap().len(), 1);
+    let reviewer = admin(dir.path(), "add", "reviewer");
+    let login = original.login(&reviewer);
+    drop(original);
     let mut host = Host::start(dir.path());
+    assert_eq!(
+        accepted(host.get(&path))["sources"],
+        owner_sources["sources"]
+    );
     host.cookie = login;
     let state = host.info();
     assert_eq!(state["operator"], json!({"name":"reviewer","owner":false}));
-    assert_eq!(state["life"], old["life"]);
+    assert_eq!(state["life"], before["life"]);
     assert_eq!(host.catalog(room), rows);
-    let path = format!("/api/rooms/{room}/branches");
     assert_eq!(accepted(host.get(&path))["sources"], json!([]));
-    assert_eq!(
-        Connection::open(&life)
-            .unwrap()
-            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-            .unwrap(),
-        16
-    );
-    let db = Connection::open(&console).unwrap();
-    assert_eq!(
-        db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-            .unwrap(),
-        2
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT count(DISTINCT principal) FROM operator_generations WHERE length(principal)=64",
-            [],
-            |row| row.get::<_, i64>(0)
-        )
-        .unwrap(),
-        2
-    );
-    drop(db);
     host.send(room, "evidence", "我的口头禅是雨后见星", None);
     let items = accepted(host.get(&path));
     assert_eq!(items["sources"].as_array().unwrap().len(), 1);
+    assert_ne!(items["sources"][0]["id"], owner_sources["sources"][0]["id"]);
     host.cookie = host.login(&reviewer);
     assert_eq!(accepted(host.get(&path)), items);
     let selected = prepare(&host, &path, json!([items["sources"][0]["id"]]));

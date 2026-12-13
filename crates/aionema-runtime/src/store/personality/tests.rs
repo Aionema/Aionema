@@ -385,52 +385,42 @@ fn ordinary_external_messages_always_get_a_turn_and_host_controls_remain_local()
 }
 
 #[test]
-fn thirteen_upgrades_without_changing_the_previous_snapshot_or_checkpoint() {
+fn checkpoint_and_live_binding_survive_restart_while_an_archive_copy_stays_unbound() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("life");
     let mut db = start(&path, false);
-    observe(&mut db, "legacy", "Old message");
+    observe(&mut db, "first", "First observation.");
     let before = db.checkpoint().unwrap();
-    let old = serde_json::to_string(&before).unwrap();
-    assert!(!old.contains("personality_version") && !old.contains("personalities"));
-    db.connection
-        .execute_batch("DROP TABLE IF EXISTS personality_cache; PRAGMA user_version=13;")
-        .unwrap();
+    assert_eq!(before.model_binding(&room()).unwrap().target, Some(pin()));
+    assert!(!before.personality(&room()).unwrap().enabled);
     drop(db);
     let readonly = Ledger::open_read_only(&path).unwrap();
     assert_eq!(readonly.snapshot().unwrap(), before);
-    let copy = dir.path().join("previous-restore");
+    let copy = dir.path().join("restore");
     Ledger::restore_life_archive(&copy, &readonly.export_life_archive().unwrap()).unwrap();
-    Ledger::open(&copy)
-        .unwrap()
-        .connection
-        .execute_batch("DROP TABLE IF EXISTS personality_cache; PRAGMA user_version=13;")
-        .unwrap();
     drop(readonly);
     let mut db = Ledger::open(&path).unwrap();
-    let version: i64 = db
-        .connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(db.snapshot().unwrap(), before);
     assert_eq!(
         db.load_checkpoint(before.revision()).unwrap().unwrap(),
         before
     );
-    assert_eq!(serde_json::to_string(&db.snapshot().unwrap()).unwrap(), old);
     observe(&mut db, "new", "Next.");
     assert_eq!(
         Ledger::restore_life_archive(&copy, &db.export_life_archive().unwrap()).unwrap(),
         life_archive::RestoreStatus::Advanced
     );
-    assert!(
-        Ledger::open_read_only(copy)
-            .unwrap()
-            .snapshot()
-            .unwrap()
-            .event("new")
-            .is_some()
-    );
+    let restored = Ledger::open_read_only(copy).unwrap();
+    let state = restored.snapshot().unwrap();
+    assert!(state.event("first").is_some() && state.event("new").is_some());
+    assert!(state.model_binding(&room()).unwrap().target.is_none());
+    assert!(!state.personality(&room()).unwrap().enabled);
+    let frozen = restored
+        .load_checkpoint(before.revision())
+        .unwrap()
+        .unwrap();
+    assert!(frozen.event("first").is_some() && frozen.event("new").is_none());
+    assert!(frozen.model_binding(&room()).unwrap().target.is_none());
 }
 
 #[cfg(not(feature = "ethos5m"))]

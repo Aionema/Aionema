@@ -623,27 +623,20 @@ fn cancellation_and_configuration_changes_fence_shadow_calls() {
 }
 
 #[test]
-fn version_seven_active_room_profiles_are_preserved_exactly_once() {
+fn a_live_room_preserves_its_binding_and_later_detachment_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let h = Host::start(dir.path());
     let state = h.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
     let a = Endpoint::new("existing");
     a.install(&h, "existing");
+    activate_initial(&h, room, "existing");
     drop(h);
-    let old = rusqlite::Connection::open(dir.path().join("console.db")).unwrap();
-    old.execute("INSERT INTO room_models VALUES(?1,'existing')", [room])
-        .unwrap();
-    old.execute_batch("DROP TABLE profile_versions; PRAGMA user_version=0;")
-        .unwrap();
-    drop(old);
-    let life = rusqlite::Connection::open(dir.path().join("life.db")).unwrap();
-    life.execute_batch("DROP TABLE model_reviews; DROP TABLE model_changes; DROP TABLE model_registry_import; PRAGMA user_version=7;").unwrap();
-    drop(life);
     let h = Host::start(dir.path());
-    let migrated = details(&h, room);
-    assert_eq!(migrated["binding"]["target"]["name"], "existing");
-    assert_eq!(migrated["history"][0]["operation"], "upgrade");
+    let saved = details(&h, room);
+    assert_eq!(saved["binding"]["target"]["name"], "existing");
+    assert_eq!(saved["history"][0]["operation"], "initial");
+    assert_eq!(saved["history"].as_array().unwrap().len(), 1);
     assert_eq!(
         h.send(room, "a", "hello", None)["decision"]["reply"],
         "existing live"

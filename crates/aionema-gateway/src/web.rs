@@ -290,7 +290,7 @@ async fn state(
         let (probe, text_probe) = app.ethos.status();
         #[cfg(not(feature = "ethos5m"))]
         let (probe, text_probe) = ("unconfigured", "unconfigured");
-        Ok(Json(json!({"operator":op,"life":snapshot.birth().life_id,"name":snapshot.birth().profile.name,
+        Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"operator":op,"life":snapshot.birth().life_id,"name":snapshot.birth().profile.name,
             "lifecycle":snapshot.lifecycle(),"rooms":rooms(&ledger)?,"profiles":profiles,
             "platforms":app.platforms.accounts(),"continuity":continuity,"ethos_probe":probe,
             "ethos_text_probe":text_probe, "local_simulation":app.local_simulation})))

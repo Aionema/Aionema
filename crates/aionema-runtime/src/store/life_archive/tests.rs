@@ -453,41 +453,30 @@ fn malformed_native_tables_and_checkpoint_capabilities_fail_before_opening_a_des
 }
 
 #[test]
-fn legacy_read_only_export_and_later_migration_keep_the_same_anchor() {
+fn read_only_export_and_later_writes_share_the_same_anchor() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("schema11");
+    let source = dir.path().join("source");
     let path = dir.path().join("destination");
     let mut db = start(&source);
     let at = Timestamp(10);
     let scope = room(Audience::Group);
-    db.observe(msg(&scope, "old", "pre-upgrade"), &at).unwrap();
-    db.checkpoint().unwrap();
-    db.connection
-        .execute_batch(
-            "DROP TABLE IF EXISTS personality_cache; DROP TABLE native_history; DROP TABLE archive_restore_point; PRAGMA user_version=11;",
-        )
+    db.observe(msg(&scope, "old", "before export"), &at)
         .unwrap();
+    db.checkpoint().unwrap();
     drop(db);
     let readonly = Ledger::open_read_only(&source).unwrap();
     let first = readonly.export_life_archive().unwrap();
-    assert_eq!(
-        readonly
-            .connection
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        11
-    );
     drop(readonly);
     assert_eq!(
         Ledger::restore_life_archive(&path, &first).unwrap(),
         Restored
     );
-    let mut upgraded = Ledger::open(&source).unwrap();
-    upgraded
-        .observe(msg(&scope, "new", "post-upgrade"), &at)
+    let mut reopened = Ledger::open(&source).unwrap();
+    reopened
+        .observe(msg(&scope, "new", "after export"), &at)
         .unwrap();
     assert_eq!(
-        Ledger::restore_life_archive(&path, &upgraded.export_life_archive().unwrap()).unwrap(),
+        Ledger::restore_life_archive(&path, &reopened.export_life_archive().unwrap()).unwrap(),
         Advanced
     );
     assert!(

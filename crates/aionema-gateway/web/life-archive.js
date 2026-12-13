@@ -304,7 +304,8 @@
       const url = URL.createObjectURL(data),
         link = el("a");
       link.href = url;
-      link.download = "aionema-" + host + ".lifebundle";
+      const version = store.version ? "-" + store.version : "";
+      link.download = "aionema-" + host + version + ".lifebundle";
       link.click();
       includePersonality.checked = false;
       setTimeout(() => URL.revokeObjectURL(url), 1000);
