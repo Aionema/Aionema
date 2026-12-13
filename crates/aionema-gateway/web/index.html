@@ -324,7 +324,7 @@
             <p class="plugin-warning">
               <strong>只启用你信任的插件。</strong>
               插件在本机运行代码，独立进程不具备安全沙箱的隔离能力。安装不会执行代码，启用须单独授权。
-              安装、配置和授权适用于本主体所有现有和未来会话，插件业务数据按来源隔离。
+              配置和授权适用于该人格所有现有和未来会话，插件业务数据按来源隔离。聊天钩子启用后会自动运行，可能影响模型判断、改写或拦截回复。
             </p>
             <div class="rowhead" id="plugins-list-head">
               <div id="plugins-views" role="group" aria-label="插件列表">
@@ -378,7 +378,7 @@
               搜索只查询本机目录。点击同步仅从 MaiBot 获取公开目录信息。
             </p>
             <p class="feedback" id="plugins-python" hidden>
-              未检测到 Python。可以安装兼容插件，启用和调试需要本机 Python。
+              未检测到 Python。可先安装原生包。检查和安装 MaiBot 插件、启用和调试所有插件需要 Python 3.10 或更新版本。
             </p>
             <div class="rowhead" id="plugins-result-head">
               <h2 tabindex="-1" id="plugins-count" aria-live="polite"></h2>

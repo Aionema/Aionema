@@ -659,8 +659,9 @@ impl Ledger {
         editor::writable(&self.connection, &scope, started)?;
         let external =
             personality::ordinary_message(event) && base.subject.external_profile(&scope).is_some();
-        let (revision, started) = if external {
-            // Consume the opportunity before contacting the provider. Only this
+        let reserved = external || model.hook_generation().is_some();
+        let (revision, started) = if reserved {
+            // Consume the opportunity before calling a model or a hook. Only this
             // stack frame holds the right to settle. A crash cannot retry the call.
             let claim = self.change_in_room(clock, "claim_planning", &scope, |tx, state, at| {
                 if !state.subject.pending.contains(id) {
@@ -677,9 +678,12 @@ impl Ledger {
                     state.subject.log(at, id, stage, evidence);
                     return Ok((None, true));
                 }
-                state
-                    .subject
-                    .log(at, id, crate::Stage::ModelRequested, vec![id.to_owned()]);
+                let stage = if external {
+                    crate::Stage::ModelRequested
+                } else {
+                    crate::Stage::PluginRequested
+                };
+                state.subject.log(at, id, stage, vec![id.to_owned()]);
                 Ok((Some((state.revision + 1, at)), true))
             })?;
             let Some(claim) = claim else { return Ok(()) };
@@ -687,10 +691,11 @@ impl Ledger {
         } else {
             (base.revision, started)
         };
+        model.planning_revision(revision);
         let turn = match base.subject.prepare_turn(id, started, model) {
             Ok(turn) => turn,
             Err(error) => {
-                if external {
+                if reserved {
                     self.change_in_room(clock, "planning_failed", &scope, |_, state, at| {
                         if !state.event(id).is_some_and(|e| e.scope == scope) {
                             return Ok(((), false));
@@ -715,7 +720,7 @@ impl Ledger {
                 || state.subject.personality_version(&scope)
                     != base.subject.personality_version(&scope)
                 || model.personality_basis() != basis.as_ref()
-                || (external
+                || (reserved
                     && state.revision != revision
                     && !Self::independent_settings_only(tx, revision)?)
             {
@@ -736,7 +741,7 @@ impl Ledger {
             }
             editor::writable(tx, &scope, at)?;
             state.active()?;
-            if !external
+            if !reserved
                 && state.revision != revision
                 && !Self::independent_settings_only(tx, revision)?
             {
@@ -744,6 +749,9 @@ impl Ledger {
             }
             state.subject.check_time(at)?;
             state.subject.finish_turn(id, at, turn)?;
+            if let Some(queued) = state.subject.outbox.get_mut(id) {
+                queued.hook_generation = model.hook_generation().map(str::to_owned);
+            }
             if let Some(queued) = state.subject.outbox.get(id) {
                 if let Some((stage, evidence)) = state.subject.block_delivery(queued, at) {
                     state.subject.outbox.remove(id);

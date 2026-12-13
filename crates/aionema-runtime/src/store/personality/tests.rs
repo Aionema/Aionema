@@ -155,6 +155,8 @@ fn expired_or_rebound_consent_fails_at_install_check_and_at_commit() {
 
 #[derive(Default)]
 struct Planner {
+    hooks: bool,
+    fail_quote: bool,
     basis: Option<PersonalityBasis>,
     quotes: Cell<usize>,
     calls: usize,
@@ -165,12 +167,18 @@ struct Planner {
 }
 
 impl Model for Planner {
+    fn hook_generation(&self) -> Option<&str> {
+        self.hooks.then_some("fixture-generation")
+    }
     fn personality_basis(&self) -> Option<&PersonalityBasis> {
         self.basis.as_ref()
     }
 
     fn token_quote(&self, _: &Context) -> std::result::Result<TokenQuote, String> {
         self.quotes.set(self.quotes.get() + 1);
+        if self.fail_quote {
+            return Err("interrupted during input preparation".into());
+        }
         if let Some(peer) = &self.quote_peer {
             configure(&mut peer.borrow_mut(), 1, None).unwrap();
         }
@@ -215,6 +223,56 @@ impl Model for Planner {
             },
         };
         Ok((self.decide(c)?, (!self.no_meter).then_some(call)))
+    }
+}
+
+#[test]
+fn scheduled_hooks_claim_once_before_the_quote_and_recheck_grants_at_delivery() {
+    for fail_quote in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("life");
+        let mut db = start(&path, true);
+        #[cfg(feature = "ethos5m")]
+        configure(&mut db, 0, Some(HASH)).unwrap();
+        observe(&mut db, "hooked", "Question");
+        #[cfg(feature = "ethos5m")]
+        let initial = enabled::planner(&db, "hooked");
+        #[cfg(not(feature = "ethos5m"))]
+        let initial = Planner::default();
+        let mut model = Planner {
+            hooks: true,
+            fail_quote,
+            ..initial
+        };
+        assert_eq!(
+            db.decide_with_binding("hooked", Some(1), &NOW, &mut model)
+                .is_err(),
+            fail_quote
+        );
+        drop(db);
+        let mut db = Ledger::open(&path).unwrap();
+        db.decide_with_binding("hooked", Some(1), &NOW, &mut model)
+            .unwrap();
+        assert_eq!(model.quotes.get(), 1);
+        assert_eq!(model.calls, usize::from(!fail_quote));
+        if fail_quote {
+            assert!(
+                db.snapshot()
+                    .unwrap()
+                    .budget()
+                    .unwrap()
+                    .unwrap()
+                    .days
+                    .is_empty()
+            );
+        } else {
+            assert!(db.snapshot().unwrap().queued_reply("hooked"));
+            assert!(
+                db.guard_plugin_handoff("hooked", Some("revoked"), &NOW)
+                    .unwrap()
+            );
+        }
+        assert_eq!(db.snapshot().unwrap().outstanding_topics(), 0);
     }
 }
 

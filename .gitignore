@@ -48,7 +48,6 @@
 !/crates/aionema-gateway/web/plugins.js
 !/sdk/
 !/sdk/maibot/
-!/sdk/maibot/runner.py
 !/sdk/maibot/bridge.py
 !/sdk/maibot/test_bridge.py
 !/sdk/python/
@@ -60,6 +59,9 @@
 !/sdk/python/tests/
 !/sdk/python/tests/test_sdk.py
 !/sdk/python/examples/
+!/sdk/python/examples/hooks/
+!/sdk/python/examples/hooks/manifest.json
+!/sdk/python/examples/hooks/plugin.py
 !/sdk/python/examples/starlight/
 !/sdk/python/examples/starlight/manifest.json
 !/sdk/python/examples/starlight/plugin.py

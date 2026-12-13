@@ -2,6 +2,8 @@
 //! A separate, explicit grant is scoped to a life across all of its current and future conversations.
 mod catalog;
 mod compat;
+mod hooks;
+pub(super) use hooks::decide;
 mod market;
 mod package;
 mod runner;
@@ -169,7 +171,11 @@ async fn invoke(
     Extension(who): Extension<EditorIdentity>,
     Json(data): Json<Invoke>,
 ) -> Result<Json<Value>, HostError> {
+    // Queue previews alongside ordinary turns before reading the grant.
+    // An operator's preview must not make live processing lose its execution slot.
+    let turn = app.serial.clone().lock_owned().await;
     blocking(move || {
+        let _turn = turn;
         let prepare = || {
             owner(&app, &who, |c, db, key| {
                 if db.snapshot()?.lifecycle() != Lifecycle::Active {
@@ -180,13 +186,31 @@ async fn invoke(
         };
         let install = prepare()?;
         let storage = runner::Storage::new();
+        let history = data.kind == "filter_history";
+        let roles = if history && !data.text.trim().is_empty() {
+            let roles = data.text.split(',').map(str::trim).collect::<Vec<_>>();
+            if roles.len() > 64
+                || !roles
+                    .iter()
+                    .all(|role| matches!(*role, "user" | "assistant"))
+            {
+                return Err(HostError::Bad(
+                    "请用英文逗号分隔 user 和 assistant，最多 64 条。",
+                ));
+            }
+            roles
+        } else {
+            vec![]
+        };
         let out = app.plugins.execute(
             &install,
             &storage,
             runner::Invocation {
                 kind: &data.kind,
                 name: &data.name,
-                text: &data.text,
+                text: if history { "" } else { &data.text },
+                roles: &roles,
+                group_id: None,
             },
         )?;
         let fresh = prepare()?;
@@ -194,7 +218,9 @@ async fn invoke(
             return Err(StoreError::Stale.into());
         }
         // Interactive trials leave storage and the outbound queue unchanged.
-        Ok(Json(json!({"text":out.text,"logs":out.logs})))
+        Ok(Json(
+            json!({"text":out.text,"logs":out.logs,"blocked":out.blocked,"omit":out.omit}),
+        ))
     })
     .await
 }
@@ -243,6 +269,8 @@ pub(super) fn plan(
             kind: "command",
             name: &claim.name,
             text: &claim.text,
+            roles: &[],
+            group_id: None,
         },
     )?;
     app.settings()?.with_plugin_host(|c| {
@@ -260,7 +288,12 @@ pub(super) fn suppressed(c: &Connection, db: &mut Ledger, id: &str) -> Result<bo
         return Ok(false);
     };
     let Some((plugin, name, _)) = commands::command(&event.text) else {
-        return Ok(false);
+        let generation = if snap.allows_chat_hooks(id) {
+            hooks::generation(&market::hooks(c, &snap.birth().life_id.to_string())?)
+        } else {
+            None
+        };
+        return Ok(db.guard_plugin_handoff(id, generation.as_deref(), &WallClock)?);
     };
     let life = snap.birth().life_id.to_string();
     let active = market::resolve_command(c, &life, plugin, name)?;

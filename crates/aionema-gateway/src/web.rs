@@ -637,16 +637,14 @@ async fn send(
         })?;
         let result = respond(&app, &mut ledger, &scope, &id, &mut ConsoleSender)?;
         let snap = ledger.snapshot()?;
-        let decision = snap.trace().iter().rev().find_map(|t| {
-            if t.event == id {
-                match &t.stage {
-                    aionema_runtime::Stage::Decision { choice, .. } => Some(choice),
-                    _ => None,
-                }
-            } else {
-                None
-            }
-        });
+        let decision = if matches!(result, Some(DeliveryStatus::Suppressed)) {
+            None
+        } else {
+            snap.trace().iter().rev().find_map(|t| match &t.stage {
+                aionema_runtime::Stage::Decision { choice, .. } if t.event == id => Some(choice),
+                _ => None,
+            })
+        };
         Ok(Json(
             json!({"decision":decision,"delivery":result,"messages":snap.dialogue(&scope)}),
         ))

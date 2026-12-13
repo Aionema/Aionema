@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.19"><strong>下载预览版 · Download 0.1.0-alpha.19</strong></a>
+  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.20"><strong>下载预览版 · Download 0.1.0-alpha.20</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -54,9 +54,9 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ## 插件市场 · Plugin marketplace
 
-**直接在恒宇里找插件。** 搜索 MaiBot 目录，核对兼容范围后安装。也可以用原生 Python SDK 写一个命令。插件对该人格现在和将来加入的会话生效。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
+**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。在管理台预览每一步，授权一次即可用于这个人格的所有会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
 
-**Find plugins inside Aionema.** Search the MaiBot catalog, inspect the supported components and install a matching release. Build your own command with the native Python SDK. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
 
 ![恒宇插件市场 · Aionema marketplace](assets/screens/plugins.png)
 

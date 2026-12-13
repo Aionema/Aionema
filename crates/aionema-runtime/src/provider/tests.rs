@@ -272,6 +272,7 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
             },
         },
         chat: Some(ChatView {
+            plugin_hints: vec![],
             history: vec![],
             learned: vec![],
             referenced: None,

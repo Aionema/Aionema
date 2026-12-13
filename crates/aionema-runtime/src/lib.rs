@@ -60,6 +60,8 @@ struct Queued {
     plugin_sources: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook_generation: Option<String>,
     #[serde(default)]
     expected_chat: Option<Vec<(String, u64)>>,
     #[serde(default)]
@@ -445,6 +447,7 @@ impl Subject {
                     .recall(&question.scope, &question.speaker, &question.text)
             };
             ChatView {
+                plugin_hints: Vec::new(),
                 recall_target,
                 referenced,
                 history,
@@ -663,6 +666,7 @@ impl Subject {
                     personality_sources,
                     plugin_sources: Vec::new(),
                     plugin_id: None,
+                    hook_generation: None,
                     knowledge: context.knowledge.iter().map(|s| s.permit.clone()).collect(),
                     expected_chat,
                     expected_evidence,

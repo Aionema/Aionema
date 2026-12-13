@@ -1,11 +1,27 @@
-//! Native acceptance of explicit commands. Plugins receive no conversation
-//! context and cannot acquire a delivery lease or modify the subject.
+//! Native acceptance of explicit commands and authorization of ordinary hooks.
+//! Plugins cannot acquire a delivery lease or write the subject directly.
 use super::*;
 use crate::{Choice, Context, EventKind, Stage};
 use aionema_life::Scope;
 use std::collections::BTreeMap;
 
 pub type Storage = BTreeMap<String, String>;
+
+impl Snapshot {
+    /// Never expose control messages, withdrawn evidence or confidential turns
+    /// to an installed handler, even when the owner has enabled it globally.
+    pub fn allows_chat_hooks(&self, id: &str) -> bool {
+        let s = &self.subject;
+        !self.shadow
+            && self.lifecycle == Lifecycle::Active
+            && s.event(id).is_some_and(|e| {
+                personality::ordinary_message(e) && s.grant(&e.scope).is_some_and(|g| g.can_send)
+            })
+            && !s.withdrawn(id)
+            && !s.social.holds.contains_key(id)
+            && !s.social.superseded.contains_key(id)
+    }
+}
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
@@ -315,27 +331,31 @@ impl Ledger {
             let Some(event) = state.event(id) else {
                 return Ok((false, false));
             };
-            let Some(_) = command(&event.text) else {
-                return Ok((false, false));
-            };
             let Some(queued) = state.subject.outbox.get(id) else {
                 return Ok((false, false));
             };
-            let current: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM plugin_command_calls
+            let current: bool = if command(&event.text).is_none() {
+                queued.hook_generation.as_deref() == generation
+            } else {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM plugin_command_calls
                  WHERE event=?1 AND generation=?2 AND room=?3 AND plugin=?4)",
-                params![
-                    id,
-                    generation,
-                    serde_json::to_string(&event.scope)?,
-                    queued.plugin_id
-                ],
-                |r| r.get(0),
-            )?;
+                    params![
+                        id,
+                        generation,
+                        serde_json::to_string(&event.scope)?,
+                        queued.plugin_id
+                    ],
+                    |r| r.get(0),
+                )?
+            };
             if current && sources_valid(&state.subject, queued) {
                 return Ok((false, false));
             }
             let queued = state.subject.outbox.remove(id).ok_or(StoreError::Stale)?;
+            if let Some(attention) = &mut state.attention {
+                attention.claimed_for_delivery(id);
+            }
             state
                 .subject
                 .log(at, id, Stage::SendDenied, queued.evidence);

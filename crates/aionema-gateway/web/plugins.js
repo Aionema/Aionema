@@ -29,7 +29,41 @@
     incompatible: "不兼容",
     withdrawn: "已撤下",
   };
+  const hooks = {
+    filter_history: {
+      label: "历史筛选",
+      permission: "隐藏部分助手历史",
+      effect:
+        "仅读取历史角色顺序，可让模型在本轮看不到指定的助手回复。原记录保留。",
+      input:
+        "历史角色（用英文逗号分隔 user 和 assistant，最多 64 项，留空表示无历史）",
+    },
+    before_plan: {
+      label: "规划前提示",
+      permission: "追加规划提示",
+      effect: "读取当前消息，可向规划模型追加提示，影响是否发言和回复内容。",
+      input: "模拟当前消息",
+    },
+    after_reply: {
+      label: "回复后处理",
+      permission: "改写或拦截生成的回复",
+      effect: "读取模型生成的回复，可改写原意或拦截回复。",
+      input: "模拟生成的回复",
+    },
+    before_send: {
+      label: "发送前处理",
+      permission: "改写或拦截发送",
+      effect:
+        "读取待发送文本，群聊中还可能收到群号。可改写内容或拦截整条回复。",
+      input: "模拟待发送文本（调试时不提供群号）",
+    },
+  };
+  const isHook = (kind) => Object.hasOwn(hooks, kind);
   const components = { command: "命令", tool: "工具", event: "事件" };
+  function componentName(c) {
+    const label = isHook(c.kind) ? hooks[c.kind].label : components[c.kind];
+    return label + " · " + c.name;
+  }
   const categories = new Map(
     Array.from(category.options, (option) => [option.value, option.text]),
   );
@@ -38,6 +72,8 @@
     reply: "在触发命令的会话回复",
     log: "写入插件日志",
     storage: "按来源读写插件数据",
+    "config.get": "读取插件配置",
+    "send.text": "发送文本",
   };
   const bytes = (text) => new TextEncoder().encode(text).length;
   const sourceName = (item) =>
@@ -48,7 +84,10 @@
         : "未知来源";
   const permissionText = (values) =>
     values
-      .map((v) => (Object.hasOwn(permissions, v) ? permissions[v] : v))
+      .map((v) => {
+        if (isHook(v)) return hooks[v].permission;
+        return Object.hasOwn(permissions, v) ? permissions[v] : v;
+      })
       .join("、") || "未声明";
   let session = null,
     detail = null;
@@ -188,13 +227,15 @@
     return true;
   }
   function badge(item) {
-    const text = item.simulation_only
-      ? "工具模拟"
-      : item.source === "maibot" && item.status === "compatible"
-      ? "命令兼容"
-      : Object.hasOwn(statuses, item.status)
+    let text = Object.hasOwn(statuses, item.status)
       ? statuses[item.status]
       : "未验证";
+    if (item.source === "maibot" && item.status === "compatible") {
+      if (isHook(item.hook_kind)) text = hooks[item.hook_kind].label;
+      else if (item.simulation_only) text = "工具模拟";
+      else if (item.components.some((c) => c.kind === "command"))
+        text = "命令兼容";
+    }
     const node = el("span", text, "plugin-badge");
     node.classList.toggle("compatible", item.status === "compatible");
     return node;
@@ -234,6 +275,12 @@
     );
     if (item.installed)
       row.append(el("strong", installation(item), "plugin-state"));
+    else if (
+      item.status === "compatible" &&
+      item.source === "maibot" &&
+      item.reason
+    )
+      row.append(el("p", item.reason, "small"));
     else if (item.status !== "compatible" && item.reason)
       row.append(el("p", item.reason, "plugin-reason"));
     else if (item.capabilities.length)
@@ -241,7 +288,7 @@
     const inspect = button("查看详情", () => show(s, item), "plugin-details");
     inspect.setAttribute("aria-label", "查看详情 · " + item.name);
     actions.append(inspect);
-    if (!item.installed && item.status === "compatible")
+    if (!item.installed && item.status === "compatible" && (s.python || item.source === "aionema"))
       actions.append(
         button(
           "安装",
@@ -430,20 +477,24 @@
 
   function metadata(item) {
     const dl = el("dl", undefined, "plugin-meta");
+    const upstream = item.source === "maibot" && !item.installed;
     const pairs = [
       ["插件 ID", item.id],
       ["来源", sourceName(item)],
       ["分类", categoryName(item)],
       ["作者", item.author],
-      ["目录版本", item.version],
+      ["目录版本", item.catalog_version || item.version],
       ["许可证", item.license],
       ["代码仓库", item.repository],
       ["标签", item.tags.join("、")],
-      ["所需权限", permissionText(item.capabilities)],
+      [upstream ? "上游声明" : "所需权限", permissionText(item.capabilities)],
     ];
     if (item.installed) pairs.push(["主体安装状态", installation(item)]);
-    if (item.upstream_commit) pairs.push(["上游提交", item.upstream_commit]);
-    if (item.package_sha256) pairs.push(["入口文件 SHA-256", item.package_sha256]);
+    if (item.upstream_commit) pairs.push([item.installed ? "已安装提交" : "上游提交", item.upstream_commit]);
+    if (item.catalog_commit && item.catalog_commit !== item.upstream_commit)
+      pairs.push(["目录提交", item.catalog_commit]);
+    if (item.package_sha256)
+      pairs.push(["入口文件 SHA-256", item.package_sha256]);
     if (!item.installed && item.settings.length)
       pairs.push([
         "配置项",
@@ -453,17 +504,61 @@
       pairs.push(["新版权限", permissionText(item.update_capabilities)]);
     for (const [label, value] of pairs)
       dl.append(el("dt", label), el("dd", value || "未提供"));
+    if (item.extra_files?.length) {
+      const files = el("details", undefined, "plugin-files");
+      files.append(
+        el("summary", "查看 " + item.extra_files.length + " 个文件的 SHA-256"),
+      );
+      for (const file of item.extra_files)
+        files.append(el("strong", file.name), el("code", file.sha256));
+      const row = el("dd");
+      row.append(files);
+      dl.append(el("dt", "附加模块"), row);
+    }
     return dl;
+  }
+  function hookAccess(body, item) {
+    const kinds = Object.keys(hooks).filter(
+      (kind) =>
+        item.capabilities.includes(kind) ||
+        item.components.some((c) => c.kind === kind) ||
+        (!item.installed && item.hook_kind === kind),
+    );
+    if (!kinds.length) return;
+    const section = el("section", undefined, "plugin-hooks");
+    const effects = el("dl", undefined, "plugin-meta");
+    for (const kind of kinds)
+      effects.append(el("dt", hooks[kind].label), el("dd", hooks[kind].effect));
+    section.append(
+      el("h3", "聊天钩子"),
+      el(
+        "p",
+        "启用后自动作用于该人格所有现有和未来的普通群聊与私聊。",
+        "small",
+      ),
+      effects,
+    );
+    body.append(section);
   }
   function componentList(item) {
     const section = el("section");
     section.append(el("h3", "组件"));
+    if (item.components.some((c) => isHook(c.kind)))
+      section.append(
+        el(
+          "p",
+          "同一阶段按顺序值从小到大执行（−100 至 100，默认 0）。",
+          "small",
+        ),
+      );
     for (const c of item.components) {
       const row = el("div", undefined, "plugin-component");
-      row.append(
-        el("strong", components[c.kind] + " · " + c.name),
-        el("p", c.description, "small"),
-      );
+      row.append(el("strong", componentName(c)));
+      if (isHook(c.kind))
+        row.append(el("span", "顺序 " + (c.order ?? 0), "plugin-badge"));
+      if (c.kind === "tool" || c.kind === "event")
+        row.append(el("span", "仅调试", "plugin-badge"));
+      row.append(el("p", c.description, "small"));
       if (c.kind === "command") {
         row.append(el("code", "/" + item.id + ":" + c.name));
         if (!["source", "knowledge"].includes(c.name))
@@ -471,8 +566,6 @@
       }
       section.append(row);
     }
-    if (!item.components.length)
-      section.append(el("p", "暂无组件说明。", "small"));
     return section;
   }
   function settings(d) {
@@ -484,8 +577,12 @@
       const value = Object.hasOwn(d.item.config || {}, setting.key)
         ? d.item.config[setting.key]
         : setting.default;
-      const row = el("label", setting.label || setting.key);
-      const input = el("input");
+      const row = el("label");
+      const title = el("span", setting.label || setting.key);
+      if (setting.label && setting.label !== setting.key)
+        title.append(" ", el("code", setting.key, "small"));
+      row.append(title);
+      const input = el(setting.kind === "strings" ? "textarea" : "input");
       input.autocomplete = "off";
       input.dataset.setting = setting.key;
       if (setting.kind === "boolean") {
@@ -493,13 +590,27 @@
         input.type = "checkbox";
         input.checked = value === true;
         row.prepend(input);
+      } else if (setting.kind === "strings") {
+        input.rows = 3;
+        input.spellcheck = false;
+        input.value = JSON.stringify(value);
+        row.append(
+          input,
+          el(
+            "span",
+            '填写 JSON 字符串数组，如 ["你好", "早安"]。最多 64 项，每项最多 256 个 UTF-8 字节。清空请填 []。',
+            "small",
+          ),
+        );
       } else {
-        if (setting.kind === "integer") {
+        if (setting.kind === "integer" || setting.kind === "number") {
           input.type = "number";
-          input.min = "-2147483648";
-          input.max = "2147483647";
-          input.step = "1";
           input.required = true;
+          if (setting.kind === "integer") {
+            input.min = "-2147483648";
+            input.max = "2147483647";
+            input.step = "1";
+          } else input.step = "any";
         }
         input.value = value ?? "";
         row.append(input);
@@ -519,15 +630,36 @@
   function config(d) {
     const values = Object.create(null);
     for (const { setting, input } of d.fields || []) {
-      if (setting.kind === "text" && bytes(input.value) > 1024)
+      let value = input.value;
+      input.setCustomValidity("");
+      if (setting.kind === "boolean") value = input.checked;
+      else if (setting.kind === "integer" || setting.kind === "number") {
+        value = input.valueAsNumber;
+        if (!Number.isFinite(value))
+          input.setCustomValidity("请填写有限数值。");
+      } else if (setting.kind === "strings") {
+        try {
+          value = JSON.parse(input.value);
+        } catch {
+          value = null;
+        }
+        if (!Array.isArray(value) || value.some((v) => typeof v !== "string"))
+          input.setCustomValidity(
+            '请填写 JSON 字符串数组，如 ["你好", "早安"]。',
+          );
+        else if (value.length > 64)
+          input.setCustomValidity("字符串数组最多 64 项。");
+        else {
+          const index = value.findIndex((v) => bytes(v) > 256);
+          if (index >= 0)
+            input.setCustomValidity(
+              "第 " + (index + 1) + " 项超过 256 个 UTF-8 字节。",
+            );
+        }
+      } else if (setting.kind === "text" && bytes(value) > 1024)
         input.setCustomValidity("每项文本配置最多 1024 字节。");
       if (!input.reportValidity()) return null;
-      values[setting.key] =
-        setting.kind === "boolean"
-          ? input.checked
-          : setting.kind === "integer"
-            ? input.valueAsNumber
-            : input.value;
+      values[setting.key] = value;
     }
     return values;
   }
@@ -567,32 +699,91 @@
     section.append(open, prompt);
     return section;
   }
+  function preview(output, kind, input, data) {
+    const rows = el("dl", undefined, "plugin-meta");
+    const add = (label, text) => rows.append(el("dt", label), el("dd", text));
+    let status;
+    if (kind === "filter_history") {
+      const roles = input ? input.split(",") : [];
+      const omitted = new Set(data.omit);
+      const kept = roles.filter((_, i) => !omitted.has(i));
+      status = omitted.size
+        ? "已隐藏 " + omitted.size + " 条助手回复"
+        : "未隐藏历史";
+      add("筛选前", roles.join(", ") || "无历史");
+      if (omitted.size)
+        add(
+          "隐藏位置",
+          [...omitted]
+            .map((i) => "第 " + (i + 1) + " 条（下标 " + i + "）")
+            .join("、"),
+        );
+      add("筛选后", kept.join(", ") || "无剩余历史");
+    } else if (kind === "before_plan") {
+      status = data.text ? "将向规划模型追加提示" : "未追加提示";
+      add("当前消息", input || "空");
+      add("追加提示", data.text || "无");
+    } else if (kind === "after_reply" || kind === "before_send") {
+      status = data.blocked
+        ? "已拦截"
+        : data.text === input
+          ? "保留原文"
+          : "已改写";
+      add("处理前", input || "空");
+      add("处理后", data.blocked ? "不发送" : data.text || "空");
+    } else {
+      status = "调试完成";
+      add("返回内容", data.text || "无文本返回");
+    }
+    add("运行日志", data.logs.join("\n") || "无日志");
+    output.replaceChildren(
+      el("strong", status, data.blocked ? "feedback" : "plugin-state"),
+      rows,
+    );
+  }
   function debug(d) {
     const box = el("details");
     box.id = "plugin-debug";
     const fields = el("div", undefined, "fields");
     const select = el("select"),
       text = el("textarea"),
-      output = el("pre");
+      output = el("div");
     select.id = "plugin-component";
     text.id = "plugin-input";
     text.rows = 3;
+    text.autocomplete = "off";
     text.spellcheck = false;
     output.id = "plugin-output";
     output.setAttribute("role", "status");
     for (const [i, c] of d.item.components.entries())
-      select.append(new Option(components[c.kind] + " · " + c.name, String(i)));
+      select.append(new Option(componentName(c), String(i)));
     const run = button(
       "运行一次",
       async () => {
         const s = d.session;
         if (!active(s) || detail !== d || d.invocation || s.busy || !box.open)
           return;
-        if (bytes(text.value) > 4096) {
-          output.textContent = "模拟输入最多 4096 字节。";
+        let input = text.value;
+        const component = d.item.components[select.selectedIndex];
+        const maxBytes = isHook(component.kind) ? 16384 : 4096;
+        if (bytes(input) > maxBytes) {
+          output.textContent = "模拟输入最多 " + maxBytes + " 字节。";
           return;
         }
-        const component = d.item.components[select.selectedIndex];
+        if (component.kind === "filter_history") {
+          const roles = input.trim()
+            ? input.split(",").map((role) => role.trim())
+            : [];
+          if (
+            roles.length > 64 ||
+            roles.some((r) => !["user", "assistant"].includes(r))
+          ) {
+            output.textContent =
+              "最多 64 个角色，用英文逗号分隔，如 user,assistant,user。";
+            return;
+          }
+          input = roles.join(",");
+        }
         const controller = new AbortController();
         d.invocation = controller;
         run.disabled = true;
@@ -612,19 +803,13 @@
               version_token: d.item.version_token,
               kind: component.kind,
               name: component.name,
-              text: text.value,
+              text: input,
             },
             controller.signal,
           );
           const data = await result.json();
           if (!valid()) return;
-          output.textContent = [
-            "返回内容",
-            data.text || "无文本返回",
-            "",
-            "运行日志",
-            ...(data.logs.length ? data.logs : ["无日志"]),
-          ].join("\n");
+          preview(output, component.kind, input, data);
         } catch (error) {
           if (valid() && !stale(error)) output.textContent = error.message;
         } finally {
@@ -643,21 +828,30 @@
       run.disabled = false;
       output.textContent = "";
     };
-    text.oninput = select.onchange = erase;
+    const componentLabel = el("label", "选择组件"),
+      inputLabel = el("label");
+    componentLabel.htmlFor = select.id;
+    inputLabel.htmlFor = text.id;
+    text.oninput = erase;
+    select.onchange = () => {
+      erase();
+      const { kind } = d.item.components[select.selectedIndex];
+      inputLabel.textContent = isHook(kind) ? hooks[kind].input : "模拟输入";
+      text.value = "";
+      text.placeholder = kind === "filter_history" ? "user,assistant,user" : "";
+      text.autocapitalize = kind === "filter_history" ? "none" : "sentences";
+    };
+    select.onchange();
     box.ontoggle = () => {
       if (!box.open) {
         erase();
         text.value = "";
       }
     };
-    const componentLabel = el("label", "选择组件"),
-      inputLabel = el("label", "模拟输入");
-    componentLabel.htmlFor = select.id;
-    inputLabel.htmlFor = text.id;
     fields.append(
       el(
         "p",
-        "使用主体已保存的配置、临时空存储和手工输入。不读取会话原文或插件业务数据，不发消息，不保存本轮存储修改。",
+        "仅运行选中的组件，使用已保存的配置、临时空存储和手工输入。调试不读取实际会话，不发送消息，不保存本轮修改。",
         "small",
       ),
       componentLabel,
@@ -690,8 +884,15 @@
       el("p", item.description || "暂无说明"),
       metadata(item),
     );
+    hookAccess(body, item);
     if (candidate)
-      body.append(el("p", "检查会下载固定提交的清单与入口源码，在本机分析声明，不会执行插件。仅支持能独立加载的组件，外部依赖、平台适配器和 Hook 可能无法使用。", "small"));
+      body.append(
+        el(
+          "p",
+          "检查会下载固定提交的清单、入口源码及所需的相对导入模块，在本机分析声明，不执行插件。外部依赖、平台适配器及未适配的钩子可能无法使用。",
+          "small",
+        ),
+      );
     if (allowed || candidate || item.installed)
       body.append(
         el(
@@ -704,7 +905,7 @@
       body.append(
         el(
           "p",
-          candidate ? "需要本机 Python 3.10 或更新版本才能进行静态检查。" : "未检测到 Python。可先安装，启用和调试需要本机 Python。",
+          item.source === "maibot" ? "检查、安装和运行 MaiBot 插件需要本机 Python 3.10 或更新版本。" : "未检测到 Python。可先安装原生包，启用和调试需要本机 Python。",
           "feedback",
         ),
       );
@@ -714,7 +915,7 @@
       body.append(fields);
     }
     const actions = el("div", undefined, "rowhead plugin-actions");
-    if (!item.installed && allowed)
+    if (!item.installed && allowed && (s.python || item.source === "aionema"))
       actions.append(action(d, "install", "安装", "primary"));
     if (!item.installed && candidate && s.python)
       actions.append(action(d, "install", "检查并安装", "primary"));
@@ -742,7 +943,7 @@
         };
         actions.append(d.enable);
       }
-      if ((allowed || (candidate && s.python)) && item.update)
+      if ((allowed || candidate) && item.update && (s.python || item.source === "aionema"))
         actions.append(
           action(
             d,
@@ -760,7 +961,7 @@
       body.append(
         el("p", "更新或回退会在主体的所有会话停用插件并重置插件业务数据，请先核对版本和权限。", "small"),
       );
-    body.append(componentList(item));
+    if (item.components.length) body.append(componentList(item));
     if (
       allowed &&
       item.installed &&

@@ -1217,9 +1217,33 @@ dialog::backdrop {
 .plugin-meta dd {
   margin: 0;
 }
+.plugin-files summary {
+  cursor: pointer;
+  color: var(--action);
+}
+.plugin-files strong,
+.plugin-files code {
+  display: block;
+}
+.plugin-files strong {
+  margin-top: 8px;
+}
+.plugin-files code {
+  font-size: 13px;
+  user-select: all;
+}
+.plugin-hooks p {
+  margin: 4px 0;
+}
 #plugin-body .fields {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+}
+#plugin-body textarea {
+  resize: vertical;
+}
+#plugin-settings .small {
+  font-weight: 400;
 }
 .plugin-consent {
   display: flex;
@@ -1246,6 +1270,10 @@ dialog::backdrop {
   color: var(--action);
   user-select: all;
 }
+.plugin-component .plugin-badge {
+  display: inline-block;
+  margin-left: 8px;
+}
 #plugin-debug summary {
   cursor: pointer;
   min-height: 44px;
@@ -1255,12 +1283,17 @@ dialog::backdrop {
 }
 #plugin-output {
   overflow: auto;
-  white-space: pre-wrap;
   max-height: 36svh;
   background: var(--paper);
   font-size: 14px;
   padding: 12px;
   margin: 0;
+}
+#plugin-output dl {
+  margin: 8px 0 0;
+}
+#plugin-output dd {
+  white-space: pre-wrap;
 }
 #plugin-remove-open,
 .plugin-danger {

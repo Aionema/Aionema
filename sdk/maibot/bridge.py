@@ -1,4 +1,4 @@
-"""One-shot adapter for a subset of single-file MaiBot v2 plugins.
+"""One-shot adapter for a subset of MaiBot v2 plugins.
 
 The inspect path only parses syntax. It never imports the supplied module or
 calls its factory, decorators, annotations or default expressions. The execution
@@ -22,8 +22,23 @@ import warnings
 
 STREAM = "local-command"
 NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
+MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+RESERVED_MODULE = re.compile(r"plugin|bridge|aionema_plugin|con|prn|aux|nul|(?:com|lpt)[0-9]", re.I)
 KINDS = {"Command": "command", "Tool": "tool", "EventHandler": "event"}
-SKIP = {"HookHandler", "HomeCard", "API", "Action", "LLMProvider", "MessageGateway"}
+SKIP = {"HomeCard", "API", "Action", "LLMProvider", "MessageGateway"}
+HOOKS = {
+    "maisaka.planner.before_request": "filter_history",
+    "maisaka.replyer.before_request": "before_plan",
+    "maisaka.reply.before_post_process": "after_reply",
+    "maisaka.replyer.before_post_process": "after_reply",
+    "send_service.before_send": "before_send",
+}
+ORDER = {"first": -100, "early": -50, "normal": 0, "late": 50, "last": 100}
+HOOK_ARGS = {
+    "filter_history": {"items"}, "before_plan": {"extra_prompt", "text"},
+    "after_reply": {"response"}, "before_send": {"message"},
+}
+POST_HOOKS = {"after_reply", "before_send"}
 SCOPES = {"stream_id", "chat_id", "session_id"}
 MESSAGE_ARGS = SCOPES | {"text", "message", "message_text", "raw_message", "plain_text"}
 COMMAND_ARGS = MESSAGE_ARGS | {"args", "match", "matched_groups", "groups", "command", "command_name"}
@@ -42,7 +57,7 @@ ENUMS = {
     "ChatMode": "NORMAL FOCUS ALL",
 }
 SDK_NAMES = set(ENUMS) | set(KINDS) | SKIP | {
-    "MaiBotPlugin", "PluginConfigBase", "Field", "ToolParameterInfo",
+    "MaiBotPlugin", "PluginConfigBase", "Field", "ToolParameterInfo", "HookHandler",
     "CONFIG_RELOAD_SCOPE_SELF", "PluginContext", "logger", "get_logger",
 }
 # Reject known dependencies on external services, local files or host internals.
@@ -56,11 +71,12 @@ typing unicodedata uuid zoneinfo
 VIRTUAL_MODULES = {"pathlib": {"Path"}, "shutil": {"copy2"}}
 TOOL_HINTS = {"storage_message", "sync_to_maisaka_history", "maisaka_source_kind"}
 DENIED = set("""
-__import__ breakpoint compile delattr eval exec globals input locals open vars
+__builtins__ __import__ __loader__ __spec__ breakpoint compile delattr eval exec globals input locals open vars
 """.split())
 UNSUPPORTED_ATTRS = set("""
 FileHandler basicConfig create_task create_subprocess_exec create_subprocess_shell
 open_connection start_server run_in_executor subprocess socket system Popen
+os sys builtins io importlib import_module exec_module load_module module_from_spec spec_from_file_location
 write_bytes write_text read_bytes read_text unlink touch mkdir rmdir rename open
 """.split())
 CONTEXT = {"config": {"get", "get_all"}, "send": {"text"},
@@ -114,12 +130,20 @@ def label(value, fallback):
     return (" ".join(value.split())[:200] or fallback) if isinstance(value, str) else fallback
 
 
-def scalar(value):
+def setting_kind(value):
     if type(value) is str:
         text(value, 1024)
         return "text"
     if type(value) is bool:
         return "boolean"
+    if type(value) is float:
+        require(math.isfinite(value))
+        return "number"
+    if type(value) is list:
+        require(len(value) <= 64)
+        for item in value:
+            text(item, 256)
+        return "strings"
     require(type(value) is int and -(2**31) <= value < 2**31)
     return "integer"
 
@@ -157,29 +181,42 @@ def required_args(signature):
                     if default is None}
 
 
+class Source:
+    """Keep declarations and aliases local to the file which defined them."""
+
+    def __init__(self, name, raw):
+        require(0 < len(raw) <= 128 * 1024)
+        self.name = name
+        self.code = raw.decode("utf-8-sig")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            self.tree = ast.parse(self.code, filename=name + ".py", feature_version=(3, 10))
+        self.aliases = {}
+        self.constants = {}
+        self.classes = {n.name: n for n in self.tree.body if isinstance(n, ast.ClassDef)}
+        self.exports = (self.classes.keys() | {n.name for n in functions(self.tree.body)}
+                        | {name for name, _ in assignments(self.tree.body)})
+
+
 class Plan:
     """Match literal SDK declarations to exact class methods and configuration paths."""
 
-    def __init__(self, source):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tree = ast.parse(source, filename="plugin.py", feature_version=(3, 10))
-        self.aliases = {}
-        self.constants = {}
+    def __init__(self):
+        self.sources = {}
+        self.source_bytes = 0
+        self.owners = {}
+        self.missing = set()
+        self.loading = set()
         self.components = {}
         self.fields = {}
         self.bounds = {}
         self.sections = 0
         self.capabilities = set()
         self.notes = set()
-        self.classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
-        self.check_imports(tree)
-        for name, node in assignments(tree.body):
-            value = self.literal(node)
-            if value is not MISSING:
-                self.constants[name] = value
-
-        factories = [f for f in functions(tree.body) if f.name == "create_plugin"]
+        self.read("plugin")
+        if self.missing:
+            return
+        factories = [f for f in functions(self.sources["plugin"].tree.body) if f.name == "create_plugin"]
         require(len(factories) == 1 and not required_args(factories[0].args))
         returns = [n.value for n in factories[0].body if isinstance(n, ast.Return)]
         require(len(returns) == 1)
@@ -187,14 +224,12 @@ class Plan:
         if isinstance(instance, ast.Name):
             instance = dict(assignments(factories[0].body)).get(instance.id)
         require(isinstance(instance, ast.Call))
-        target = instance.func
-        require(isinstance(target, ast.Name) and target.id in self.classes)
-        self.plugin = self.classes[target.id]
+        self.plugin = self.class_for(instance.func)
+        require(self.plugin is not None)
         require(any(self.sdk(base) == "MaiBotPlugin" for base in self.plugin.bases))
         config = dict(assignments(self.plugin.body)).get("config_model")
         if config is not None and not (isinstance(config, ast.Constant) and config.value is None):
-            require(isinstance(config, ast.Name))
-            self.config(config.id, ())
+            self.config(self.class_for(config), ())
         seen = set()
         for method in functions(self.plugin.body):
             require(method.name not in seen)
@@ -206,25 +241,72 @@ class Plan:
                     tag = self.sdk(decorator.func)
                     if tag in SKIP:
                         self.notes.add(tag + " declarations are inactive.")
+                    elif tag == "HookHandler":
+                        self.register_hook(method, decorator)
                     elif tag in KINDS:
                         self.register(method, decorator, KINDS[tag])
         require(1 <= len(self.components) <= 16)
         require(len(self.fields) <= 16)
         self.settings({})
         self.notes.add("Static interface check only. Trusted local code, one invocation, one text candidate at most.")
-        if any(kind != "command" for kind, _ in self.components):
+        if any(kind in ("tool", "event") for kind, _ in self.components):
             self.notes.add("Tools and events support manual simulation only.")
+        if any(kind in HOOK_ARGS for kind, _ in self.components):
+            self.notes.add("Hooks cannot send or access storage. Host validation and failure policy apply.")
 
-    def check_imports(self, tree):
+    def read(self, name):
+        require(name not in self.loading)
+        if name in self.sources or name in self.missing:
+            return
+        require(len(self.sources) + len(self.missing) < 9)
+        require(all(name.lower() != old.lower() for old in self.sources.keys() | self.missing))
+        path = Path(name + ".py")
+        require(not path.is_symlink())
+        if not path.exists() and name != "plugin":
+            self.missing.add(name)
+            return
+        require(path.is_file())
+        with path.open("rb") as handle:
+            raw = handle.read(128 * 1024 + 1)
+        self.source_bytes += len(raw)
+        require(self.source_bytes <= 512 * 1024)
+        source = Source(name, raw)
+        self.sources[name] = source
+        self.loading.add(name)
+        self.check_imports(source)
+        self.loading.remove(name)
+        for attr, node in assignments(source.tree.body):
+            value = self.literal(node)
+            if value is not MISSING:
+                source.constants[attr] = value
+
+    def sibling(self, source, node):
+        require(node.level == 1 and node in source.tree.body)
+        for imp in node.names:
+            name = node.module or imp.name
+            require(MODULE.fullmatch(name) and not name.startswith("__")
+                    and not RESERVED_MODULE.fullmatch(name))
+            require(imp.name != "*" and not imp.name.startswith("__"))
+            self.read(name)
+            if node.module and name in self.sources:
+                require(imp.name in self.sources[name].exports)
+            source.aliases[imp.asname or imp.name] = "." + name + ("." + imp.name if node.module else "")
+
+    def check_imports(self, source):
+        tree, aliases = source.tree, source.aliases
         for index, node in enumerate(ast.walk(tree)):
             require(index < 30000)
+            if isinstance(node, (ast.Name, ast.Attribute, ast.ClassDef)):
+                self.owners[node] = source
             if isinstance(node, ast.Import):
                 for imp in node.names:
                     require(imp.name in LIBRARIES or imp.name in SDK_MODULES or imp.name in VIRTUAL_MODULES)
-                    self.aliases[imp.asname or imp.name.partition(".")[0]] = (
+                    aliases[imp.asname or imp.name.partition(".")[0]] = (
                         imp.name if imp.asname else imp.name.partition(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.level:
+                self.sibling(source, node)
             elif isinstance(node, ast.ImportFrom):
-                require(node.level == 0 and node.module in LIBRARIES | SDK_MODULES | {"pydantic"} | set(VIRTUAL_MODULES))
+                require(node.module in LIBRARIES | SDK_MODULES | {"pydantic"} | set(VIRTUAL_MODULES))
                 for imp in node.names:
                     require(imp.name != "*" and not imp.name.startswith("__"))
                     require(imp.name not in UNSUPPORTED_ATTRS)
@@ -234,8 +316,8 @@ class Plan:
                         require(imp.name in SDK_NAMES)
                     if node.module == "pydantic":
                         require(imp.name == "Field")
-                        self.notes.add("Only scalar Field defaults are mapped, without Pydantic validators.")
-                    self.aliases[imp.asname or imp.name] = node.module + "." + imp.name
+                        self.notes.add("Only literal Field defaults are mapped, without Pydantic validators.")
+                    aliases[imp.asname or imp.name] = node.module + "." + imp.name
             elif isinstance(node, ast.Name):
                 require(node.id not in DENIED)
             elif isinstance(node, ast.Attribute):
@@ -244,15 +326,17 @@ class Plan:
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 if node.func.id in {"getattr", "setattr", "hasattr"}:
                     require(len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
-                            and isinstance(node.args[1].value, str) and not node.args[1].value.startswith("_"))
+                            and isinstance(node.args[1].value, str) and not node.args[1].value.startswith("_")
+                            and node.args[1].value not in UNSUPPORTED_ATTRS)
         # Resolve module aliases after all imports have been seen.
-        if any(path.partition(".")[0] in VIRTUAL_MODULES for path in self.aliases.values()):
+        source.exports.update(aliases)
+        if any(path.partition(".")[0] in VIRTUAL_MODULES for path in aliases.values()):
             self.notes.add("Only a virtual plugin.py exists. No file I/O, templates or persistent files.")
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute):
                 chain = attributes(node)
-                if chain and self.aliases.get(chain[0]) in VIRTUAL_MODULES:
-                    require(chain[1] in VIRTUAL_MODULES[self.aliases[chain[0]]])
+                if chain and aliases.get(chain[0]) in VIRTUAL_MODULES:
+                    require(chain[1] in VIRTUAL_MODULES[aliases[chain[0]]])
                 if chain[:2] == ["self", "ctx"]:
                     chain = chain[1:]
                 if chain[:1] == ["ctx"] and len(chain) > 1:
@@ -261,7 +345,7 @@ class Plan:
                         require(chain[2] in CONTEXT[chain[1]])
                     if chain[1] in {"logger", "storage", "send"}:
                         self.capabilities.add({"logger": "log", "storage": "storage", "send": "reply"}[chain[1]])
-                if chain and self.aliases.get(chain[0], "").endswith(".logger"):
+                if chain and aliases.get(chain[0], "").endswith(".logger"):
                     self.capabilities.add("log")
             if isinstance(node, ast.Call):
                 if attributes(node.func)[-2:] == ["send", "text"]:
@@ -276,66 +360,137 @@ class Plan:
         chain = attributes(node)
         if not chain:
             return ""
-        resolved = ".".join([self.aliases.get(chain[0], chain[0]), *chain[1:]])
+        aliases = self.owners[node].aliases
+        resolved = ".".join([aliases.get(chain[0], chain[0]), *chain[1:]])
         module, _, name = resolved.rpartition(".")
         return name if module in SDK_MODULES or resolved == "pydantic.Field" else ""
 
+    def lookup(self, node, table, default):
+        if not isinstance(node, (ast.Name, ast.Attribute)):
+            return default
+        unit = self.owners[node]
+        chain = attributes(node)
+        path = ".".join([unit.aliases.get(chain[0], chain[0]), *chain[1:]])
+        if path.startswith("."):
+            module, _, path = path[1:].partition(".")
+            unit = self.sources.get(module)
+        return getattr(unit, table).get(path, default) if unit is not None else default
+
+    def class_for(self, node):
+        return self.lookup(node, "classes", None)
+
     def literal(self, node):
-        if isinstance(node, ast.Name):
-            return self.constants.get(node.id, MISSING)
-        if isinstance(node, ast.Constant) and type(node.value) in (str, bool, int, type(None)):
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            return self.lookup(node, "constants", MISSING)
+        if isinstance(node, ast.Constant) and type(node.value) in (str, bool, float, int, type(None)):
             return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
             n = self.literal(node.operand)
-            if type(n) is int:
+            if type(n) in (float, int):
                 return -n if isinstance(node.op, ast.USub) else n
+        if isinstance(node, (ast.List, ast.Tuple)) and len(node.elts) <= 64:
+            items = [self.literal(n) for n in node.elts]
+            if all(type(item) is str for item in items):
+                return items if isinstance(node, ast.List) else tuple(items)
         return MISSING
 
-    def config(self, name, prefix):
+    def factory_default(self, factory):
+        if isinstance(factory, ast.Name) and factory.id == "list":
+            return []
+        require(isinstance(factory, ast.Lambda) and not required_args(factory.args)
+                and not factory.args.defaults and not factory.args.kw_defaults)
+        node = factory.body
+        if isinstance(node, ast.Call):
+            require(isinstance(node.func, ast.Name) and node.func.id == "list"
+                    and len(node.args) <= 1 and not node.keywords)
+            items = self.literal(node.args[0]) if node.args else []
+            require(type(items) in (tuple, list))
+            return list(items)
+        return self.literal(node)
+
+    def config(self, cls, prefix):
         self.sections += 1
-        require(self.sections <= 64 and len(prefix) < 5 and name in self.classes)
-        cls = self.classes[name]
+        require(self.sections <= 64 and len(prefix) < 5 and cls is not None)
         require(any(self.sdk(base) == "PluginConfigBase" for base in cls.bases))
+        floats = {line.target.id for line in cls.body if isinstance(line, ast.AnnAssign)
+                  and isinstance(line.target, ast.Name) and attributes(line.annotation) == ["float"]}
         for attr, node in assignments(cls.body):
             if attr.startswith("_"):
                 continue
             path = prefix + (key(attr),)
             field = key("_".join(path))
             description = attr
+            factory = None
             if isinstance(node, ast.Call) and self.sdk(node.func) == "Field":
                 require(len(node.args) <= 1)
                 description = self.literal(keyword(node, "description"))
                 for arg in node.keywords:
                     if arg.arg in ("ge", "gt", "le", "lt", "min_length", "max_length"):
                         bound = self.literal(arg.value)
-                        require(type(bound) is int)
+                        require(type(bound) in (int, float) and math.isfinite(bound))
+                        if arg.arg.endswith("_length"):
+                            require(type(bound) is int and bound >= 0)
                         self.bounds.setdefault(field, {})[arg.arg] = bound
                 factory = keyword(node, "default_factory")
-                if isinstance(factory, ast.Name) and factory.id in self.classes:
-                    self.config(factory.id, path)
-                    continue
-                require(factory is None)
                 node = keyword(node, "default", node.args[0] if node.args else None)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in self.classes:
+                require(factory is None or node is None)
+            if isinstance(node, ast.Call) and self.class_for(node.func) is not None:
                 require(not node.args and not node.keywords)
-                self.config(node.func.id, path)
+                factory = node.func
+            if self.class_for(factory) is not None:
+                self.config(self.class_for(factory), path)
                 continue
-            default = self.literal(node)
-            kind = scalar(default)
+            default = self.literal(node) if factory is None else self.factory_default(factory)
+            if attr in floats and type(default) is int:
+                default = float(default)
+            kind = setting_kind(default)
             require(field not in self.fields and len(self.fields) < 16)
             self.fields[field] = (path, dict(key=field, kind=kind, default=default,
                                              label=label(description, ".".join(path))))
             if prefix:
                 self.notes.add("Nested configuration keys use underscores in the console.")
 
-    def register(self, method, decorator, kind):
+    def enum_option(self, decorator, field, enum, default):
+        node = keyword(decorator, field)
+        if node is None:
+            return default
+        if isinstance(node, ast.Attribute) and self.sdk(node.value) == enum:
+            require(node.attr in ENUMS[enum].split())
+            return node.attr.lower()
+        return self.literal(node)
+
+    def register_hook(self, method, decorator):
+        point = self.literal(decorator.args[0] if decorator.args else keyword(decorator, "hook"))
+        if type(point) is not str or point not in HOOKS:
+            self.notes.add("Unknown HookHandler declarations are inactive.")
+            return
+        mode = self.enum_option(decorator, "mode", "HookMode", "blocking")
+        require(mode == "blocking")
+        order = self.enum_option(decorator, "order", "HookOrder", 0)
+        if type(order) is str:
+            order = ORDER.get(order)
+        require(type(order) is int and -100 <= order <= 100)
+        self.register(method, decorator, HOOKS[point], order)
+
+    def register(self, method, decorator, kind, order=None):
         require(len(decorator.args) <= 1 and all(k.arg is not None for k in decorator.keywords))
-        name = key(self.literal(keyword(decorator, "name", decorator.args[0] if decorator.args else None)))
+        positional = decorator.args[0] if decorator.args and order is None else None
+        name = key(self.literal(keyword(decorator, "name", positional)))
         require((kind, name) not in self.components)
         desc = self.literal(keyword(decorator, "description"))
         if desc is MISSING:
             desc = self.literal(keyword(decorator, "brief_description"))
         # A scoped declaration cannot be reproduced without the original host's identities.
+        if kind == "command" or order is not None:
+            options = {"name", "description", "brief_description", "platforms",
+                       "allowed_session", "chat_scope", "operator_only"}
+            options.update({"pattern", "aliases", "usage", "examples", "help"} if kind == "command"
+                           else {"hook", "mode", "order", "error_policy"})
+            require(all(arg.arg in options for arg in decorator.keywords))
+            require(all(isinstance(d, ast.Call) and self.sdk(d.func) in KINDS.keys() | {"HookHandler"}
+                        for d in method.decorator_list))
+        operator = keyword(decorator, "operator_only")
+        require(operator is None or self.literal(operator) is False)
         for field in ("platforms", "allowed_session"):
             restriction = keyword(decorator, field)
             if restriction is not None and not (isinstance(restriction, (ast.Tuple, ast.List))
@@ -361,6 +516,8 @@ class Plan:
         required = required_args(args) - {"self"}
         if kind == "command":
             require(required <= COMMAND_ARGS | captures)
+        elif order is not None:
+            require(required <= HOOK_ARGS[kind])
         elif kind == "event":
             require(required <= MESSAGE_ARGS | {"event_type"})
         else:
@@ -369,13 +526,20 @@ class Plan:
         if not any(isinstance(n, (ast.Call, ast.Return)) for n in body):
             self.notes.add("Empty handlers are not registered.")
             return
-        if kind != "event" or any(isinstance(n, ast.Return) and n.value is not None
-                                  and self.literal(n.value) is not None for n in body):
+        component = dict(name=name, kind=kind, description=label(desc, label(ast.get_docstring(method), name)))
+        if order is not None:
+            require(not any(isinstance(n, ast.Attribute) and attributes(n)[-2:] in (
+                ["ctx", "send"], ["ctx", "storage"]) for n in body))
+            component["order"] = order
+            self.capabilities.add(kind)
+        elif kind != "event" or any(isinstance(n, ast.Return) and n.value is not None
+                                    and self.literal(n.value) is not None for n in body):
             self.capabilities.add("reply")
-        self.components[kind, name] = (method.name, pattern, dict(
-            name=name, kind=kind, description=label(desc, label(ast.get_docstring(method), name))))
+        self.components[kind, name] = (method.name, pattern, component)
 
     def report(self):
+        if self.missing:
+            return {"missing": sorted(self.missing)}
         return dict(components=[entry[2] for entry in self.components.values()],
                     settings=[entry[1] for entry in self.fields.values()],
                     capabilities=sorted(self.capabilities), limitations=sorted(self.notes))
@@ -385,14 +549,16 @@ class Plan:
         nested = {}
         for field, (path, meta) in self.fields.items():
             value = supplied.get(field, meta["default"])
-            require(scalar(value) == meta["kind"])
+            if meta["kind"] == "number" and type(value) is int:
+                value = float(value)
+            require(setting_kind(value) == meta["kind"])
             for bound, limit in self.bounds.get(field, {}).items():
                 if bound == "min_length":
                     require(len(value) >= limit)
                 elif bound == "max_length":
                     require(len(value) <= limit)
                 else:
-                    require(type(value) is int and {"ge": value >= limit, "gt": value > limit,
+                    require(type(value) in (int, float) and {"ge": value >= limit, "gt": value > limit,
                             "le": value <= limit, "lt": value < limit}[bound])
             section = nested
             for part in path[:-1]:
@@ -427,6 +593,9 @@ class MaiBotPlugin:
         if self.config_model is not None:
             self.config = self.config_model()
 
+    def get_plugin_config_data(self):
+        return self.config.model_dump() if self.config_model is not None else {}
+
     async def on_load(self):
         pass
 
@@ -451,12 +620,16 @@ class ConfigView:
 
 
 class Logger:
-    def __init__(self):
+    def __init__(self, *, hook):
+        self.hook = hook
         self.lines = []
 
     def info(self, message, *args, **kwargs):
         line = str(message) % args if args else str(message)
         require(len(self.lines) < 8)
+        # A long debug preview must not cancel an otherwise valid text change.
+        if self.hook:
+            line = line.encode()[:512].decode(errors="ignore")
         self.lines.append(text(line, 512))
 
     debug = warning = warn = error = exception = critical = info
@@ -492,7 +665,7 @@ class Candidate:
 
 
 class PackagePath:
-    """Presence checks for optional templates in a single-file package."""
+    """Virtual presence checks for optional templates. No filesystem access."""
 
     def __init__(self, name):
         require(type(name) is str and (name == "." or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name)))
@@ -520,14 +693,37 @@ def no_copy(*args, **kwargs):
     raise Unsupported()
 
 
-def plugin_import(name, globals=None, locals=None, fromlist=(), level=0):
-    require(not level)
-    if name == "pathlib":
-        return SimpleNamespace(Path=PackagePath)
-    if name == "shutil":
-        return SimpleNamespace(copy2=no_copy)
-    require(name in LIBRARIES or name in SDK_MODULES or name == "pydantic")
-    return builtins.__import__(name, globals, locals, fromlist, level)
+class Loader:
+    """Load only the previously inspected source bytes, without searching sys.path."""
+
+    def __init__(self, sources):
+        self.sources = sources
+        self.modules = {}
+
+    def load(self, name):
+        if name not in self.modules:
+            source = self.sources[name]
+            module = ModuleType("_aionema." + name)
+            module.__file__ = name + ".py"
+            module.__package__ = "_aionema"
+            module.__dict__["__builtins__"] = dict(vars(builtins), __import__=self.plugin_import)
+            sys.modules[module.__name__] = self.modules[name] = module
+            # Only reached on invocation after the host verifies code and authorization.
+            exec(compile(source.code, module.__file__, "exec", dont_inherit=True), vars(module))
+        return self.modules[name]
+
+    def plugin_import(self, name, globals=None, locals=None, fromlist=(), level=0):
+        if level:
+            require(level == 1 and fromlist)
+            if name:
+                return self.load(name)
+            return SimpleNamespace(**{stem: self.load(stem) for stem in fromlist})
+        if name == "pathlib":
+            return SimpleNamespace(Path=PackagePath)
+        if name == "shutil":
+            return SimpleNamespace(copy2=no_copy)
+        require(name in LIBRARIES or name in SDK_MODULES or name == "pydantic")
+        return builtins.__import__(name, globals, locals, fromlist, level)
 
 
 def decorator(kind):
@@ -545,11 +741,19 @@ def ignore(*args, **kwargs):
     return lambda fn: fn
 
 
+def hook_handler(hook, *, name=None, **options):
+    kind = HOOKS.get(hook)
+    if kind is None:
+        return ignore()
+    return decorator(kind)(name, **options)
+
+
 def facade(logger):
     from enum import Enum
     sdk = ModuleType("maibot_sdk")
     sdk.PluginConfigBase = PluginConfigBase
     sdk.Field = Field
+    sdk.HookHandler = hook_handler
     sdk.MaiBotPlugin = MaiBotPlugin
     sdk.PluginContext = SimpleNamespace
     sdk.ToolParameterInfo = SimpleNamespace
@@ -641,15 +845,76 @@ def tool_args(options, body):
     return values
 
 
-def arguments(fn, kind, name, pattern, options, body):
+def hook_args(kind, body, hook):
+    if kind == "filter_history":
+        return {"items": [{"index": i, "role": role, "item_type": role.title() + "MessageItem"}
+                          for i, role in enumerate(hook["roles"])]}
+    if kind == "before_plan":
+        return {"text": body, "extra_prompt": ""}
+    if kind == "after_reply":
+        return {"response": body}
+    group_id = hook["group_id"]
+    info = {"group_info": {"group_id": group_id}} if group_id is not None else {}
+    return {"message": {"message_info": info, "processed_plain_text": body,
+                        "raw_message": [{"type": "text", "data": body}]}}
+
+
+def hook_result(kind, value, body, hook):
+    # Rebuild the input independently of any in-place changes made by the handler.
+    original = hook_args(kind, body, hook)
+    if value is None:
+        value = {"action": "continue"}
+    require(type(value) is dict and value.keys() <= {"action", "modified_kwargs"})
+    if value.get("action") == "block":
+        require(kind in POST_HOOKS and "modified_kwargs" not in value)
+        return {"text": "", "blocked": True}
+    require(value.get("action") == "continue")
+    changed = value.get("modified_kwargs", original)
+    require(type(changed) is dict and changed.keys() <= original.keys())
+    if kind == "filter_history":
+        items = changed["items"]
+        require(type(items) is list and len(items) <= len(original["items"]))
+        kept = set()
+        last = -1
+        for item in items:
+            require(type(item) is dict)
+            i = item.get("index")
+            require(type(i) is int and last < i < len(original["items"]) and item == original["items"][i])
+            kept.add(i)
+            last = i
+        omitted = [i for i in range(len(original["items"])) if i not in kept]
+        require(all(hook["roles"][i] == "assistant" for i in omitted))
+        return {"text": "", "omit": omitted}
+    if kind == "before_plan":
+        require(changed.get("text", body) == body)
+        return {"text": text(changed["extra_prompt"], 4096)}
+    if kind == "after_reply":
+        answer = changed["response"]
+    else:
+        message = changed["message"]
+        require(type(message) is dict and message.keys() == original["message"].keys())
+        require(message["message_info"] == original["message"]["message_info"])
+        parts = message["raw_message"]
+        require(type(parts) is list and len(parts) == 1 and type(parts[0]) is dict
+                and parts[0].keys() == {"type", "data"} and parts[0]["type"] == "text")
+        answer = parts[0]["data"]
+        require(message["processed_plain_text"] in (body, answer))
+    require(text(answer, 16384).strip() or not body)
+    return {"text": answer, "blocked": False}
+
+
+def arguments(fn, kind, name, pattern, options, body, hook):
     if kind == "command":
         values = command_args(name, pattern, options, body)
     elif kind == "tool":
         values = tool_args(options, body)
+    elif kind in HOOK_ARGS:
+        values = hook_args(kind, body, hook)
     else:
         values = dict(plain_text=body, text=body, message=body, message_text=body,
                       raw_message=body, event_type=options.get("event_type", "on_message"))
-    values.update(dict.fromkeys(SCOPES, STREAM))
+    if kind not in HOOK_ARGS:
+        values.update(dict.fromkeys(SCOPES, STREAM))
     sig = inspect.signature(fn)
     if not any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
         if kind == "tool":
@@ -695,30 +960,36 @@ def storage(data):
 def parse(plan, raw):
     require(len(raw) <= 256 * 1024 and raw.endswith(b"\n"))
     request = decode(raw)
-    require(set(request) == {"protocol", "request_id", "action", "kind", "name",
-                             "text", "config", "storage"})
+    fields = {"protocol", "request_id", "action", "kind", "name", "text", "config", "storage"}
+    kind = request["kind"]
+    if kind in HOOK_ARGS:
+        fields.add("hook")
+        hook = request["hook"]
+        require(type(hook) is dict and hook.keys() == {"roles", "group_id"} and request["storage"] == {})
+        roles, group = hook["roles"], hook["group_id"]
+        require(type(roles) is list and len(roles) <= 64 and all(r in ("assistant", "user") for r in roles))
+        require(request["text"] == "" if kind == "filter_history" else not roles)
+        require(group is None or (kind == "before_send" and text(group, 1024).strip()))
+    require(request.keys() == fields)
     require(type(request["protocol"]) is int and request["protocol"] == 1
             and request["action"] == "invoke" and text(request["request_id"], 512).strip())
     require((request["kind"], request["name"]) in plan.components)
-    text(request["text"], 4096)
+    text(request["text"], 16384 if kind in HOOK_ARGS else 4096)
     request["config"] = plan.settings(request["config"])
     request["storage"] = storage(request["storage"])
     require("storage" in plan.capabilities or not request["storage"])
     return request
 
 
-async def invoke(plan, source, request):
-    logger = Logger()
+async def invoke(plan, request):
+    kind, name = request["kind"], request["name"]
+    logger = Logger(hook=kind in HOOK_ARGS)
     facade(logger)
-    module = ModuleType("plugin")
-    module.__file__ = "plugin.py"
-    module.__dict__["__builtins__"] = dict(vars(builtins), __import__=plugin_import)
-    sys.modules["plugin"] = module
-    # This is the only point that evaluates third-party code. The invoking
-    # host checks the installed package and the explicit grant beforehand.
-    exec(compile(source, module.__file__, "exec", dont_inherit=True), vars(module))
+    loader = Loader(plan.sources)
+    module = loader.load("plugin")
     plugin = await call(module.create_plugin)
-    require(type(plugin) is vars(module)[plan.plugin.name] and isinstance(plugin, MaiBotPlugin))
+    owner = loader.modules[plan.owners[plan.plugin].name]
+    require(type(plugin) is vars(owner)[plan.plugin.name] and isinstance(plugin, MaiBotPlugin))
     config = request["config"]
     if plan.fields:
         instance = plugin.config_model()
@@ -730,26 +1001,33 @@ async def invoke(plan, source, request):
                 target = getattr(target, part)
             setattr(target, path[-1], section[path[-1]])
         plugin.config = instance
-    send = Candidate(request["kind"])
+    send = Candidate(kind)
     ctx = SimpleNamespace(logger=logger, send=send, config=ConfigView(config))
-    if "storage" in plan.capabilities:
+    if kind not in HOOK_ARGS and "storage" in plan.capabilities:
         ctx.storage = request["storage"]
     plugin.ctx = ctx
-    kind, name = request["kind"], request["name"]
     method, expected, _ = plan.components[kind, name]
     fn = getattr(plugin, method)
     tags = [tag for tag in getattr(fn, "_aionema_tags", ())
             if tag[:3] == (kind, name, expected)]
     require(len(tags) == 1)
-    kwargs = arguments(fn, *tags[0], request["text"])
+    options = tags[0][3]
+    require(options.get("operator_only", False) is False and options.get("chat_scope", "all") == "all"
+            and all(options.get(field) in (None, [], ()) for field in ("allowed_session", "platforms")))
+    kwargs = arguments(fn, *tags[0], request["text"], request.get("hook"))
     await call(plugin.on_load)
     try:
-        send.active = True
+        send.active = kind not in HOOK_ARGS
         value = await call(fn, **kwargs)
     finally:
         send.active = False
         await call(plugin.on_unload)
-    require(not send.rejected)
+    require(not send.rejected and (not logger.lines or "log" in plan.capabilities))
+    outcome = dict(protocol=1, request_id=request["request_id"],
+                   storage=storage(request["storage"]), logs=logger.lines)
+    if kind in HOOK_ARGS:
+        require(send.message is None and kind in plan.capabilities)
+        return outcome | hook_result(kind, value, request["text"], request["hook"])
     if kind == "tool" and send.details:
         # The original tool may report a failed send after receiving sent=false.
         # Surface the local draft separately from the real delivery outcome.
@@ -757,32 +1035,25 @@ async def invoke(plan, source, request):
         answer = text("本机模拟 · 未发送，未收到平台回执。候选文本\n" + send.message, 4096)
     else:
         answer = result_text(kind, value, send.message)
-    require((not answer or "reply" in plan.capabilities) and
-            (not logger.lines or "log" in plan.capabilities))
-    return dict(protocol=1, request_id=request["request_id"], text=answer,
-                storage=storage(request["storage"]), logs=logger.lines)
+    require(not answer or "reply" in plan.capabilities)
+    return outcome | {"text": answer}
 
 
 def main():
     require(sys.argv[1:] in ([], ["inspect"]))
-    path = Path("plugin.py")
-    require(path.is_file() and not path.is_symlink())
-    with path.open("rb") as handle:
-        raw = handle.read(128 * 1024 + 1)
-    require(0 < len(raw) <= 128 * 1024)
-    source = raw.decode("utf-8-sig")
-    plan = Plan(source)
+    plan = Plan()
     if sys.argv[1:]:
         response = encode(plan.report())
         require(len(response) < 65536)
         sys.stdout.buffer.write(response + b"\n")
         return
+    require(not plan.missing)
     request = parse(plan, sys.stdin.buffer.readline(256 * 1024 + 1))
     with os.fdopen(os.dup(1), "wb") as channel:
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        response = encode(asyncio.run(invoke(plan, source, request)))
+        response = encode(asyncio.run(invoke(plan, request)))
         require(len(response) < 65536)
         channel.write(response + b"\n")
 

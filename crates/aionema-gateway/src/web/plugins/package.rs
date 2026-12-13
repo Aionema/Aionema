@@ -11,6 +11,15 @@ pub(super) struct Component {
     pub kind: String,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub order: i32,
+}
+
+pub(super) fn hook(kind: &str) -> bool {
+    matches!(
+        kind,
+        "filter_history" | "before_plan" | "after_reply" | "before_send"
+    )
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +95,13 @@ impl Setting {
         match self.kind.as_str() {
             "text" => value.as_str().is_some_and(|s| s.len() <= 1024),
             "integer" => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+            "number" => value.as_f64().is_some_and(f64::is_finite),
+            "strings" => value.as_array().is_some_and(|values| {
+                values.len() <= 64
+                    && values
+                        .iter()
+                        .all(|v| v.as_str().is_some_and(|s| s.len() <= 256))
+            }),
             "boolean" => value.is_boolean(),
             _ => false,
         }
@@ -101,6 +117,7 @@ impl Manifest {
     }
     pub fn validate_config(&self, values: &Config) -> Result<(), HostError> {
         if self.settings.len() != values.len()
+            || serde_json::to_vec(values)?.len() > 128 * 1024
             || !self
                 .settings
                 .iter()
@@ -108,8 +125,8 @@ impl Manifest {
         {
             return Err(HostError::Bad("插件设置的字段、类型或长度不符合清单。"));
         }
-        if self.id == super::compat::BIRTHDAY {
-            super::compat::validate_config(values)?;
+        if self.format == "maibot.plugin.v2" {
+            super::compat::validate_config(&self.id, values)?;
         }
         Ok(())
     }
@@ -167,8 +184,11 @@ impl Package {
             && m.tags.iter().all(|t| label(t, 40))
             && (1..=16).contains(&m.components.len())
             && m.components.iter().all(|c| {
-                matches!(c.kind.as_str(), "command" | "tool" | "event")
-                    && valid_name(&c.name)
+                (if hook(&c.kind) {
+                    (-100..=100).contains(&c.order) && m.allows(&c.kind)
+                } else {
+                    c.order == 0 && matches!(c.kind.as_str(), "command" | "tool" | "event")
+                }) && valid_name(&c.name)
                     && label(&c.description, 200)
                     && components.insert((&c.kind, &c.name))
             })
@@ -180,14 +200,16 @@ impl Package {
                     && s.accepts(&s.default)
             })
             && m.capabilities.iter().all(|c| {
-                matches!(c.as_str(), "reply" | "storage" | "log") && capabilities.insert(c)
+                (matches!(c.as_str(), "reply" | "storage" | "log")
+                    || (hook(c) && m.components.iter().any(|entry| &entry.kind == c)))
+                    && capabilities.insert(c)
             })
             && !self.code.trim().is_empty()
             && self.code.len() <= 128 * 1024
             && !self.code.contains('\0');
         if !valid {
             return Err(HostError::Bad(
-                "原生插件清单、组件、权限、配置或源文件无效。",
+                "请检查插件清单、组件、权限、配置和源文件。每个注入点都要声明同名权限。",
             ));
         }
         m.validate_config(&m.defaults())

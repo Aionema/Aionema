@@ -201,3 +201,83 @@ fn one_grant_and_config_cover_all_rooms_while_counters_and_replays_stay_scoped()
         assert!(send(room, "removed", "/starlight Mira").is_null());
     }
 }
+
+#[test]
+fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    if listing(&host)["python"] != true {
+        return;
+    }
+    let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let model = super::bindings::Endpoint::with_learning("Assistant: Sky", vec![]);
+    model.install(&host, "sky");
+
+    let demo = json!({
+        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/hooks/manifest.json")).unwrap(),
+        "code":include_str!("../../../../sdk/python/examples/hooks/plugin.py"),
+    });
+    let mut ungranted = demo.clone();
+    ungranted["manifest"]["capabilities"] = json!(["log", "reply"]);
+    assert_eq!(host.post("/api/plugins/import", ungranted).status(), 400);
+    assert_eq!(host.post("/api/plugins/import", demo).status(), 204);
+    let list = || {
+        host.get("/api/plugins?q=demo.hooks")
+            .json::<Value>()
+            .unwrap()["items"][0]
+            .clone()
+    };
+    let command = |op| assert_eq!(host.post(MANAGE, action(&list(), op)).status(), 204);
+    command("install");
+    let send = |id, text| host.send(&room, id, text, None)["decision"].clone();
+    command("enable");
+    let mut local = action(&list(), "configure");
+    local["config"] = list()["config"].clone();
+    local["config"]["blocked_terms"] = json!(["你好，我是"]);
+    assert_eq!(host.post(MANAGE, local).status(), 204);
+    assert_eq!(send("hello", "Hello"), "silence");
+    assert_eq!(send("hello", "Hello"), "silence");
+    assert_eq!(requests(dir.path()), 1);
+    command("disable");
+    super::bindings::activate_initial(&host, &room, "sky");
+    assert_eq!(send("first", "First?")["reply"], "Assistant: Sky live");
+    command("enable");
+    let mut cfg = action(&list(), "configure");
+    cfg["config"] = list()["config"].clone();
+    cfg["config"]["keep_ratio"] = json!(0);
+    assert_eq!(host.post(MANAGE, cfg.clone()).status(), 204);
+    let long = format!("{}?", "a".repeat(16383));
+    assert_eq!(send("next", &long)["reply"], "Sky live");
+    let ctx = model.last_chat_context();
+    assert_eq!(ctx["question"]["text"], long);
+    assert_eq!(
+        ctx["chat"]["plugin_hints"],
+        json!(["Answer the question first."])
+    );
+    assert!(
+        ctx["chat"]["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["from_subject"] == false)
+    );
+    assert_eq!(send("next", &long)["reply"], "Sky live");
+    assert_eq!(model.count(), 2);
+    cfg["version_token"] = list()["version_token"].clone();
+    cfg["config"]["blocked_terms"] = json!(["Sky"]);
+    assert_eq!(host.post(MANAGE, cfg).status(), 204);
+    assert_eq!(send("veto", "Again?"), "silence");
+    assert_eq!(model.count(), 3);
+    command("disable");
+    assert_eq!(send("after", "Ready?")["reply"], "Assistant: Sky live");
+    let ctx = model.last_chat_context();
+    assert!(ctx["chat"].get("plugin_hints").is_none());
+    let replies = ctx["chat"]["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["from_subject"] == true)
+        .map(|l| l["text"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(replies, ["Assistant: Sky live", "Sky live"]);
+}

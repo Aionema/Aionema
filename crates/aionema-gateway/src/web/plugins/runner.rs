@@ -14,10 +14,6 @@ const SDK: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../sdk/python/aionema_plugin/__init__.py"
 ));
-const MAI: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../sdk/maibot/runner.py"
-));
 const BRIDGE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../sdk/maibot/bridge.py"
@@ -42,6 +38,10 @@ pub(super) struct Outcome {
     pub text: String,
     pub logs: Vec<String>,
     pub storage: Storage,
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub omit: Vec<usize>,
 }
 
 pub(super) fn detect() -> Option<PathBuf> {
@@ -87,6 +87,8 @@ pub(super) struct Invocation<'a> {
     pub kind: &'a str,
     pub name: &'a str,
     pub text: &'a str,
+    pub roles: &'a [&'a str],
+    pub group_id: Option<&'a str>,
 }
 
 pub(super) fn run(
@@ -99,14 +101,39 @@ pub(super) fn run(
     package.validate()?;
     let manifest = &package.manifest;
     manifest.validate_config(config)?;
-    if !manifest.component(call.kind, call.name) || call.text.len() > 4096 {
+    let limit = if hook(call.kind) { 16 * 1024 } else { 4096 };
+    if !manifest.component(call.kind, call.name) || call.text.len() > limit {
         return Err(HostError::Bad(
-            "请选择已注册的组件，输入不得超过 4096 字节。",
+            "请选择已注册的组件。钩子输入上限为 16 KiB，其他组件为 4 KiB。",
         ));
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let mut payload = serde_json::to_vec(&json!({"protocol":1,"request_id":id,"action":"invoke",
-        "kind":call.kind,"name":call.name,"text":call.text,"config":config,"storage":storage}))?;
+    let mut request = json!({"protocol":1,"request_id":id,"action":"invoke",
+        "kind":call.kind,"name":call.name,"text":call.text,"config":config,"storage":storage});
+    for field in &manifest.settings {
+        if field.kind == "number" {
+            request["config"][&field.key] = json!(config[&field.key].as_f64().ok_or(INVALID)?);
+        }
+    }
+    if hook(call.kind) {
+        if !manifest.allows(call.kind)
+            || !storage.is_empty()
+            || call.roles.len() > 64
+            || !call
+                .roles
+                .iter()
+                .all(|role| matches!(*role, "user" | "assistant"))
+            || (call.kind != "filter_history" && !call.roles.is_empty())
+            || (call.kind == "filter_history" && !call.text.is_empty())
+            || call
+                .group_id
+                .is_some_and(|id| call.kind != "before_send" || id.len() > 1024)
+        {
+            return Err(INVALID);
+        }
+        request["hook"] = json!({"roles":call.roles, "group_id":call.group_id});
+    }
+    let mut payload = serde_json::to_vec(&request)?;
     payload.push(b'\n');
     let tmp = tempfile::Builder::new()
         .prefix("aionema-worker-")
@@ -114,14 +141,11 @@ pub(super) fn run(
     let root = tmp.path();
     std::fs::write(root.join("plugin.py"), &package.code)?;
     let mut command = process(python);
-    if package.upstream.is_some() {
+    if let Some(proof) = &package.upstream {
         super::compat::verify(package)?;
+        write_modules(root, &proof.modules)?;
         std::fs::write(root.join("bridge.py"), BRIDGE)?;
         command.arg("bridge.py");
-    } else if manifest.id == super::compat::BIRTHDAY {
-        super::compat::verify(package)?;
-        std::fs::write(root.join("runner.py"), MAI)?;
-        command.arg("runner.py");
     } else {
         std::fs::write(root.join("aionema_plugin.py"), SDK)?;
         command.arg("-c").arg(BOOT).arg(root);
@@ -130,7 +154,12 @@ pub(super) fn run(
     let result: Outcome = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     if result.protocol != 1
         || result.request_id != id
-        || result.text.len() > 4096
+        || result.text.len()
+            > if matches!(call.kind, "after_reply" | "before_send") {
+                16 * 1024
+            } else {
+                4096
+            }
         || result.storage.len() > 32
         || result
             .storage
@@ -139,21 +168,49 @@ pub(super) fn run(
         || serde_json::to_vec(&result.storage)?.len() > 16384
         || result.logs.len() > 8
         || result.logs.iter().any(|s| s.len() > 512)
-        || (!result.text.is_empty() && !manifest.allows("reply"))
+        || (!hook(call.kind) && !result.text.is_empty() && !manifest.allows("reply"))
         || (!result.logs.is_empty() && !manifest.allows("log"))
         || (!result.storage.is_empty() && !manifest.allows("storage"))
+        || (hook(call.kind) && !result.storage.is_empty())
+        || (result.blocked
+            && (!matches!(call.kind, "after_reply" | "before_send") || !result.text.is_empty()))
+        || (matches!(call.kind, "after_reply" | "before_send")
+            && !result.blocked
+            && !call.text.is_empty()
+            && result.text.trim().is_empty())
+        || (call.kind == "filter_history" && !result.text.is_empty())
+        || (call.kind != "filter_history" && !result.omit.is_empty())
+        || result
+            .omit
+            .iter()
+            .any(|&i| call.roles.get(i) != Some(&"assistant"))
+        || result.omit.windows(2).any(|p| p[0] >= p[1])
     {
         return Err(INVALID);
     }
     Ok(result)
 }
 
-pub(super) fn inspect(python: &Path, code: &str) -> Result<Vec<u8>, HostError> {
+fn write_modules(root: &Path, modules: &compat::Modules) -> Result<(), HostError> {
+    for (name, module) in modules {
+        let mut file = std::fs::File::create_new(root.join(format!("{name}.py")))?;
+        file.write_all(module.code.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub(super) fn inspect(
+    python: &Path,
+    code: &str,
+    modules: &compat::Modules,
+) -> Result<Vec<u8>, HostError> {
+    compat::verify_files(code, modules)?;
     let dir = tempfile::Builder::new()
         .prefix("aionema-inspect-")
         .tempdir()?;
     std::fs::write(dir.path().join("plugin.py"), code)?;
     std::fs::write(dir.path().join("bridge.py"), BRIDGE)?;
+    write_modules(dir.path(), modules)?;
     let mut cmd = process(python);
     cmd.args(["bridge.py", "inspect"]);
     worker(cmd, dir.path(), vec![])

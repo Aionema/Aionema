@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,8 @@ import tempfile
 import unicodedata
 
 from . import (
-    PluginError, Storage, _KINDS, _OUTPUT_LIMIT, _decode, _encode, _key, _require,
-    _setting, _text, __version__,
+    PluginError, Storage, _CONFIG_LIMIT, _HOOKS, _INPUT_LIMIT, _KINDS, _OUTPUT_LIMIT, _check_hook_output,
+    _decode, _encode, _hook_input, _key, _order, _require, _setting, _text, __version__,
 )
 
 FORMAT = "aionema.plugin.v1"
@@ -37,9 +38,10 @@ def hello(ctx: Context) -> str:
 '''
 
 
-def _fields(obj: object, names: str, where: str) -> None:
-    _require(type(obj) is dict and obj.keys() == set(names.split()),
-             f"{where} must have exactly these fields: {names}")
+def _fields(obj: object, names: str, where: str, optional: str = "") -> None:
+    required = set(names.split())
+    _require(type(obj) is dict and required <= obj.keys() <= required.union(optional.split()),
+             f"unexpected or missing {where} fields")
 
 
 def _read(path: Path, limit: int) -> str:
@@ -61,7 +63,7 @@ def _label(value: object, name: str, limit: int) -> None:
              f"{name} must contain 1–{limit} characters")
 
 
-def _manifest(m: dict) -> set[tuple[str, str]]:
+def _manifest(m: dict) -> dict[tuple[str, str], int]:
     _fields(m, "format id name version author license description tags components settings capabilities",
             "manifest")
     _require(m["format"] == FORMAT, "unsupported manifest format")
@@ -74,23 +76,28 @@ def _manifest(m: dict) -> set[tuple[str, str]]:
     tags = _list(m["tags"], "tags", 8)
     for tag in tags:
         _label(tag, "tag", 40)
-    caps = _list(m["capabilities"], "capabilities", 3)
-    _require(all(cap in ("reply", "storage", "log") for cap in caps)
+    allowed = ("reply", "storage", "log", *_HOOKS)
+    caps = _list(m["capabilities"], "capabilities", len(allowed))
+    _require(all(cap in allowed for cap in caps)
              and len(set(caps)) == len(caps), "invalid or repeated capability")
-    components = set()
+    components = {}
     for entry in _list(m["components"], "components", 16):
-        _fields(entry, "kind name description", "component")
+        _fields(entry, "kind name description", "component", optional="order")
         kind, name = entry["kind"], _key(entry["name"])
         _require(kind in _KINDS and (kind, name) not in components,
                  "invalid or repeated component")
+        order = _order(entry.get("order", 0))
+        _require(kind in _HOOKS or order == 0, "only hooks accept a nonzero order")
         _label(entry["description"], "component description", 200)
-        components.add((kind, name))
+        components[kind, name] = order
     _require(components, "declare at least one component")
+    _require(set(caps).intersection(_HOOKS) == {kind for kind, _ in components if kind in _HOOKS},
+             "each hook stage must have a matching capability and component")
     keys = set()
     for entry in _list(m["settings"], "settings", 16):
         _fields(entry, "key label kind default", "setting")
         key = _key(entry["key"])
-        _require(key not in keys and entry["kind"] in ("text", "integer", "boolean"),
+        _require(key not in keys and entry["kind"] in ("text", "integer", "boolean", "number", "strings"),
                  "invalid or repeated setting")
         _label(entry["label"], "setting label", 200)
         _setting(entry["default"], entry["kind"])
@@ -98,13 +105,31 @@ def _manifest(m: dict) -> set[tuple[str, str]]:
     return components
 
 
-def _check_code(code: str, expected: set[tuple[str, str]]) -> None:
+def _decorator(method: str, call: ast.Call) -> tuple[str, str, int]:
+    names = ("kind", "name") if method == "hook" else ("name",)
+    _require(len(call.args) <= len(names), "too many decorator arguments")
+    values = dict(zip(names, call.args))
+    for keyword in call.keywords:
+        _require(keyword.arg not in values and (keyword.arg in names or
+                 (method == "hook" and keyword.arg == "order")), "unexpected decorator keyword")
+        values[keyword.arg] = keyword.value
+    _require(all(name in values for name in names), "missing decorator argument")
+    try:
+        args = {key: ast.literal_eval(value) for key, value in values.items()}
+    except (ValueError, TypeError):
+        raise PluginError("use literal names and orders in component decorators") from None
+    if method == "hook":
+        _require(args["kind"] in _HOOKS, "unknown hook")
+    return args.get("kind", method), _key(args["name"]), _order(args.get("order", 0))
+
+
+def _check_code(code: str, expected: dict[tuple[str, str], int]) -> None:
     _text(code, SOURCE_LIMIT, "plugin.py")
     try:
         tree = ast.parse(code, "plugin.py", feature_version=(3, 10))
     except SyntaxError as exc:
         raise PluginError(f"plugin.py syntax error on line {exc.lineno}") from None
-    handlers = set()
+    handlers = {}
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -112,16 +137,15 @@ def _check_code(code: str, expected: set[tuple[str, str]]) -> None:
             if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
                 continue
             owner, kind = decorator.func.value, decorator.func.attr
-            if not isinstance(owner, ast.Name) or owner.id != "plugin" or kind not in _KINDS:
+            if not isinstance(owner, ast.Name) or owner.id != "plugin" or kind not in (
+                "command", "tool", "event", "hook"
+            ):
                 continue
             _require(isinstance(node, ast.FunctionDef), "use synchronous plugin handlers")
-            args = decorator.args + [kw.value for kw in decorator.keywords if kw.arg == "name"]
-            _require(len(args) == 1 and isinstance(args[0], ast.Constant),
-                     "use a literal component name in each decorator")
-            key = kind, _key(args[0].value)
-            _require(key not in handlers, "duplicate component decorator")
-            handlers.add(key)
-    _require(handlers == expected, "manifest components must match the decorators on plugin")
+            stage, name, order = _decorator(kind, decorator)
+            _require((stage, name) not in handlers, "duplicate component decorator")
+            handlers[stage, name] = order
+    _require(handlers == expected, "manifest components and orders must match the decorators on plugin")
 
 
 def _package(path: Path) -> dict:
@@ -174,7 +198,8 @@ with os.fdopen(os.dup(1), 'wb') as pipe, open(os.devnull, 'wb') as sink:
 
 def _run(package: dict, args: argparse.Namespace) -> bytes:
     manifest = package["manifest"]
-    options = [c["name"] for c in manifest["components"] if c["kind"] == args.kind]
+    ordered = sorted(manifest["components"], key=lambda c: c.get("order", 0))
+    options = [c["name"] for c in ordered if c["kind"] == args.kind]
     _require(options and (args.name is None or args.name in options), "component not declared")
     supplied = _decode(args.config)
     config = {}
@@ -182,37 +207,55 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
         key = setting["key"]
         config[key] = _setting(supplied.pop(key, setting["default"]), setting["kind"])
     _require(not supplied, "unknown configuration key")
+    _require(len(_encode(config)) <= _CONFIG_LIMIT, "configuration exceeds 128 KiB")
     storage = dict(Storage(_decode(args.storage)))
     caps = manifest["capabilities"]
     _require(not storage or "storage" in caps, "storage capability not declared")
     request = {
         "protocol": 1, "request_id": "local-simulation", "action": "invoke",
         "kind": args.kind, "name": args.name or options[0],
-        "text": _text(args.text, 4096, "input"), "config": config, "storage": storage,
+        "text": _text(args.text, 16384 if args.kind in _HOOKS else 4096, "input"), "config": config, "storage": storage,
     }
+    is_hook = args.kind in _HOOKS
+    _require(args.kind == "filter_history" or args.roles is None,
+             "only filter_history accepts --roles")
+    _require(args.kind == "before_send" or args.group_id is None,
+             "only before_send accepts --group-id")
+    if is_hook:
+        request["hook"] = {
+            "group_id": args.group_id,
+            "roles": [] if args.roles is None else json.loads(args.roles),
+        }
+        roles, _ = _hook_input(request)
+    frame = _encode(request) + b"\n"
+    _require(len(frame) <= _INPUT_LIMIT, "request exceeds 256 KiB")
     with tempfile.TemporaryDirectory(prefix="aionema-plugin-") as directory:
         root = Path(directory)
-        (root / "aionema_plugin.py").write_bytes(Path(__file__).with_name("__init__.py").read_bytes())
+        (root / "aionema_plugin.py").write_bytes(files("aionema_plugin").joinpath("__init__.py").read_bytes())
         (root / "plugin.py").write_bytes(package["code"].encode("utf-8"))
         environment = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "TMPDIR", "TMP", "TEMP")
                        if k in os.environ}
         child = subprocess.run(
-            [sys.executable, "-I", "-B", "-S", "-c", _BOOTSTRAP, directory],
-            input=_encode(request) + b"\n", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            [sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c", _BOOTSTRAP, directory],
+            input=frame, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd=directory, env=environment, timeout=5, check=False,
         )
     _require(child.returncode == 0, "plugin process failed")
     _require(len(child.stdout) <= _OUTPUT_LIMIT and child.stdout.count(b"\n") == 1
              and child.stdout.endswith(b"\n"), "invalid response frame")
     result = _decode(child.stdout)
-    _fields(result, "protocol request_id text storage logs", "response")
+    _fields(result, "protocol request_id text storage logs", "response",
+            optional="blocked omit" if is_hook else "")
     _require(type(result["protocol"]) is int and result["protocol"] == 1
              and result["request_id"] == request["request_id"], "response does not match request")
-    _text(result["text"], 4096, "text candidate")
+    _text(result["text"], 16384 if args.kind in ("before_send", "after_reply") else 4096, "text candidate")
     Storage(result["storage"])
     for entry in _list(result["logs"], "logs", 8):
         _text(entry, 512, "log entry")
-    _require(not result["text"] or "reply" in caps, "reply capability not declared")
+    if is_hook:
+        _check_hook_output(args.kind, request["text"], roles, result)
+    else:
+        _require(not result["text"] or "reply" in caps, "reply capability not declared")
     _require(not result["storage"] or "storage" in caps, "storage capability not declared")
     _require(not result["logs"] or "log" in caps, "log capability not declared")
     return _encode(result)
@@ -236,8 +279,10 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("-o", "--output", type=Path, help="new .aionema-plugin file")
         if name == "run":
             cmd.add_argument("--kind", choices=_KINDS, default="command")
-            cmd.add_argument("--name", help="default to the first component of this kind")
+            cmd.add_argument("--name", help="default to the first component by order for this kind")
             cmd.add_argument("--text", default="", help="synthetic input text")
+            cmd.add_argument("--roles", help='filter_history only, e.g. ["user","assistant"]')
+            cmd.add_argument("--group-id", help="before_send only, omit for private chat")
             cmd.add_argument("--config", default="{}", help="JSON configuration overrides")
             cmd.add_argument("--storage", default="{}", help="JSON map of string values")
     return parser

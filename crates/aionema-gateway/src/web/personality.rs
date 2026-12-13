@@ -294,7 +294,7 @@ pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Resul
             ));
         }
         if scope.platform == "console" || app.local_simulation {
-            db.decide_with_binding(id, Some(version), &WallClock, &mut LocalChat)?;
+            plugins::decide(app, db, id, version, LocalChat, false)?;
         } else {
             // Keep the accepted observation and local learning. Never deliver
             // a simulator's message through a live adapter by default.
@@ -302,13 +302,12 @@ pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Resul
         }
         return Ok(());
     };
-    let mut planner = if let Some(pin) = settings.binding_sha256.as_deref() {
+    let planner = if let Some(pin) = settings.binding_sha256.as_deref() {
         with_state(app, db, model, state.revision(), scope, id, pin)?
     } else {
         model
     };
-    db.decide_with_binding(id, Some(version), &WallClock, &mut planner)?;
-    Ok(())
+    plugins::decide(app, db, id, version, planner, true)
 }
 
 #[cfg(feature = "ethos5m")]

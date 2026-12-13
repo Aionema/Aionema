@@ -107,6 +107,9 @@ pub struct DialogueLine {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatView {
+    /// Ephemeral advice for the current model request. Never a source of evidence.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_hints: Vec<String>,
     /// Personal recall is resolved against speakers observed in this room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recall_target: Option<RecallTarget>,
@@ -243,6 +246,14 @@ pub struct TokenQuote {
 }
 
 pub trait Model {
+    /// Pin the exact ledger view before a quote or a reserved planning call.
+    fn planning_revision(&mut self, _revision: i64) {}
+
+    /// The active hook set used by this turn. Pin it until outbound handoff.
+    fn hook_generation(&self) -> Option<&str> {
+        None
+    }
+
     /// Binding of the immutable personality readout used for this turn, when enabled.
     fn personality_basis(&self) -> Option<&crate::store::personality::PersonalityBasis> {
         None

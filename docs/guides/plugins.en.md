@@ -2,22 +2,22 @@
 
 [简体中文](plugins.zh-CN.md) · [Docs](../README.md) · [Deployment](deploy.en.md) · [Chat](chat.en.md)
 
-For `main` and `0.1.0-alpha.19`. Start with the built-in **Starlight 星光** plugin. It works without syncing an upstream catalog.
+For `main` and `0.1.0-alpha.20` with the native Python SDK `1.1.0`. Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
 
 ## Check the life and permissions
 
 Sign in to the [local console](http://127.0.0.1:8787) with the **deployer token**, wake the life, leave research mode and open **插件** (Plugins). Plugin management is unavailable to other administrators and offline shadows. Check the name and LifeId at the top of the page.
 
-**Installation, authorization, activation, deactivation, configuration, updates, rollback and removal apply to every current and future conversation of that LifeId.** Changing the selected chat leaves the plugin list unchanged. Each group or private conversation has separate plugin data and its own permission to send messages.
+**Installation, authorization, activation, configuration, updates, rollback and removal apply to every current and future conversation of that LifeId.** Switching chats leaves the plugin list unchanged. Each group or private conversation has separate plugin data and its own permission to send messages.
 
-**Run only code you trust.** Plugins execute in a separate Python process on the host. Process separation provides no security sandbox. Code may still access files and networks available to the system account. Check the source, version, code and requested permissions. A compatibility label describes supported interfaces only. Importing and installing a package do not execute its code. New installations start disabled.
+**Run only code you trust.** A separate Python process provides no security sandbox. Plugin code can access files and networks available to the system account. Check the source, version, files and requested permissions. Import and installation do not execute plugin code. New installations start disabled. Enabling a hook activates it for ordinary chat immediately, even before you open the debugger.
 
-All plugins require **Python 3.10 or later** to run. The Docker image includes Python. Native deployments search `PATH` for an interpreter. To select one explicitly, set `AIONEMA_PLUGIN_PYTHON` to the absolute path of the executable before starting Aionema. Restart the service after changing interpreters. You can install a compatible plugin without Python, but enabling and debugging require a working interpreter.
+All plugins require **Python 3.10 or later** to run. The Docker image includes Python. Native deployments search `PATH` or use the absolute path in `AIONEMA_PLUGIN_PYTHON`. Restart the service after changing interpreters. You can install native packages without Python. Checking and installing MaiBot releases, enabling plugins and debugging require a working interpreter.
 
 ## Compare chat and debugging with Starlight
 
-1. In **插件 → 市场** (Marketplace), search for `starlight`. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `1.0.0`.
-2. Select **安装** (Install). Keep the defaults for a first run, or adjust the greeting `greeting`, increment `step` and counter visibility `show_count`. Select **保存主体配置** (Save life settings) to save changes.
+1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `1.0.0`.
+2. Select **安装** (Install). Keep the defaults or adjust the greeting `greeting`, increment `step` and counter visibility `show_count`. Select **保存主体配置** (Save life settings) to save changes.
 3. Review the reply, storage and logging permissions. Check the box confirming that you trust this version, then select **授权并启用** (Authorize and enable).
 4. Open **会话** (Chat) and send the following command in a fresh console conversation.
 
@@ -25,9 +25,9 @@ All plugins require **Python 3.10 or later** to run. The Docker image includes P
 /aionema.starlight:starlight Mira
 ```
 
-With the defaults, the first reply reads “你好，Mira！✦ 1”. Send the command as a new message and the count reaches 2. Another fresh conversation already has the same plugin configuration and starts its own count at 1.
+With the defaults, the first reply reads “你好，Mira！ ✦ 1”. Send a new message with the same command and the count reaches 2. Another fresh conversation already has the same plugin configuration and starts its own count at 1.
 
-Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → Details → Debug components). Select a component, enter synthetic input and choose **运行一次** (Run once). Each debug call uses the life’s saved configuration and **empty temporary storage**. Aionema supplies no chat transcript or live plugin data, sends no chat message and discards proposed storage changes. Debugging still executes local code.
+Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → Details → Debug components). Select one component, enter synthetic input and choose **运行一次** (Run once). Each call uses the life’s saved settings and **empty temporary storage**. Aionema supplies no chat transcript, group ID or live plugin data. It sends no message and discards proposed storage changes. Debugging still executes local code.
 
 | Component | Simulated input | Result with defaults |
 | --- | --- | --- |
@@ -35,55 +35,50 @@ Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → D
 | Tool `count` | Leave blank | Returns 0 even if a live chat has collected stars |
 | Event `observe` | `A synthetic observation` | Logs `Chat observation received.` without a text reply |
 
-Live chat automatically dispatches only explicit commands in the form `/plugin-id:command arguments`. Tools and events are available through manual simulation. For live external platforms, bind an external model to the life and ensure the originating conversation has permission to send. The host dispatches explicit plugin commands directly. [Platform setup](platforms.en.md)
+In chat, use `/plugin-id:command arguments`. A unique enabled command also accepts `/starlight Mira` or `/birthday`. Use the qualified form for duplicate names and for commands named `source` or `knowledge`, which the host reserves. Explicit commands go directly to their handler and bypass ordinary chat hooks. Tools and events are available through manual simulation. For live platforms, bind an external model to the life and grant the originating conversation permission to send. [Platform setup](platforms.en.md)
 
-When the command name is unique, use `/starlight Mira` or `/birthday`. If two plugins share a command, use the qualified form.
+## Install a MaiBot plugin
 
-## Install the MaiBot birthday query from the marketplace
-
-1. Select **同步 MaiBot 目录** (Sync MaiBot catalog). Aionema fetches public metadata from [Mai-with-u/plugin-repo](https://github.com/Mai-with-u/plugin-repo). Searches run locally. Search by name, ID, author, description or tag. Filter by source, category and compatibility, or sort by name or installed first.
-2. Select the **MaiBot** source and **仅兼容** (Compatible only). Search for `birthday` or `生日`. Find **生日快乐，麦麦** and check for **命令兼容** (Command compatible) and ID `github.sodacodesave.birthday-plugin`.
-3. Select **安装**. Aionema downloads and verifies the pinned upstream manifest and original `plugin.py` directly. No MaiBot service, manual ZIP download or source edits are required.
-4. Set the month and day, save the configuration and authorize the plugin. In Chat, send this command to query the configured birthday, reminder setting and whether today matches.
+1. Select **同步 MaiBot 目录** (Sync MaiBot catalog). Aionema fetches public metadata from [Mai-with-u/plugin-repo](https://github.com/Mai-with-u/plugin-repo). Search the local snapshot by name, ID, author, description or tag.
+2. Choose **MaiBot** and **仅兼容** (Compatible only). Search for `birthday` or `生日`. Look for **生日快乐，麦麦**, the **规划前提示** badge and ID `github.sodacodesave.birthday-plugin`.
+3. Select **安装**. Aionema fetches the pinned manifest, original `plugin.py` and any supported sibling modules, checks them locally and installs the plugin disabled. No MaiBot service, ZIP handling or source edits are required.
+4. Set `birthday_month` and `birthday_day`, check the plugin’s own `plugin_enabled` switch, save and authorize the installation. In Chat, query the date and reminder status with the command below.
 
 ```text
 /github.sodacodesave.birthday-plugin:birthday
 ```
 
-The verified command uses [SodaCodeSave/MaiBot-Birthday-Plugin 1.1.0](https://github.com/SodaCodeSave/MaiBot-Birthday-Plugin/blob/f6a9cb489595a29ad10ea3827923cf94b4d4d06f/plugin.py) at commit `f6a9cb489595a29ad10ea3827923cf94b4d4d06f`. **Only the birthday query command is supported.** The reminder setting is available for inspection. The adapter does not run the birthday Hook or inject reminders into model prompts. Other releases and plugins need separate verification.
+To preview the birthday reminder, set the date to today on a test life, save `Star Day {month}/{day}` as `birthday_prompt_template` and run the **规划前提示** component with a synthetic message. In ordinary chat on the configured day, the hint goes to the external planner in `chat.plugin_hints`. The host adds a fixed instruction to treat these hints as optional suggestions for this turn. The model still decides whether to reply. There is no scheduled birthday message.
 
-If synchronization fails, you can still search the last successful local snapshot. If the release is missing, turn off **仅兼容** to see the reason. Unverified, incompatible and withdrawn entries cannot be installed directly. An upstream version or file digest mismatch stops installation.
+### Verified upstream releases
 
-### Support for other MaiBot plugins
+The links point to the exact source revisions exercised with synthetic input. A badge covers the listed behavior for that release. A newer release needs its own check.
 
-Select **可检查** to find candidate v2 plugins with a pinned release and supported declarations. **检查并安装** checks the manifest and statically inspects a single-file `plugin.py` before installation. The installed plugin starts disabled. A successful check identifies component shapes. The deployer still needs to review and trust the code before running it.
+| Search term and original release | Console badge | What you can reproduce |
+| --- | --- | --- |
+| [生日快乐，麦麦 1.1.0](https://github.com/SodaCodeSave/MaiBot-Birthday-Plugin/blob/f6a9cb489595a29ad10ea3827923cf94b4d4d06f/plugin.py) | 规划前提示 | `/birthday` queries the date. A separate hook adds a hint on the configured day. |
+| [不要只说不干 1.0.4](https://github.com/cateyemizuki/cateye_filter_assistant/blob/0b119fba7b00eb3cea8947cc4df239110a421a2d/plugin.py) · [filter_core.py](https://github.com/cateyemizuki/cateye_filter_assistant/blob/0b119fba7b00eb3cea8947cc4df239110a421a2d/filter_core.py) | 历史筛选 | Enable `plugin_enabled` and `filter_strip_assistant_messages`. Debug `user,assistant,user,assistant`. It omits positions `[1,3]` using roles alone. The original history stays intact. |
+| [属于是猎杀者 1.0.1](https://github.com/MorphieEndless/maibot-shuyushi-slayer/blob/3547ba6093206f26da53d219064efa470825f085/plugin.py) | 发送前处理 | Set `slayer_kill_ratio` to `1.0` and debug `属于是，积分成功`. The result is `积分成功`. Values from 0 to 1 control the probability of removal. |
+| [恕我直言 · Side Reply Channel 0.2.0](https://github.com/yufei-pan/maibot-side-reply-channel/blob/068cb989a7eb0ac5ef71ac956b52cc9e536f2346/plugin.py) | 工具模拟 | Run `side_reply` with `Mira` in the debugger. You see a text candidate only. No platform receipt or entry in the life’s chat history is created. |
 
-| Status | Available behavior |
-| --- | --- |
-| 命令兼容 | A specific command was verified on the pinned version, such as the birthday query. |
-| 工具模拟 | Only available in the local debugger. No platform delivery. |
-| 可检查 | Download the pinned entry and inspect its interface before installing. |
-| 可试运行 | Static checks passed. Verify the behavior locally. |
-| 未验证, 不兼容 or 已撤下 | Catalog metadata only. |
+If sync fails, the last successful local snapshot remains searchable. Clear **仅兼容** to see why a release is missing. **可检查** (Eligible for inspection) offers **检查并安装** (Check and install). **可试运行** (Ready to test) means static checks passed and behavior still needs verification. **未验证**, **不兼容** and **已撤下** entries are listed for reference only. A successful refresh disables an upstream installation if its source, commit or version no longer matches an eligible release.
 
-The original [Side Reply Channel 0.2.0](https://github.com/yufei-pan/maibot-side-reply-channel/blob/068cb989a7eb0ac5ef71ac956b52cc9e536f2346/plugin.py) tool has been exercised in simulation. Search for **恕我直言**, open **调试组件** and enter `Mira`. The console displays the text candidate and reports that it was not sent. It produces no platform receipt or mainline history.
-
-The generic adapter recognizes a subset of commands, manually tested tools and non-blocking events, scalar settings, logs and single-stream text candidates. Multi-file imports, additional Python dependencies, dedicated databases, internal host APIs, automatic Hooks, adapters and WebUI extensions need individual support. Module memory and timers do not persist across worker processes. A mismatched upstream release is disabled on catalog refresh.
+The adapter recognizes selected v2 declarations, including nested settings and relative imports of up to eight sibling Python modules. Each source file is limited to 128 KiB and combined source to 512 KiB. Check the extra file names and SHA-256 values in Details after installation. Supported blocking hooks map `maisaka.planner.before_request` to role filtering, `maisaka.replyer.before_request` to a planning hint, `maisaka.reply.before_post_process` or `maisaka.replyer.before_post_process` to reply editing and `send_service.before_send` to outgoing text. Inspect the installed components. Extra dependencies, private host APIs, custom databases, other hook interfaces, adapters and WebUI extensions are outside this support. Each call starts a fresh process, so module state and timers do not carry over.
 
 ## Manage installed plugins
 
 | Action | Effect on this life |
 | --- | --- |
-| Save configuration, disable or re-enable | All conversations use the new setting. Each conversation retains its own plugin data. |
+| Save configuration, disable or re-enable | All conversations use the new setting. Each conversation retains its own plugin data. Disabling stops automatic hooks and manual debugging. |
 | Update | Review the new permissions under **可更新** (Updates). Updating loads the new defaults, disables the plugin and clears its data across conversations. |
-| Roll back | When a previous version is available, rollback restores its code and configuration. The plugin stays disabled and its data starts fresh. |
+| Roll back a native plugin | When a previous version is available, rollback restores its code and configuration. The plugin stays disabled and its data starts fresh. |
 | Uninstall | Select **卸载** (Uninstall) in Details and confirm. This removes the installation and its conversation data for this life. |
 
 After an update or rollback, review the configuration and permissions before enabling the plugin again. If the version or authorization changes, select **重新读取** (Reload) and review the current state.
 
 ## Develop a native plugin
 
-Start at the repository root. The SDK uses the Python standard library and runs directly from [sdk/python](../../sdk/python/). If your interpreter is named `python`, use that command after checking it is Python 3.10 or later.
+Start at the root of the repository or the extracted one-click package. The SDK uses the Python standard library and runs directly from [sdk/python](../../sdk/python/). If your interpreter is named `python`, use that command after checking it is Python 3.10 or later.
 
 ```sh
 cd sdk/python
@@ -96,9 +91,9 @@ python3 -m aionema_plugin run hello.aionema-plugin --kind command --name hello -
 
 `new` creates `manifest.json` and `plugin.py`. Both `check` and `pack` inspect the manifest, syntax and component declarations without importing the plugin. Choose a fresh output filename when packing. `run` executes the code. The generated example returns `Hello, Mira!`. In **插件 → 导入原生包** (Import native package), select `hello.aionema-plugin`, then **导入本机目录** (Import into local catalog). Search for `demo.hello`, install it, authorize it and test `/demo.hello:hello Mira`.
 
-A native package is UTF-8 JSON with `manifest` and `code` fields. The upload limit is **512 KiB**. When changing the code or manifest under the same ID, increase the three-part version, for example from `1.0.0` to `1.0.1`. Use your own ID. The `aionema.` prefix and supported upstream IDs are reserved.
+A native package is UTF-8 JSON with `manifest` and `code` fields. The upload limit is **512 KiB**, with up to 128 KiB for the single Python source file. When changing the code or manifest under the same ID, increase the three-part version, for example from `1.0.0` to `1.0.1`. Use your own ID. The `aionema.` prefix and verified upstream IDs are reserved.
 
-See the Starlight [manifest](../../sdk/python/examples/starlight/manifest.json) and [handlers](../../sdk/python/examples/starlight/plugin.py). The manifest format is `aionema.plugin.v1`. Each declared component must match a synchronous function registered with `@plugin.command`, `@plugin.tool` or `@plugin.event`. These examples supply test configuration and storage explicitly.
+See the Starlight [manifest](../../sdk/python/examples/starlight/manifest.json) and [handlers](../../sdk/python/examples/starlight/plugin.py). The manifest format is `aionema.plugin.v1`. Each declared component must match a synchronous function registered with `@plugin.command`, `@plugin.tool`, `@plugin.event` or `@plugin.hook`.
 
 ```sh
 python3 -m aionema_plugin check examples/starlight
@@ -107,12 +102,47 @@ python3 -m aionema_plugin run examples/starlight --kind tool --name count --stor
 python3 -m aionema_plugin run examples/starlight --kind event --name observe --text "A synthetic observation"
 ```
 
-Each invocation runs independently. The tool returns 3 because you supplied it through `--storage`. Handlers receive input through `ctx.text` and read text, signed 32-bit integer or boolean settings from `ctx.config`. Declare only the capabilities you need.
+Each invocation runs independently. The tool returns 3 because you supplied it through `--storage`. Handlers receive input through `ctx.text`. Settings support `text` (1024 UTF-8 bytes), `integer` (signed 32-bit), `boolean`, `number` (finite) and `strings`. Use matching accessors such as `ctx.config.number("keep_ratio")` and `ctx.config.strings("blocked_terms")`. String lists arrive as immutable tuples. In the console, enter a JSON array such as `["[draft]","[internal]"]` or `[]` to clear it. Up to 64 strings of 256 UTF-8 bytes each are allowed. The complete configuration can contain up to 16 settings and 128 KiB of JSON.
 
 | Capability | Usage and limits |
 | --- | --- |
-| `reply` | Return a text candidate. Input and output each allow up to 4096 UTF-8 bytes. |
+| `reply` | Return a text candidate from a command, tool or event. Input and output each allow up to 4096 UTF-8 bytes. |
 | `storage` | Propose string values through `ctx.storage`. The limit is 32 keys, 1024 bytes per value and 16 KiB in total. |
 | `log` | Call `ctx.log(...)` up to eight times per invocation, with up to 512 bytes per entry. |
 
-Each invocation has a five-second timeout. If a call fails, check the interpreter, component name, declared permissions and setting types, then reproduce it with synthetic input. Keep real credentials and private conversations out of configuration, examples and logs.
+## Try the four chat hooks
+
+From `sdk/python`, inspect the [demo.hooks manifest](../../sdk/python/examples/hooks/manifest.json) and [four handlers](../../sdk/python/examples/hooks/plugin.py), then run these independent simulations. They use synthetic inputs and do not require a running host.
+
+```sh
+python3 -m aionema_plugin check examples/hooks
+python3 -m aionema_plugin pack examples/hooks -o hooks.aionema-plugin
+python3 -m aionema_plugin run hooks.aionema-plugin --kind filter_history --roles '["assistant","user","assistant"]'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind before_plan --text 'Ready?'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind after_reply --text 'Assistant: Ready!'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text '[draft] Ready!'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Ready!' --group-id 7 --config '{"muted_groups":["7"]}'
+```
+
+Import `hooks.aionema-plugin`, find `demo.hooks` and install it. Review **聊天钩子** (Chat hooks) and **组件** (Components) before authorizing it on a test life. In **调试组件**, run one row at a time with the default settings. The console uses comma-separated roles, while the CLI takes a JSON array. Only the CLI can simulate a group ID.
+
+| Stage and required capability | Input available to the handler | Console input and expected preview |
+| --- | --- | --- |
+| 1. 历史筛选 `filter_history` | `ctx.roles` contains up to 64 `user` or `assistant` roles. `ctx.text` is empty. | `assistant,user,assistant` hides the first assistant turn, shown as **第 1 条（下标 0）**. The example keeps the most recent half, rounded up. |
+| 2. 规划前提示 `before_plan` | `ctx.text` is the current message. Each handler can suggest one hint for the external planner. | `Ready?` adds `Answer the question first.` The local chat simulator skips this stage during ordinary chat. |
+| 3. 回复后处理 `after_reply` | `ctx.text` is the proposed reply text. | `Assistant: Ready!` becomes `Ready!`. |
+| 4. 发送前处理 `before_send` | `ctx.text` is the current outgoing text. Ordinary group chat also supplies `ctx.group_id`. Private chat and console debugging supply `None`. | `[draft] Ready!` is blocked. `Ready!` passes unchanged. The final CLI example blocks it only for the configured group. |
+
+Register each hook with a literal stage and name, for example `@plugin.hook("before_send", "guard_send", order=10)`. Declare the same `kind`, `name` and `order` plus a `description` in the manifest and add `before_send` to `capabilities`. Within a stage the host sorts by ascending integer `order` (−100 to 100, default 0), then plugin ID and component name. Every history filter sees the roles left by the preceding filter. Each text editor receives the latest draft. In the CLI, `--name` selects one component when several share a stage.
+
+- Return `HookResult(omit=(0, 2))` to hide assistant positions 0 and 2 in the current history view. Positions must be strictly increasing and zero-based. User turns and the original ledger stay intact.
+- A planning hook returns a hint string or `None`. The host appends nonblank hints in order, up to 4096 UTF-8 bytes each and 8 KiB combined. They apply to the current request and do not become evidence.
+- Either text hook can return `None` to preserve the draft, a replacement string to edit it or `HookResult.block()` to stop processing and withhold the whole reply. For a nonempty draft, a blank replacement is invalid. Hook text inputs and the outputs of these two editing stages are each limited to 16 KiB.
+
+### Check the effect in ordinary chat
+
+On a fresh test life using local console simulation, send `Hello` in Chat and check for the greeting beginning with `你好，我是`. Save `["你好，我是"]` as `blocked_terms` in `demo.hooks` and send a new `Hello`. The hook should withhold the greeting. Restore `["[draft]","[internal]"]` or disable the plugin and try again. This changes every conversation of that life. External models choose their own wording.
+
+Automatic hooks run for eligible ordinary messages on the active life in conversations authorized to send. They skip explicit commands, withdrawn or superseded input, confidential turns and offline shadows. Hooks can affect this turn’s model view and draft. They cannot directly change the life’s personality, learning or memory, select media, change the destination, initiate a reply or override silence. They have no plugin storage access, even if a command in the same plugin uses storage. Logging requires `log`.
+
+Each invocation has a **five-second timeout**. A failed preparation stops the model request. A failed reply edit withholds the draft. The host checks authorization, plugin revisions and the active hook set again before handoff. Disabling or reconfiguring a hook can invalidate an in-flight reply. If replies stop unexpectedly, disable the suspect plugin, check its settings and reproduce with synthetic input. Keep credentials and private conversations out of settings, examples and logs.

@@ -690,6 +690,23 @@ impl Ledger {
         })
     }
 
+    fn abandon_hook_claim(&mut self, id: &str, nonce: &str, clock: &impl Clock) -> Result<()> {
+        self.change(clock, "hook_quote_failed", |_, state, at| {
+            let Some(a) = state.attention.as_mut() else {
+                return Ok(((), false));
+            };
+            let Some(i) = a
+                .topics
+                .iter()
+                .position(|t| t.root == id && t.claim.as_deref() == Some(nonce))
+            else {
+                return Ok(((), false));
+            };
+            a.remove(&mut state.subject, i, at, Stage::DecisionUnavailable, None);
+            Ok(((), true))
+        })
+    }
+
     pub(super) fn decide_scheduled(
         &mut self,
         id: &str,
@@ -717,24 +734,71 @@ impl Ledger {
         let control = base.subject.control_feedback(id);
         let host_operation = matches!(ctx.question.kind, EventKind::Message { .. })
             && !personality::ordinary_message(&ctx.question);
+        let nonce = Uuid::new_v4().simple().to_string();
+        let hooks = !host_operation && model.hook_generation().is_some();
+        // A hook can run while constructing the exact input for the counter.
+        // Own the topic durably before invoking it, even if the worker crashes.
+        // The budget is still charged only after a successful quote.
+        let quote_revision = if hooks {
+            self.change(clock, "claim_hooks", |tx, state, at| {
+                super::editor::writable(tx, &topic.scope, at)?;
+                state.active()?;
+                state.check_personality_basis(id, expected, model.personality_basis())?;
+                if state.revision != base.revision || model.personality_basis() != basis.as_ref() {
+                    return Err(StoreError::Stale);
+                }
+                let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
+                let slot = a
+                    .topics
+                    .iter_mut()
+                    .find(|t| t.root == id && t.deadline > at)
+                    .ok_or(StoreError::Stale)?;
+                slot.claim = Some(nonce.clone());
+                Ok((state.revision + 1, true))
+            })?
+        } else {
+            base.revision
+        };
+        model.planning_revision(quote_revision);
         let quote = if host_operation {
             TokenQuote {
                 input: 0,
                 max_output: 0,
             }
         } else {
-            model.token_quote(&ctx).map_err(Error::Model)?
+            match model.token_quote(&ctx) {
+                Ok(quote) => quote,
+                Err(error) => {
+                    if hooks {
+                        self.abandon_hook_claim(id, &nonce, clock)?;
+                    }
+                    return Err(Error::Model(error).into());
+                }
+            }
         };
-        let nonce = Uuid::new_v4().simple().to_string();
         let reservation = self.change(clock, "reserve_model", |tx, state, at| {
             super::editor::writable(tx, &ctx.question.scope, at)?;
             state.active()?;
-            state.check_personality_basis(id, expected, model.personality_basis())?;
+            if hooks {
+                // The verified basis predates our claim by exactly one revision.
+                if state.revision != quote_revision {
+                    return Err(StoreError::Stale);
+                }
+            } else {
+                state.check_personality_basis(id, expected, model.personality_basis())?;
+            }
             if model.personality_basis() != basis.as_ref() {
                 return Err(StoreError::Stale);
             }
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
-            let current = a.runnable(id, at).ok_or(StoreError::Stale)?;
+            let current = if hooks {
+                a.topics
+                    .iter()
+                    .find(|t| t.root == id && t.claim.as_deref() == Some(&nonce) && at < t.deadline)
+            } else {
+                a.runnable(id, at)
+            }
+            .ok_or(StoreError::Stale)?;
             if state.subject.learning_version() != learning
                 || state.subject.model_version(&topic.scope) != binding
                 || current.version != topic.version
@@ -761,8 +825,11 @@ impl Ledger {
             let current = a.topics.iter_mut().find(|t| t.root == id).unwrap();
             current.claim = Some(nonce.clone());
             Ok((Some((day(at), amount, state.revision + 1)), true))
-        })?;
-        let Some((charged_day, reserved, reserved_revision)) = reservation else {
+        });
+        if hooks && reservation.is_err() {
+            self.abandon_hook_claim(id, &nonce, clock)?;
+        }
+        let Some((charged_day, reserved, reserved_revision)) = reservation? else {
             return Ok(());
         };
         // A quote can perform network I/O. Check once more after the committed
@@ -777,6 +844,7 @@ impl Ledger {
         } else {
             true
         };
+        model.planning_revision(reserved_revision);
         let generated = if !allowed {
             Err("personality authorization changed during reservation".to_owned())
         } else if let Some(reply) = control {
@@ -890,6 +958,9 @@ impl Ledger {
             state
                 .subject
                 .record_choice(id, at, ctx, plan, bytes, Some(deadline));
+            if let Some(queued) = state.subject.outbox.get_mut(id) {
+                queued.hook_generation = model.hook_generation().map(str::to_owned);
+            }
             if reply && !addressed {
                 let group = a.days.entry(day(at)).or_default().group(&topic.scope);
                 if group.unaddressed_replies >= a.limits.unaddressed_replies_per_group_per_day {

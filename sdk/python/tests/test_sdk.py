@@ -7,10 +7,20 @@ import sys
 import tempfile
 import unittest
 
-from aionema_plugin import Plugin, PluginError, Storage
+from aionema_plugin import HookResult, Plugin, PluginError, Storage
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "examples" / "starlight"
+HOOKS = ROOT / "examples" / "hooks"
+
+
+def hook_request(kind):
+    hook = {"group_id": None}
+    if kind == "filter_history":
+        hook["roles"] = ["assistant", "user", "assistant"]
+    return {"protocol": 1, "request_id": "test", "action": "invoke", "kind": kind,
+            "name": "sample", "text": "" if kind == "filter_history" else "original",
+            "config": {}, "storage": {}, "hook": hook}
 
 
 class PluginTests(unittest.TestCase):
@@ -77,6 +87,150 @@ class PluginTests(unittest.TestCase):
             self.assertEqual(event["text"], "")
             self.assertEqual(event["logs"], ["Chat observation received."])
             self.cli("run", target, "--config", '{"step":true}', success=False)
+
+    def test_packed_hook_example(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "hooks.aionema-plugin"
+            self.cli("pack", HOOKS, "-o", target)
+            self.cli("check", target)
+
+            def run(kind, *args):
+                result = json.loads(self.cli("run", target, "--kind", kind, *args))
+                self.assertEqual(result["storage"], {})
+                return result
+
+            roles = '["user","assistant","user","assistant","assistant"]'
+            trim = run("filter_history", "--roles", roles)
+            self.assertEqual((trim["text"], trim["omit"]), ("", [1]))
+            trim = run("filter_history", "--roles", roles, "--config", '{"keep_ratio":0}')
+            self.assertEqual(trim["omit"], [1, 3, 4])
+            self.assertEqual(run("before_plan", "--text", "好？")["text"], "Answer the question first.")
+            self.assertEqual(run("before_plan", "--text", "好")["text"], "")
+            self.assertEqual(run("after_reply", "--text", "助手： Ready!")["text"], "Ready!")
+            self.assertEqual(run("after_reply", "--text", "  original ")["text"], "  original ")
+            muted = ("--config", '{"muted_groups":["7"]}', "--text", "Hello")
+            self.assertEqual(run("before_send", *muted)["text"], "Hello")
+            for result in (run("before_send", *muted, "--group-id", "7"),
+                           run("before_send", "--text", "[draft] Hello")):
+                self.assertIs(result["blocked"], True)
+                self.assertEqual((result["text"], result["logs"]), ("", ["Reply held by guard_send."]))
+
+    def test_hook_order_and_capabilities_match_static_decorators(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp)
+            manifest = json.loads((HOOKS / "manifest.json").read_bytes())
+            config = source / "manifest.json"
+            handler = source / "plugin.py"
+            handler.write_text((HOOKS / "plugin.py").read_text("utf-8") + '''
+@plugin.hook(kind="before_send", name="first", order=-100)
+def first(ctx):
+    return "early"
+''', encoding="utf-8")
+            component = {"kind": "before_send", "name": "first", "description": "First", "order": -100}
+            manifest["components"].append(component)
+            config.write_text(json.dumps(manifest), encoding="utf-8")
+            result = self.cli("run", source, "--kind", "before_send", "--text", "hello")
+            self.assertEqual(json.loads(result)["text"], "early")
+            result = self.cli("run", source, "--kind", "before_send", "--text", "hello",
+                              "--name", "guard_send")
+            self.assertEqual(json.loads(result)["text"], "hello")
+            for order in (-101, 101, False, -100.0, -99):
+                component["order"] = order
+                config.write_text(json.dumps(manifest), encoding="utf-8")
+                self.cli("check", source, success=False)
+            component["order"] = -100
+            manifest["capabilities"].remove("before_send")
+            config.write_text(json.dumps(manifest), encoding="utf-8")
+            self.cli("check", source, success=False)
+
+    def test_hook_cli_rejects_misplaced_inputs_and_invalid_settings(self):
+        for args in (("filter_history", "--text", "no history text"),
+                     ("filter_history", "--roles", '["system"]'),
+                     ("filter_history", "--roles", json.dumps(["assistant"] * 65)),
+                     ("before_plan", "--roles", '["user"]'),
+                     ("after_reply", "--group-id", "7"),
+                     ("before_send", "--group-id", "星" * 342),
+                     ("before_send", "--config", '{"keep_ratio":1e999}'),
+                     ("before_send", "--config", '{"keep_ratio":true}'),
+                     ("before_send", "--config", '{"blocked_terms":[42]}')):
+            with self.subTest(args=args):
+                self.cli("run", HOOKS, "--kind", *args, success=False)
+
+    def test_hook_worker_requires_one_bounded_input_frame(self):
+        worker = ("from aionema_plugin import Plugin\nplugin = Plugin()\n"
+                  "@plugin.hook('before_send', 'sample')\ndef keep(ctx): pass\nplugin.serve()")
+        payload = json.dumps(hook_request("before_send")).encode()
+        for data in (payload, payload.ljust(256 * 1024) + b"\n"):
+            result = subprocess.run([sys.executable, "-B", "-S", "-c", worker], cwd=ROOT,
+                                    input=data, capture_output=True, timeout=5, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertNotIn(b"original", result.stderr)
+
+    def test_simulator_checks_hook_response_even_with_a_custom_serve_method(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = json.loads((HOOKS / "manifest.json").read_bytes())
+            manifest["capabilities"].extend(["reply", "storage"])
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            code = (HOOKS / "plugin.py").read_text("utf-8")
+            response = {"protocol": 1, "request_id": "local-simulation",
+                        "text": "replacement", "logs": [], "storage": {}}
+            for change in ({"blocked": True}, {"storage": {"k": "v"}}, {"omit": [0]},
+                           {"text": "x" * (64 * 1024)}):
+                frame = json.dumps({**response, **change}).encode() + b"\n"
+                (root / "plugin.py").write_text(
+                    code + f"\nplugin.serve = lambda pipe: pipe.write({frame!r})\n", encoding="utf-8")
+                self.cli("run", root, "--kind", "before_send", "--text", "Hello", success=False)
+
+    def test_hook_data_is_scoped_read_only_and_bounded(self):
+        plugin = Plugin()
+
+        @plugin.hook("filter_history", "sample")
+        def filter_history(ctx):
+            self.assertEqual(ctx.roles, ("assistant", "user", "assistant"))
+            self.assertEqual(ctx.text, "")
+            self.assertIsNone(ctx.group_id)
+            self.assertEqual(ctx.config.strings("terms"), ("x", "y"))
+            with self.assertRaises(TypeError):
+                ctx.config["terms"][0] = "change"
+            with self.assertRaises(PluginError):
+                ctx.storage["word"] = "denied"
+            return HookResult(omit=(0, 2))
+
+        request = hook_request("filter_history")
+        request["config"] = {"terms": ["x", "y"]}
+        self.assertEqual(plugin.invoke(request)["omit"], [0, 2])
+        for update in ({"storage": {"word": "secret"}}, {"hook": {"group_id": None}},
+                       {"hook": {"group_id": None, "roles": [], "text": "hidden"}},
+                       {"config": {"terms": ["星" * 86]}}, {"config": {"terms": [""] * 65}},
+                       {"config": {f"k{i}": ["x" * 256] * 64 for i in range(8)}}):
+            with self.assertRaises(PluginError):
+                plugin.invoke({**request, **update})
+
+    def test_hook_results_cannot_exceed_stage_permissions(self):
+        plugin = Plugin()
+        for kind in ("filter_history", "before_plan", "after_reply", "before_send"):
+            plugin.hook(kind, "sample")(lambda ctx: result)
+        history = hook_request("filter_history")
+        for result in (HookResult.block(), "unexpected text",
+                       *(HookResult(omit=indices) for indices in
+                         ((1,), (-1,), (3,), (False,), (0.0,), (0, 0), (2, 0), ("0",)))):
+            with self.assertRaises(PluginError):
+                plugin.invoke(history)
+        for result in (HookResult.block(), HookResult(omit=(0,)), "x" * 4097):
+            with self.assertRaises(PluginError):
+                plugin.invoke(hook_request("before_plan"))
+        for kind in ("after_reply", "before_send"):
+            request = hook_request(kind)
+            result = HookResult.block()
+            self.assertTrue(plugin.invoke(request)["blocked"])
+            result = HookResult(text="edited")
+            self.assertEqual(plugin.invoke(request)["text"], "edited")
+            for result in ("", "  ", HookResult(omit=(0,)), HookResult(blocked=1),
+                           HookResult(text="reply", blocked=True)):
+                with self.assertRaises(PluginError):
+                    plugin.invoke(request)
 
     def test_inputs_are_immutable_and_storage_is_a_bounded_copy(self):
         plugin = Plugin()

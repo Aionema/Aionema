@@ -2,7 +2,7 @@
 
 [English](plugins.en.md) · [文档首页](../README.md) · [部署指南](deploy.zh-CN.md) · [聊天指南](chat.zh-CN.md)
 
-适用于 `main` 和 `0.1.0-alpha.19`。首次使用可先在管理台试用内置的 **Starlight 星光**，无需同步上游目录。
+适用于 `main`、`0.1.0-alpha.20` 和原生 Python SDK `1.1.0`。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
 
 ## 先核对主体和权限
 
@@ -10,13 +10,13 @@
 
 **安装、授权、启停、配置、更新、回退和卸载都对这个 LifeId 的所有现有和未来会话生效。** 切换聊天会话不会改变插件列表。群聊和私聊各自保留业务数据，发送权限也分别核对。
 
-**只运行你信任的代码。** 插件在部署机上的独立 Python 进程中执行。进程分离不提供安全沙箱，代码仍可能访问系统账户可读写的文件和网络。请核对来源、版本、代码和所需权限。兼容标记只说明接口支持范围。导入和安装都不执行插件代码，安装后默认停用。
+**只运行你信任的代码。** 插件在部署机上的独立 Python 进程中执行。进程分离不提供安全沙箱，代码仍可能访问系统账户可读写的文件和网络。请核对来源、版本、文件和所需权限。导入和安装都不执行插件代码，安装后默认停用。聊天钩子一经授权启用就会作用于普通聊天，即使还没打开调试面板。
 
-所有插件运行时都需要 **Python 3.10 或更新版本**。Docker 镜像已包含 Python。原生部署会从 `PATH` 查找解释器，也可以在启动恒宇前将 `AIONEMA_PLUGIN_PYTHON` 设为解释器可执行文件的绝对路径。更换解释器后重启服务。找不到 Python 时仍可安装兼容插件，启用和调试需要可用的解释器。
+所有插件运行时都需要 **Python 3.10 或更新版本**。Docker 镜像已包含 Python。原生部署会从 `PATH` 查找解释器，也可以在启动恒宇前将 `AIONEMA_PLUGIN_PYTHON` 设为解释器可执行文件的绝对路径。更换解释器后重启服务。无 Python 时可先安装原生包。检查和安装 MaiBot 发布版本、启用和调试插件都需要可用的解释器。
 
 ## 用 Starlight 区分聊天和调试
 
-1. 在「插件 → 市场」搜索 `starlight`，打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `1.0.0`。
+1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `1.0.0`。
 2. 点击「安装」。可调整问候语 `greeting`、每次增加的数量 `step` 和是否显示计数 `show_count`，再点「保存主体配置」。首次试用可保留默认值。
 3. 核对回复、读写插件数据和日志权限，勾选信任当前版本，点击「授权并启用」。
 4. 回到「会话」，在一个新的管理台聊天会话中发送下面的完整命令。
@@ -25,9 +25,9 @@
 /aionema.starlight:starlight Mira
 ```
 
-使用默认配置时，第一次回复为「你好，Mira！✦ 1」，再次发送新消息，计数变为 2。另一个新会话已可直接使用同一份配置，计数从 1 开始。
+使用默认配置时，第一次回复为「你好，Mira！ ✦ 1」，再次发送新消息，计数变为 2。另一个新会话已可直接使用同一份配置，计数从 1 开始。
 
-打开「插件 → 已安装 → 查看详情 → 调试组件」，选择组件，填入模拟输入，点击「运行一次」。每次调试都使用主体已保存的配置和**临时空存储**。恒宇不把聊天原文或会话中的插件数据交给调试调用，不向聊天发送结果，也不提交本轮存储修改。调试仍会执行本机代码。
+打开「插件 → 已安装 → 查看详情 → 调试组件」，选择一个组件，填入模拟输入，点击「运行一次」。每次调试都使用主体已保存的配置和**临时空存储**。恒宇不把聊天原文、群号或会话中的插件数据交给调试调用，不向聊天发送结果，也不提交本轮存储修改。调试仍会执行本机代码。
 
 | 组件 | 模拟输入 | 默认配置下的结果 |
 | --- | --- | --- |
@@ -35,53 +35,50 @@
 | 工具 `count` | 留空 | 返回 0，即使真实聊天已累计星星 |
 | 事件 `observe` | `A synthetic observation` | 只输出日志 `Chat observation received.` |
 
-聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名时请用完整命令。工具和事件通过手工模拟调用。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。明确的插件命令由宿主直接分派。[平台接入](platforms.zh-CN.md)
+聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名或命令名为宿主保留的 `source`、`knowledge` 时请用完整命令。明确的插件命令由宿主直接分派，跳过普通聊天钩子。工具和事件通过手工模拟调用。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。[平台接入](platforms.zh-CN.md)
 
-## 在市场直装 MaiBot 生日查询
+## 在市场直装 MaiBot 插件
 
-1. 点击「同步 MaiBot 目录」。恒宇从 [Mai-with-u/plugin-repo](https://github.com/Mai-with-u/plugin-repo) 同步公开元数据。搜索在本机完成。可按名称、ID、作者、描述或标签搜索，按来源、分类和兼容状态筛选，并按名称或已安装优先排序。
-2. 选择来源「MaiBot」，点击「仅兼容」，搜索 `birthday` 或「生日」。找到「生日快乐，麦麦」，核对「命令兼容」和插件 ID `github.sodacodesave.birthday-plugin`。
-3. 点击「安装」。恒宇直接获取并校验固定版本的上游清单和原始 `plugin.py`。无需运行 MaiBot 服务、手工下载 ZIP 或改写源码。
-4. 设置月份和日期，保存配置并授权启用。回到「会话」发送下面的命令，查询配置的生日、提醒设置和当天是否匹配。
+1. 点击「同步 MaiBot 目录」。恒宇从 [Mai-with-u/plugin-repo](https://github.com/Mai-with-u/plugin-repo) 同步公开元数据。可以在本机按名称、ID、作者、描述或标签搜索。
+2. 选择来源「MaiBot」，点击「仅兼容」，搜索 `birthday` 或「生日」。找到「生日快乐，麦麦」，核对「规划前提示」标记和 ID `github.sodacodesave.birthday-plugin`。
+3. 点击「安装」。恒宇获取固定提交的清单、原始 `plugin.py` 和受支持的同目录模块，在本机检查后安装，默认停用。无需运行 MaiBot 服务、手工下载 ZIP 或改写源码。
+4. 设置 `birthday_month` 和 `birthday_day`，核对插件自身的 `plugin_enabled` 开关，保存配置并授权启用。回到「会话」发送下面的命令，查询生日和提醒状态。
 
 ```text
 /github.sodacodesave.birthday-plugin:birthday
 ```
 
-已验证 [SodaCodeSave/MaiBot-Birthday-Plugin 1.1.0 的原始代码](https://github.com/SodaCodeSave/MaiBot-Birthday-Plugin/blob/f6a9cb489595a29ad10ea3827923cf94b4d4d06f/plugin.py)，固定提交为 `f6a9cb489595a29ad10ea3827923cf94b4d4d06f`。**只支持生日查询命令。** 「生日提醒状态」仅供查询。兼容层不运行生日提示 Hook，也不会向模型注入生日提醒。其他版本和其他插件需要分别验证。
+要预览生日提醒，可在测试主体上把日期设为当天，将 `birthday_prompt_template` 设为 `Star Day {month}/{day}`，保存后在「调试组件」里选「规划前提示」，输入一条模拟消息。生日当天的普通聊天会把提示放入 `chat.plugin_hints` 交给外部规划模型，宿主在系统指令中注明这些提示仅供本轮参考。模型仍可选择沉默，插件不会定时主动发送生日消息。
 
-同步失败时可继续查询上次成功同步的本机目录。若找不到该版本，取消「仅兼容」查看条目原因。未验证、不兼容或已撤下的条目不可直接安装。上游版本或文件校验值改变时，安装会停止。
+### 已验证的上游版本
 
-### 其他 MaiBot 插件能直接用吗？
+下表链接指向用合成输入验证过的原始提交。兼容标记只覆盖该版本列出的行为，其他版本须分别核对。
 
-选择「可检查」可找到有固定发布提交、使用 v2 清单并符合当前接口范围的候选。点击「检查并安装」，恒宇会校对清单和提交，在本机静态分析单文件 `plugin.py`。通过后先保持停用。检查只确认可识别的接口，仍需部署者审阅代码并授权运行。插件可能被拒绝，界面会给出原因。
+| 搜索词和原始版本 | 管理台标记 | 可复现的行为 |
+| --- | --- | --- |
+| [生日快乐，麦麦 1.1.0](https://github.com/SodaCodeSave/MaiBot-Birthday-Plugin/blob/f6a9cb489595a29ad10ea3827923cf94b4d4d06f/plugin.py) | 规划前提示 | `/birthday` 查询生日。另一个钩子在生日当天追加规划提示。 |
+| [不要只说不干 1.0.4](https://github.com/cateyemizuki/cateye_filter_assistant/blob/0b119fba7b00eb3cea8947cc4df239110a421a2d/plugin.py) · [filter_core.py](https://github.com/cateyemizuki/cateye_filter_assistant/blob/0b119fba7b00eb3cea8947cc4df239110a421a2d/filter_core.py) | 历史筛选 | 打开 `plugin_enabled` 和 `filter_strip_assistant_messages`。调试输入 `user,assistant,user,assistant`，仅按角色隐藏下标 `[1,3]` 的助手回复，原始记录保留。 |
+| [属于是猎杀者 1.0.1](https://github.com/MorphieEndless/maibot-shuyushi-slayer/blob/3547ba6093206f26da53d219064efa470825f085/plugin.py) | 发送前处理 | 设置 `slayer_kill_ratio` 为 `1.0`，调试输入 `属于是，积分成功`，得到 `积分成功`。清除概率可设为 0 至 1。 |
+| [恕我直言 · Side Reply Channel 0.2.0](https://github.com/yufei-pan/maibot-side-reply-channel/blob/068cb989a7eb0ac5ef71ac956b52cc9e536f2346/plugin.py) | 工具模拟 | 选择 `side_reply` 工具并输入 `Mira`，只预览文本候选。不会获得真实平台回执或写入主线聊天历史。 |
 
-| 状态 | 可执行的操作 |
-| --- | --- |
-| 命令兼容 | 已核对指定发布版本的命令。例如生日查询。 |
-| 工具模拟 | 只在调试面板中调用，结果不会发送到平台。 |
-| 可检查 | 在安装之前检查入口、依赖、声明和可用组件。 |
-| 可试运行 | 静态检查通过，需在本机确认组件行为。 |
-| 未验证、不兼容或已撤下 | 仅展示信息。 |
+同步失败时可继续查询上次成功同步的本机目录。若找不到某个版本，取消「仅兼容」查看原因。「可检查」的条目可以点击「检查并安装」。「可试运行」表示静态检查通过，组件行为仍待本机验证。「未验证」「不兼容」「已撤下」仅展示信息。成功同步后，若已安装的上游版本、提交或来源不再匹配可用条目，恒宇会停用该安装。
 
-已用 [Side Reply Channel 0.2.0](https://github.com/yufei-pan/maibot-side-reply-channel/blob/068cb989a7eb0ac5ef71ac956b52cc9e536f2346/plugin.py) 的原始工具做过本机模拟。搜索 `side_reply` 或「恕我直言」，在「调试组件」里输入 `Mira`，可看到候选文本和未发送说明。不会获得真实平台回执或写入主线历史。
-
-通用兼容层支持可识别的命令、手工工具与非拦截事件、简单配置、日志和当前流文本候选。需要多文件依赖、额外 Python 包、专用数据库、私有宿主接口、自动注入 Hook、平台适配器或 WebUI 扩展的插件需要进一步适配。插件试验不运行真实平台动作。每次调用使用独立进程，模块内存和计时器不会跨调用保留。安装版本与上游目录失配时会停用该版本。
+兼容层支持部分 v2 声明、嵌套配置和同目录相对导入，最多 8 个附加 Python 模块。每个源文件不超过 128 KiB，源码合计不超过 512 KiB。安装后可在详情中核对附加文件名和 SHA-256。已映射的阻塞式钩子包括 `maisaka.planner.before_request` 对应角色筛选，`maisaka.replyer.before_request` 对应规划提示，`maisaka.reply.before_post_process` 或 `maisaka.replyer.before_post_process` 对应回复后处理，`send_service.before_send` 对应发送前文本处理。可用组件以安装详情为准。额外依赖、私有宿主接口、专用数据库、其他钩子、平台适配器和 WebUI 扩展不在此范围。每次调用使用独立进程，模块内存和计时器不会跨调用保留。
 
 ## 管理已有安装
 
 | 操作 | 对该主体的影响 |
 | --- | --- |
-| 保存配置、停用、重新启用 | 所有会话统一变更，各来源会话的插件业务数据保留 |
-| 更新 | 在「可更新」核对新版权限。更新采用新版默认配置，停用插件并清理各会话的插件业务数据 |
-| 回退 | 有上一版本时可恢复其代码和配置。插件保持停用，业务数据重新开始 |
-| 卸载 | 在详情点「卸载」并二次确认，移除该主体的安装及其各会话的插件业务数据 |
+| 保存配置、停用、重新启用 | 所有会话统一变更，各来源会话的插件业务数据保留。停用后自动钩子和手工调试均停止。 |
+| 更新 | 在「可更新」核对新版权限。更新采用新版默认配置，停用插件并清理各会话的插件业务数据。 |
+| 回退原生插件 | 有上一版本时可恢复其代码和配置。插件保持停用，业务数据重新开始。 |
+| 卸载 | 在详情点「卸载」并二次确认，移除该主体的安装及其各会话的插件业务数据。 |
 
 更新或回退后须重新检查配置和权限，再明确启用。若版本或授权发生变化，请点「重新读取」后核对。
 
 ## 开发原生插件
 
-在仓库根目录执行以下命令。SDK 仅依赖 Python 标准库，可直接在 [sdk/python](../../sdk/python/) 中运行。若系统使用 `python` 作为命令名，请确认它指向 Python 3.10 或更新版本。
+在仓库或一键包的解压根目录执行以下命令。SDK 仅依赖 Python 标准库，可直接在 [sdk/python](../../sdk/python/) 中运行。若系统使用 `python` 作为命令名，请确认它指向 Python 3.10 或更新版本。
 
 ```sh
 cd sdk/python
@@ -94,9 +91,9 @@ python3 -m aionema_plugin run hello.aionema-plugin --kind command --name hello -
 
 `new` 生成 `manifest.json` 和 `plugin.py`。`check` 与 `pack` 静态核对清单、语法和组件，不导入插件。打包时使用新的输出文件名。`run` 会执行代码，生成的示例返回 `Hello, Mira!`。在「插件 → 导入原生包」选择 `hello.aionema-plugin`，点「导入本机目录」，搜索 `demo.hello`，安装并授权后用 `/demo.hello:hello Mira` 测试。
 
-原生包使用 UTF-8 JSON，包含 `manifest` 和 `code`，导入上限为 **512 KiB**。同一 ID 的代码或清单改变后须提高三段式版本号，例如从 `1.0.0` 改为 `1.0.1`。自建插件应使用自己的 ID，避开保留的 `aionema.` 前缀和受支持的上游 ID。
+原生包使用 UTF-8 JSON，包含 `manifest` 和 `code`，导入上限为 **512 KiB**，单个 Python 源文件上限为 128 KiB。同一 ID 的代码或清单改变后须提高三段式版本号，例如从 `1.0.0` 改为 `1.0.1`。自建插件应使用自己的 ID，避开保留的 `aionema.` 前缀和已验证的上游 ID。
 
-参照 Starlight 的[清单](../../sdk/python/examples/starlight/manifest.json)和[处理函数](../../sdk/python/examples/starlight/plugin.py)。清单格式为 `aionema.plugin.v1`，组件须与 `@plugin.command`、`@plugin.tool`、`@plugin.event` 注册的同步函数一一对应。下列示例在命令行显式传入测试配置和存储。
+参照 Starlight 的[清单](../../sdk/python/examples/starlight/manifest.json)和[处理函数](../../sdk/python/examples/starlight/plugin.py)。清单格式为 `aionema.plugin.v1`，组件须与 `@plugin.command`、`@plugin.tool`、`@plugin.event` 或 `@plugin.hook` 注册的同步函数一一对应。
 
 ```sh
 python3 -m aionema_plugin check examples/starlight
@@ -105,12 +102,47 @@ python3 -m aionema_plugin run examples/starlight --kind tool --name count --stor
 python3 -m aionema_plugin run examples/starlight --kind event --name observe --text "A synthetic observation"
 ```
 
-每条命令独立运行。工具 `count` 返回的 `3` 来自显式传入的 `--storage`。处理函数从 `ctx.text` 获取输入，从 `ctx.config` 读取文本、32 位有符号整数或布尔配置。只声明需要的能力。
+每条命令独立运行。工具 `count` 返回的 `3` 来自显式传入的 `--storage`。处理函数从 `ctx.text` 获取输入。配置支持 `text`（最多 1024 个 UTF-8 字节）、`integer`（32 位有符号整数）、`boolean`、`number`（有限数值）和 `strings`。用同名方法读取，例如 `ctx.config.number("keep_ratio")` 和 `ctx.config.strings("blocked_terms")`。字符串数组在处理函数中为只读元组。管理台中用 JSON 字符串数组填写，如 `["[draft]","[internal]"]`，填 `[]` 清空。每个数组最多 64 项，每项最多 256 个 UTF-8 字节。完整配置最多 16 个字段，JSON 合计最多 128 KiB。
 
 | 能力 | 用法和限制 |
 | --- | --- |
-| `reply` | 返回文本候选。输入和返回文本分别最多 4096 个 UTF-8 字节 |
-| `storage` | 通过 `ctx.storage` 提交字符串键值，最多 32 项，每个值最多 1024 字节，合计最多 16 KiB |
-| `log` | 通过 `ctx.log(...)` 记录调试信息，每次最多 8 条，每条最多 512 字节 |
+| `reply` | 命令、工具或事件返回文本候选。输入和返回文本分别最多 4096 个 UTF-8 字节。 |
+| `storage` | 通过 `ctx.storage` 提交字符串键值，最多 32 项，每个值最多 1024 字节，合计最多 16 KiB。 |
+| `log` | 通过 `ctx.log(...)` 记录调试信息，每次最多 8 条，每条最多 512 字节。 |
 
-单次执行限时 5 秒。若没有预期结果，先核对解释器、组件名称、声明的能力和配置类型，再使用合成输入复现。不要在配置、示例或日志中放入真实凭据和私聊资料。
+## 试用四个聊天钩子
+
+在 `sdk/python` 目录下查看 [demo.hooks 清单](../../sdk/python/examples/hooks/manifest.json)和[四个处理函数](../../sdk/python/examples/hooks/plugin.py)，再运行下面的独立模拟。命令使用合成输入，无需启动恒宇服务。
+
+```sh
+python3 -m aionema_plugin check examples/hooks
+python3 -m aionema_plugin pack examples/hooks -o hooks.aionema-plugin
+python3 -m aionema_plugin run hooks.aionema-plugin --kind filter_history --roles '["assistant","user","assistant"]'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind before_plan --text 'Ready?'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind after_reply --text 'Assistant: Ready!'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text '[draft] Ready!'
+python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Ready!' --group-id 7 --config '{"muted_groups":["7"]}'
+```
+
+导入 `hooks.aionema-plugin`，搜索并安装 `demo.hooks`，核对「聊天钩子」和「组件」后在测试主体上授权启用。使用默认设置，在「调试组件」中逐行试跑下表。管理台的角色序列用英文逗号分隔，命令行使用 JSON 数组。只有命令行模拟可以指定群号。
+
+| 执行阶段和所需同名权限 | 处理函数可见的输入 | 管理台模拟输入及预览结果 |
+| --- | --- | --- |
+| 1. 历史筛选 `filter_history` | `ctx.roles` 最多包含 64 个 `user` 或 `assistant` 角色，`ctx.text` 为空。 | 输入 `assistant,user,assistant`，隐藏第一条助手消息，界面显示「第 1 条（下标 0）」。示例默认保留最近一半的助手消息，向上取整。 |
+| 2. 规划前提示 `before_plan` | `ctx.text` 为当前消息。每个处理函数可向外部规划模型追加一条提示。 | 输入 `Ready?`，追加 `Answer the question first.`。日常聊天使用本地模拟模型时跳过此阶段。 |
+| 3. 回复后处理 `after_reply` | `ctx.text` 为拟回复的文本。 | 输入 `Assistant: Ready!`，得到 `Ready!`。 |
+| 4. 发送前处理 `before_send` | `ctx.text` 为当前待发文本。普通群聊还提供 `ctx.group_id`，私聊和管理台调试时为 `None`。 | 输入 `[draft] Ready!` 时拦截，输入 `Ready!` 时保留原文。最后一条命令行示例只对指定群号拦截该文本。 |
+
+注册时直接写出阶段和名称，例如 `@plugin.hook("before_send", "guard_send", order=10)`。在清单中填入相同的 `kind`、`name`、`order` 和一段 `description`，并在 `capabilities` 中声明 `before_send`。同一阶段先按整数 `order` 从小到大执行（−100 至 100，默认 0），相同则依次按插件 ID 和组件名排序。历史筛选读取上一轮筛选留下的角色，文本处理读取上一个组件修改后的草稿。命令行可用 `--name` 指定同一阶段中的某个组件。
+
+- 返回 `HookResult(omit=(0, 2))`，可在本轮模型看到的历史中隐藏下标 0 和 2 的助手消息。下标从 0 开始，须严格递增。用户消息和原始账本保持不变。
+- 规划提示返回字符串或 `None`。宿主按顺序追加非空白提示，每条最多 4096 个 UTF-8 字节，合计最多 8 KiB。提示只用于当前请求，不成为记忆证据。
+- 两个文本处理阶段都可以返回 `None` 保留原文、返回字符串改写，或返回 `HookResult.block()` 终止后续处理并拦截整条回复。非空草稿不能改为空白。钩子的输入文本以及这两个阶段的输出文本分别最多 16 KiB。
+
+### 在普通聊天中核对效果
+
+在使用本地模拟的全新测试主体上，打开「会话」发送 `Hello`，先确认问候语以「你好，我是」开头。把 `demo.hooks` 的 `blocked_terms` 设为 `["你好，我是"]` 并保存，再发送一条新的 `Hello`，钩子应拦下这句问候。恢复 `["[draft]","[internal]"]` 或停用插件后再试一次。配置对该主体所有会话生效。外部模型会自行选择措辞。
+
+自动钩子只处理已唤醒主体在获准发送的来源会话中的普通消息。明确命令、已撤回或已被更正替代的输入、保密消息和离线影子都跳过这条路径。钩子能影响本轮模型看到的内容和回复草稿，不能直接修改主线人格、学习或记忆，不能选择媒体、改变目标、主动发言或把沉默改成回复。即使同一插件中的命令有存储权限，钩子也不能读取或写入插件存储。记录日志须声明 `log`。
+
+每次调用**限时 5 秒**。准备阶段失败时停止本次模型请求。回复处理失败时，宿主不会把未经处理的草稿发出去。交付前会再次核对授权、插件版本和已启用的钩子，停用或重新配置可能使正在处理的回复失效。若出现意外沉默，可先停用相关插件，核对配置，再用合成输入复现。不要在配置、示例或日志中放入真实凭据和私聊资料。

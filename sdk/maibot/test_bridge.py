@@ -73,11 +73,24 @@ def create_plugin():
 """ % (decoration, textwrap.indent(body, "        "))
 
 
+def handler(body, point="send_service.before_send"):
+    return source(body, f'@HookHandler("{point}", name="test")')
+
+
+HOOK = {"roles": [], "group_id": None}
+HISTORY = {"roles": ["assistant", "user", "assistant", "user"], "group_id": None}
+
+
 class BridgeTests(unittest.TestCase):
-    def call(self, code, *, probe=False, ok=True, **values):
+    def call(self, code, *, probe=False, ok=True, modules=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
+            files = {path}
+            for name, body in (modules or {}).items():
+                sibling = Path(tmp) / (name + ".py")
+                sibling.write_text(textwrap.dedent(body), encoding="utf-8")
+                files.add(sibling)
             args = [sys.executable, "-I", "-B", "-S", "-X", "utf8", str(BRIDGE)]
             request = dict(protocol=1, request_id="synthetic", action="invoke", kind="command",
                            name="test", text="", config={}, storage={})
@@ -86,7 +99,7 @@ class BridgeTests(unittest.TestCase):
                 args.append("inspect")
             result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6,
                                     input=json.dumps(request).encode() + b"\n")
-            self.assertEqual(list(Path(tmp).iterdir()), [path])
+            self.assertEqual(set(Path(tmp).iterdir()), files)
         if not ok:
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
@@ -96,7 +109,12 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result.stdout.count(b"\n"), 1)
         output = json.loads(result.stdout)
         if not probe:
-            self.assertEqual(set(output), {"protocol", "request_id", "text", "storage", "logs"})
+            fields = {"protocol", "request_id", "text", "storage", "logs"}
+            if request["kind"] == "filter_history":
+                fields.add("omit")
+            elif request["kind"] in {"before_send", "after_reply"}:
+                fields.add("blocked")
+            self.assertEqual(set(output), fields)
             self.assertEqual((output["request_id"], output["protocol"]), ("synthetic", 1))
         return output
 
@@ -111,8 +129,11 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(doc["limitations"])
         for bad in [
             "open('marker','w')\n" + source("pass"),
-            "from .helper import log\n" + source("pass"),
+            "from ..helper import log\n" + source("pass"),
             "import subprocess\n" + source("pass"),
+            "from logging import os\n" + source("return 'x'"),
+            "import logging\n" + source("return getattr(logging, 'sys')"),
+            source("return __builtins__"),
             source("return await self.ctx.llm.generate('secret-marker')"),
             source("return await self.ctx.config.get_plugin('other')"),
             source("pass", '@HookHandler("x")'),
@@ -122,11 +143,182 @@ class BridgeTests(unittest.TestCase):
             source('return "x"', r'@Command("test", pattern=r"^/foo (?P<stream_id>.*)$")'),
             source("pass", '@Command("NotAscii!")'),
             source("pass", '@Command("x", platforms=["qq"])'),
+            source('return "x"', '@Command("x", operator_only=True)'),
+            source('return "x"', '@Command("x", permission="admin")'),
+            source('return "x"', '@Command("x", chat_scope="private")'),
+            source('return "x"', '@HookHandler("send_service.before_send", name="x", order=101)'),
+            source('return "x"', '@HookHandler("send_service.before_send", name="x", mode="async")'),
+            handler('await self.ctx.send.text("x", "local-command")'),
             EXAMPLE.replace('Field(default=4)', 'Field(default=make_default())'),
             " " * (128*1024+1),
         ]:
             with self.subTest(bad=bad[:40]):
                 self.call(bad, probe=True, ok=False)
+
+    def test_sibling_discovery_and_static_analysis(self):
+        plugin = "from . import core\n" + source('return core.run()')
+        core = "from .words import GREETING\ndef run(): return GREETING"
+        self.assertEqual(self.call(plugin, probe=True), {"missing": ["core"]})
+        self.assertEqual(self.call(plugin, modules={"core": core}, probe=True), {"missing": ["words"]})
+        self.call(plugin, modules={"core": core}, ok=False)
+        modules = {"core": core, "words": 'GREETING = "hello"'}
+        self.assertEqual(self.call(plugin, modules=modules)["text"], "hello")
+        # A helper exception must never be reached while inspecting a package.
+        modules["words"] += '\nraise RuntimeError("secret-marker")'
+        self.assertEqual(self.call(plugin, modules=modules, probe=True)["capabilities"], ["reply"])
+        for bad in ["from .sub.package import key", "from . import bridge", "from . import plugin",
+                    "from .__hidden import value", "from . import aux", "from . import LPT1",
+                    "from . import café", "from .words import *", "from . import a,b,c,d,e,f,g,h,i",
+                    "import importlib", "import sys", "__import__('core')"]:
+            self.call(bad + "\n" + plugin, probe=True, ok=False)
+        for bad in ["import os", "import importlib.util", "from . import core", "from .core import run",
+                    "open('test', 'w')", "from pathlib import Path\nPath('x').read_text()"]:
+            self.call(plugin, modules={"core": core, "words": bad + '\nGREETING = "hello"'},
+                      probe=True, ok=False)
+        self.call("from . import a,b,c,d\n" + source('return "x"'),
+                  modules={k: "#" * (128 * 1024) for k in "abcd"}, probe=True, ok=False)
+
+    def test_history_omission_is_assistant_only(self):
+        plugin = """
+from maibot_sdk import MaiBotPlugin, HookHandler
+from maibot_sdk.types import HookOrder, HookMode, ErrorPolicy
+from .filter_core import retain
+class Filter(MaiBotPlugin):
+    @HookHandler("maisaka.planner.before_request", name="test", order=HookOrder.NORMAL,
+                 mode=HookMode.BLOCKING, error_policy=ErrorPolicy.SKIP)
+    async def filter(self, **kw):
+        assert list(kw) == ["items"]
+        return {"action": "continue", "modified_kwargs": {"items": retain(kw["items"])}}
+def create_plugin():
+    return Filter()
+"""
+        modules = {"filter_core": """
+def retain(items):
+    assert all(set(i) == {"index", "role", "item_type"} for i in items)
+    return [i for i in items if i["item_type"] != "AssistantMessageItem"]
+"""}
+        info = self.call(plugin, modules=modules, probe=True)
+        self.assertEqual(info["capabilities"], ["filter_history"])
+        self.assertEqual(info["components"][0]["order"], 0)
+        params = dict(kind="filter_history", hook=HISTORY)
+        result = self.call(plugin, modules=modules, **params)
+        self.assertEqual((result["text"], result["omit"]), ("", [0, 2]))
+        for invalid in ["items[2:]", "items[::-1]", "items + items[:1]",
+                        "[dict(items[0], index=False), *items[1:]]",
+                        "[dict(items[0], role='user'), *items[1:]]",
+                        "[dict(items[0], text='extra'), *items[1:]]",
+                        "items[1].update(role='assistant') or items"]:
+            self.call(plugin, modules={"filter_core": "def retain(items): return " + invalid},
+                      ok=False, **params)
+        self.call(plugin, modules=modules, text="hidden", ok=False, **params)
+        for roles in [["system"], ["assistant"] * 65, "user"]:
+            self.call(plugin, modules=modules, kind="filter_history",
+                      hook=dict(HOOK, roles=roles), ok=False)
+
+    def test_message_scoping_and_config_defaults(self):
+        plugin = """
+from maibot_sdk import HookHandler, MaiBotPlugin
+from maibot_sdk.types import HookOrder
+from .config import Config
+class Cleaner(MaiBotPlugin):
+    config_model = Config
+    @HookHandler("send_service.before_send", name="test", order=HookOrder.LATE)
+    def process(self, message):
+        assert self.get_plugin_config_data()["rate"] == self.config.rate
+        assert type(self.config.rate) is float
+        group = message["message_info"].get("group_info", {}).get("group_id")
+        if self.config.groups and group not in self.config.groups:
+            return None
+        raw = message["raw_message"][0]
+        assert raw["data"] == message["processed_plain_text"]
+        if self.config.rate == 1:
+            raw["data"] = raw["data"].replace(self.config.words[0], "")
+        return {"action": "continue", "modified_kwargs": {"message": message}}
+def create_plugin():
+    return Cleaner()
+"""
+        modules = {"config": """
+from maibot_sdk import Field, PluginConfigBase
+DEFAULTS = ("xyz",)
+class Config(PluginConfigBase):
+    rate: float = Field(0.5, ge=0.0, le=1.0)
+    groups: list[str] = Field(default_factory=list)
+    words: list[str] = Field(default_factory=lambda: list(DEFAULTS))
+    examples: list[str] = Field(default_factory=lambda: ["one", "two"])
+"""}
+        info = self.call(plugin, modules=modules, probe=True)
+        self.assertEqual(info["capabilities"], ["before_send"])
+        self.assertEqual(info["components"][0]["order"], 50)
+        self.assertEqual([(s["kind"], s["default"]) for s in info["settings"]],
+                         [("number", 0.5), ("strings", []), ("strings", ["xyz"]),
+                          ("strings", ["one", "two"])])
+        params = dict(kind="before_send", text="xyzhello", modules=modules)
+        config = {"rate": 1, "groups": ["A"]}
+        changed = self.call(plugin, hook=dict(HOOK, group_id="A"), config=config, **params)
+        self.assertEqual((changed["text"], changed["blocked"]), ("hello", False))
+        self.assertEqual(self.call(plugin, hook=HOOK, config=config, **params)["text"], "xyzhello")
+        for bad in [{"groups": ["a"] * 65}, {"words": ["字" * 86]}, {"words": [4]},
+                    {"rate": True}, {"rate": 1.01}, {"rate": float("inf")}, {"rate": float("nan")}]:
+            self.call(plugin, hook=HOOK, config=bad, ok=False, **params)
+        for bad in ["lambda: [3]", "lambda: read()", "lambda: list(read())", "lambda: 1e500"]:
+            altered = modules["config"].replace("lambda: list(DEFAULTS)", bad)
+            self.call(plugin, modules={"config": altered}, probe=True, ok=False)
+
+    def test_prompt_and_command_keep_separate_authority(self):
+        plugin = """
+from maibot_sdk import Command, HookHandler, MaiBotPlugin
+class Reminder(MaiBotPlugin):
+    @HookHandler("maisaka.replyer.before_request", name="remind")
+    async def prompt(self, **kw):
+        assert kw["extra_prompt"] == ""
+        if kw["text"] == "today":
+            kw["extra_prompt"] = "Join the celebration"
+        return {"action": "continue", "modified_kwargs": kw}
+    @Command("test", pattern="^/test$")
+    async def status(self, **kw):
+        await self.ctx.send.text("On", kw["stream_id"])
+        return True, "done", 2
+def create_plugin():
+    return Reminder()
+"""
+        self.assertEqual(self.call(plugin, probe=True)["capabilities"], ["before_plan", "reply"])
+        self.assertEqual(self.call(plugin)["text"], "On")
+        params = dict(name="remind", kind="before_plan", hook=HOOK)
+        self.assertEqual(self.call(plugin, text="today", **params)["text"], "Join the celebration")
+        self.assertEqual(self.call(plugin, text="later", **params)["text"], "")
+        self.call(plugin, hook=HOOK, ok=False)
+        for bad in ["return {'action':'block'}", "kw['text'] = 'rewrite'",
+                    "await self.ctx.send.text('no', 'local-command')"]:
+            self.call(plugin.replace('kw["extra_prompt"] = "Join the celebration"', bad),
+                      text="today", ok=False, **params)
+
+    def test_post_hooks_only_change_text_or_block(self):
+        point = "maisaka.reply.before_post_process"
+        result = self.call(handler('kwargs["response"] += "!"\n'
+                                   'return {"action": "continue", "modified_kwargs": kwargs}', point),
+                           kind="after_reply", hook=HOOK, text="hello")
+        self.assertEqual((result["text"], result["blocked"]), ("hello!", False))
+        keep = self.call(handler('self.ctx.logger.debug("好" * 300)\nreturn None'),
+                         kind="before_send", hook=HOOK, text="")
+        self.assertEqual((keep["text"], keep["blocked"]), ("", False))
+        self.assertEqual(keep["logs"], ["好" * 170])
+        for hook_point, kind in [(point, "after_reply"), ("send_service.before_send", "before_send")]:
+            blocked = self.call(handler('return {"action": "block"}', hook_point),
+                                kind=kind, hook=HOOK, text="hello")
+            self.assertEqual((blocked["text"], blocked["blocked"]), ("", True))
+        params = dict(kind="before_send", hook=dict(HOOK, group_id="A"), text="hello")
+        for bad in ["kwargs['message']['message_info']['group_info']['group_id'] = 'B'",
+                    "kwargs['message']['processed_plain_text'] = 'hidden'",
+                    "kwargs['message']['raw_message'][0]['type'] = 'image'",
+                    "kwargs['message']['raw_message'][0]['data'] = 'x' * 16385",
+                    "kwargs['message']['raw_message'].append({})",
+                    "kwargs['stream_id'] = 'other'"]:
+            self.call(handler(bad + '\nreturn {"action": "continue", "modified_kwargs": kwargs}'),
+                      ok=False, **params)
+        self.call(handler("return None"), kind="before_send", ok=False)
+        self.call(handler("return None"), storage={"key": "x"}, ok=False, **params)
+        self.call(handler("return None"), kind="before_send", hook=HISTORY, ok=False)
+        self.call(handler("return None", point), kind="after_reply", hook=params["hook"], ok=False)
 
     def test_command_config_and_lifecycle(self):
         data = self.call(EXAMPLE, name="greet", text="Mira",

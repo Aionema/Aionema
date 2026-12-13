@@ -57,7 +57,7 @@ impl Install {
     fn check(&self) -> Result<(), HostError> {
         self.package().validate()?;
         self.package().manifest.validate_config(self.config())?;
-        if self.source == MAI || self.id() == compat::BIRTHDAY {
+        if self.source == MAI || compat::reserved(self.id()) {
             if self.source != MAI {
                 return Err(HostError::Forbidden);
             }
@@ -94,6 +94,25 @@ pub(super) fn installed(
         Ok(install)
     })
     .transpose()
+}
+
+/// Load only enabled hook owners. A disabled or command-only installation
+/// cannot affect an ordinary conversation or invalidate its delivery.
+pub(super) fn hooks(c: &Connection, life: &str) -> Result<Vec<Install>, HostError> {
+    let mut stmt = c.prepare(
+        "SELECT plugin FROM plugin_installs WHERE life=?1 AND json_extract(record,'$.enabled')=1
+         AND EXISTS (SELECT 1 FROM json_each(record,'$.current.package.manifest.components')
+         WHERE json_extract(value,'$.kind') IN ('filter_history','before_plan','after_reply','before_send'))
+         ORDER BY plugin"
+    )?;
+    let mut entries = Vec::new();
+    for row in stmt.query_map([life], |r| r.get::<_, String>(0))? {
+        let item = installed(c, life, &row?)?
+            .filter(|i| i.enabled)
+            .ok_or(StoreError::Stale)?;
+        entries.push(item);
+    }
+    Ok(entries)
 }
 
 /// Never pick by installation order when more than one plugin owns a name.
@@ -158,7 +177,7 @@ pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), Hos
                             && e.commit == proof.commit
                             && e.version == installed.package().manifest.version
                     }
-                    None => compat::matched(e),
+                    None => false,
                 }
         });
         if !active {
@@ -183,7 +202,7 @@ pub(super) fn import(c: &Connection, p: &Package) -> Result<(), HostError> {
     if id == EXAMPLE && p.digest()? == Package::example()?.digest()? {
         return Ok(());
     }
-    if id == EXAMPLE || id == compat::BIRTHDAY || id.starts_with("aionema.") {
+    if id == EXAMPLE || compat::reserved(id) || id.starts_with("aionema.") {
         return Err(HostError::Bad(
             "该标识属于内置或受支持的上游插件，请为自建插件选择其他标识。",
         ));
@@ -230,7 +249,11 @@ struct Listing {
 }
 
 fn category(meta: &Manifest) -> &'static str {
-    if meta.components.iter().any(|c| c.kind == "command") {
+    if meta
+        .components
+        .iter()
+        .any(|c| c.kind == "command" || hook(&c.kind))
+    {
         return "chat";
     }
     if meta.components.iter().any(|c| c.kind == "tool") {
@@ -281,31 +304,26 @@ impl Listing {
         })
     }
     fn upstream(e: catalog::Entry) -> Self {
-        let supported = compat::matched(&e);
-        let tool = compat::tested_tool(&e);
+        let tested = compat::tested(&e);
         let candidate = compat::eligible(&e);
-        let remote = (supported || candidate).then(|| e.clone());
-        let meta = if supported {
-            compat::manifest()
-        } else {
-            Manifest {
-                format: "maibot".into(),
-                id: e.id,
-                version: e.version,
-                name: e.name,
-                author: e.author,
-                license: e.license,
-                description: e.description,
-                tags: e.tags,
-                settings: vec![],
-                components: vec![],
-                capabilities: e.manifest["capabilities"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect(),
-            }
+        let remote = candidate.then(|| e.clone());
+        let meta = Manifest {
+            format: "maibot".into(),
+            id: e.id,
+            version: e.version,
+            name: e.name,
+            author: e.author,
+            license: e.license,
+            description: e.description,
+            tags: e.tags,
+            settings: vec![],
+            components: vec![],
+            capabilities: e.manifest["capabilities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
         };
         Self {
             source: MAI,
@@ -313,17 +331,14 @@ impl Listing {
             repository: e.repository,
             aliases: e.aliases,
             revision: e.commit,
-            reason: if supported {
-                compat::NOTICE.into()
-            } else if tool {
-                "已实测 side_reply 工具的本机模拟。只查看候选文本，不向聊天发送，不修改模型历史。"
-                    .into()
+            reason: if let Some(pin) = tested {
+                pin.description.into()
             } else if candidate {
                 "可下载固定版本进行静态检查，检查通过后才安装；运行能力待实际验证。".into()
             } else {
                 e.reason
             },
-            status: if supported || tool {
+            status: if tested.is_some() {
                 "compatible".into()
             } else if candidate {
                 "candidate".into()
@@ -363,6 +378,15 @@ impl Listing {
             self.status
         ))
     }
+    fn category(&self) -> &'static str {
+        if let Some(i) = &self.installed {
+            return category(&i.package().manifest);
+        }
+        if let Some(pin) = self.remote.as_ref().and_then(compat::tested) {
+            return if pin.hook.is_some() { "chat" } else { "tool" };
+        }
+        category(&self.meta)
+    }
     fn matches(&self, q: &Search, query: &str) -> bool {
         let filter = |value: &Option<String>, candidate: &str| {
             value
@@ -371,7 +395,7 @@ impl Listing {
         };
         filter(&q.source, self.source)
             && filter(&q.status, &self.status)
-            && filter(&q.category, category(&self.meta))
+            && filter(&q.category, self.category())
             && match q.view.as_deref() {
                 Some("installed") => self.installed.is_some(),
                 Some("updates") => self.upgrade(),
@@ -394,12 +418,24 @@ impl Listing {
         let i = self.installed.as_ref();
         let m = i.map_or(&self.meta, |v| &v.package().manifest);
         let mut row = serde_json::to_value(m)?;
-        let fields = json!({"source":self.source,"key":self.key(),"repository":self.repository,
-            "status":self.status,"reason":self.reason,"category":category(m),
+        let tested = self.remote.as_ref().and_then(compat::tested);
+        let proof = i.and_then(|v| v.package().upstream.as_ref());
+        let files = proof
+            .map(|p| {
+                p.modules
+                    .iter()
+                    .map(|(name, file)| json!({"name":format!("{name}.py"),"sha256":file.sha256}))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let fields = json!({"source":self.source,"key":self.key(),"repository":proof.map_or(&self.repository, |p| &p.repository),
+            "status":self.status,"reason":self.reason,"category":self.category(),
             "version_token":self.token(life),"installed":i.is_some(),"enabled":i.is_some_and(|v|v.enabled),
             "installed_version":i.map(|v|&v.package().manifest.version),
-            "upstream_commit":self.remote.as_ref().map(|e|&e.commit),
-            "simulation_only":self.remote.as_ref().is_some_and(compat::tested_tool),
+            "catalog_version":self.meta.version,"catalog_commit":self.remote.as_ref().map(|e|&e.commit),
+            "upstream_commit":proof.map(|p| &p.commit).or_else(||self.remote.as_ref().map(|e|&e.commit)),
+            "simulation_only":tested.is_some_and(|pin| pin.hook.is_none()),
+            "extra_files":files,"hook_kind":tested.and_then(|pin|pin.hook).or_else(||m.components.iter().find(|c|hook(&c.kind)).map(|c|c.kind.as_str())),
             "package_sha256":i.map(|v|sha(&v.package().code)),"update":self.upgrade(),
             "update_version":self.upgrade().then_some(&self.meta.version),"update_capabilities":self.meta.capabilities,
             "rollback_version":i.filter(|v|v.source==NATIVE).and_then(|v|v.previous.as_ref()).map(|r|&r.package.manifest.version),
@@ -441,7 +477,7 @@ impl Market {
                     if proof.commit == entry.revision
                         && proof.repository == entry.repository
                         && install.package().manifest.version == entry.meta.version
-                        && entry.remote.as_ref().is_some_and(compat::tested_tool)
+                        && entry.remote.as_ref().and_then(compat::tested).is_some()
                     {
                         entry.status = "compatible".into();
                     } else if proof.commit == entry.revision
@@ -596,6 +632,17 @@ pub(super) fn manage(
 ) -> Result<String, HostError> {
     let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
     let id = row.id().to_owned();
+    if let Some(p) = &fetched {
+        let expected = row.remote.as_ref().ok_or(HostError::Forbidden)?;
+        let proof = p.upstream.as_ref().ok_or(HostError::Forbidden)?;
+        if p.manifest.id != id
+            || p.manifest.version != expected.version
+            || proof.commit != expected.commit
+            || proof.repository != expected.repository
+        {
+            return Err(StoreError::Stale.into());
+        }
+    }
     if !matches!(row.status.as_str(), "compatible" | "inspected")
         && !(row.status == "candidate" && matches!(m.action.as_str(), "install" | "update"))
         && !matches!(m.action.as_str(), "remove" | "disable")
