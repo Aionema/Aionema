@@ -929,7 +929,9 @@ dialog::backdrop {
     align-items: stretch;
   }
   .research-bar button {
-    flex: 1;
+    flex: 1 1 44%;
+    min-height: 44px;
+    padding-inline: 6px;
   }
 }
 
@@ -1121,14 +1123,16 @@ dialog::backdrop {
   margin: 0;
   font-size: 14px;
 }
-#readout-table {
+#readout-table,
+#intervention-report table {
   width: 100%;
   border-collapse: collapse;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
-#readout-table caption {
+#readout-table caption,
+#intervention-report caption {
   caption-side: bottom;
   text-align: left;
   padding-top: 10px;
@@ -1136,17 +1140,22 @@ dialog::backdrop {
   font-size: 13px;
 }
 #readout-table th,
-#readout-table td {
+#readout-table td,
+#intervention-report th,
+#intervention-report td {
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
 }
-#readout-table th:first-child {
+#readout-table th:first-child,
+#intervention-report th:first-child {
   text-align: left;
 }
-#readout-table thead {
+#readout-table thead,
+#intervention-report thead {
   color: var(--muted);
 }
-#readout-table tbody th {
+#readout-table tbody th,
+#intervention-report tbody th {
   font-weight: 500;
 }
 #personality-refresh {
@@ -1881,6 +1890,96 @@ dialog::backdrop {
     gap: 8px 10px;
   }
 }
+#intervention-dialog {
+  width: min(660px, calc(100vw - 24px));
+  max-height: 92svh;
+  padding: 0 clamp(16px, 4vw, 26px) 18px;
+  overflow-wrap: anywhere;
+  scroll-padding-top: 76px;
+  overscroll-behavior: contain;
+}
+#intervention-dialog .rowhead {
+  justify-content: space-between;
+}
+#intervention-dialog button,
+#intervention-dialog select,
+#intervention-dialog summary {
+  min-height: 44px;
+}
+#intervention-dialog h3 {
+  font-size: 16px;
+  margin: 14px 0;
+  width: fit-content;
+}
+#intervention-dialog summary {
+  cursor: pointer;
+  color: var(--action);
+  font-weight: 600;
+  padding-block: 10px;
+}
+#intervention-status,
+#intervention-setup p,
+#intervention-meta {
+  margin: 6px 0;
+}
+#intervention-status:not(.feedback) {
+  color: var(--muted);
+}
+#intervention-status:empty {
+  display: none;
+}
+#intervention-setup,
+#intervention-results {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+#intervention-form,
+#intervention-inputs {
+  grid-template-columns: minmax(0, 1fr);
+}
+#intervention-inputs {
+  display: grid;
+  min-width: 0;
+  max-height: none;
+  padding: 8px 0;
+  gap: 6px;
+  border: 0;
+  overflow: visible;
+}
+#intervention-sample {
+  resize: vertical;
+  min-height: 74px;
+}
+#intervention-inputs .source-option {
+  min-height: 44px;
+  cursor: pointer;
+}
+#intervention-confirm {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--action);
+}
+#intervention-history {
+  width: 100%;
+}
+#intervention-meta {
+  white-space: pre-wrap;
+  font-size: 14px;
+}
+#intervention-hashes dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+#intervention-hashes dd {
+  margin: 2px 0 12px;
+  font: 13px/1.5 ui-monospace, monospace;
+}
+@media (max-width: 420px) {
+  #intervention-report table {
+    font-size: clamp(12px, 3.8vw, 14px);
+  }
+}
 #ethos-dialog {
   width: min(620px, calc(100vw - 24px));
   max-height: 92svh;
@@ -1888,7 +1987,8 @@ dialog::backdrop {
   scroll-padding-top: 72px;
   overscroll-behavior: contain;
 }
-#ethos-dialog header {
+#ethos-dialog header,
+#intervention-dialog header {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -1900,7 +2000,8 @@ dialog::backdrop {
 #ethos-dialog select {
   min-height: 44px;
 }
-#ethos-dialog .dialog-close button {
+#ethos-dialog .dialog-close button,
+#intervention-dialog .dialog-close button {
   min-width: 44px;
 }
 #ethos-context {

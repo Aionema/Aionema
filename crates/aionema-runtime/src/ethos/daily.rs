@@ -1,6 +1,8 @@
 //! Reconstruct one authorized personality trajectory from the native observation ledger.
 //! The caller owns consent and the exact scope. This module has no planner, action or sender.
 
+pub mod intervention;
+
 use super::{
     Error, EventInput, Result, require,
     text::{self, EventMetadata, History, TextEvent, TextKind},

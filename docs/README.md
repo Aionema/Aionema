@@ -10,6 +10,7 @@
 | 从旧档映射会话、预览并导入 · Review and import archived material | [旧档导入](guides/import.zh-CN.md) | [Archive import](guides/import.en.md) |
 | 首次获取 Ethos5M · Install on first use | [下载与复用](guides/ethos.zh-CN.md#first-download) | [Download and reuse](guides/ethos.en.md#first-download) |
 | 日常人格与外部规划 · Personality and the external planner | [启用持续人格](guides/ethos.zh-CN.md#live-personality) | [Enable persistent personality](guides/ethos.en.md#live-personality) |
+| 固定输入，比较人格状态 · Compare states on the same input | [人格干预](guides/research.zh-CN.md#personality-study) | [Personality interventions](guides/research.en.md#personality-study) |
 | 离线原文回放 · Offline text replay | [Ethos5M 推理](guides/ethos.zh-CN.md) | [Ethos5M inference](guides/ethos.en.md) |
 | 复跑基线、核验证据与成本 · Reproduce a baseline and audit its evidence and cost | [科研使用指南](guides/research.zh-CN.md) | [Research guide](guides/research.en.md) |
 | 使用模型服务重新推理 · Run fresh inference with a model provider | [模型服务接入](guides/providers.zh-CN.md) | [Model providers](guides/providers.en.md) |

@@ -670,6 +670,69 @@ mod enabled {
     }
 
     #[test]
+    fn personality_trials_lose_held_evidence_and_cannot_resume_after_regrant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(&dir.path().join("life"), false);
+        configure(&mut db, 0, Some(HASH)).unwrap();
+        observe(&mut db, "prior", "Moonbell means a night shift.");
+        observe(&mut db, "second", "A later observation");
+        let mut who = operator();
+        let branch = db
+            .enable_editor(&who, &room(), "test", 500, &NOW)
+            .unwrap()
+            .branch;
+        who.expected_branch = Some(branch.clone());
+        let inspect = |db: &mut Ledger| db.personality_experiment(&who, &room(), HASH, 500, &NOW);
+        let view = inspect(&mut db).unwrap();
+        assert_eq!(view.offer.observations, 2);
+        // A sentinel row is sufficient to check physical removal without weights.
+        db.connection
+            .execute(
+                "INSERT INTO personality_trials VALUES(?1,'test',?2,1,2,'second','{}')",
+                params![branch, serde_json::to_string(&room()).unwrap()],
+            )
+            .unwrap();
+        let count = |db: &Ledger| {
+            db.connection
+                .query_row("SELECT count(*) FROM personality_trials", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        observe(&mut db, "after", "A new observation");
+        assert_eq!(count(&db), 1);
+        observe(&mut db, "hold", "/knowledge hold prior");
+        assert_eq!(count(&db), 0);
+        assert!(inspect(&mut db).is_err());
+        db.disable_editor(&who, Some(&room())).unwrap();
+        let next = db
+            .enable_editor(&operator(), &room(), "test", 500, &NOW)
+            .unwrap();
+        let new_who = EditorIdentity {
+            expected_branch: Some(next.branch),
+            ..operator()
+        };
+        assert!(
+            db.personality_experiment(&new_who, &room(), HASH, 500, &NOW)
+                .is_ok()
+        );
+        for can_send in [false, true] {
+            db.grant_chat_scope(
+                Grant {
+                    scope: room(),
+                    can_send,
+                },
+                &NOW,
+            )
+            .unwrap();
+        }
+        assert!(
+            db.personality_experiment(&new_who, &room(), HASH, 500, &NOW)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn source_corrections_withdrawals_and_holds_rebuild_the_allowed_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = start(&dir.path().join("life"), false);

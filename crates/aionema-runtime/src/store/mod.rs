@@ -14,6 +14,7 @@ pub mod learning;
 pub mod life_archive;
 pub mod personality;
 pub mod personality_cache;
+pub mod personality_study;
 pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
@@ -34,7 +35,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -469,6 +470,7 @@ impl Ledger {
         tx.execute_batch("RELEASE state_change")?;
         if changed {
             personality_cache::retire(&tx, &snapshot, operation, room)?;
+            personality_study::retire(&tx, &snapshot, operation, room)?;
             branches::reconcile(&tx, &snapshot, operation, room, at)?;
             life_archive::retain_previous_anchor(&tx, snapshot.revision)?;
             if snapshot.is_shadow() && at > floor {

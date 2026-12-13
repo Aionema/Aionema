@@ -637,6 +637,7 @@ const personality = (() => {
   }
   function reset() {
     stopPolling();
+    interventions.bind(null);
     closeReadout();
     readout.hidden = true;
     current = null;
@@ -843,6 +844,12 @@ const personality = (() => {
     "目标投入",
     "疲劳",
   ];
+  const interventions = interventionPanel({
+    active,
+    matches,
+    axes,
+    formatSignal,
+  });
   function closeReadout() {
     readout.open = false;
     clearReadout();
@@ -978,6 +985,7 @@ const personality = (() => {
     if (!matches(s, data))
       throw new Error("主体或会话版本已变化，请重新读取。");
     s.data = data;
+    interventions.bind(s);
     closeReadout();
     readout.hidden = !readable(s);
     const fault = unavailable(s);
@@ -1981,6 +1989,303 @@ initialize().catch((e) => {
 
 function researchPath(suffix) {
   return "/api/rooms/" + encodeURIComponent(store.room) + "/research" + suffix;
+}
+function interventionPanel({ active, matches, axes, formatSignal }) {
+  const field = (name) => $("intervention-" + name);
+  const open = field("open"),
+    dialog = field("dialog"),
+    setup = field("setup"),
+    form = field("form"),
+    inputs = field("inputs"),
+    kind = field("kind"),
+    after = field("after"),
+    sample = field("sample"),
+    reason = field("reason"),
+    consent = field("confirm"),
+    run = field("run"),
+    history = field("history"),
+    notice = field("status");
+  const effects = {
+    zero_plastic: "模拟前将快权重矩阵 P 清零，本步仍允许更新。",
+    freeze_slow: "保留慢层原值，只将本步的慢层写入上限设为零。",
+    mask_affect: "模拟前将情感层 a 清零，其他状态保持不变。",
+    swap_earlier: "换入本会话指定观察后的完整状态，检索仍使用全部获准观察。",
+  };
+  let owner, session, expiry;
+
+  function clear() {
+    session?.controller.abort();
+    session = null;
+    form.reset();
+    setup.open = field("audit").open = false;
+    setup.hidden = field("results").hidden = field("reload").hidden = true;
+    run.disabled = inputs.disabled = true;
+    after.disabled = field("position").hidden = true;
+    after.removeAttribute("max");
+    for (const id of [
+      "context",
+      "status",
+      "effect",
+      "range",
+      "bytes",
+      "history",
+      "rows",
+      "meta",
+      "hashes",
+    ])
+      field(id).replaceChildren();
+    notice.classList.remove("feedback");
+  }
+  function bind(s) {
+    clearTimeout(expiry);
+    clear();
+    if (dialog.open) dialog.close();
+    owner = null;
+    open.hidden = true;
+    if (
+      !active(s) ||
+      !s.data.enabled ||
+      !s.data.available ||
+      !s.data.model ||
+      !s.room.can_send ||
+      !store.research ||
+      store.lifecycle !== "active"
+    )
+      return;
+    const remaining = store.research.expires_at - Date.now();
+    if (remaining <= 0) return;
+    if (Number.isFinite(remaining))
+      expiry = setTimeout(() => bind(null), remaining);
+    owner = s;
+    open.hidden = false;
+  }
+  function valid(s) {
+    return (
+      s &&
+      s === session &&
+      dialog.open &&
+      active(owner) &&
+      s.branch === store.research &&
+      !open.hidden
+    );
+  }
+  function fail(s, error) {
+    if (!valid(s)) return;
+    if ([401, 403, 404, 409].includes(error.status)) {
+      bind(null);
+      status("研究授权或检查点已变化，请重新打开研究分支。");
+      reload().catch((e) => status(e.message));
+      return;
+    }
+    if (s.basis && error.status === 400) {
+      inputs.disabled = false;
+      edited();
+      notice.textContent = "参数未通过检查，请核对消息、原因和干预范围。";
+    } else {
+      clear();
+      notice.textContent = "无法确认试验状态。请先重新读取分支记录。";
+      field("reload").hidden = false;
+    }
+    notice.classList.add("feedback");
+  }
+  function edited() {
+    const swap = kind.value === "swap_earlier";
+    after.disabled = field("position").hidden = !swap;
+    field("effect").textContent = effects[kind.value];
+    const bytes = new TextEncoder().encode(sample.value).length;
+    field("bytes").textContent = bytes + " / 1024 字节";
+    sample.setCustomValidity(bytes > 1024 ? "模拟消息最多 1024 字节。" : "");
+    const tooLong = Array.from(reason.value.trim()).length > 160;
+    reason.setCustomValidity(tooLong ? "操作原因最多 160 个字符。" : "");
+    consent.checked = false;
+    consent.disabled =
+      !sample.value.trim() ||
+      !reason.value.trim() ||
+      !sample.validity.valid ||
+      !reason.validity.valid ||
+      (swap && !after.validity.valid);
+    run.disabled = true;
+    notice.classList.toggle("feedback", bytes > 1024 || tooLong);
+    notice.textContent = bytes > 1024
+      ? sample.validationMessage
+      : tooLong
+        ? reason.validationMessage
+        : "";
+  }
+  function showTrial(trial) {
+    const { comparison: c, treatment } = trial;
+    const rows = axes.map((axis, i) => {
+      const tr = el("tr"),
+        name = el("th", axis);
+      name.scope = "row";
+      const delta = c.delta[i];
+      tr.append(
+        name,
+        el("td", formatSignal(c.baseline[i])),
+        el("td", formatSignal(c.treated[i])),
+        el("td", (delta > 0 ? "+" : "") + formatSignal(delta)),
+      );
+      return tr;
+    });
+    field("rows").replaceChildren(...rows);
+    field("meta").textContent = trial.operator + " · " +
+      new Date(trial.at).toLocaleString("zh-CN") + " · " + trial.reason;
+    field("audit").open = false;
+    field("hashes").replaceChildren(...[
+      ["试验编号", trial.id],
+      ["干预范围", effects[treatment.kind]],
+      ["人格模型绑定 SHA-256", session.basis.binding_sha256],
+      ["模拟消息 SHA-256", trial.sample_sha256],
+      ["两组共用输入 SHA-256", c.frame_sha256],
+      ["回滚点 · 干预前状态 SHA-256", c.before_sha256],
+      ["干预后、模拟前状态 SHA-256", c.intervened_sha256],
+      ["模拟后 · 对照组 SHA-256", c.baseline_sha256],
+      ["模拟后 · 干预组 SHA-256", c.after_sha256],
+    ].flatMap(([label, value]) => [el("dt", label), el("dd", value)]));
+  }
+  function showHistory(s) {
+    const trials = s.trials;
+    field("heading").textContent = "本分支记录 · " + trials.length + " / 32";
+    if (trials.length >= 32) setup.hidden = inputs.disabled = true;
+    field("results").hidden = false;
+    field("empty").hidden = trials.length > 0;
+    field("report").hidden = !trials.length;
+    history.replaceChildren(...trials.map((trial, i) => {
+      const { kind: value, after } = trial.treatment;
+      const action = Array.from(kind.options).find((o) => o.value === value);
+      const position = after ? " · 第 " + after + " 条后" : "";
+      return new Option(
+        "#" + (trials.length - i) + " · " + action.text + position + " · " + date(trial.at),
+        trial.id,
+      );
+    }));
+    if (trials.length) showTrial(trials[0]);
+  }
+  async function load() {
+    if (!active(owner) || !store.research || open.hidden) return;
+    clear();
+    const s = { branch: store.research, controller: new AbortController() };
+    session = s;
+    if (!dialog.open) dialog.showModal();
+    field("title").focus();
+    notice.textContent = "正在读取研究检查点…";
+    try {
+      const response = await request(
+        researchPath("/personality"), "GET", undefined, s.controller.signal,
+      );
+      const data = await response.json();
+      if (!valid(s)) return;
+      if (
+        !matches(owner, data) ||
+        data.branch !== s.branch.branch ||
+        data.checkpoint !== s.branch.checkpoint ||
+        data.experiment !== s.branch.experiment ||
+        data.version !== owner.data.version ||
+        data.model_version !== owner.data.model_version ||
+        data.binding_sha256 !== owner.data.binding_sha256 ||
+        !Number.isSafeInteger(data.observations) ||
+        data.observations < 0
+      )
+        return fail(s, { status: 409 });
+      const { observations } = data;
+      s.basis = {
+        life: data.life,
+        scope: data.scope,
+        checkpoint: data.checkpoint,
+        experiment: data.experiment,
+        version: data.version,
+        model_version: data.model_version,
+        observations,
+        binding_sha256: data.binding_sha256,
+      };
+      s.trials = data.trials;
+      field("context").textContent =
+        data.experiment + " · " + roomLabel(owner.room) +
+        " · 检查点 " + data.checkpoint + " · " + observations + " 条获准观察";
+      showHistory(s);
+      if (s.trials.length >= 32) {
+        notice.textContent = "本分支已记录 32 次试验，可在下方查看。";
+        return;
+      }
+      if (!observations) {
+        notice.textContent = "此检查点尚无获准观察。收到新消息后，请从新的研究检查点开始。";
+        return;
+      }
+      kind.querySelector('[value="swap_earlier"]').disabled = observations < 2;
+      after.max = String(observations - 1);
+      after.value = observations > 1 ? "1" : "";
+      field("range").textContent = "换入第几条观察后的状态（1–" + after.max + "）";
+      inputs.disabled = setup.hidden = false;
+      setup.open = !s.trials.length;
+      edited();
+    } catch (error) {
+      fail(s, error);
+    }
+  }
+  open.onclick = field("reload").onclick = load;
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) clear();
+  });
+  window.addEventListener("pagehide", () => {
+    dialog.close();
+    clear();
+  });
+  history.onchange = () => {
+    if (valid(session)) showTrial(session.trials[history.selectedIndex]);
+  };
+  field("example").onclick = () => {
+    sample.value = "大家准备周六去北坡看流星，你想一起来吗？";
+    edited();
+    sample.focus();
+  };
+  kind.onchange = after.oninput = sample.oninput = reason.oninput = edited;
+  consent.onchange = () => {
+    run.disabled = !consent.checked || consent.disabled;
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const s = session;
+    if (
+      !valid(s) ||
+      !s.basis ||
+      s.trials.length >= 32 ||
+      inputs.disabled ||
+      run.disabled ||
+      !consent.checked
+    )
+      return;
+    const treatment = { kind: kind.value };
+    if (kind.value === "swap_earlier") treatment.after = after.valueAsNumber;
+    const body = {
+      ...s.basis,
+      id: crypto.randomUUID(),
+      treatment,
+      sample: sample.value,
+      reason: reason.value.trim(),
+      confirm: true,
+    };
+    inputs.disabled = true;
+    notice.textContent = "正在本机计算。关闭窗口不会撤销已提交的试验。";
+    try {
+      const response = await request(
+        researchPath("/personality"), "POST", body, s.controller.signal,
+      );
+      const trial = await response.json();
+      if (!valid(s)) return;
+      if (trial.id !== body.id) return fail(s, { status: 409 });
+      s.trials.unshift(trial);
+      inputs.disabled = setup.open = false;
+      edited();
+      showHistory(s);
+      notice.textContent = s.trials.length >= 32
+        ? "对照已完成，本分支已达到 32 次记录上限。"
+        : "对照已完成，记录仅保存在本研究分支。";
+      field("heading").focus();
+    } catch (error) {
+      fail(s, error);
+    }
+  };
+  return { bind };
 }
 $("research-start").onclick = () => $("research-dialog").showModal();
 modal("research-form", "research-dialog", async (f) => {

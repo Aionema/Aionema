@@ -60,6 +60,17 @@ pub struct PersonalityEvent {
     pub reply_to_self: bool,
 }
 
+impl PersonalityEvent {
+    pub(super) fn from_observation((event, at): (&Event, i64)) -> Self {
+        Self {
+            id: event.id.clone(),
+            text: event.text.clone(),
+            at,
+            reply_to_self: matches!(&event.kind, EventKind::Message { reply_to: Some(link), .. } if link.to_subject),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalityBasis {
     pub life: LifeId,
@@ -160,7 +171,7 @@ impl Subject {
 
     // Iterate in observation order. IDs and timestamps alone cannot distinguish
     // events on opposite sides of a settings change within one millisecond.
-    fn personality_rows<'a>(
+    pub(super) fn personality_rows<'a>(
         &'a self,
         scope: &Scope,
         through: Option<&str>,
@@ -307,10 +318,10 @@ impl Snapshot {
         if rows.last().is_none_or(|(e, _)| e.id != through_event) {
             return Err(StoreError::Stale);
         }
-        Ok(rows.into_iter().map(|(e, at)| PersonalityEvent {
-            id: e.id.clone(), text: e.text.clone(), at,
-            reply_to_self: matches!(&e.kind, EventKind::Message {reply_to:Some(link), ..} if link.to_subject),
-        }).collect())
+        Ok(rows
+            .into_iter()
+            .map(PersonalityEvent::from_observation)
+            .collect())
     }
 
     pub(super) fn cancel_room_decisions(&mut self, scope: &Scope, at: i64) {

@@ -1,4 +1,5 @@
-//! Stateless, explicitly submitted research samples. No sender, catalog retrieval or persisted state.
+//! Local research samples and explicitly confirmed checkpoint interventions.
+mod intervention;
 use super::*;
 use aionema_life::{
     LifeId,
@@ -540,6 +541,7 @@ async fn timeout_discards_output_without_releasing_a_busy_worker() {
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .merge(intervention::routes())
         .route(
             "/api/rooms/{room}/research/ethos",
             post(probe::<EncodedSample>),

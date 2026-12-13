@@ -92,7 +92,7 @@ fn binding(db: &Connection, who: &EditorIdentity, scope: &Scope) -> Result<Optio
         .optional()?
         .map(Branch))
 }
-fn editor(
+pub(super) fn editor(
     tx: &Transaction<'_>,
     state: &Snapshot,
     who: &EditorIdentity,

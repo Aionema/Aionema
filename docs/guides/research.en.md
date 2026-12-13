@@ -17,6 +17,30 @@ The question is whether an unaddressed invitation reaches the subject before the
 
 Research mode applies controlled interventions at a checkpoint and has time-limited edit rights. An independent life branch receives a fresh LifeId and a persistent record of its selected starting material. Record both LifeIds, the fork revision, source versions, subsequent conversations and withdrawals when comparing their behavior. [Create a life branch](chat.en.md#life-branches)
 
+<a id="personality-study"></a>
+
+## Compare two personality states on the same invitation
+
+“We're watching meteors on the north slope this Saturday. Want to join us?” What would change if Aionema read that invitation with an earlier personality state? This experiment measures one local Ethos5M transition. It makes no language model call and never posts the invitation.
+
+1. [Enable Ethos5M](ethos.en.md#live-personality) in a test room. Collect at least two eligible observations in daily mode and check the count in the [readout panel](ethos.en.md#state-readout). Daily messages use the external planner and can incur charges.
+2. Start research mode, name the branch and open **人格干预**. Check the room, checkpoint and observation count. Later messages stay out of this comparison.
+3. Select **换入较早状态** and enter 1 to use the state after the first observation. Select **填入示例**, enter the reason, confirm and run. The invitation accepts up to 1,024 UTF-8 bytes and the reason up to 160 characters.
+4. The change column subtracts the control from the treatment. Open **查看操作审计与回滚点** to compare SHA-256 hashes of the starting state, shared input and control result across runs. Each run starts independently at the same checkpoint.
+
+![Eight readings and paired differences on a simulated invitation](../../assets/screens/personality-study.png)
+
+| Intervention | Change applied to the simulated step |
+| --- | --- |
+| Clear fast weights | Set the previous matrix P to zero. Allow updates during the step. |
+| Freeze slow writes | Set the slow write cap to zero, preserving the previous value. |
+| Mask affect | Zero the affect state before the step and leave the other layers intact. |
+| Use an earlier state | Replace the full state with one from an earlier observation. Indices start at 1 and must precede the final observation. |
+
+Both arms use the same message, retrieval from the entire authorized history and zero elapsed time. The uncalibrated readings cannot establish whether the planner would accept the invitation. Each branch holds up to 32 records with the operator, reason, sample hash, readings and state hashes. The host discards the simulated text. Keep private content out of the reason.
+
+Closing research mode ends access. Life archives exclude the trial records. Withdrawal, confidentiality changes or corrections that invalidate the observation prefix clear affected comparisons. If a grant or checkpoint changes, review the room in daily mode and start a fresh branch. Trials leave daily personality unchanged.
+
 ## Reproduce the run
 
 From a checkout of this repository, use Rust 1.85 or newer and a C compiler. Fetch the locked dependencies once, then run offline.

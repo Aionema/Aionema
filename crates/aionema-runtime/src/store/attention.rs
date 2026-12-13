@@ -594,11 +594,25 @@ impl Ledger {
         let pages: u64 = self
             .connection
             .pragma_query_value(None, "page_count", unsigned_count)?;
-        let trial_record_bytes = self.connection.query_row(
-            "SELECT COALESCE(SUM(length(CAST(result AS BLOB))),0) FROM research_trials",
-            [],
-            unsigned_count,
-        )?;
+        // Read-only inspections also support ledgers predating either trial table.
+        let version = self
+            .connection
+            .pragma_query_value(None, "user_version", unsigned_count)?;
+        let mut trial_record_bytes = 0;
+        if version >= 2 {
+            trial_record_bytes = self.connection.query_row(
+                "SELECT COALESCE(SUM(length(CAST(result AS BLOB))),0) FROM research_trials",
+                [],
+                unsigned_count,
+            )?;
+        }
+        if version >= 15 {
+            trial_record_bytes += self.connection.query_row(
+                "SELECT COALESCE(SUM(length(CAST(record AS BLOB))),0) FROM personality_trials",
+                [],
+                unsigned_count,
+            )?;
+        }
         let wal_bytes = match self
             .connection
             .path()

@@ -110,6 +110,7 @@
 !/assets/screens/ethos-probe.png
 !/assets/screens/ethos-text.png
 !/assets/screens/personality-consent.png
+!/assets/screens/personality-study.png
 !/crates/aionema-migration/tests/lifebundle_cli.rs
 !/crates/aionema-gateway/tests/life_archive/
 !/crates/aionema-gateway/tests/life_archive/mod.rs

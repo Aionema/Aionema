@@ -222,7 +222,7 @@ impl Settings {
         })
     }
 
-    fn with_login<T>(
+    pub(crate) fn with_login<T>(
         &mut self,
         who: &EditorIdentity,
         operation: impl FnOnce(&Connection) -> Result<T, HostError>,

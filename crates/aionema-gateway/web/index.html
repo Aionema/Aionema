@@ -129,6 +129,9 @@
             <span id="ethos-fault" hidden>神经探针的本地模型未通过校验。</span>
           </div>
           <div>
+            <button type="button" id="intervention-open" aria-haspopup="dialog" hidden>
+              人格干预
+            </button>
             <button type="button" id="ethos-open" hidden>Ethos-5M 探针</button>
             <button id="probe-open">预览分支</button
             ><button id="research-close">退出研究</button>
@@ -839,6 +842,87 @@
         ><button class="primary" type="submit">建立研究分支</button>
         <p class="feedback" role="status"></p>
       </form>
+    </dialog>
+    <dialog id="intervention-dialog" aria-labelledby="intervention-title">
+      <header class="rowhead">
+        <h2 id="intervention-title" tabindex="-1">人格干预</h2>
+        <form method="dialog" class="dialog-close">
+          <button aria-label="关闭人格干预">×</button>
+        </form>
+      </header>
+      <p class="meta" id="intervention-context"></p>
+      <p id="intervention-status" role="status"></p>
+      <button type="button" id="intervention-reload" hidden>重新读取分支</button>
+      <details id="intervention-setup" hidden>
+        <summary>新建试验</summary>
+        <p>
+          每次从研究检查点的获准观察重建人格。对照组与干预组使用相同的消息和检索结果，时间间隔为零。干预只影响这一步，不外发，不写入日常状态。每个分支最多记录 32 次。
+        </p>
+        <form id="intervention-form" class="fields" autocomplete="off">
+          <fieldset id="intervention-inputs">
+            <label>
+              干预方式
+              <select id="intervention-kind" aria-describedby="intervention-effect">
+                <option value="zero_plastic">清零快权重矩阵 P</option>
+                <option value="freeze_slow">冻结慢层写入</option>
+                <option value="mask_affect">遮蔽情感层 a</option>
+                <option value="swap_earlier">换入较早状态</option>
+              </select>
+            </label>
+            <label id="intervention-position" hidden>
+              <span id="intervention-range"></span>
+              <input id="intervention-after" type="number" min="1" step="1" required disabled />
+            </label>
+            <p id="intervention-effect" class="small"></p>
+            <div class="rowhead">
+              <label for="intervention-sample">模拟新消息</label>
+              <button type="button" class="quiet" id="intervention-example">填入示例</button>
+            </div>
+            <textarea id="intervention-sample" rows="2" required spellcheck="false"
+              aria-describedby="intervention-bytes"></textarea>
+            <p id="intervention-bytes" class="small"></p>
+            <label>
+              操作原因
+              <input id="intervention-reason" required spellcheck="false"
+                placeholder="说明这次试验想比较什么，最多 160 个字符" />
+            </label>
+            <p class="small">
+              本分支记录操作人、原因、样本摘要、读数和校验哈希。模拟消息不保存原文，请勿将原文写入原因。
+            </p>
+            <label class="source-option">
+              <input id="intervention-confirm" type="checkbox" required />
+              我确认仅在本分支运行一次并保存试验记录。
+            </label>
+            <button type="submit" class="primary" id="intervention-run" disabled>运行干预对照</button>
+          </fieldset>
+        </form>
+      </details>
+      <section id="intervention-results" aria-labelledby="intervention-heading" hidden>
+        <h3 id="intervention-heading" tabindex="-1">本分支记录</h3>
+        <p id="intervention-empty" class="small">还没有试验记录。</p>
+        <div id="intervention-report" hidden>
+          <label class="sr" for="intervention-history">选择试验记录</label>
+          <select id="intervention-history"></select>
+          <p id="intervention-meta"></p>
+          <table>
+            <caption>变化为干预组读数减去对照组读数。</caption>
+            <thead>
+              <tr>
+                <th scope="col">维度</th>
+                <th scope="col">对照</th>
+                <th scope="col">干预</th>
+                <th scope="col">变化</th>
+              </tr>
+            </thead>
+            <tbody id="intervention-rows"></tbody>
+          </table>
+          <details id="intervention-audit">
+            <summary>查看操作审计与回滚点</summary>
+            <p class="small">下次试验从干预前的状态独立起步，无需恢复日常人格。</p>
+            <dl id="intervention-hashes"></dl>
+          </details>
+        </div>
+      </section>
     </dialog>
     <dialog id="ethos-dialog" aria-labelledby="ethos-title">
       <header class="rowhead">
