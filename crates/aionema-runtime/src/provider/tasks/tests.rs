@@ -91,6 +91,46 @@ fn native_protocols_keep_inline_images_and_model_paths_distinct() {
 }
 
 #[test]
+fn task_fingerprints_track_timeout_and_only_relevant_generation_parameters() {
+    use ModelTask::*;
+    let base = service("openai_compatible", "local", "127.0.0.1:1", "fixture").profile;
+    let mut tuned = base.clone();
+    tuned.max_output_tokens = 4096.try_into().unwrap();
+    tuned.top_p = Some(serde_json::Number::from_f64(0.75).unwrap());
+    let png = sample_png().unwrap();
+    let original = base.task_request(TaskInput::Vision(&png)).unwrap();
+    assert_eq!(original["max_tokens"], 1024);
+    assert!(original.get("top_p").is_none());
+    let custom = tuned.task_request(TaskInput::Vision(&png)).unwrap();
+    assert_eq!(custom["max_tokens"], 4096);
+    assert_eq!(custom["top_p"], 0.75);
+    assert_ne!(
+        base.task_fingerprint(Vision).unwrap(),
+        tuned.task_fingerprint(Vision).unwrap()
+    );
+    for input in [
+        TaskInput::TextEmbedding("example"),
+        TaskInput::ImageEmbedding(&png),
+    ] {
+        let task = input.task();
+        assert_eq!(
+            base.task_fingerprint(task).unwrap(),
+            tuned.task_fingerprint(task).unwrap()
+        );
+        let body = tuned.task_request(input).unwrap();
+        assert!(body.get("top_p").is_none() && body.get("max_tokens").is_none());
+    }
+    tuned = base.clone();
+    tuned.timeout_seconds = 42.try_into().unwrap();
+    for task in ModelTask::ALL {
+        assert_ne!(
+            base.task_fingerprint(task).unwrap(),
+            tuned.task_fingerprint(task).unwrap()
+        );
+    }
+}
+
+#[test]
 fn probes_use_vllm_messages_and_do_not_grant_evidence_access() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = server.local_addr().unwrap().to_string();

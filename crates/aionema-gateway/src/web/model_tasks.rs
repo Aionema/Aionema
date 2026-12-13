@@ -1,11 +1,11 @@
 //! Life-wide model assignments. Only a fixed synthetic probe crosses the network here.
 
 use super::*;
-use crate::config::Settings;
+use crate::config::{ModelTuning, Settings};
 use aionema_life::LifeId;
 use aionema_runtime::{
     provider::{
-        Profile, ProviderError,
+        ProviderError,
         tasks::{ModelTask, TaskProbe},
     },
     store::binding::ModelRef,
@@ -20,6 +20,8 @@ struct Binding {
     name: String,
     generation: String,
     probe: TaskProbe,
+    #[serde(default)]
+    invalidated: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,14 +57,15 @@ pub(super) struct TaskBindings {
 impl TaskBindings {
     pub(super) fn read(c: &Connection, life: LifeId) -> Result<Self, HostError> {
         let mut services = BTreeMap::new();
-        let mut configs = c.prepare("SELECT config FROM profiles WHERE name=?1")?;
+        let tuning = ModelTuning::read(c, life)?;
         for (name, pin) in Settings::registry(c)? {
-            let encoded: String = configs.query_row([&name], |r| r.get(0))?;
-            let profile: Profile = serde_json::from_str(&encoded)?;
-            let fingerprints = ModelTask::ALL
-                .into_iter()
-                .filter_map(|task| profile.task_fingerprint(task).ok().map(|hash| (task, hash)))
-                .collect();
+            let profile = tuning.profile(c, &pin)?;
+            let mut fingerprints = BTreeMap::new();
+            for task in ModelTask::ALL {
+                if let Some(hash) = profile.fingerprint(&tuning, task)? {
+                    fingerprints.insert(task, hash);
+                }
+            }
             services.insert(name, Service { pin, fingerprints });
         }
         let mut items = BTreeMap::new();
@@ -108,6 +111,9 @@ impl TaskBindings {
     }
 
     fn matches(&self, task: ModelTask, binding: &Binding) -> Option<&ModelRef> {
+        if binding.invalidated {
+            return None;
+        }
         let service = self
             .service(task, &binding.name, &binding.generation)
             .ok()?;
@@ -115,6 +121,46 @@ impl TaskBindings {
             .probe
             .matches(task, service.fingerprints.get(&task)?)
             .then_some(&service.pin)
+    }
+
+    /// Retire only affected assignments and attempts, even if a later edit restores
+    /// the old values. An in-flight probe cannot publish a result for an old revision.
+    pub(super) fn invalidate_changed(mut self, c: &Connection) -> Result<(), HostError> {
+        let after = Self::read(c, self.life)?;
+        for task in ModelTask::ALL {
+            let changed = |name: &str| {
+                self.services
+                    .get(name)
+                    .and_then(|s| s.fingerprints.get(&task))
+                    != after
+                        .services
+                        .get(name)
+                        .and_then(|s| s.fingerprints.get(&task))
+            };
+            let Some(item) = self.items.get_mut(&task) else {
+                continue;
+            };
+            let mut dirty = false;
+            if let Some(binding) = &mut item.binding {
+                if !binding.invalidated && changed(&binding.name) {
+                    binding.invalidated = true;
+                    dirty = true;
+                }
+            }
+            if let Some(last) = &mut item.last {
+                if last.error.is_none() && (changed(&last.name) || (dirty && last.probe.is_none()))
+                {
+                    last.probe = None;
+                    last.error = Some("任务参数已变化，请重新测试。".into());
+                    dirty = true;
+                }
+            }
+            if dirty {
+                item.version = item.version.checked_add(1).ok_or(StoreError::Stale)?;
+                self.persist(c, task)?;
+            }
+        }
+        Ok(())
     }
 
     /// Only a current, tested profile can be resolved. The host checks evidence access
@@ -184,6 +230,17 @@ fn authorized<T>(
     expected: Option<LifeId>,
     work: impl FnOnce(&Connection, &mut TaskBindings) -> Result<T, HostError>,
 ) -> Result<T, HostError> {
+    with_operator(app, who, expected, |c, life| {
+        work(c, &mut TaskBindings::read(c, life)?)
+    })
+}
+
+pub(super) fn with_operator<T>(
+    app: &App,
+    who: &EditorIdentity,
+    expected: Option<LifeId>,
+    work: impl FnOnce(&Connection, LifeId) -> Result<T, HostError>,
+) -> Result<T, HostError> {
     if app.is_shadow() {
         return Err(HostError::Forbidden);
     }
@@ -201,8 +258,7 @@ fn authorized<T>(
             }
             Ok(life)
         };
-        let mut tasks = TaskBindings::read(c, check()?)?;
-        let result = work(c, &mut tasks)?;
+        let result = work(c, check()?)?;
         if expected.is_some() {
             Settings::login_expiry(c, who)?;
             check()?;
@@ -260,7 +316,7 @@ async fn probe(
         let (model, version) = authorized(&app, &who, Some(x.life), |c, tasks| {
             let pin = tasks.service(x.task, &x.name, &x.generation)?.pin.clone();
             let item = tasks.edit(x.task, x.version)?;
-            let model = Settings::connect_task_pin(c, &pin)?;
+            let model = Settings::connect_task_pin(c, x.life, &pin, x.task)?;
             item.last = Some(Attempt {
                 id,
                 name: x.name.clone(),
@@ -337,6 +393,7 @@ async fn bind(
                     name: last.name.clone(),
                     generation: last.generation.clone(),
                     probe: last.probe.clone().ok_or(StoreError::Stale)?,
+                    invalidated: false,
                 };
                 tasks.matches(x.task, &binding).ok_or(StoreError::Stale)?;
                 Some(binding)

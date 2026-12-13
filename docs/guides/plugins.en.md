@@ -2,7 +2,7 @@
 
 [简体中文](plugins.zh-CN.md) · [Docs](../README.md) · [Deployment](deploy.en.md) · [Chat](chat.en.md)
 
-For `main` with the native Python SDK `1.2.0`. Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
+For `main` and `0.1.0-alpha.21` with the native Python SDK `1.2.0`. Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
 
 ## Installation and activation
 

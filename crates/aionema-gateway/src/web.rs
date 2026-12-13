@@ -12,6 +12,7 @@ mod intake;
 mod learning_settings;
 mod life_archive;
 mod model_tasks;
+mod model_tuning;
 mod personality;
 mod platforms;
 mod plugins;
@@ -900,6 +901,7 @@ pub fn router(app: App) -> Router {
             .merge(intake::routes())
             .merge(learning_settings::routes())
             .merge(model_tasks::routes())
+            .merge(model_tuning::routes())
             .merge(personality::routes())
             .merge(plugins::routes())
             .merge(reflection::routes())
@@ -955,6 +957,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("../web/appearance.css"),
+                )
+            }),
+        )
+        .route(
+            "/model-tuning.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/model-tuning.css"),
+                )
+            }),
+        )
+        .route(
+            "/model-tuning.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/model-tuning.js"),
                 )
             }),
         )

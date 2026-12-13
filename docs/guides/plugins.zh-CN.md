@@ -2,7 +2,7 @@
 
 [English](plugins.en.md) · [文档首页](../README.md) · [部署指南](deploy.zh-CN.md) · [聊天指南](chat.zh-CN.md)
 
-适用于 `main` 和原生 Python SDK `1.2.0`。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
+适用于 `main`、`0.1.0-alpha.21` 和原生 Python SDK `1.2.0`。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
 
 ## 安装和启用
 

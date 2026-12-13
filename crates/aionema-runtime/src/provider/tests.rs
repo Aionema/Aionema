@@ -9,6 +9,132 @@ fn profile(provider: &str) -> Profile {
 }
 
 #[test]
+fn sampling_and_reasoning_follow_the_selected_wire_protocol() {
+    for (provider, model, effort, expected) in [
+        (
+            "openai",
+            "test-model",
+            "low",
+            json!({"reasoning":{"effort":"low"}}),
+        ),
+        (
+            "openai_compatible",
+            "test-model",
+            "low",
+            json!({"reasoning_effort":"low"}),
+        ),
+        (
+            "openai_compatible",
+            "test-model",
+            "custom-v1",
+            json!({"reasoning_effort":"custom-v1"}),
+        ),
+        (
+            "deepseek",
+            "deepseek-flash",
+            "none",
+            json!({"thinking":{"type":"disabled"}}),
+        ),
+        (
+            "deepseek",
+            "deepseek-v4-pro",
+            "max",
+            json!({"thinking":{"type":"enabled"},"reasoning_effort":"max"}),
+        ),
+        (
+            "qwen",
+            "qwen4-max",
+            "high",
+            json!({"reasoning_effort":"high"}),
+        ),
+        (
+            "qwen",
+            "qwen3.8-flash",
+            "medium",
+            json!({"reasoning_effort":"medium"}),
+        ),
+        (
+            "gemini",
+            "models/gemini-3.1-pro-preview",
+            "medium",
+            json!({"thinkingConfig":{"thinkingLevel":"MEDIUM"}}),
+        ),
+        (
+            "gemini",
+            "gemini-4-hydrogen",
+            "xhigh",
+            json!({"thinkingConfig":{"thinkingLevel":"XHIGH"}}),
+        ),
+    ] {
+        let p: Profile = serde_json::from_value(json!({
+            "provider":provider, "model":model, "base_url":"https://example.invalid/v1",
+            "reasoning":{"effort":effort}, "temperature":0.5, "top_p":0.97,
+        }))
+        .unwrap();
+        p.endpoint().unwrap();
+        let body = p.request("instructions", "input");
+        let parameters = if provider == "gemini" {
+            assert!(body.get("temperature").is_none() && body.get("top_p").is_none());
+            assert!(body.get("reasoning_effort").is_none());
+            assert_eq!(body["generationConfig"]["topP"], 0.97);
+            &body["generationConfig"]
+        } else {
+            assert_eq!(body["top_p"], 0.97);
+            &body
+        };
+        assert_eq!(parameters["temperature"], 0.5);
+        for key in [
+            "thinking",
+            "thinkingConfig",
+            "reasoning",
+            "reasoning_effort",
+        ] {
+            assert_eq!(parameters.get(key), expected.get(key), "{model} {key}");
+        }
+    }
+}
+
+#[test]
+fn invalid_effort_or_sampling_settings_fail_before_credentials_are_resolved() {
+    for (provider, model, effort) in [
+        ("openai", "test-model", "custom"),
+        ("openai", "gpt-4.1-mini", "low"),
+        ("openai", "gpt-5.4-2026-03-05", "max"),
+        ("openai", "gpt-6-astra", "none"),
+        ("openai_compatible", "test-model", ""),
+        ("openai_compatible", "test-model", "low high"),
+        (
+            "openai_compatible",
+            "test-model",
+            "a12345678901234567890123456789012",
+        ),
+        ("deepseek", "deepseek-flash", "medium"),
+        ("qwen", "qwen-plus", "high"),
+        ("qwen", "qwen3.8-2.4t-a95b", "none"),
+        ("gemini", "gemini-2.5-flash", "low"),
+        ("gemini", "gemini-3-pro-preview", "medium"),
+        ("gemini", "gemini-3.1-pro-preview", "minimal"),
+    ] {
+        let p: Profile = serde_json::from_value(json!({
+            "provider":provider, "model":model, "base_url":"https://example.invalid/v1",
+            "api_key_env":"TEST_KEY", "reasoning":{"effort":effort}
+        }))
+        .unwrap();
+        assert!(!p.supports_reasoning_effort(effort));
+        assert!(matches!(
+            ApiModel::connect("fixture", p, vec![], |_| panic!()),
+            Err(ProviderError::Config(_))
+        ));
+    }
+    for (top_p, valid) in [(-0.1, false), (0.0, true), (1.0, true), (1.1, false)] {
+        let p: Profile =
+            serde_json::from_value(json!({"provider":"openai","model":"test-model","top_p":top_p}))
+                .unwrap();
+        assert_eq!(p.endpoint().is_ok(), valid);
+    }
+}
+
+#[test]
 fn official_endpoints_and_workspace_prefixes_are_preserved() {
     for (provider, expected) in [
         ("openai", "https://api.openai.com/v1/responses"),
@@ -162,8 +288,10 @@ fn budget_quotes_count_the_authorized_full_payload_with_the_selected_protocol() 
                 assert_eq!(body["model"], "test-model");
                 assert!(body["input"].as_str().unwrap().contains("Will you sing?"));
                 assert!(body.get("store").is_none());
+                assert!(body.get("top_p").is_none());
             } else {
                 let b = &body["generateContentRequest"];
+                assert_eq!(b["generationConfig"]["topP"], 0.42);
                 assert_eq!(b["model"], "models/test-model");
                 assert!(b["systemInstruction"]["parts"][0]["text"].is_string());
                 assert!(
@@ -178,6 +306,7 @@ fn budget_quotes_count_the_authorized_full_payload_with_the_selected_protocol() 
         });
         let mut p = profile(provider);
         p.base_url = Some(base);
+        p.top_p = Some(serde_json::Number::from_f64(0.42).unwrap());
         p.api_key_env = Some("TEST_TOKEN".into());
         let scope = Scope {
             platform: "fixture".into(),

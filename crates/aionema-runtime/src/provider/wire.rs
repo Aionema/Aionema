@@ -95,19 +95,35 @@ impl Profile {
             }
         };
         if let Some(reasoning) = &self.reasoning {
-            if self.provider == Provider::Openai {
-                body["reasoning"] = json!({"effort":reasoning.effort});
-            } else {
-                body["reasoning_effort"] = json!(reasoning.effort);
+            let effort = reasoning.effort.as_str();
+            match self.provider {
+                Provider::Openai => body["reasoning"] = json!({"effort":effort}),
+                Provider::Gemini => {
+                    body["generationConfig"]["thinkingConfig"] =
+                        json!({"thinkingLevel":effort.to_ascii_uppercase()});
+                }
+                Provider::Deepseek if effort == "none" => {
+                    body["thinking"] = json!({"type":"disabled"});
+                }
+                Provider::Deepseek => {
+                    body["thinking"] = json!({"type":"enabled"});
+                    body["reasoning_effort"] = json!(effort);
+                }
+                Provider::Qwen | Provider::OpenaiCompatible => {
+                    body["reasoning_effort"] = json!(effort);
+                }
             }
         }
+        let (parameters, top_p) = if self.provider == Provider::Gemini {
+            (&mut body["generationConfig"], "topP")
+        } else {
+            (&mut body, "top_p")
+        };
         if let Some(value) = &self.temperature {
-            let parameters = if self.provider == Provider::Gemini {
-                &mut body["generationConfig"]
-            } else {
-                &mut body
-            };
             parameters["temperature"] = Value::Number(value.clone());
+        }
+        if let Some(value) = &self.top_p {
+            parameters[top_p] = Value::Number(value.clone());
         }
         body
     }

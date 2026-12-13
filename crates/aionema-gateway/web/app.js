@@ -364,7 +364,10 @@ function navigate(view) {
   }[view];
   document.dispatchEvent(new Event("aionema-plugins-context"));
   if (view === "models") renderModels();
-  else window.modelTasks.reset();
+  else {
+    window.modelTasks.reset();
+    window.modelTuning.reset();
+  }
   if (view === "platforms") renderPlatforms();
 }
 function mediaUrl(m, branch = false) {
@@ -384,6 +387,8 @@ function media(m, alt, branch = false) {
 }
 async function reload() {
   window.modelTasks.reset();
+  window.modelTuning.reset();
+  $("chat-tuning").disabled = true;
   store.dailyReady = false;
   $("add-model").disabled = true;
   $("profile-list").inert = $("binding-history").inert = true;
@@ -1613,6 +1618,15 @@ function renderModelRows(room, version) {
       b.disabled = active || !canManageLife();
       if (!active) b.title = lifeScope();
       const actions = el("div", undefined, "rowhead");
+      if (p.name) {
+        const settings = button(uiText("参数", "Parameters"), () =>
+          window.modelTuning.profile(p, settings),
+        );
+        settings.className = "profile-tuning";
+        settings.setAttribute("aria-label", uiText("模型参数", "Model parameters") + " · " + p.name);
+        settings.setAttribute("aria-haspopup", "dialog");
+        actions.append(settings);
+      }
       if (p.name && !active && version === 0)
         actions.append(
           button(uiText("先模拟比较", "Simulate first"), () =>
@@ -1627,6 +1641,7 @@ function renderModelRows(room, version) {
 }
 function renderModels() {
   window.modelTasks.render();
+  $("chat-tuning").disabled = !canManageLife();
   const room = store.room;
   const generation = ++bindingFetch;
   $("profile-list").inert = $("binding-history").inert = !canManageLife();
@@ -2250,6 +2265,8 @@ $("add-room").onclick = () => $("room-dialog").showModal();
 $("add-model").onclick = () => {
   if (canManageLife()) $("model-dialog").showModal();
 };
+$("chat-tuning").onclick = () =>
+  window.modelTuning.task("chat", $("chat-tuning"), selectedModel());
 modal("room-form", "room-dialog", async (f) => {
   const r = await api("/api/rooms", "POST", {
     platform: f.platform,
@@ -2269,6 +2286,8 @@ modal("model-form", "model-dialog", async (f) => {
   const config = { provider: f.provider, model: f.model.trim() };
   if (f.base_url.trim()) config.base_url = f.base_url.trim();
   if (f.effort.trim()) config.reasoning = { effort: f.effort.trim() };
+  for (const key of ["temperature","top_p","max_output_tokens","timeout_seconds"])
+    if (f[key]?.trim()) config[key] = Number(f[key]);
   const profiles = await api("/api/profiles", "POST", {
     name: f.name.trim(),
     config,

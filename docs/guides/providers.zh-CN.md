@@ -10,6 +10,26 @@
 
 <a id="switch-model"></a>
 
+<a id="parameters"></a>
+
+## 调整模型与任务参数
+
+选「模型服务 → 规划与回答 → 任务参数」，设置日常对话的温度、Top P、最大输出、思考力度和超时。视觉理解有独立的「任务参数」。文字向量和图片向量只设置超时。
+
+点具体模型右侧的「参数」可单独覆盖任意一项。也可以在「添加服务」中展开「自定义模型参数」。每个字段优先使用模型值，留空时继承当前任务值。两处都留空时，最大输出为 1024 tokens，超时为 60 秒，其余项由服务决定。切换「参考任务」或「参考模型」可预览生效值及来源。清空单项或点「全部清空」，再保存即可恢复继承。仅调整参数时无需重输密钥。
+
+例如，视觉任务使用温度 `0.45`、Top P `0.9`、最大输出 `2200`、思考力度 `low`。模型将温度改为 `0.2`、思考力度改为 `high` 后，仍沿用任务的 Top P 和最大输出。参数对该人格所有会话生效。已发出的调用使用发起时的参数。修改会影响测量结果时，需重新试测相关任务，或重新比较受影响的模型。
+
+| 设置 | 范围和使用方式 |
+| --- | --- |
+| 温度 | 0–2，较低值通常让输出更集中 |
+| Top P | 0–1，限制采样时考虑的累计概率范围 |
+| 最大输出 | 1–131072 tokens，仍受模型与研究实验预算限制 |
+| 思考力度 | 按模型和协议选择，兼容网关可手填级别 |
+| 超时 | 1–600 秒 |
+
+恒宇显示实际提交的参数。供应商可能对特定模型或思考模式限制采样设置。例如 [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)会忽略温度。详见 [OpenAI 推理](https://developers.openai.com/api/docs/guides/reasoning/)、[Gemini 思考](https://ai.google.dev/gemini-api/docs/thinking) 和 [Qwen 兼容接口](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions)。
+
 <a id="task-models"></a>
 
 ## 为识图和检索选择模型
@@ -59,7 +79,7 @@ cp docs/guides/providers.example.json providers.local.json
 
 每份配置都可设置 `max_output_tokens`（默认每次 1024）、`timeout_seconds`（默认 60 秒）及可选的 `temperature`。使用固定采样设置的模型时省略温度。Chat Completions 默认通过 `max_tokens` 传递输出上限，若所选模型要求新字段，在配置中加入 `"chat_token_field": "max_completion_tokens"`。
 
-若所选模型支持推理强度，可在配置中加入 `"reasoning": {"effort":"low"}`。Responses 请求直接携带该对象，Chat Completions 用 `reasoning_effort` 传递同一档位。决策元数据记录请求的档位，各模型可用档位以服务端为准。
+若所选模型支持推理强度，可在配置中加入 `"reasoning": {"effort":"low"}`。Responses 直接携带该对象，兼容 Chat Completions 使用 `reasoning_effort`，Gemini 使用 `thinkingConfig.thinkingLevel`。决策元数据记录请求的档位，各模型可用档位以服务端为准。
 
 按时限调度时，生成前会预留完整输入及最大输出的 token。Responses 与 Gemini 适配器使用相应服务的输入计数接口。Chat Completions 宿主可通过 `RequestTokenizer` 接入与实际模型及消息模板匹配的分词器。服务不能提供计数时，严格预算调度会报告这项缺口。手动回放与邀请实验使用各自明确的调用次数上限。
 

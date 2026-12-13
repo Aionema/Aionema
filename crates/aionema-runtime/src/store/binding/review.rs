@@ -408,6 +408,25 @@ fn open_review(
 }
 
 impl Ledger {
+    /// Close only comparisons whose live or candidate model was retuned.
+    /// The host orders this operation with new review and activation requests.
+    pub fn retire_tuned_comparisons(&mut self, life: LifeId, names: &[&str]) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if Self::read(&tx)?.birth().life_id != life {
+            return Err(StoreError::Stale);
+        }
+        tx.execute(
+            "UPDATE research_sessions SET active=0 WHERE active=1 AND id IN (
+             SELECT session FROM model_reviews WHERE applied=0 AND
+             (json_extract(request,'$.source.name') IN (SELECT value FROM json_each(?1)) OR
+              json_extract(request,'$.request.candidate.name') IN (SELECT value FROM json_each(?1))))",
+            [serde_json::to_string(names)?])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn prepare_model_review(
         &mut self,
         who: &EditorIdentity,

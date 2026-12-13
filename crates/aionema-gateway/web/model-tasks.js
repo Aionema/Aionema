@@ -150,6 +150,13 @@ window.modelTasks = (() => {
     const selected = s.choices.has(task) ? s.choices.get(task) : (last ?? binding);
     select.value = profiles.find((p) => matches(p, selected))?.name ?? "";
     const profile = () => profiles.find((p) => p.name === select.value);
+    const tuning = button(uiText("任务参数", "Task parameters"), () =>
+      window.modelTuning.task(task, tuning, profile()?.name ?? null), "quiet",
+    );
+    tuning.id = id + "-tuning";
+    tuning.setAttribute("aria-label", name + uiText("参数", " parameters"));
+    tuning.setAttribute("aria-haspopup", "dialog");
+    summary.append(tuning);
     const canApply = (p) =>
       matches(p, last) &&
       last.id != null &&

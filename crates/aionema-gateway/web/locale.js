@@ -11,6 +11,14 @@
   window.uiText = (zh, en) => locale === "en" ? en : zh;
   window.uiLocale = () => locale;
   const labels = {
+    "任务参数": "Task parameters",
+    "自定义模型参数": "Customize model parameters",
+    "留空时继承任务设置，保存后可在模型列表中调整。": "Blank fields inherit task settings. You can edit these values later in the model list.",
+    "温度": "Temperature",
+    "最大输出（tokens）": "Output limit (tokens)",
+    "超时（秒）": "Timeout (seconds)",
+    "思考力度": "Reasoning effort",
+    "继承任务设置": "Inherit from task",
     "恒宇 Aionema · 聊天管理台": "Aionema · Chat console",
     "部署者与授权管理员的会话、学习资料和模型工作区。": "Manage conversations, learned material and models as a deployer or authorized administrator.",
     "跳到登录表单": "Skip to sign in",

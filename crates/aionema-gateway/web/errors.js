@@ -3,6 +3,11 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["请核对模型参数范围。", "Check the allowed range for each model parameter."],
+    ["嵌入任务仅支持超时时间。", "Embedding tasks only support timeout settings."],
+    ["该模型不支持所选思考力度。", "This model does not support the selected reasoning effort."],
+    ["请选择一个任务或一份模型配置。", "Choose a task or a model profile."],
+    ["任务参数已变化，请重新测试。", "Task parameters changed. Run a fresh test."],
     // Console and platform access
     ["导入结果已改变，请重新预览。", "The import results changed. Preview them again."],
     ["无法读取文件或完成隔离回放。", "Couldn’t read the file or complete the isolated replay."],

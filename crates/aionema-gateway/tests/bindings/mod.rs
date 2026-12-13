@@ -790,3 +790,36 @@ fn live_rooms_use_the_external_planner_for_every_message_and_never_fall_back_on_
     );
     assert_eq!(service.count(), 5);
 }
+
+#[test]
+fn only_changes_to_the_compared_generation_settings_expire_a_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let info = host.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    let endpoint = Endpoint::new("candidate");
+    endpoint.install(&host, "candidate");
+    let body = request(&host, room, "candidate");
+    let preview = prepare(&host, room, &body);
+    let review = format!("{}/reviews/{}", path(room), preview["id"].as_str().unwrap());
+    let set = |task: &str, version: i64| {
+        host.post(
+            "/api/model-tuning",
+            json!({
+                "version":version,"task":task,"life":info["life"],"values":{"temperature":0.8}
+            }),
+        )
+        .error_for_status()
+        .unwrap();
+    };
+    set("vision", 0);
+    assert_eq!(host.get(&review).status(), 200);
+    set("chat", 1);
+    assert!(
+        host.post(&format!("{review}/run"), json!({}))
+            .status()
+            .is_client_error()
+    );
+    assert_eq!(endpoint.count(), 0);
+    assert!(details(&host, room)["pending"].is_null());
+}

@@ -75,6 +75,7 @@ pub struct Profile {
     #[serde(default = "timeout")]
     timeout_seconds: NonZeroU32,
     temperature: Option<serde_json::Number>,
+    top_p: Option<serde_json::Number>,
     chat_token_field: Option<ChatTokenField>,
     reasoning: Option<Reasoning>,
 }
@@ -118,7 +119,82 @@ pub enum ProviderError {
     Incomplete,
 }
 
+fn responses_efforts(model: &str) -> &'static [&'static str] {
+    // Dated snapshots follow their base model. Other Responses gateways can
+    // use their own model IDs with the protocol's standard effort vocabulary.
+    let id = model.split_once("-20").map_or(model, |(id, _)| id);
+    match id {
+        "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6-astra" => {
+            &["low", "medium", "high", "xhigh", "max"]
+        }
+        "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-luna" => {
+            &["none", "low", "medium", "high", "xhigh", "max"]
+        }
+        "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.4-nano" | "gpt-5.2" => {
+            &["none", "low", "medium", "high", "xhigh"]
+        }
+        "gpt-5.5-pro" | "gpt-5.4-pro" | "gpt-5.2-pro" => &["medium", "high", "xhigh"],
+        "gpt-5.3-codex" => &["low", "medium", "high", "xhigh"],
+        "gpt-5.1" => &["none", "low", "medium", "high"],
+        "gpt-5" | "gpt-5-mini" | "gpt-5-nano" => &["minimal", "low", "medium", "high"],
+        "gpt-5-pro" => &["high"],
+        "o1" | "o3" | "o3-mini" | "o4-mini" => &["low", "medium", "high"],
+        _ if id.starts_with("gpt-4")
+            || id.starts_with("gpt-3")
+            || id.starts_with("text-embedding-") =>
+        {
+            &[]
+        }
+        _ => &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    }
+}
+
 impl Profile {
+    /// Levels exposed by this adapter for a model. An omitted setting always
+    /// leaves the choice to the service. Show distinct levels, not aliases.
+    pub fn supports_reasoning_effort(&self, effort: &str) -> bool {
+        let model = self.model.as_str();
+        let levels: &[&str] = match self.provider {
+            Provider::OpenaiCompatible => {
+                // Custom Chat Completions gateways may define their own levels.
+                return effort.len() <= 32
+                    && effort
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                    && effort
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+            }
+            Provider::Openai => responses_efforts(model),
+            Provider::Deepseek => match model {
+                "deepseek-flash" | "deepseek-v4-pro" => &["none", "low", "high", "max"],
+                _ => &[],
+            },
+            Provider::Qwen => match model {
+                "qwen4-max" | "qwen4-35b-a3b" => &["none", "low", "high", "xhigh"],
+                "qwen3.8-max" | "qwen3.8-max-0902" | "qwen3.8-flash" | "qwen3.8-27b"
+                | "qwen3.8-omni-flash" | "qwen3.6-flash" => &["none", "low", "medium", "xhigh"],
+                "qwen3.8-2.4t-a95b" => &["low", "medium", "xhigh"],
+                _ => &[],
+            },
+            Provider::Gemini => match model.strip_prefix("models/").unwrap_or(model) {
+                "gemini-4-neon" | "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
+                "gemini-4-carbon"
+                | "gemini-4-argon"
+                | "gemini-3.8-flash"
+                | "gemini-3.1-pro-preview" => &["low", "medium", "high"],
+                "gemini-3.6-flash"
+                | "gemini-3.5-flash-lite"
+                | "gemini-3.1-flash-lite"
+                | "gemini-3-flash-preview" => &["minimal", "low", "medium", "high"],
+                "gemini-3-pro-preview" => &["low", "high"],
+                _ => &[],
+            },
+        };
+        levels.contains(&effort)
+    }
+
     fn endpoint(&self) -> Result<Url, ProviderError> {
         use ProviderError::Config;
         if self.model.trim().is_empty() || self.model.trim() != self.model {
@@ -133,22 +209,26 @@ impl Profile {
         {
             return Err(Config("temperature must be between 0 and 2"));
         }
+        if self
+            .top_p
+            .as_ref()
+            .is_some_and(|v| !v.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)))
+        {
+            return Err(Config("top_p must be between 0 and 1"));
+        }
         if self.chat_token_field.is_some()
             && matches!(self.provider, Provider::Openai | Provider::Gemini)
         {
             return Err(Config("chat_token_field applies only to Chat Completions"));
         }
-        if let Some(reasoning) = &self.reasoning {
-            if self.provider == Provider::Gemini {
-                return Err(Config(
-                    "reasoning.effort requires a Responses or Chat Completions profile",
-                ));
-            }
-            if reasoning.effort.is_empty() || reasoning.effort.chars().any(char::is_whitespace) {
-                return Err(Config(
-                    "reasoning.effort must name a level supported by the model",
-                ));
-            }
+        if self
+            .reasoning
+            .as_ref()
+            .is_some_and(|r| !self.supports_reasoning_effort(&r.effort))
+        {
+            return Err(Config(
+                "unsupported reasoning.effort for this provider and model",
+            ));
         }
         let base = self
             .base_url
@@ -415,7 +495,7 @@ impl ApiModel {
                         .map_err(|_| "invalid counter path")?
                         .push("input_tokens");
                     let object = body.as_object_mut().unwrap();
-                    for name in ["max_output_tokens", "store", "temperature"] {
+                    for name in ["max_output_tokens", "store", "temperature", "top_p"] {
                         object.remove(name);
                     }
                     "input_tokens"

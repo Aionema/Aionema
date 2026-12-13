@@ -10,11 +10,11 @@
 
 <p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a></p>
 
-**0.1.0-alpha.20 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.20) · [部署指南](docs/guides/deploy.zh-CN.md)
+**0.1.0-alpha.21 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.21) · [部署指南](docs/guides/deploy.zh-CN.md)
 
 **让管理台适合你的习惯。** 中英文随时切换，浅色和深色各有一套自定义配色，也可跟随系统。[语言与外观](docs/guides/chat.zh-CN.md#appearance)
 
-**识图和检索各用合适的模型。** 分别试测视觉理解、文字向量和图片向量，用同一份合成样本比较输出与用量。[模型分工](docs/guides/providers.zh-CN.md#task-models)
+**识图和检索各用合适的模型。** 分别试测视觉理解、文字向量和图片向量，用固定样本比较输出与用量。为不同任务设定温度和思考力度，也能为单个模型微调。[模型分工](docs/guides/providers.zh-CN.md#task-models) · [参数设置](docs/guides/providers.zh-CN.md#parameters)
 
 **同一个人格，走进不同的聊天。** 私聊里的一件开心事，可以改变 Aster 在群里说话时的心情。它在所有群聊和私聊里共享同一条人格状态，原始对话仍按来源和授权取用。模型、学习策略和插件只需为这个 LifeId 配置一次。
 

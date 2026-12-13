@@ -6,6 +6,7 @@ use std::thread;
 const LIST: &str = "/api/model-tasks";
 const PROBE: &str = "/api/model-tasks/probe";
 const BIND: &str = "/api/model-tasks/bind";
+const TUNING: &str = "/api/model-tuning";
 const SECRET: &str = "synthetic-task-credential";
 
 fn state(response: Response) -> Value {
@@ -48,6 +49,7 @@ fn reply(socket: &TcpListener, answer: impl FnOnce(Value) -> Value) {
         .unwrap();
     let mut reader = BufReader::new(&stream);
     let mut length = 0;
+    let mut authenticated = false;
     for line in reader.by_ref().lines() {
         let line = line.unwrap();
         if line.is_empty() {
@@ -57,14 +59,209 @@ fn reply(socket: &TcpListener, answer: impl FnOnce(Value) -> Value) {
             if header.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap();
             }
+            if header.eq_ignore_ascii_case("authorization") {
+                authenticated = value.trim() == format!("Bearer {SECRET}");
+            }
         }
     }
+    assert!(authenticated);
     let mut payload = vec![0; length];
     reader.read_exact(&mut payload).unwrap();
     let body: Value = serde_json::from_slice(&payload).unwrap();
     assert!(!body.to_string().contains("private fixture"));
     let result = answer(body).to_string();
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{result}", result.len()).unwrap();
+}
+
+fn settings(view: &Value, target: &str, values: Value) -> Value {
+    let mut update = json!({"life":view["life"],"version":view["version"],"values":values});
+    if target == "fixture" {
+        update["name"] = json!(target);
+        update["generation"] = view["profiles"][0]["generation"].clone();
+    } else {
+        update["task"] = json!(target);
+    }
+    update
+}
+
+#[test]
+fn tuning_merges_each_field_without_changing_the_live_binding_or_inflight_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", socket.local_addr().unwrap());
+    state(h.post(
+        "/api/profiles",
+        json!({
+            "name":"fixture","key":SECRET,
+            "config":{"provider":"openai_compatible","model":"test","base_url":base,
+                "temperature":0.3,"reasoning":{"effort":"low"}}
+        }),
+    ));
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    bindings::activate_initial(&h, &room, "fixture");
+    let old = state(h.get(TUNING));
+    assert_eq!(
+        old["profiles"][0]["overrides"],
+        json!({"temperature":0.3,"reasoning_effort":"low"})
+    );
+    assert_eq!(
+        old["profiles"][0]["effective"]["chat"]["max_output_tokens"],
+        1024
+    );
+    let update = settings(
+        &old,
+        "chat",
+        json!({"temperature":0.9,"top_p":0.77,"reasoning_effort":"high","max_output_tokens":4096}),
+    );
+    let tuned = state(h.post(TUNING, update.clone()));
+    assert_eq!(h.post(TUNING, update).status(), 409);
+    assert_eq!(
+        tuned["profiles"][0]["effective"]["chat"]["temperature"],
+        0.3
+    );
+    assert_eq!(
+        tuned["profiles"][0]["effective"]["image_embedding"],
+        json!({"timeout_seconds":60})
+    );
+    let (arrived, wait) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let model = socket.try_clone().unwrap();
+    let worker = thread::spawn(move || {
+        let answer = json!({"choice":"reply","text":"OK"}).to_string();
+        let chat = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":answer}}]});
+        reply(&model, |b| {
+            assert_eq!(b["temperature"], 0.3);
+            assert_eq!(b["top_p"], 0.77);
+            assert_eq!(b["reasoning_effort"], "low");
+            assert_eq!(b["max_tokens"], 4096);
+            arrived.send(()).unwrap();
+            paused.recv_timeout(Duration::from_secs(5)).unwrap();
+            chat.clone()
+        });
+        reply(&model, |b| {
+            assert_eq!(b["temperature"], 0.9);
+            assert_eq!(b["reasoning_effort"], "high");
+            chat
+        });
+        reply(&model, |b| {
+            assert_eq!(b["temperature"], 0.5);
+            assert_eq!(b["max_tokens"], 2048);
+            assert!(b.get("reasoning_effort").is_none());
+            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Red circle"}}]})
+        });
+        reply(&model, |b| {
+            assert_eq!(b.as_object().unwrap().len(), 3);
+            assert_eq!(b["encoding_format"], "float");
+            json!({"data":[{"embedding":[1,2]}]})
+        });
+    });
+    let cleared = thread::scope(|s| {
+        let pending = s.spawn(|| h.send(&room, "first", "hello", None));
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let cleared = state(h.post(TUNING, settings(&tuned, "fixture", json!({}))));
+        resume.send(()).unwrap();
+        assert_eq!(pending.join().unwrap()["decision"]["reply"], "OK");
+        cleared
+    });
+    assert_eq!(
+        h.send(&room, "second", "again", None)["decision"]["reply"],
+        "OK"
+    );
+    let active = h.info()["profiles"].clone();
+    assert_eq!(active["global_model"], "fixture");
+    assert_eq!(active["global_version"], 1);
+    let vision = json!({"temperature":0.5,"max_output_tokens":2048});
+    let mut tuning = state(h.post(TUNING, settings(&cleared, "vision", vision.clone())));
+    let mut view = state(h.get(LIST));
+    for task in ["vision", "text_embedding"] {
+        view = state(h.post(PROBE, probe_request(&view, task)));
+        view = state(h.post(BIND, bind_request(&view, task)));
+        assert_eq!(item(&view, task)["binding"]["valid"], true);
+    }
+    worker.join().unwrap();
+    tuning = state(h.post(TUNING, settings(&tuning, "chat", json!({}))));
+    assert_eq!(state(h.get(LIST)), view);
+    tuning = state(h.post(TUNING, settings(&tuning, "vision", json!({}))));
+    tuning = state(h.post(TUNING, settings(&tuning, "vision", vision)));
+    let changed = state(h.get(LIST));
+    assert_eq!(item(&changed, "vision")["binding"]["valid"], false);
+    assert_eq!(
+        item(&changed, "text_embedding"),
+        item(&view, "text_embedding")
+    );
+    tuning = state(h.post(
+        TUNING,
+        settings(&tuning, "text_embedding", json!({"timeout_seconds":12})),
+    ));
+    assert_eq!(
+        item(&state(h.get(LIST)), "text_embedding")["binding"]["valid"],
+        false
+    );
+    drop(h);
+    let h = Host::start(dir.path());
+    assert_eq!(state(h.get(TUNING)), tuning);
+    assert_eq!(tuning["profiles"][0]["overrides"], json!({}));
+    let previous = settings(&tuning, "fixture", json!({"temperature":1}));
+    install(&h, &socket);
+    assert_eq!(h.post(TUNING, previous).status(), 409);
+    assert_eq!(
+        state(h.get(TUNING))["profiles"][0]["overrides"],
+        json!({"timeout_seconds":5})
+    );
+}
+
+#[test]
+fn tuning_rejects_bad_fields_foreign_lives_and_inactive_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    state(h.post(
+        "/api/profiles",
+        json!({
+            "name":"fixture","key":SECRET,
+            "config":{"provider":"openai","model":"gpt-4o","base_url":"http://127.0.0.1:1/v1"}
+        }),
+    ));
+    let original = state(h.get(TUNING));
+    assert_eq!(original["profiles"][0]["reasoning_efforts"], json!([]));
+    assert!(original["profiles"][0]["effective"]["image_embedding"].is_null());
+    for (task, values) in [
+        ("chat", json!({"temperature":2.1})),
+        ("chat", json!({"top_p":-0.01})),
+        ("vision", json!({"max_output_tokens":131073})),
+        ("chat", json!({"timeout_seconds":0})),
+        ("chat", json!({"reasoning_effort":"bad value"})),
+        ("image_embedding", json!({"temperature":0})),
+        ("text_embedding", json!({"timeout_seconds":601})),
+        ("chat", json!({"api_key_env":SECRET})),
+        ("fixture", json!({"reasoning_effort":"high"})),
+    ] {
+        let r = h.post(TUNING, settings(&original, task, values));
+        assert_eq!(r.status(), 400);
+        assert!(!r.text().unwrap().contains(SECRET));
+    }
+    let mut other = settings(&original, "chat", json!({}));
+    other["life"] = json!(uuid::Uuid::new_v4());
+    assert_eq!(h.post(TUNING, other).status(), 409);
+    assert_eq!(state(h.get(TUNING)), original);
+    let updated = state(h.post(
+        TUNING,
+        settings(&original, "chat", json!({"reasoning_effort":"high"})),
+    ));
+    assert_eq!(updated["defaults"]["chat"]["reasoning_effort"], "high");
+    assert!(
+        updated["profiles"][0]["effective"]["chat"]
+            .get("reasoning_effort")
+            .is_none()
+    );
+    h.post("/api/lifecycle", json!({"active":false}))
+        .error_for_status()
+        .unwrap();
+    assert!(
+        h.post(TUNING, settings(&updated, "chat", json!({})))
+            .status()
+            .is_client_error()
+    );
 }
 
 #[test]

@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.20"><strong>下载预览版 · Download 0.1.0-alpha.20</strong></a>
+  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.21"><strong>下载预览版 · Download 0.1.0-alpha.21</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -50,13 +50,13 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 **让管理台适合你的习惯。** 中英文随时切换，浅色和深色各有一套自定义配色，也可跟随系统。[语言与外观](docs/guides/chat.zh-CN.md#appearance)
 
-**识图和检索各用合适的模型。** 分别试测视觉理解、文字向量和图片向量，用同一份合成样本比较输出与用量。[模型分工](docs/guides/providers.zh-CN.md#task-models)
+**识图和检索各用合适的模型。** 分别试测视觉理解、文字向量和图片向量，用固定样本比较输出与用量。为不同任务设定温度和思考力度，也能为单个模型微调。[模型分工](docs/guides/providers.zh-CN.md#task-models) · [参数设置](docs/guides/providers.zh-CN.md#parameters)
 
 **同一个人格，走进不同的聊天。** 私聊里的一件开心事，可以改变 Aster 在群里说话时的心情。它在所有群聊和私聊里共享同一条人格状态，原始对话仍按来源和授权取用。模型、学习策略和插件只需为这个 LifeId 配置一次。
 
 **Make the console your own.** Switch between English and Chinese, follow your system theme or create separate palettes for light and dark modes. [Language and theme](docs/guides/chat.en.md#appearance)
 
-**Choose a model for each task.** Test vision, text embeddings and image embeddings separately. Compare results and usage with fixed samples. [Assign models](docs/guides/providers.en.md#task-models)
+**Choose a model for each task.** Test vision, text embeddings and image embeddings separately. Set temperature and reasoning effort by task, then fine-tune individual models. [Assign models](docs/guides/providers.en.md#task-models) · [Tune parameters](docs/guides/providers.en.md#parameters)
 
 **One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
 

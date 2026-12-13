@@ -20,6 +20,8 @@
 !crates/aionema-gateway/web/appearance.css
 !crates/aionema-gateway/web/model-tasks.css
 !crates/aionema-gateway/web/model-tasks.js
+!crates/aionema-gateway/web/model-tuning.js
+!crates/aionema-gateway/web/model-tuning.css
 !crates/aionema-gateway/web/archive-review.js
 !crates/aionema-gateway/web/life-archive.js
 !crates/aionema-gateway/web/life-branches.js

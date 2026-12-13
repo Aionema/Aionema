@@ -193,8 +193,14 @@ async fn run(
                 .with_registry(&mut ledger, Some(&who), |conn, _, ledger| {
                     let v = ledger.model_review(&who, &scope, id, &WallClock)?;
                     let remote = |pin| {
-                        config::Settings::connect_pin(conn, pin, &scope, Some(PROBE_OUTPUT_LIMIT))
-                            .map(|m| Backend::Remote(Box::new(m)))
+                        config::Settings::connect_pin(
+                            conn,
+                            v.life_id,
+                            pin,
+                            &scope,
+                            Some(PROBE_OUTPUT_LIMIT),
+                        )
+                        .map(|m| Backend::Remote(Box::new(m)))
                     };
                     Ok((
                         v.source

@@ -164,7 +164,13 @@ async fn set_settings(
                                 "当前人格授权的是其他模型版本，请恢复原有文件。",
                             ));
                         }
-                        config::Settings::connect_pin(conn, profile, &scope, None)?;
+                        config::Settings::connect_pin(
+                            conn,
+                            state.birth().life_id,
+                            profile,
+                            &scope,
+                            None,
+                        )?;
                         let consent = update.consent(config::Settings::login_expiry(conn, &who)?);
                         db.check_personality_install(&who, &scope, consent, &WallClock)?;
                         Ok(())
@@ -192,7 +198,13 @@ async fn set_settings(
                         .as_ref()
                         .ok_or(HostError::Bad("请先为当前人格绑定外部模型。"))?;
                     // Prove the selected profile can be opened, without sending a request.
-                    config::Settings::connect_pin(conn, profile, &scope, None)?;
+                    config::Settings::connect_pin(
+                        conn,
+                        state.birth().life_id,
+                        profile,
+                        &scope,
+                        None,
+                    )?;
                     let digest = binding(&app)
                         .ok_or(HostError::Bad("本机尚未加载匹配的 Ethos5M 和 E5 资产。"))?;
                     if resume.is_some_and(|v| v.binding_sha256 != digest) {

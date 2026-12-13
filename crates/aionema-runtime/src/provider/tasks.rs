@@ -1,6 +1,6 @@
 //! Single-input model tasks. Probes never read evidence or accept caller-supplied content.
 
-use super::{ApiModel, Profile, Provider, ProviderError, output_limit};
+use super::{ApiModel, Profile, Provider, ProviderError};
 use crate::TokenUsage;
 use aionema_life::Scope;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -216,7 +216,7 @@ impl ApiModel {
 }
 
 impl Profile {
-    /// Fingerprint the configured wire protocol, endpoint, model and preprocessing revision.
+    /// Fingerprint the protocol, endpoint, model, timeout and task-specific request.
     /// Keep the profile generation, reported revision and vector length alongside this hash.
     pub fn task_fingerprint(&self, task: ModelTask) -> Result<String, ProviderError> {
         let endpoint = self.task_endpoint(task)?;
@@ -228,11 +228,12 @@ impl Profile {
             _ => Value::Null,
         };
         let key = json!([
-            "aionema-model-task-v1",
+            "aionema-model-task-v2",
             task,
             self.provider.name(),
             endpoint.as_str(),
             self.model,
+            self.timeout_seconds,
             parameters
         ]);
         Ok(format!("{:x}", Sha256::digest(key.to_string())))
@@ -281,9 +282,7 @@ impl Profile {
     }
 
     fn vision_template(&self) -> Value {
-        let mut profile = self.clone();
-        profile.max_output_tokens = profile.max_output_tokens.min(output_limit());
-        let mut body = profile.request(VISION_PROMPT, VISION_QUERY);
+        let mut body = self.request(VISION_PROMPT, VISION_QUERY);
         if self.provider == Provider::Gemini {
             body["generationConfig"]["responseMimeType"] = json!("text/plain");
         }

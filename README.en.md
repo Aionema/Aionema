@@ -10,11 +10,11 @@
 
 <p align="center"><a href="docs/guides/chat.en.md">Meet Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.en.md">Reproduce the study</a></p>
 
-**Preview 0.1.0-alpha.20** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.20) · [Deployment guide](docs/guides/deploy.en.md)
+**Preview 0.1.0-alpha.21** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.21) · [Deployment guide](docs/guides/deploy.en.md)
 
 **Make the console your own.** Switch between English and Chinese, follow your system theme or create separate palettes for light and dark modes. [Language and theme](docs/guides/chat.en.md#appearance)
 
-**Choose a model for each task.** Test vision, text embeddings and image embeddings separately. Compare results and usage with fixed samples. [Assign models](docs/guides/providers.en.md#task-models)
+**Choose a model for each task.** Test vision, text embeddings and image embeddings separately. Set temperature and reasoning effort by task, then fine-tune individual models. [Assign models](docs/guides/providers.en.md#task-models) · [Tune parameters](docs/guides/providers.en.md#parameters)
 
 **One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
 

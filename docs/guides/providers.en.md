@@ -10,6 +10,26 @@ Run Aster’s star-chart conversation with your chosen model. The replay sends t
 
 <a id="switch-model"></a>
 
+<a id="parameters"></a>
+
+## Tune a model or a task
+
+Open **Models → Planning & replies → Task parameters** to set temperature, Top P, output limit, reasoning effort and timeout for daily chat. Vision has a separate task editor. Text and image embeddings use only the timeout.
+
+Choose **Parameters** on a model row to override individual values, or open **Customize model parameters** when adding a service. Each field uses the model override first, then the task value. With both fields blank, Aionema uses a 1024-token output limit and a 60-second timeout. The provider chooses the other defaults. Change the preview model or task to see each effective value and its source. Clear a field or choose **Clear all**, then save to restore inheritance. Tuning an existing profile keeps its credentials.
+
+For example, set vision to temperature `0.45`, Top P `0.9`, output limit `2200` and reasoning effort `low`. A model overriding temperature with `0.2` and effort with `high` still uses the task’s Top P and output limit. Settings apply to this life across conversations. In-flight requests keep their original parameters. Repeat affected task tests and model comparisons after changing the values they used.
+
+| Setting | Range and purpose |
+| --- | --- |
+| Temperature | 0–2. Lower values generally concentrate the output distribution. |
+| Top P | 0–1. Limits cumulative probability mass considered for sampling. |
+| Output limit | 1–131072 tokens, subject to model and experiment limits. |
+| Reasoning effort | Choose a supported level for the selected model or enter a custom level for a compatible gateway. |
+| Timeout | 1–600 seconds. |
+
+Aionema shows the configured request parameters. Some providers restrict sampling in specific modes. For example, [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) ignores temperature. See [OpenAI reasoning](https://developers.openai.com/api/docs/guides/reasoning/), [Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking) and [Qwen’s compatible API](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions).
+
 <a id="task-models"></a>
 
 ## Choose models for vision and retrieval
@@ -59,7 +79,7 @@ Put the **name** of a local environment variable in `api_key_env` and set its va
 
 Each profile accepts `max_output_tokens` (default 1024 per call), `timeout_seconds` (default 60) and optional `temperature`. Omit temperature for models that fix their own sampling settings. Chat Completions sends the output cap as `max_tokens` by default. Set `"chat_token_field": "max_completion_tokens"` when the selected service or model requires it.
 
-To control reasoning on a supported model, add `"reasoning": {"effort":"low"}` to the profile. A Responses request carries that object directly. Chat Completions sends the same level as `reasoning_effort`. The decision metadata records the requested level. The service defines which levels each model supports.
+To control reasoning on a supported model, add `"reasoning": {"effort":"low"}` to the profile. A Responses request carries that object directly. Compatible Chat Completions requests use `reasoning_effort`, and Gemini uses `thinkingConfig.thinkingLevel`. The decision metadata records the requested level. The service defines which levels each model supports.
 
 Deadline-based scheduling reserves input and maximum output before admitting a generation. The Responses and Gemini adapters use their provider's input-count endpoints for the complete request. A Chat Completions host can supply a verified `RequestTokenizer` for its model and message template. When the selected service cannot count the request, strictly budgeted scheduling reports the missing capability. Manual replay and the invitation study use their own explicit call limits.
 
