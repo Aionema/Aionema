@@ -3,25 +3,21 @@
 (() => {
   const dialog = $("archive-review-dialog");
   const names = {
-    pending_review: "待核实",
-    verified: "已核实",
-    revoked: "已撤销",
+    pending_review: uiText("待核实", "Pending review"),
+    verified: uiText("已核实", "Verified"),
+    revoked: uiText("已撤销", "Revoked"),
   };
   let roomId = null,
     offset = 0,
     sequence = 0;
   let rowToFocus = null;
   const active = (n) =>
-    dialog.open &&
-    store.room === roomId &&
-    n === sequence &&
-    !$("workspace").hidden;
-  const path = () =>
-    "/api/rooms/" + encodeURIComponent(roomId) + "/archive-reviews";
+    dialog.open && store.room === roomId && n === sequence && !$("workspace").hidden;
+  const path = () => "/api/rooms/" + encodeURIComponent(roomId) + "/archive-reviews";
   const setStatus = (s) => {
     $("archive-review-status").textContent = s;
   };
-  const time = (ms) => new Date(ms).toLocaleString("zh-CN", { hour12: false });
+  const time = (ms) => new Date(ms).toLocaleString(uiLocale(), { hour12: false });
   function reset() {
     sequence++;
     roomId = null;
@@ -37,23 +33,23 @@
     setStatus("");
   }
   function recordName(v) {
-    return "原记录 " + v.source_key;
+    return uiText("原记录 ", "Source record ") + v.source_key;
   }
   async function showList(focus = false) {
     const n = ++sequence,
       filter = $("archive-review-filter").value;
-    $("archive-review-title").textContent = store.continuity ? "收件记录" : "旧档核实";
+    $("archive-review-title").textContent = store.continuity
+      ? uiText("收件记录", "Receipt history")
+      : uiText("旧档核实", "Review archived messages");
     $("archive-review-index").hidden = false;
     $("archive-review-item").hidden = true;
     replace("archive-review-item");
     replace("archive-review-list");
     replace("archive-review-pages");
-    setStatus("正在读取本会话的旧档目录…");
+    setStatus(uiText("正在读取本会话的旧档目录…", "Loading archived messages for this chat…"));
     try {
       const result = await api(
-        path() +
-          "?" +
-          new URLSearchParams({ status: filter, offset: String(offset) }),
+        path() + "?" + new URLSearchParams({ status: filter, offset: String(offset) }),
       );
       if (!active(n)) return;
       const rows = result.items.map((v) => {
@@ -63,11 +59,7 @@
           el("strong", recordName(v)),
           el(
             "span",
-            [
-              v.namespace,
-              v.actor,
-              v.source_time_ms == null ? null : time(v.source_time_ms),
-            ]
+            [v.namespace, v.actor, v.source_time_ms == null ? null : time(v.source_time_ms)]
               .filter(Boolean)
               .join(" · "),
             "meta",
@@ -76,19 +68,28 @@
         return b;
       });
       if (!rows.length)
-        rows.push(el("p", "本会话没有" + names[filter] + "的旧消息。", "hint"));
+        rows.push(
+          el(
+            "p",
+            uiText(
+              "本会话没有" + names[filter] + "的旧消息。",
+              "No archived messages in this chat match the selected status.",
+            ),
+            "hint",
+          ),
+        );
       replace("archive-review-list", ...rows);
       const pages = [];
       if (offset > 0)
         pages.push(
-          button("上一页", () => {
+          button(uiText("上一页", "Previous"), () => {
             offset = Math.max(0, offset - 25);
             showList(true);
           }),
         );
       if (result.has_more)
         pages.push(
-          button("下一页", () => {
+          button(uiText("下一页", "Next"), () => {
             offset += result.items.length;
             showList(true);
           }),
@@ -96,11 +97,10 @@
       replace("archive-review-pages", ...pages);
       setStatus(
         result.items.length
-          ? "显示第 " +
-              (offset + 1) +
-              " 至 " +
-              (offset + result.items.length) +
-              " 条"
+          ? uiText(
+              `显示第 ${offset + 1} 至 ${offset + result.items.length} 条`,
+              `Showing ${offset + 1}–${offset + result.items.length}`,
+            )
           : "",
       );
       if (focus) {
@@ -108,18 +108,20 @@
         (previous || $("archive-review-filter")).focus();
       }
     } catch (e) {
-      if (active(n)) setStatus(e.message);
+      if (active(n)) setStatus(uiError(e.message));
     }
   }
   function showHistory(history) {
     const group = el("details");
-    group.append(el("summary", "核实记录 · " + history.length));
+    group.append(el("summary", uiText("核实记录 · ", "Review history · ") + history.length));
     for (const h of [...history].reverse()) {
       const row = el("div", undefined, "evidence");
       row.append(
         el(
           "strong",
-          (h.action === "verify" ? "核实收件" : "撤销核实") +
+          (h.action === "verify"
+            ? uiText("核实收件", "Receipt verified")
+            : uiText("撤销核实", "Verification revoked")) +
             " · " +
             h.operator,
         ),
@@ -133,21 +135,19 @@
   }
   function showSource(source) {
     const d = el("details");
-    d.append(el("summary", "查看旧档来源"));
+    d.append(el("summary", uiText("查看旧档来源", "View source details")));
     const info = el("dl", undefined, "archive-origin");
     for (const [label, value] of [
-      ["来源实例", source.namespace],
-      ["原记录 ID", source.key],
-      ["原发送者", source.actor],
-      ["原始时间", source.at == null ? null : time(source.at)],
-      ["来源文件 SHA-256", source.sha256.join(", ")],
+      [uiText("来源实例", "Source instance"), source.namespace],
+      [uiText("原记录 ID", "Source record ID"), source.key],
+      [uiText("原发送者", "Original sender"), source.actor],
+      [uiText("原始时间", "Original time"), source.at == null ? null : time(source.at)],
+      [uiText("来源文件 SHA-256", "Source file SHA-256"), source.sha256.join(", ")],
     ])
       if (value) info.append(el("dt", label), el("dd", value));
     d.append(info);
     if (source.original && Object.keys(source.original).length)
-      d.append(
-        el("pre", JSON.stringify(source.original, null, 2), "archive-metadata"),
-      );
+      d.append(el("pre", JSON.stringify(source.original, null, 2), "archive-metadata"));
     return d;
   }
   async function showItem(event) {
@@ -155,10 +155,12 @@
     rowToFocus = event;
     $("archive-review-index").hidden = true;
     $("archive-review-item").hidden = false;
-    $("archive-review-title").textContent = store.continuity ? "旧消息原文" : "检查旧消息";
+    $("archive-review-title").textContent = store.continuity
+      ? uiText("旧消息原文", "Original message")
+      : uiText("检查旧消息", "Review archived message");
     $("archive-review-title").focus();
     replace("archive-review-item");
-    setStatus("正在读取原文与来源…");
+    setStatus(uiText("正在读取原文与来源…", "Loading the original message and its source…"));
     try {
       const x = await api(path() + "/item?" + new URLSearchParams({ event }));
       if (!active(n)) return;
@@ -166,45 +168,68 @@
         verified = r.status === "verified",
         action = verified ? "revoke" : "verify";
       const head = el("div", undefined, "archive-heading");
-      head.append(
-        el("strong", recordName(r)),
-        el("span", names[r.status], "kind"),
-      );
+      head.append(el("strong", recordName(r)), el("span", names[r.status], "kind"));
       const raw = el("blockquote", x.source.text, "archive-text");
       if (store.continuity) {
-        replace("archive-review-item", head, raw, showSource(x.source),
+        replace(
+          "archive-review-item",
+          head,
+          raw,
+          showSource(x.source),
           ...(x.history.length ? [showHistory(x.history)] : []),
-          button("返回列表", () => showList(true)));
-        setStatus(verified ? "原档已核实收件。" : r.status === "pending_review"
-          ? "原档的收件经过仍待核实。" : "原档的收件核实已撤销。");
+          button(uiText("返回列表", "Back to list"), () => showList(true)),
+        );
+        setStatus(
+          verified
+            ? uiText("原档已核实收件。", "Receipt verified.")
+            : r.status === "pending_review"
+              ? uiText("原档的收件经过仍待核实。", "Receipt is pending review.")
+              : uiText("原档的收件核实已撤销。", "Receipt verification revoked."),
+        );
         return;
       }
       const form = el("form", undefined, "fields");
-      const label = el("label", verified ? "撤销原因" : "核实依据");
+      const label = el(
+        "label",
+        verified
+          ? uiText("撤销原因", "Reason for revoking")
+          : uiText("核实依据", "Evidence of receipt"),
+      );
       const reason = el("textarea");
       reason.rows = 2;
       reason.maxLength = 500;
       reason.required = true;
       reason.placeholder = verified
-        ? "说明为何撤回这次收件核实"
-        : "说明如何确认原机器人收到这条消息";
+        ? uiText("说明为何撤回这次收件核实", "Explain why you are revoking this verification")
+        : uiText(
+            "说明如何确认原机器人收到这条消息",
+            "How did you confirm that the original bot received this message?",
+          );
       label.append(reason);
       const help = el(
         "p",
         verified
-          ? "撤销会停止在回答中使用这条旧消息，原件与核实记录仍可在这里查阅。"
-          : "核实只确认旧机器人收到了这条消息。它的内容会以有出处的说法进入本会话。",
+          ? uiText(
+              "撤销会停止在回答中使用这条旧消息，原件与核实记录仍可在这里查阅。",
+              "Revoking verification excludes this message from future replies. You can still view the original and the review history here.",
+            )
+          : uiText(
+              "核实只确认旧机器人收到了这条消息。它的内容会以有出处的说法进入本会话。",
+              "Verification confirms that the original bot received this message. This chat can cite it as a claim from the original sender.",
+            ),
         "meta",
       );
       const controls = el("div", undefined, "intake-actions");
       const submit = el(
         "button",
-        verified ? "撤销核实并停止引用" : "核实收件并允许引用",
+        verified
+          ? uiText("撤销核实并停止引用", "Revoke and stop citing")
+          : uiText("核实收件并允许引用", "Verify receipt and allow citations"),
         "primary",
       );
       submit.type = "submit";
       controls.append(
-        button("返回列表", () => showList(true)),
+        button(uiText("返回列表", "Back to list"), () => showList(true)),
         submit,
       );
       form.append(label, help, controls);
@@ -212,7 +237,12 @@
         e.preventDefault();
         if (!active(n) || submit.disabled) return;
         if (!reason.value.trim()) {
-          setStatus("请填写核实依据或撤销原因。");
+          setStatus(
+            uiText(
+              "请填写核实依据或撤销原因。",
+              "Enter evidence of receipt or a reason for revoking verification.",
+            ),
+          );
           reason.focus();
           return;
         }
@@ -227,13 +257,13 @@
           });
           if (!active(n)) return;
           $("archive-review-title").textContent = verified
-            ? "已撤销核实"
-            : "已核实收件";
+            ? uiText("已撤销核实", "Verification revoked")
+            : uiText("已核实收件", "Receipt verified");
           $("archive-review-title").focus();
           const done = el("div", undefined, "intake-actions");
           done.append(
-            button("返回列表", () => showList(true)),
-            button("查看本会话资料", async () => {
+            button(uiText("返回列表", "Back to list"), () => showList(true)),
+            button(uiText("查看本会话资料", "View this chat’s records"), async () => {
               dialog.close();
               $("kind").value = "";
               $("search").value = "";
@@ -246,10 +276,19 @@
             el(
               "p",
               verified
-                ? "原文已退出本会话的回答依据。"
+                ? uiText(
+                    "原文已退出本会话的回答依据。",
+                    "Replies in this chat will no longer cite the original message.",
+                  )
                 : x.source.original?.received_at
-                  ? "本会话可以引用这条旧档。管理员核实时间与旧平台所记时间分别保留。"
-                  : "本会话可以引用这条旧档。已记录管理员核实时间，旧平台的收件时间仍未知。",
+                  ? uiText(
+                      "本会话可以引用这条旧档。管理员核实时间与旧平台所记时间分别保留。",
+                      "This chat can now cite the message. The review time and original receipt time are recorded separately.",
+                    )
+                  : uiText(
+                      "本会话可以引用这条旧档。已记录管理员核实时间，旧平台的收件时间仍未知。",
+                      "This chat can now cite the message. The review time is recorded. The original receipt time is unknown.",
+                    ),
             ),
             showHistory(saved.history),
             done,
@@ -258,10 +297,10 @@
           await reload();
         } catch (error) {
           if (active(n)) {
-            setStatus(error.message);
+            setStatus(uiError(error.message));
             controls.replaceChildren(
-              button("重新查看当前记录", () => showItem(event)),
-              button("返回列表", () => showList(true)),
+              button(uiText("重新查看当前记录", "Reload this record"), () => showItem(event)),
+              button(uiText("返回列表", "Back to list"), () => showList(true)),
             );
           }
         }
@@ -277,10 +316,10 @@
       setStatus("");
     } catch (e) {
       if (active(n)) {
-        setStatus(e.message);
+        setStatus(uiError(e.message));
         replace(
           "archive-review-item",
-          button("返回列表", () => showList(true)),
+          button(uiText("返回列表", "Back to list"), () => showList(true)),
         );
       }
     }

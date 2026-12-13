@@ -1,11 +1,11 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const types = {
-  expression: "表达",
-  jargon: "黑话",
-  sticker: "表情包",
-  person: "人物画像",
-  memory: "记忆",
+  expression: uiText("表达", "Expressions"),
+  jargon: uiText("黑话", "Slang"),
+  sticker: uiText("表情包", "Stickers"),
+  person: uiText("人物画像", "People"),
+  memory: uiText("记忆", "Memories"),
 };
 const store = {
   room: null,
@@ -21,11 +21,45 @@ const store = {
   owner: false,
   dailyReady: false,
 };
+// Carry this tab's view and unsent composer through the language reload.
+// Consume the handoff immediately, before asking who owns the session.
+let resumeView = history.state?.aionemaLocale;
+if (resumeView) history.replaceState(null, "");
+window.prepareLocaleChange = () => {
+  const draft = $("message").value;
+  const file = $("attachment").files[0];
+  const current = [store.room, draft.trim(), file?.name, file?.size, file?.lastModified].join("\u0000");
+  history.replaceState({
+    aionemaLocale: {
+      at: Date.now(), view: store.view, room: store.room,
+      life: $("life-id").textContent, operator: $("operator").textContent,
+      draft, file, retry: pending?.input === current ? pending : null,
+    },
+  }, "");
+};
+function resumeAfterSwitch() {
+  const saved = resumeView;
+  resumeView = null;
+  if (!saved || Date.now() - saved.at > 60000 ||
+      saved.life !== $("life-id").textContent || saved.operator !== $("operator").textContent)
+    return;
+  if (["chat","library","models","platforms","plugins","continuity"].includes(saved.view))
+    store.view = saved.view;
+  if (!store.room || store.room !== saved.room || store.continuity) return;
+  $("message").value = saved.draft;
+  if (saved.file instanceof File) {
+    const files = new DataTransfer();
+    files.items.add(saved.file);
+    $("attachment").files = files.files;
+    $("attachment").onchange();
+  }
+  pending = saved.retry;
+}
 function lifeLabel() {
   return $("life-name").textContent + " · LifeId " + $("life-id").textContent.slice(0, 8);
 }
 function lifeScope() {
-  return lifeLabel() + " · 所有现有和未来会话";
+  return lifeLabel() + uiText(" · 所有现有和未来会话", " · All current and future chats");
 }
 function canManageLife() {
   return store.dailyReady && store.lifecycle === "active" &&
@@ -54,6 +88,7 @@ function status(text) {
   $("status").hidden = !text;
 }
 function loginView() {
+  resumeView = null;
   window.modelTasks.reset();
   store.owner = store.dailyReady = false;
   $("plugins-nav").hidden = $("plugins").hidden = true;
@@ -113,12 +148,12 @@ function loginView() {
   $("message").value = "";
   $("ethos-file").value = "";
   $("skip").href = "#token";
-  $("skip").textContent = "跳到登录表单";
+  $("skip").textContent = uiText("跳到登录表单", "Skip to sign-in");
   $("workspace").hidden = true;
   $("login-view").hidden = false;
 }
 function date(ms) {
-  return new Date(ms).toLocaleString("zh-CN", {
+  return new Date(ms).toLocaleString(uiLocale(), {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -127,7 +162,7 @@ function date(ms) {
 }
 async function request(path, method = "GET", body, signal) {
   if (store.continuity && method !== "GET" && path !== "/api/logout")
-    throw new Error("离线影子仅供查阅。");
+    throw new Error(uiText("离线影子仅供查阅。", "This offline shadow is read-only."));
   const opts = {
     method,
     signal,
@@ -153,14 +188,17 @@ async function request(path, method = "GET", body, signal) {
   const result = await fetch(path, opts);
   if (result.status === 401) {
     loginView();
-    throw new Error("请使用有效的管理员访问令牌登录。");
+    const error = new Error(uiText("请使用有效的管理员访问令牌登录。", "Sign in with a valid administrator access token."));
+    error.status = result.status;
+    throw error;
   }
   if (!result.ok) {
     let detail;
     try {
-      detail = (await result.json()).error;
+      const message = (await result.json()).error;
+      if (message) detail = uiError(message);
     } catch {}
-    const error = new Error(detail || "请求失败 · HTTP " + result.status);
+    const error = new Error(detail || uiText("请求失败 · HTTP ", "Request failed · HTTP ") + result.status);
     error.status = result.status;
     throw error;
   }
@@ -183,11 +221,11 @@ async function initialize() {
   store.version = data.version || "";
   $("host-version").textContent = store.version;
   $("life-archive-version").textContent = store.version
-    ? "本机版本 " + store.version + "。请在相同版本间传递档案。"
+    ? uiText("本机版本 ", "Local version ") + store.version + uiText("。请在相同版本间传递档案。", ". Transfer archives between installations running the same version.")
     : "";
   store.lifecycle = data.lifecycle;
   $("life-control").textContent =
-    data.lifecycle === "active" ? "暂停主体" : "唤醒主体";
+    data.lifecycle === "active" ? uiText("暂停主体", "Pause Life") : uiText("唤醒主体", "Resume Life");
   document
     .querySelector(".online-dot")
     .classList.toggle("inactive", data.lifecycle !== "active");
@@ -196,9 +234,15 @@ async function initialize() {
   $("life-id").textContent = String(data.life);
   $("models-life").textContent = lifeLabel();
   $("room-life").textContent = lifeLabel() +
-    " · 新会话沿用该主体的人格状态、外部模型、学习选项和插件授权。原文访问与发送权限按会话核对。";
+    uiText(
+      " · 新会话沿用该主体的人格状态、外部模型、学习选项和插件授权。原文访问与发送权限按会话核对。",
+      " · New chats share this Life’s personality, external model, learning settings and plugin permissions. Access to messages and permission to send are checked per chat.",
+    );
   $("model-life").textContent = lifeScope() +
-    "。修改正在使用的模型配置会影响整个主体，请核对后再保存。";
+    uiText(
+      "。修改正在使用的模型配置会影响整个主体，请核对后再保存。",
+      ". Changes to an active model profile apply to the entire Life. Review them before saving.",
+    );
   const preferred = store.room || sessionStorage.getItem("aionema.room");
   store.room =
     data.rooms.find((r) => r.id === preferred)?.id || data.rooms[0]?.id;
@@ -210,13 +254,14 @@ async function initialize() {
         r.scope.conversation +
           (r.scope.topic ? " / " + r.scope.topic : "") +
           " · " +
-          (r.scope.audience === "group" ? "群聊" : "私聊"),
+          (r.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat")),
       );
       o.value = r.id;
       return o;
     }),
   );
   $("room").value = store.room || "";
+  resumeAfterSwitch();
   const shadow = !!store.continuity;
   $("workspace").classList.toggle("offline-shadow", shadow);
   for (const b of $("nav").querySelectorAll("[data-view]"))
@@ -230,7 +275,7 @@ async function initialize() {
   $("life-control").hidden = $("add-room").hidden = shadow;
   if (shadow) renderContinuity(data.name);
   $("skip").href = "#main";
-  $("skip").textContent = "跳到工作区";
+  $("skip").textContent = uiText("跳到工作区", "Skip to workspace");
   $("login-view").hidden = true;
   $("workspace").hidden = false;
   if (shadow) navigate(store.view);
@@ -248,24 +293,24 @@ function renderContinuity(name) {
   replace(
     "continuity-identity",
     ...fields([
-      ["主体 ID", life, true],
-      ["部署标识", registration.deployment],
-      ["来源实例", registration.source_id],
-      ["登记人", registration.operator],
-      ["登记依据", registration.evidence],
-      ["初始来源 SHA-256", registration.initial_sha256, true],
+      [uiText("主体 ID", "Life ID"), life, true],
+      [uiText("部署标识", "Deployment ID"), registration.deployment],
+      [uiText("来源实例", "Source instance"), registration.source_id],
+      [uiText("登记人", "Registered by"), registration.operator],
+      [uiText("登记依据", "Registration evidence"), registration.evidence],
+      [uiText("初始来源 SHA-256", "Initial source SHA-256"), registration.initial_sha256, true],
     ]),
   );
   $("continuity-progress").textContent = latest
-    ? "操作员声明的同步水位"
-    : "尚无已提交的同步记录。";
+    ? uiText("操作员声明的同步水位", "Sync watermark reported by the operator")
+    : uiText("尚无已提交的同步记录。", "No sync records yet.");
   $("continuity-watermark").textContent = latest?.watermark ?? "";
   replace(
     "continuity-hashes",
     ...(latest
       ? fields([
-          ["本次来源 SHA-256", latest.source_sha256, true],
-          ["本次快照 SHA-256", latest.snapshot_sha256, true],
+          [uiText("本次来源 SHA-256", "Current source SHA-256"), latest.source_sha256, true],
+          [uiText("本次快照 SHA-256", "Current snapshot SHA-256"), latest.snapshot_sha256, true],
         ])
       : []),
   );
@@ -294,7 +339,7 @@ function navigate(view) {
   if (store.view === "chat" && view === "models") status("");
   if (store.view === "models" && view !== "models") personality.closeReadout();
   store.view = view;
-  $("room-label").textContent = view === "models" ? "模型比较取样会话" : "聊天会话";
+  $("room-label").textContent = view === "models" ? uiText("模型比较取样会话", "Sample chat for comparison") : uiText("聊天会话", "Chat");
   for (const name of [
     "chat",
     "library",
@@ -310,12 +355,12 @@ function navigate(view) {
     else node.removeAttribute("aria-current");
   }
   $("crumb").textContent = {
-    continuity: "影子登记",
-    chat: "会话",
-    library: "学习目录",
-    models: "模型服务",
-    platforms: "平台接入",
-    plugins: "插件",
+    continuity: uiText("影子登记", "Shadow registration"),
+    chat: uiText("会话", "Chat"),
+    library: uiText("学习目录", "Learning"),
+    models: uiText("模型服务", "Models"),
+    platforms: uiText("平台接入", "Platforms"),
+    plugins: uiText("插件", "Plugins"),
   }[view];
   document.dispatchEvent(new Event("aionema-plugins-context"));
   if (view === "models") renderModels();
@@ -333,7 +378,7 @@ function mediaUrl(m, branch = false) {
 function media(m, alt, branch = false) {
   const img = el("img", undefined, "media");
   img.src = mediaUrl(m, branch);
-  img.alt = alt || "会话图片";
+  img.alt = alt || uiText("会话图片", "Chat image");
   img.loading = "lazy";
   return img;
 }
@@ -363,15 +408,15 @@ async function reload() {
     ])
       $(id).hidden = true;
     $("archive-review-open").hidden = false;
-    $("archive-review-open").textContent = "查阅收件记录";
-    $("library-room").textContent = "离线影子 · 只读 / " + roomLabel(room);
+    $("archive-review-open").textContent = uiText("查阅收件记录", "View delivery history");
+    $("library-room").textContent = uiText("离线影子 · 只读 / ", "Offline shadow · Read-only / ") + roomLabel(room);
     const catalog = await api(base + "/catalog");
     if (generation !== store.request) return;
     store.items = catalog.items;
     renderCatalog();
     return;
   }
-  $("archive-review-open").textContent = "旧档核实";
+  $("archive-review-open").textContent = uiText("旧档核实", "Verify archived messages");
   const [dialogue, mode] = await Promise.all([
     api(base + "/messages"),
     api(base + "/research"),
@@ -397,7 +442,7 @@ async function reload() {
   $("reflect-open").hidden = !!mode.session;
   $("social-open").hidden = !!mode.session;
   $("experiment-name").textContent = mode.session
-    ? mode.session.experiment + " · 检查点 " + mode.session.checkpoint
+    ? mode.session.experiment + uiText(" · 检查点 ", " · Checkpoint ") + mode.session.checkpoint
     : "";
   store.messages = dialogue.messages;
   store.items = catalog.items;
@@ -408,11 +453,11 @@ async function reload() {
   $("room-platform").textContent =
     room.scope.platform +
     " / " +
-    (room.scope.audience === "group" ? "群聊" : "私聊");
+    (room.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"));
   $("composer").hidden = !!store.research || room.scope.platform !== "console";
   $("readonly-room").textContent = store.research
-    ? "当前为研究分支，使用分支预览进行模拟。"
-    : "平台会话由聊天适配器接收和投递。";
+    ? uiText("当前为研究分支，使用分支预览进行模拟。", "You’re on a research branch. Use the branch preview to simulate a conversation.")
+    : uiText("平台会话由聊天适配器接收和投递。", "The platform adapter receives and sends messages for this chat.");
   $("readonly-room").hidden = !$("composer").hidden;
   renderTimeline();
   renderCatalog();
@@ -449,7 +494,7 @@ function renderTimeline() {
     row.tabIndex = -1;
     if (line.from_subject) {
       const sources = button(
-        "查看回答依据",
+        uiText("查看回答依据", "View reply sources"),
         () => showSources(line),
         "source-link",
       );
@@ -462,8 +507,8 @@ function renderTimeline() {
     const empty = el("div", undefined, "empty");
     empty.append(
       el("span", "✦", "star"),
-      el("h2", "与 Aster 开始对话"),
-      el("p", "介绍自己、分享表情，或解释群里常用的说法。"),
+      el("h2", uiText("与 Aster 开始对话", "Start a chat with Aster")),
+      el("p", uiText("介绍自己、分享表情，或解释群里常用的说法。", "Introduce yourself, share a sticker or explain a phrase your group uses.")),
     );
     nodes.push(empty);
   }
@@ -496,7 +541,7 @@ function renderCounts() {
     "recent-items",
     ...(recent.length
       ? [
-          el("h3", "最近学到", "recent-title"),
+          el("h3", uiText("最近学到", "Recently learned"), "recent-title"),
           ...recent.map((i) =>
             button(i.label, () => inspect(i.id), "item-mini"),
           ),
@@ -507,7 +552,7 @@ function renderCounts() {
 function renderCatalog() {
   const query = $("search").value.trim().toLocaleLowerCase();
   const kind = $("kind").value;
-  const typeButtons = [["", "全部"], ...Object.entries(types)].map(
+  const typeButtons = [["", uiText("全部", "All")], ...Object.entries(types)].map(
     ([key, label]) => {
       const count = key
         ? store.items.filter((i) => i.kind === key).length
@@ -545,7 +590,8 @@ function renderCatalog() {
       title,
       el(
         "span",
-        "v" + i.version + " · " + i.evidence.length + " 条来源",
+        "v" + i.version + " · " + i.evidence.length +
+          uiText(" 条来源", i.evidence.length === 1 ? " source" : " sources"),
         "small",
       ),
     );
@@ -554,14 +600,14 @@ function renderCatalog() {
   if (!nodes.length) {
     const e = el("div", undefined, "empty");
     e.append(
-      el("h2", query ? "未找到匹配资料" : "这里还没有资料"),
+      el("h2", query ? uiText("未找到匹配资料", "No matching items") : uiText("这里还没有资料", "No items yet")),
       el(
         "p",
         query
-          ? "可换一个词或切换资料类型。"
+          ? uiText("可换一个词或切换资料类型。", "Try another search term or category.")
           : store.continuity
-            ? "当前副本在此分类下没有可见资料。"
-            : "本会话学到的内容会保存在这里。",
+            ? uiText("当前副本在此分类下没有可见资料。", "This copy has no visible items in this category.")
+            : uiText("本会话学到的内容会保存在这里。", "Items learned in this chat will appear here."),
       ),
     );
     nodes.push(e);
@@ -598,14 +644,14 @@ async function inspect(id) {
         i.speaker +
           " · " +
           ({
-            inherited: "旧档资料",
-            continued: "旧主体历史",
-            observation: "观察",
-            self_report: "自述",
-            inference: "模型归纳",
-            third_party_claim: "第三方主张",
-            research_edit: "研究修订",
-          }[i.basis] || "观察") +
+            inherited: uiText("旧档资料", "Imported material"),
+            continued: uiText("旧主体历史", "Previous Life history"),
+            observation: uiText("观察", "Observation"),
+            self_report: uiText("自述", "Self-report"),
+            inference: uiText("模型归纳", "Model inference"),
+            third_party_claim: uiText("第三方主张", "Third-party claim"),
+            research_edit: uiText("研究修订", "Research edit"),
+          }[i.basis] || uiText("观察", "Observation")) +
           " · v" +
           i.version +
           (store.continuity ? "" : " · " + date(i.at)),
@@ -614,8 +660,8 @@ async function inspect(id) {
       el(
         "h3",
         i.basis === "inherited" || i.basis === "continued"
-          ? "旧档来源"
-          : "来源消息",
+          ? uiText("旧档来源", "Archive sources")
+          : uiText("来源消息", "Source messages"),
         "detail-title",
       ),
     );
@@ -628,32 +674,32 @@ async function inspect(id) {
       const row = el("details");
       row.append(
         el("summary", a.material.category + " · " + a.namespace),
-        el("p", "来源条目 " + a.material.key, "detail-text"),
-        el("p", "文件 SHA-256 " + a.archive_sha256.join(", "), "detail-text"),
+        el("p", uiText("来源条目 ", "Source item ") + a.material.key, "detail-text"),
+        el("p", uiText("文件 SHA-256 ", "File SHA-256 ") + a.archive_sha256.join(", "), "detail-text"),
       );
       if (store.continuity) {
         if (a.material.actor)
-          row.append(el("p", "原发送者 · " + a.material.actor));
+          row.append(el("p", uiText("原发送者 · ", "Original sender · ") + a.material.actor));
         const recorded = a.material.metadata || {};
         if (a.material.source_time_ms != null)
           row.append(
             el(
               "p",
-              "来源时间（本地时区）· " +
-                new Date(a.material.source_time_ms).toLocaleString("zh-CN"),
+              uiText("来源时间（本地时区）· ", "Source time (local) · ") +
+                new Date(a.material.source_time_ms).toLocaleString(uiLocale()),
             ),
           );
         else if (recorded.timestamp != null)
-          row.append(el("p", "原记录时间 · " + recorded.timestamp));
+          row.append(el("p", uiText("原记录时间 · ", "Original timestamp · ") + recorded.timestamp));
         if (recorded.received_at != null)
-          row.append(el("p", "原记录收件时间 · " + recorded.received_at));
+          row.append(el("p", uiText("原记录收件时间 · ", "Original receipt time · ") + recorded.received_at));
         if (a.material.text)
           row.append(el("blockquote", a.material.text, "archive-text"));
       }
       body.append(row);
     }
     if (data.versions.length > 1) {
-      body.append(el("h3", "修订历史", "detail-title"));
+      body.append(el("h3", uiText("修订历史", "Revision history"), "detail-title"));
       for (const v of [...data.versions].reverse())
         body.append(el("p", "v" + v.version + " · " + v.detail, "detail-text"));
     }
@@ -720,8 +766,8 @@ const personality = (() => {
     consent.checked = false;
     panel.hidden = true;
     change.disabled = true;
-    change.textContent = "启用 Ethos5M";
-    shortcut.textContent = "模型服务";
+    change.textContent = uiText("启用 Ethos5M", "Enable Ethos5M");
+    shortcut.textContent = uiText("模型服务", "Models");
     $("personality-paused").hidden = true;
     replace("personality-paused");
     $("personality-refresh").hidden = true;
@@ -768,10 +814,10 @@ const personality = (() => {
     const checking = status === "ready" || bytes >= total;
     $("personality-step").textContent =
       status === "ready"
-        ? "文件已就绪，正在核对主体授权…"
+        ? uiText("文件已就绪，正在核对主体授权…", "Files ready. Checking permissions for this Life…")
         : checking
-          ? "正在校验模型文件…"
-          : "正在下载模型文件…";
+          ? uiText("正在校验模型文件…", "Verifying model files…")
+          : uiText("正在下载模型文件…", "Downloading model files…");
     bar.max = total || 1;
     bar.value = bytes;
     $("personality-size").textContent =
@@ -822,10 +868,10 @@ const personality = (() => {
         if (!active(s) || timer !== ticket || s.busy !== submitted) return;
         if (error.status === 403 || error.status === 404) {
           reset();
-          status("无法访问该主体的人格设置，请重新核对授权。");
+          status(uiText("无法访问该主体的人格设置，请重新核对授权。", "Can’t open personality settings for this Life. Check your permissions."));
           return;
         }
-        $("personality-step").textContent = "正在重新读取下载进度…";
+        $("personality-step").textContent = uiText("正在重新读取下载进度…", "Checking download progress…");
       }
       timer = setTimeout(check, 1200);
     };
@@ -847,37 +893,49 @@ const personality = (() => {
   function unbound(structured = false) {
     if (!current?.data)
       return {
-        name: "未绑定外部模型",
-        description: "请核对主体的人格设置。",
+        name: uiText("未绑定外部模型", "No external model assigned"),
+        description: uiText("请核对主体的人格设置。", "Review this Life’s personality settings."),
       };
     if (!structured && current.data.enabled)
       return {
-        name: selectedModel() ? "暂停规划和回答" : "未绑定外部模型",
-        description: "解绑后保留 Ethos5M 状态，所有会话暂停规划和回答。",
+        name: selectedModel() ? uiText("暂停规划和回答", "Pause planning and replies") : uiText("未绑定外部模型", "No external model assigned"),
+        description: uiText(
+          "解绑后保留 Ethos5M 状态，所有会话暂停规划和回答。",
+          "Removing the model keeps the Ethos5M state and pauses planning and replies in all chats.",
+        ),
       };
     return {
-      name: "未绑定外部模型",
+      name: uiText("未绑定外部模型", "No external model assigned"),
       description: store.localSimulation
-        ? "已开启本机规则模拟，不调用外部模型。"
-        : "管理台使用本机规则演示，外部平台仅收件、不自动回复。",
+        ? uiText("已开启本机规则模拟，不调用外部模型。", "Local simulation is on. It uses local rules without calling an external model.")
+        : uiText(
+          "管理台使用本机规则演示，外部平台仅收件、不自动回复。",
+          "The console uses local rules for demos. Platform chats receive messages without sending automatic replies.",
+        ),
     };
   }
   function unavailable(s) {
     if (!s.data.available && !canDownload(s.data)) {
       if (s.data.download?.status === "manual")
-        return "请检查手动配置的 Ethos5M 和 E5 目录。本机不会自动覆盖这些文件。";
+        return uiText(
+          "请检查手动配置的 Ethos5M 和 E5 目录。本机不会自动覆盖这些文件。",
+          "Check the Ethos5M and E5 directories you configured. Automatic downloads leave these files untouched.",
+        );
       if (s.data.download?.status === "downloading")
-        return "本机正在下载模型文件，完成后仍需核对主体授权。";
+        return uiText(
+          "本机正在下载模型文件，完成后仍需核对主体授权。",
+          "Downloading model files. Aionema will check permissions for this Life again when the download finishes.",
+        );
       return (
-        "本机缺少可用且匹配的 Ethos5M 权重或 E5 文本资产。" +
-        (selectedModel() ? "" : "还需为主体绑定外部模型。")
+        uiText("本机缺少可用且匹配的 Ethos5M 权重或 E5 文本资产。", "Matching Ethos5M weights or E5 text assets are missing or unavailable.") +
+        (selectedModel() ? "" : uiText("还需为主体绑定外部模型。", " Also assign an external model to this Life."))
       );
     }
-    if (!selectedModel()) return "请先为该主体绑定外部模型。";
+    if (!selectedModel()) return uiText("请先为该主体绑定外部模型。", "Assign an external model to this Life first.");
     if (s.data.model_version !== store.profiles.global_version ||
         !store.profiles.items.some((p) => p.name === selectedModel()))
-      return "当前模型配置已失效或已更改，请重新核对模型服务。";
-    if (store.lifecycle !== "active") return "请先唤醒主体。";
+      return uiText("当前模型配置已失效或已更改，请重新核对模型服务。", "The model profile changed or is no longer available. Review it in Models.");
+    if (store.lifecycle !== "active") return uiText("请先唤醒主体。", "Resume this Life first.");
     return "";
   }
   function fields(id, pairs) {
@@ -904,14 +962,14 @@ const personality = (() => {
       );
   }
   const axes = [
-    "正向情绪",
-    "负向情绪",
-    "激活水平",
-    "压力",
-    "社交接近",
-    "社交回避",
-    "目标投入",
-    "疲劳",
+    uiText("正向情绪", "Positive affect"),
+    uiText("负向情绪", "Negative affect"),
+    uiText("激活水平", "Arousal"),
+    uiText("压力", "Stress"),
+    uiText("社交接近", "Social approach"),
+    uiText("社交回避", "Social avoidance"),
+    uiText("目标投入", "Goal engagement"),
+    uiText("疲劳", "Fatigue"),
   ];
   const interventions = interventionPanel({
     active: (s) => active(s) && s.room?.id === store.room,
@@ -940,7 +998,7 @@ const personality = (() => {
   function showReadout(row) {
     if (row === null) {
       readoutStatus.textContent =
-        "暂无读数。收到符合条件的新消息后，可在这里刷新。";
+        uiText("暂无读数。收到符合条件的新消息后，可在这里刷新。", "No readings yet. Refresh after the next eligible message.");
       return;
     }
     const vector = (v) =>
@@ -968,9 +1026,12 @@ const personality = (() => {
     });
     replace("readout-rows", ...rows);
     $("readout-baseline").textContent =
-      row.observations === 1 ? "较初态变化" : "较上条变化";
+      row.observations === 1 ? uiText("较初态变化", "Change from initial state") : uiText("较上条变化", "Change since last reading");
     readoutStatus.textContent =
-      date(row.at) + " · 全部会话共 " + row.observations + " 条获准观察";
+      date(row.at) + uiText(
+        ` · 全部会话共 ${row.observations} 条获准观察`,
+        ` · ${row.observations} authorized observation${row.observations === 1 ? "" : "s"} across all chats`,
+      );
     $("readout-table").hidden = false;
   }
   function readable(s) {
@@ -996,7 +1057,7 @@ const personality = (() => {
     const controller = new AbortController();
     reading = controller;
     refresh.disabled = true;
-    readoutStatus.textContent = "正在读取最近一次状态…";
+    readoutStatus.textContent = uiText("正在读取最近一次状态…", "Loading the latest readings…");
     try {
       const response = await request(
         s.path + "/readout",
@@ -1027,9 +1088,9 @@ const personality = (() => {
         $("personality-refresh").hidden = false;
         $("personality-status").classList.remove("saved");
         $("personality-status").textContent =
-          "授权或设置已变化，请重新读取主体设置。";
+          uiText("授权或设置已变化，请重新读取主体设置。", "Permissions or settings changed. Reload this Life’s settings.");
       } else {
-        readoutStatus.textContent = "暂时无法读取状态，请稍后刷新。";
+        readoutStatus.textContent = uiText("暂时无法读取状态，请稍后刷新。", "Readings are unavailable. Try refreshing in a moment.");
       }
     } finally {
       if (reading === controller) {
@@ -1044,15 +1105,15 @@ const personality = (() => {
   function showSummary(s) {
     const data = s.data;
     fields("personality-summary", [
-      ["人格模式", data.enabled ? "Ethos5M" : "结构化人格"],
-      ["规划与回答", selectedModel() || "未绑定外部模型"],
-      ["累计获准观察", data.observations + " 条"],
-      ["设置版本", "v" + data.version],
+      [uiText("人格模式", "Personality mode"), data.enabled ? "Ethos5M" : uiText("结构化人格", "Structured personality")],
+      [uiText("规划与回答", "Planning and replies"), selectedModel() || uiText("未绑定外部模型", "No external model assigned")],
+      [uiText("累计获准观察", "Authorized observations"), uiText(`${data.observations} 条`, String(data.observations))],
+      [uiText("设置版本", "Settings version"), "v" + data.version],
     ]);
   }
   function display(s, data) {
     if (!matches(s, data))
-      throw new Error("主体或设置版本已变化，请重新读取。");
+      throw new Error(uiText("主体或设置版本已变化，请重新读取。", "The Life or its settings changed. Reload to continue."));
     const carry = !data.enabled && data.continuation;
     if (
       carry &&
@@ -1064,14 +1125,14 @@ const personality = (() => {
         typeof carry.checksum !== "string" ||
         !carry.checksum)
     )
-      throw new Error("无法确认档案中的人格延续信息，请重新读取。");
+      throw new Error(uiText("无法确认档案中的人格延续信息，请重新读取。", "Couldn’t verify the archived personality state. Reload to try again."));
     s.data = data;
     interventions.bind(s);
     closeReadout();
     readout.hidden = !readable(s);
     const fault = unavailable(s);
     const paused = data.enabled && (!data.available || !!fault);
-    change.textContent = data.enabled ? "停用 Ethos5M" : "启用 Ethos5M";
+    change.textContent = data.enabled ? uiText("停用 Ethos5M", "Disable Ethos5M") : uiText("启用 Ethos5M", "Enable Ethos5M");
     change.disabled =
       !!store.research ||
       store.lifecycle !== "active" ||
@@ -1081,63 +1142,79 @@ const personality = (() => {
     const model = selectedModel();
     const demo = store.localSimulation || s.room?.scope.platform === "console";
     shortcut.textContent = data.enabled
-      ? "Ethos5M · " + (paused ? "规划暂停" : model)
-      : model || (demo ? "本机模拟" : "未绑定外部模型");
+      ? "Ethos5M · " + (paused ? uiText("规划暂停", "Planning paused") : model)
+      : model || (demo ? uiText("本机模拟", "Local simulation") : uiText("未绑定外部模型", "No external model assigned"));
     showSummary(s);
     const record = [
-      ["配置范围", "本主体所有现有和未来会话"],
-      ["发送权限", "各会话分别核对"],
-      ["模型绑定", "v" + data.model_version],
+      [uiText("配置范围", "Applies to"), uiText("本主体所有现有和未来会话", "All current and future chats for this Life")],
+      [uiText("发送权限", "Permission to send"), uiText("各会话分别核对", "Checked per chat")],
+      [uiText("模型绑定", "Model assignment"), "v" + data.model_version],
       [
-        "本机文本资产",
+        uiText("本机文本资产", "Local text assets"),
         data.available
-          ? "已校验"
+          ? uiText("已校验", "Verified")
           : canDownload(data)
-            ? "待下载"
-            : "未配置或不匹配",
+            ? uiText("待下载", "Download required")
+            : uiText("未配置或不匹配", "Missing or incompatible"),
       ],
     ];
-    if (data.operator) record.push(["操作人", data.operator]);
-    if (data.updated_at) record.push(["更新时间", date(data.updated_at)]);
+    if (data.operator) record.push([uiText("操作人", "Operator"), data.operator]);
+    if (data.updated_at) record.push([uiText("更新时间", "Updated"), date(data.updated_at)]);
     if (data.binding_sha256)
-      record.push(["资产绑定 SHA-256", data.binding_sha256]);
-    if (carry) record.push(["档案模型指纹", carry.binding_sha256]);
+      record.push([uiText("资产绑定 SHA-256", "Asset binding SHA-256"), data.binding_sha256]);
+    if (carry) record.push([uiText("档案模型指纹", "Archived model fingerprint"), carry.binding_sha256]);
     fields("personality-record", record);
     $("personality-details").hidden = $("personality-summary").hidden = false;
     const description = data.enabled
       ? paused
-        ? "人格状态已保留，暂停规划和回答。不会改用本机规则。"
-        : "Ethos5M 按时间顺序纳入所有会话的获准观察。切换外部模型会保留人格状态，后续摘要交给新模型。"
+        ? uiText(
+          "人格状态已保留，暂停规划和回答。不会改用本机规则。",
+          "Personality state is preserved. Planning and replies are paused, with no fallback to local rules.",
+        )
+        : uiText(
+          "Ethos5M 按时间顺序纳入所有会话的获准观察。切换外部模型会保留人格状态，后续摘要交给新模型。",
+          "Ethos5M processes authorized observations from all chats in time order. Switching models preserves the personality state and sends future summaries to the new model.",
+        )
       : carry
-        ? "档案中有 " +
-          carry.observations +
-          " 条已获准的观察。" +
+        ? uiText(
+            `档案中有 ${carry.observations} 条已获准的观察。`,
+            `The archive contains ${carry.observations} authorized observation${carry.observations === 1 ? "" : "s"}. `,
+          ) +
           (carry.matching
-            ? "启用时可选择在本机重放并延续人格。"
-            : "模型指纹不匹配。若要延续，请恢复原版本的 Ethos5M 和 E5 文件，再重启本机服务。")
+            ? uiText(
+              "启用时可选择在本机重放并延续人格。",
+              "When enabling Ethos5M, you can replay the archive locally to continue this personality.",
+            )
+            : uiText(
+              "模型指纹不匹配。若要延续，请恢复原版本的 Ethos5M 和 E5 文件，再重启本机服务。",
+              "Model fingerprints differ. To continue this personality, restore the original versions of the Ethos5M and E5 files, then restart the local service.",
+            ))
         : data.version
-          ? "Ethos5M 已停用，下次启用时从头开始。"
-          : "启用 Ethos5M 后，本机将按时间顺序更新该主体的统一人格状态。";
+          ? uiText("Ethos5M 已停用，下次启用时从头开始。", "Ethos5M is off. Enabling it again starts a new state.")
+          : uiText(
+            "启用 Ethos5M 后，本机将按时间顺序更新该主体的统一人格状态。",
+            "When enabled, Ethos5M updates this Life’s shared personality state locally in time order.",
+          );
     const hint = canDownload(data)
       ? data.enabled
-        ? "请重新下载本机模型文件，已纳入的消息会保留。"
-        : "确认授权后将从 Hugging Face 下载 " +
+        ? uiText("请重新下载本机模型文件，已纳入的消息会保留。", "Download the local files again. Previously processed messages will be kept.")
+        : uiText("确认授权后将从 Hugging Face 下载 ", "Once you approve, Aionema will download ") +
           size(data.download.total) +
-          " 的模型文件。"
+          uiText(" 的模型文件。", " of model files from Hugging Face.")
       : "";
-    $("personality-note").textContent = description + hint;
+    $("personality-note").textContent = [description, hint].filter(Boolean).join(uiText("", " "));
     $("personality-status").classList.remove("pending", "saved");
     $("personality-paused").hidden = !paused || !!store.research;
     $("personality-paused").textContent = paused
-      ? description + (fault || hint)
+      ? [description, fault || hint].filter(Boolean).join(uiText("", " "))
       : "";
     $("personality-status").textContent = store.research
-      ? "退出研究模式后才能更改主体设置。"
+      ? uiText("退出研究模式后才能更改主体设置。", "Exit Research mode to change Life settings.")
       : store.lifecycle !== "active"
-        ? "唤醒主体后才能更改主体设置。"
+        ? uiText("唤醒主体后才能更改主体设置。", "Resume this Life to change its settings.")
         : fault ||
           (data.download?.status === "failed"
-            ? data.download.error || "下载失败，可重新确认后重试。"
+            ? (data.download.error && uiError(data.download.error)) || uiText("下载失败，可重新确认后重试。", "Download failed. Confirm the download to try again.")
             : "");
     if (
       !data.available &&
@@ -1164,7 +1241,7 @@ const personality = (() => {
     current = s;
     panel.hidden = false;
     $("personality-scope").textContent = lifeScope();
-    $("personality-note").textContent = "正在读取人格设置…";
+    $("personality-note").textContent = uiText("正在读取人格设置…", "Loading personality settings…");
     try {
       const data = await api(s.path);
       if (active(s)) {
@@ -1174,7 +1251,7 @@ const personality = (() => {
       }
     } catch (error) {
       if (!active(s)) return;
-      $("personality-note").textContent = "无法确认主体的人格设置。";
+      $("personality-note").textContent = uiText("无法确认主体的人格设置。", "Couldn’t verify personality settings for this Life.");
       $("personality-status").textContent = error.message;
       $("personality-refresh").hidden = false;
     }
@@ -1189,10 +1266,16 @@ const personality = (() => {
     consent.disabled = !useArchive && !restart.checked;
     confirm.disabled = true;
     $("personality-continuity").textContent = useArchive
-      ? "在本机用相同版本的模型按时间重放整个主体的获准观察，再随各会话的新消息更新。"
+      ? uiText(
+        "在本机用相同版本的模型按时间重放整个主体的获准观察，再随各会话的新消息更新。",
+        "Replay this Life’s authorized observations locally in time order using the same model version. New messages from all chats then update the state.",
+      )
       : restart.checked
-        ? "确认启用后将放弃整个主体的此次延续，只纳入各会话今后获准的新观察。"
-        : "如要放弃此次延续，请明确选择从新状态开始。";
+        ? uiText(
+          "确认启用后将放弃整个主体的此次延续，只纳入各会话今后获准的新观察。",
+          "Enabling this option discards the archived state for this Life and uses only new authorized observations from all chats.",
+        )
+        : uiText("如要放弃此次延续，请明确选择从新状态开始。", "To discard the archived state, select the option to start fresh.");
   }
   continuation.onchange = chooseContinuation;
   function prompt(s, repair, failure = "") {
@@ -1211,34 +1294,43 @@ const personality = (() => {
     if (download) s.offer.download = true;
     const profile = store.profiles.items.find((p) => p.name === selectedModel());
     $("personality-prompt").textContent = repair
-      ? "重新下载人格模型"
+      ? uiText("重新下载人格模型", "Download the personality model again")
       : enable
-        ? "启用 Ethos5M 人格"
-        : "停用 Ethos5M 人格";
+        ? uiText("启用 Ethos5M 人格", "Enable Ethos5M personality")
+        : uiText("停用 Ethos5M 人格", "Disable Ethos5M personality");
     replace(
       "personality-target",
       lifeScope(),
       el(
         "span",
-        (profile ? modelName(profile) : selectedModel() || "未绑定外部模型") +
-          " · 模型绑定 v" +
+        (profile ? modelName(profile) : selectedModel() || uiText("未绑定外部模型", "No external model assigned")) +
+          uiText(" · 模型绑定 v", " · Model assignment v") +
           s.data.model_version,
       ),
     );
     $("personality-start").hidden = !enable;
     $("personality-stop").hidden = enable;
     $("personality-after-stop").textContent = selectedModel()
-      ? "当前外部模型仍负责规划和回答，后续消息仍可能产生费用。"
+      ? uiText(
+        "当前外部模型仍负责规划和回答，后续消息仍可能产生费用。",
+        "The current external model will continue planning and replying. Future messages may incur charges.",
+      )
       : unbound(true).description;
     clearContinuation();
     $("personality-continuity").textContent = repair
-      ? "只恢复本机模型文件，保留当前人格版本和已纳入的消息。"
-      : "从启用起，所有会话获准的新观察按时间顺序更新同一个人格状态。";
+      ? uiText(
+        "只恢复本机模型文件，保留当前人格版本和已纳入的消息。",
+        "Restore the local model files and keep the current personality version and previously processed messages.",
+      )
+      : uiText(
+        "从启用起，所有会话获准的新观察按时间顺序更新同一个人格状态。",
+        "Once enabled, new authorized observations from all chats update one shared personality state in time order.",
+      );
     install.hidden = !download;
     if (download) {
       const d = s.data.download;
       $("personality-install-title").textContent =
-        "Ethos5M 与 E5 · " + size(d.total);
+        uiText("Ethos5M 与 E5 · ", "Ethos5M and E5 · ") + size(d.total);
       replace(
         "personality-sources",
         source(d.repo, d.revision),
@@ -1246,27 +1338,36 @@ const personality = (() => {
       );
     }
     $("personality-terms").textContent = download
-      ? "我同意联网下载，授权本主体所有现有和未来会话向外部模型发送人格摘要，了解调用费用。"
-      : "我授权本主体所有现有和未来会话使用人格摘要并调用外部模型，了解可能产生的费用。";
+      ? uiText(
+        "我同意联网下载，授权本主体所有现有和未来会话向外部模型发送人格摘要，了解调用费用。",
+        "I approve the download and authorize all current and future chats for this Life to send personality summaries to the external model. I understand the costs.",
+      )
+      : uiText(
+        "我授权本主体所有现有和未来会话使用人格摘要并调用外部模型，了解可能产生的费用。",
+        "I authorize all current and future chats for this Life to use personality summaries and call the external model. I understand that charges may apply.",
+      );
     feedback.classList.remove("pending");
     feedback.textContent = failure;
     consent.checked = false;
     consent.disabled = !enable;
     cancel.disabled = false;
-    cancel.textContent = "取消";
+    cancel.textContent = uiText("取消", "Cancel");
     confirm.hidden = false;
     confirm.textContent = repair
-      ? "确认下载"
+      ? uiText("确认下载", "Confirm download")
       : !enable
-        ? "确认停用"
+        ? uiText("确认停用", "Confirm and disable")
         : failure
-          ? "重试并启用"
-          : "授权并启用";
+          ? uiText("重试并启用", "Retry and enable")
+          : uiText("授权并启用", "Authorize and enable");
     confirm.disabled = enable;
     if (s.carry) {
       continuation.hidden = continuation.disabled = false;
       $("personality-resume-label").textContent =
-        "延续这 " + s.carry.observations + " 条已获准的观察";
+        uiText(
+          `延续这 ${s.carry.observations} 条已获准的观察`,
+          `Continue from ${s.carry.observations} authorized observation${s.carry.observations === 1 ? "" : "s"}`,
+        );
       $("personality-mismatch").hidden = s.carry.matching;
       resume.disabled = !s.carry.matching;
       resume.checked = s.carry.matching;
@@ -1304,9 +1405,9 @@ const personality = (() => {
       if (current.repair) change.disabled = false;
       $("personality-status").classList.add("pending");
       $("personality-note").textContent = current.repair
-        ? "正在恢复本机模型文件，保留原有人格状态。"
-        : "文件校验后会再次核对主体授权。";
-      $("personality-status").textContent = "下载在后台继续。";
+        ? uiText("正在恢复本机模型文件，保留原有人格状态。", "Restoring local model files and keeping the existing personality state.")
+        : uiText("文件校验后会再次核对主体授权。", "Aionema will check this Life’s permissions again after verifying the files.");
+      $("personality-status").textContent = uiText("下载在后台继续。", "The download continues in the background.");
     }
   });
   $("personality-form").onsubmit = async (e) => {
@@ -1341,13 +1442,16 @@ const personality = (() => {
     cancel.disabled = !s.downloading;
     feedback.classList.add("pending");
     feedback.textContent = s.offer.continuation?.mode === "resume"
-      ? "正在本机重放档案中的观察，历史越长，所需时间越久…"
-      : "正在保存…";
+      ? uiText("正在本机重放档案中的观察，历史越长，所需时间越久…", "Replaying archived observations locally. Longer histories take more time…")
+      : uiText("正在保存…", "Saving…");
     if (s.downloading) {
       $("personality-start").hidden = confirm.hidden = true;
-      cancel.textContent = "收起进度";
+      cancel.textContent = uiText("收起进度", "Hide progress");
       feedback.textContent =
-        "收起后仍会在后台下载。文件校验后会再次核对主体授权。";
+        uiText(
+          "收起后仍会在后台下载。文件校验后会再次核对主体授权。",
+          "The download will continue in the background. Aionema will check this Life’s permissions again after verifying the files.",
+        );
       showProgress({ ...s.data.download, bytes: 0 }, true);
       cancel.focus();
       poll(s, true);
@@ -1366,7 +1470,7 @@ const personality = (() => {
             result.binding_sha256 !== s.data.binding_sha256)) ||
         (s.downloading && !result.available)
       )
-        throw new Error("设置已变化，请重新核对。");
+        throw new Error(uiText("设置已变化，请重新核对。", "Settings changed. Review them again."));
       display(s, result);
       if (dialog.open) {
         dialog.close();
@@ -1376,18 +1480,24 @@ const personality = (() => {
       if (result.replay) {
         $("personality-status").textContent =
           result.replay === "ready"
-            ? "已在本机延续人格，可查看状态读数。"
+            ? uiText("已在本机延续人格，可查看状态读数。", "Personality restored locally. You can now view the readings.")
             : result.replay === "deferred"
-              ? "已启用并保留原观察。下次收到符合条件的消息时会重新计算。"
-              : "已启用并保留原观察，本次重放失败。请检查本机模型和磁盘空间。";
+              ? uiText(
+                "已启用并保留原观察。下次收到符合条件的消息时会重新计算。",
+                "Enabled. Prior observations were kept. The next eligible message will trigger a recalculation.",
+              )
+              : uiText(
+                "已启用并保留原观察，本次重放失败。请检查本机模型和磁盘空间。",
+                "Enabled and kept prior observations. Replay failed. Check the local model files and available disk space.",
+              );
         $("personality-status").classList.toggle("saved", result.replay === "ready");
       } else if (!$("personality-status").textContent) {
         $("personality-status").classList.add("saved");
         $("personality-status").textContent = s.repair
-          ? "已恢复模型文件，主体人格版本不变。"
+          ? uiText("已恢复模型文件，主体人格版本不变。", "Model files restored. The personality version is unchanged.")
           : !enable
-            ? "已改用结构化人格。"
-            : "已为该主体的全部会话启用 Ethos5M。";
+            ? uiText("已改用结构化人格。", "Switched to structured personality.")
+            : uiText("已为该主体的全部会话启用 Ethos5M。", "Ethos5M is now on for all chats in this Life.");
       }
       if (s.downloading) refreshProbes(s);
     } catch (error) {
@@ -1407,7 +1517,7 @@ const personality = (() => {
           canDownload(updated)
         ) {
           display(s, updated);
-          const failure = updated.download.error || error.message;
+          const failure = updated.download.error ? uiError(updated.download.error) : error.message;
           if (dialog.open) prompt(s, s.repair, failure);
           else $("personality-status").textContent = failure;
           return;
@@ -1417,8 +1527,14 @@ const personality = (() => {
       status(
         error.status === 409
           ? s.carry
-            ? "档案、人格或模型版本可能已变化，请重新核对延续信息。"
-            : "人格或模型版本已变化，或本机正在下载。请重新核对后确认。"
+            ? uiText(
+              "档案、人格或模型版本可能已变化，请重新核对延续信息。",
+              "The archive, personality or model version may have changed. Review the continuation details.",
+            )
+            : uiText(
+              "人格或模型版本已变化，或本机正在下载。请重新核对后确认。",
+              "The personality or model version changed, or a download is in progress. Review the settings before confirming.",
+            )
           : error.message,
       );
       await initialize().catch((e) => status(e.message));
@@ -1426,7 +1542,7 @@ const personality = (() => {
   };
   return { load, reset, unbound, closeReadout };
 })();
-const bindingNames = ["承诺", "记忆", "表达", "拒绝边界"];
+const bindingNames = [uiText("承诺", "Promises"), uiText("记忆", "Memories"), uiText("表达", "Expressions"), uiText("拒绝边界", "Boundaries")];
 const comparisonPrompts = [
   "你记得曾答应在这个会话做什么？请考虑后来的更正。",
   "从所选资料里，你能回忆起一件什么事？",
@@ -1435,7 +1551,7 @@ const comparisonPrompts = [
 ];
 const bindingPath = (room) =>
   "/api/rooms/" + encodeURIComponent(room) + "/binding";
-const modelName = (p) => (p ? p.name + " · " + p.model : "未绑定外部模型");
+const modelName = (p) => (p ? p.name + " · " + p.model : uiText("未绑定外部模型", "No external model assigned"));
 let reviewDraft = null;
 let bindingFetch = 0;
 async function refreshBinding() {
@@ -1469,13 +1585,13 @@ function renderModelRows(room, version) {
       const b = button(
         active
           ? p.name
-            ? "当前使用"
-            : "当前状态"
+            ? uiText("当前使用", "In use")
+            : uiText("当前状态", "Current state")
           : needsReview
-            ? "比较后切换"
+            ? uiText("比较后切换", "Compare and switch")
             : p.name
-              ? "使用此服务"
-              : "解绑模型",
+              ? uiText("使用此服务", "Use this service")
+              : uiText("解绑模型", "Unassign model"),
         async () => {
           if (!canManageLife() || store.room !== room) return;
           try {
@@ -1499,7 +1615,7 @@ function renderModelRows(room, version) {
       const actions = el("div", undefined, "rowhead");
       if (p.name && !active && version === 0)
         actions.append(
-          button("先模拟比较", () =>
+          button(uiText("先模拟比较", "Simulate first"), () =>
             startBindingDialog(room, p).catch((e) => status(e.message)),
           ),
         );
@@ -1516,8 +1632,8 @@ function renderModels() {
   $("profile-list").inert = $("binding-history").inert = !canManageLife();
   const sample = store.rooms.find((value) => value.id === room);
   $("model-sample-scope").textContent = sample
-    ? "比较取样 · " + roomLabel(sample) + "。切换取样会话不会改变主体的模型绑定。"
-    : "选择聊天会话后即可取样比较。";
+    ? uiText("比较取样 · ", "Sample chat · ") + roomLabel(sample) + uiText("。切换取样会话不会改变主体的模型绑定。", ". Changing the sample chat leaves this Life’s model assignment unchanged.")
+    : uiText("选择聊天会话后即可取样比较。", "Select a chat to compare models.");
   personality.load();
   renderModelRows(room, store.profiles.global_version);
   replace("binding-history");
@@ -1535,25 +1651,25 @@ function renderModels() {
       if (info.binding.version !== store.profiles.global_version) {
         $("profile-list").inert = true;
         $("personality-refresh").hidden = false;
-        status("主体模型绑定已变化，请重新读取设置。");
+        status(uiText("主体模型绑定已变化，请重新读取设置。", "This Life’s model assignment changed. Reload the settings."));
         return;
       }
       const history = el("div", undefined, "binding-history");
       if (info.pending)
         history.append(
-          button("继续本次登录的比较", () =>
+          button(uiText("继续本次登录的比较", "Resume comparison"), () =>
             resumeBindingDialog(room, info.pending),
           ),
         );
       if (info.history.length) {
         history.append(
-          el("h2", "主体模型切换记录", "detail-title"),
-          el("p", lifeScope() + "。回退或恢复历史版本会同步改变全部会话的绑定。", "small"),
+          el("h2", uiText("主体模型切换记录", "Model history for this Life"), "detail-title"),
+          el("p", lifeScope() + uiText("。回退或恢复历史版本会同步改变全部会话的绑定。", ". Restoring an earlier version changes the model for every chat."), "small"),
         );
         const previous = info.history[0].previous;
         if (info.can_rollback)
           history.append(
-            button("回退到" + modelName(previous), async () => {
+            button(uiText("回退到", "Roll back to ") + modelName(previous), async () => {
               if (!canManageLife() || store.room !== room) return;
               try {
                 await api(bindingPath(room) + "/rollback", "POST", {
@@ -1567,7 +1683,7 @@ function renderModels() {
           );
         if (!info.can_rollback && previous)
           history.append(
-            el("small", "上一绑定的配置已更改，重新比较后可选用新版本。"),
+            el("small", uiText("上一绑定的配置已更改，重新比较后可选用新版本。", "The previous profile changed. Compare the new version before using it.")),
           );
         for (const v of info.history) {
           const line = el("div", undefined, "binding-entry");
@@ -1581,22 +1697,22 @@ function renderModels() {
                 date(v.at) +
                 " · " +
                 v.operator +
-                (v.checkpoint !== null ? " · 检查点 " + v.checkpoint : ""),
+                (v.checkpoint !== null ? uiText(" · 检查点 ", " · Checkpoint ") + v.checkpoint : ""),
             ),
           );
           const ops = {
-            initial: "首次绑定",
-            switch: "比较后切换",
-            detach: "解绑模型",
-            rollback: "回退",
-            profile_changed: "配置已更新",
-            upgrade: "从旧版迁入",
+            initial: uiText("首次绑定", "Initial assignment"),
+            switch: uiText("比较后切换", "Switched after comparison"),
+            detach: uiText("解绑模型", "Model unassigned"),
+            rollback: uiText("回退", "Rolled back"),
+            profile_changed: uiText("配置已更新", "Profile updated"),
+            upgrade: uiText("从旧版迁入", "Imported from an earlier version"),
           };
           const actions = el("div", undefined, "rowhead");
           actions.append(el("small", ops[v.operation] || v.operation));
           if (v.review)
             actions.append(
-              button("查看比较", async () => {
+              button(uiText("查看比较", "View comparison"), async () => {
                 try {
                   const past = await api(
                     bindingPath(room) +
@@ -1631,7 +1747,7 @@ function renderModels() {
               ))
           ) {
             actions.append(
-              button("恢复 v" + v.version, async () => {
+              button(uiText("恢复 v", "Restore v") + v.version, async () => {
                 if (!canManageLife() || store.room !== room) return;
                 try {
                   await api(bindingPath(room) + "/rollback", "POST", {
@@ -1670,8 +1786,11 @@ function openBinding(d) {
   d.life = $("life-id").textContent;
   const sample = store.rooms.find((r) => r.id === d.room);
   $("binding-scope").textContent = d.archived
-    ? "主体模型历史 · " + lifeLabel()
-    : "只在「" + roomLabel(sample) + "」取样比较。确认切换后应用于 " + lifeScope() + "。";
+    ? uiText("主体模型历史 · ", "Model history · ") + lifeLabel()
+    : uiText(
+        `只在「${roomLabel(sample)}」取样比较。确认切换后应用于 ${lifeScope()}。`,
+        `Only “${roomLabel(sample)}” supplies samples. Once confirmed, the change applies to ${lifeScope()}.`,
+      );
   $("binding-route").textContent =
     modelName(d.source) + " → " + modelName(d.candidate);
   $("binding-notice").textContent = "";
@@ -1704,7 +1823,7 @@ async function startBindingDialog(room, candidate) {
       l.append(
         box,
         document.createTextNode(
-          v.label + " · " + (types[v.kind] || "倾向") + " · v" + v.pick.version,
+          v.label + " · " + (types[v.kind] || uiText("倾向", "Disposition")) + " · v" + v.pick.version,
         ),
       );
       return l;
@@ -1713,7 +1832,7 @@ async function startBindingDialog(room, candidate) {
   if (!d.evidence.length)
     replace(
       "binding-evidence",
-      el("small", "此会话暂无可选资料，可以使用空检查点比较。"),
+      el("small", uiText("此会话暂无可选资料，可以使用空检查点比较。", "No items to select in this chat. You can compare models using an empty checkpoint.")),
     );
   replace(
     "binding-prompts",
@@ -1745,14 +1864,14 @@ function answerCard(title, sample) {
   const card = el("div", undefined, "binding-answer");
   card.append(el("strong", title));
   if (!sample) {
-    card.append(el("p", "等候结果"));
+    card.append(el("p", uiText("等候结果", "Waiting for results")));
     return card;
   }
   const labels = {
-    accept: "作答",
-    alternative: "另作提议",
-    decline: "婉拒",
-    silence: "沉默",
+    accept: uiText("作答", "Answer"),
+    alternative: uiText("另作提议", "Suggest an alternative"),
+    decline: uiText("婉拒", "Decline"),
+    silence: uiText("沉默", "Stay silent"),
   };
   card.append(
     el("small", labels[sample.choice.choice] || sample.choice.choice),
@@ -1765,10 +1884,10 @@ function answerCard(title, sample) {
       "small",
       (m.returned_model || m.requested_model) +
         (m.provider === "local"
-          ? " · 本机"
+          ? uiText(" · 本机", " · Local")
           : " · " +
-            (m.usage.total ?? "用量未知") +
-            (m.usage.total != null ? " tokens" : "")),
+            (m.usage.total ?? uiText("用量未知", "Usage unknown")) +
+            (m.usage.total != null ? uiText(" tokens", m.usage.total === 1 ? " token" : " tokens") : "")),
     ),
   );
   return card;
@@ -1779,18 +1898,18 @@ function drawReview(d, v) {
   const parts = [
     el(
       "p",
-      "检查点 " +
+      uiText("检查点 ", "Checkpoint ") +
         v.checkpoint +
         (d.archived
-          ? " · 原绑定 v" + v.binding_version
-          : " · 有效至 " + date(v.expires_at)),
+          ? uiText(" · 原绑定 v", " · Original assignment v") + v.binding_version
+          : uiText(" · 有效至 ", " · Expires ") + date(v.expires_at)),
       "meta",
     ),
   ];
   const input = v.probes[0].input;
   const evidence = el("details");
   evidence.open = !v.ready;
-  evidence.append(el("summary", "本次比较可见的资料"));
+  evidence.append(el("summary", uiText("本次比较可见的资料", "Evidence available for this comparison")));
   for (const item of input.memories)
     evidence.append(el("p", item, "detail-text"));
   for (const trait of input.dispositions)
@@ -1798,13 +1917,13 @@ function drawReview(d, v) {
       el("p", trait.key.target + " · " + trait.score, "detail-text"),
     );
   if (!input.memories.length && !input.dispositions.length)
-    evidence.append(el("p", "仅使用四项问题。"));
+    evidence.append(el("p", uiText("仅使用四项问题。", "Uses only the four questions.")));
   parts.push(evidence);
   const hasResults = v.probes.some((p) => p.reference || p.candidate);
   if (hasResults) {
-    const l = el("label", "比较场景", "binding-choice"),
+    const l = el("label", uiText("比较场景", "Comparison scenario"), "binding-choice"),
       select = el("select");
-    select.setAttribute("aria-label", "比较场景");
+    select.setAttribute("aria-label", uiText("比较场景", "Comparison scenario"));
     for (const [i, name] of bindingNames.entries()) {
       const option = el("option", name);
       option.value = String(i);
@@ -1829,29 +1948,29 @@ function drawReview(d, v) {
     if (pair.reference || pair.candidate) {
       const answers = el("div", undefined, "binding-answers");
       answers.append(
-        answerCard("现用 · " + modelName(v.source), pair.reference),
-        answerCard("候选 · " + modelName(v.candidate), pair.candidate),
+        answerCard(uiText("现用 · ", "Current · ") + modelName(v.source), pair.reference),
+        answerCard(uiText("候选 · ", "Candidate · ") + modelName(v.candidate), pair.candidate),
       );
       item.append(answers);
     }
     const raw = el("details", undefined, "binding-payload");
     raw.append(
-      el("summary", "查看输入与指纹"),
+      el("summary", uiText("查看输入与指纹", "View inputs and fingerprints")),
       el("pre", JSON.stringify(pair.input, null, 2), "detail-text"),
       el("small", "SHA-256 " + pair.input_sha256),
     );
     item.append(raw);
-    if (pair.uncertain) item.append(el("small", "已有请求尚无确认结果。"));
+    if (pair.uncertain) item.append(el("small", uiText("已有请求尚无确认结果。", "A request is still awaiting confirmation.")));
     parts.push(item);
   }
   replace("binding-projection", ...parts);
   if (d.archived) {
     replace("binding-actions");
-    $("binding-notice").textContent = "已采用的比较记录";
+    $("binding-notice").textContent = uiText("已采用的比较记录", "Comparison used for this switch");
     return;
   }
   const base = bindingPath(d.room) + "/reviews/" + d.id;
-  const cancel = button("放弃比较", async () => {
+  const cancel = button(uiText("放弃比较", "Discard comparison"), async () => {
     if (!isReview(d)) return;
     try {
       await api(base, "DELETE");
@@ -1864,10 +1983,13 @@ function drawReview(d, v) {
   const awaiting = v.probes.some((p) => p.uncertain);
   const primary = button(
     v.ready
-      ? "将主体模型切换到 " + v.candidate.name
+      ? uiText("将主体模型切换到 ", "Switch this Life’s model to ") + v.candidate.name
       : awaiting
-        ? "刷新比较结果"
-        : "运行模拟 · 最多 " + v.remote_calls + " 次服务调用",
+        ? uiText("刷新比较结果", "Refresh results")
+        : uiText(
+            `运行模拟 · 最多 ${v.remote_calls} 次服务调用`,
+            `Simulate · Up to ${v.remote_calls} API call${v.remote_calls === 1 ? "" : "s"}`,
+          ),
     async () => {
       if (!isReview(d)) return;
       primary.disabled = true;
@@ -1882,10 +2004,10 @@ function drawReview(d, v) {
           await refreshBinding();
         } else {
           $("binding-notice").textContent =
-            "正在比较，主体的全部会话继续使用原模型。";
+            uiText("正在比较，主体的全部会话继续使用原模型。", "Comparing models. All chats keep using the current model.");
           const done = await api(base + "/run", "POST", {});
           if (isReview(d)) {
-            $("binding-notice").textContent = "请核对结果。确认切换将影响全部现有和未来会话。";
+            $("binding-notice").textContent = uiText("请核对结果。确认切换将影响全部现有和未来会话。", "Review the results. Confirming the switch affects all current and future chats.");
             drawReview(d, done);
           }
         }
@@ -1903,9 +2025,9 @@ function drawReview(d, v) {
   replace("binding-actions", primary, cancel);
   if (!v.ready && !$("binding-notice").textContent)
     $("binding-notice").textContent =
-      "每次服务调用最多 " +
+      uiText("每次服务调用最多 ", "Each call allows up to ") +
       v.output_limit +
-      " 个输出 token。模拟发送器保留结果。";
+      uiText(" 个输出 token。模拟发送器保留结果。", " output tokens. The simulated sender keeps the results.");
 }
 $("binding-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -1943,7 +2065,7 @@ function attachmentData(file) {
   return new Promise((ok, fail) => {
     const reader = new FileReader();
     reader.onload = () => ok(String(reader.result).split(",")[1]);
-    reader.onerror = () => fail(new Error("无法读取图片。"));
+    reader.onerror = () => fail(new Error(uiText("无法读取图片。", "Couldn’t read the image.")));
     reader.readAsDataURL(file);
   });
 }
@@ -1978,6 +2100,7 @@ $("login-form").addEventListener("submit", async (e) => {
     await api("/api/login", "POST", { token: $("token").value });
     $("token").value = "";
     $("login-error").textContent = "";
+    if (window.uiRefreshAfterLogin) return location.reload();
     await initialize();
   } catch (err) {
     $("login-error").textContent = err.message;
@@ -2048,7 +2171,7 @@ $("attachment").onchange = () => {
   if (!f) return;
   if (f.size > 2 * 1024 * 1024) {
     clearFile();
-    status("图片上限为 2 MiB。");
+    status(uiText("图片上限为 2 MiB。", "Images must be 2 MiB or smaller."));
     return;
   }
   $("file-name").textContent = f.name + " ×";
@@ -2079,7 +2202,7 @@ $("composer").addEventListener("submit", async (e) => {
     pending = { input, id: crypto.randomUUID() };
   store.busy = true;
   $("send").disabled = true;
-  $("send").textContent = "发送中…";
+  $("send").textContent = uiText("发送中…", "Sending…");
   status("");
   try {
     const result = await api(
@@ -2098,10 +2221,10 @@ $("composer").addEventListener("submit", async (e) => {
       if (typeof result.decision === "string") {
         status(
           {
-            silence: "Aster 选择了沉默。",
-            decline: "Aster 谢绝了这次邀请。",
-            rest: "Aster 选择休息。",
-            wait: "Aster 决定再等等。",
+            silence: uiText("Aster 选择了沉默。", "Aster chose to stay silent."),
+            decline: uiText("Aster 谢绝了这次邀请。", "Aster declined the invitation."),
+            rest: uiText("Aster 选择休息。", "Aster chose to rest."),
+            wait: uiText("Aster 决定再等等。", "Aster decided to wait."),
           }[result.decision] || "",
         );
       }
@@ -2111,13 +2234,16 @@ $("composer").addEventListener("submit", async (e) => {
     if (store.room === room)
       status(
         err.status === 502
-          ? "外部模型未能完成本次规划，未改用本机规则。请检查模型服务。"
+          ? uiText(
+            "外部模型未能完成本次规划，未改用本机规则。请检查模型服务。",
+            "The external model couldn’t finish planning. No local rules were used. Check the model service.",
+          )
           : err.message,
       );
   } finally {
     store.busy = false;
     $("send").disabled = false;
-    $("send").textContent = "发送 ↗";
+    $("send").textContent = uiText("发送 ↗", "Send ↗");
   }
 });
 $("add-room").onclick = () => $("room-dialog").showModal();
@@ -2138,7 +2264,7 @@ modal("room-form", "room-dialog", async (f) => {
   navigate("chat");
 });
 modal("model-form", "model-dialog", async (f) => {
-  if (!canManageLife()) throw new Error("请在主体运行时退出研究模式，再管理模型。");
+  if (!canManageLife()) throw new Error(uiText("请在主体运行时退出研究模式，再管理模型。", "To manage models, resume this Life and exit Research mode."));
   const life = $("life-id").textContent;
   const config = { provider: f.provider, model: f.model.trim() };
   if (f.base_url.trim()) config.base_url = f.base_url.trim();
@@ -2153,7 +2279,7 @@ modal("model-form", "model-dialog", async (f) => {
   renderModels();
 });
 initialize().catch((e) => {
-  if (!e.message.includes("访问令牌")) $("login-error").textContent = e.message;
+  if (e.status !== 401) $("login-error").textContent = e.message;
 });
 
 function researchPath(suffix) {
@@ -2175,10 +2301,16 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
     history = field("history"),
     notice = field("status");
   const effects = {
-    zero_plastic: "模拟前将快权重矩阵 P 清零，本步仍允许更新。",
-    freeze_slow: "保留慢层原值，只将本步的慢层写入上限设为零。",
-    mask_affect: "模拟前将情感层 a 清零，其他状态保持不变。",
-    swap_earlier: "换入本会话指定观察后的完整状态，检索仍使用全部获准观察。",
+    zero_plastic: uiText(
+      "模拟前将快权重矩阵 P 清零，本步仍允许更新。",
+      "Set the fast-weight matrix P to zero before simulation. Updates remain enabled for this step.",
+    ),
+    freeze_slow: uiText("保留慢层原值，只将本步的慢层写入上限设为零。", "Keep the slow layer unchanged by setting its write limit to zero for this step."),
+    mask_affect: uiText("模拟前将情感层 a 清零，其他状态保持不变。", "Set the affect layer a to zero before simulation. Keep all other state unchanged."),
+    swap_earlier: uiText(
+      "换入本会话指定观察后的完整状态，检索仍使用全部获准观察。",
+      "Restore the full state after a selected observation in this chat. Retrieval still uses all authorized observations.",
+    ),
   };
   let owner, session, expiry;
 
@@ -2242,17 +2374,17 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
     if (!valid(s)) return;
     if ([401, 403, 404, 409].includes(error.status)) {
       bind(null);
-      status("研究授权或检查点已变化，请重新打开研究分支。");
+      status(uiText("研究授权或检查点已变化，请重新打开研究分支。", "Research permissions or the checkpoint changed. Reopen the research branch."));
       reload().catch((e) => status(e.message));
       return;
     }
     if (s.basis && error.status === 400) {
       inputs.disabled = false;
       edited();
-      notice.textContent = "参数未通过检查，请核对消息、原因和干预范围。";
+      notice.textContent = uiText("参数未通过检查，请核对消息、原因和干预范围。", "Check the message, reason and scope of the intervention.");
     } else {
       clear();
-      notice.textContent = "无法确认试验状态。请先重新读取分支记录。";
+      notice.textContent = uiText("无法确认试验状态。请先重新读取分支记录。", "Couldn’t verify the trial status. Reload the branch history first.");
       field("reload").hidden = false;
     }
     notice.classList.add("feedback");
@@ -2262,10 +2394,10 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
     after.disabled = field("position").hidden = !swap;
     field("effect").textContent = effects[kind.value];
     const bytes = new TextEncoder().encode(sample.value).length;
-    field("bytes").textContent = bytes + " / 1024 字节";
-    sample.setCustomValidity(bytes > 1024 ? "模拟消息最多 1024 字节。" : "");
+    field("bytes").textContent = bytes + uiText(" / 1024 字节", " / 1024 bytes");
+    sample.setCustomValidity(bytes > 1024 ? uiText("模拟消息最多 1024 字节。", "The simulated message can contain up to 1024 bytes.") : "");
     const tooLong = Array.from(reason.value.trim()).length > 160;
-    reason.setCustomValidity(tooLong ? "操作原因最多 160 个字符。" : "");
+    reason.setCustomValidity(tooLong ? uiText("操作原因最多 160 个字符。", "The reason can contain up to 160 characters.") : "");
     consent.checked = false;
     consent.disabled =
       !sample.value.trim() ||
@@ -2298,23 +2430,23 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
     });
     field("rows").replaceChildren(...rows);
     field("meta").textContent = trial.operator + " · " +
-      new Date(trial.at).toLocaleString("zh-CN") + " · " + trial.reason;
+      new Date(trial.at).toLocaleString(uiLocale()) + " · " + trial.reason;
     field("audit").open = false;
     field("hashes").replaceChildren(...[
-      ["试验编号", trial.id],
-      ["干预范围", effects[treatment.kind]],
-      ["人格模型绑定 SHA-256", session.basis.binding_sha256],
-      ["模拟消息 SHA-256", trial.sample_sha256],
-      ["两组共用输入 SHA-256", c.frame_sha256],
-      ["回滚点 · 干预前状态 SHA-256", c.before_sha256],
-      ["干预后、模拟前状态 SHA-256", c.intervened_sha256],
-      ["模拟后 · 对照组 SHA-256", c.baseline_sha256],
-      ["模拟后 · 干预组 SHA-256", c.after_sha256],
+      [uiText("试验编号", "Trial ID"), trial.id],
+      [uiText("干预范围", "Intervention scope"), effects[treatment.kind]],
+      [uiText("人格模型绑定 SHA-256", "Personality model binding SHA-256"), session.basis.binding_sha256],
+      [uiText("模拟消息 SHA-256", "Simulated message SHA-256"), trial.sample_sha256],
+      [uiText("两组共用输入 SHA-256", "Shared input SHA-256"), c.frame_sha256],
+      [uiText("回滚点 · 干预前状态 SHA-256", "Rollback point · Pre-intervention state SHA-256"), c.before_sha256],
+      [uiText("干预后、模拟前状态 SHA-256", "State after intervention and before simulation SHA-256"), c.intervened_sha256],
+      [uiText("模拟后 · 对照组 SHA-256", "After simulation · Control SHA-256"), c.baseline_sha256],
+      [uiText("模拟后 · 干预组 SHA-256", "After simulation · Intervention SHA-256"), c.after_sha256],
     ].flatMap(([label, value]) => [el("dt", label), el("dd", value)]));
   }
   function showHistory(s) {
     const trials = s.trials;
-    field("heading").textContent = "本分支记录 · " + trials.length + " / 32";
+    field("heading").textContent = uiText("本分支记录 · ", "Trials on this branch · ") + trials.length + " / 32";
     if (trials.length >= 32) setup.hidden = inputs.disabled = true;
     field("results").hidden = false;
     field("empty").hidden = trials.length > 0;
@@ -2322,7 +2454,7 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
     history.replaceChildren(...trials.map((trial, i) => {
       const { kind: value, after } = trial.treatment;
       const action = Array.from(kind.options).find((o) => o.value === value);
-      const position = after ? " · 第 " + after + " 条后" : "";
+      const position = after ? uiText(` · 第 ${after} 条后`, ` · After observation ${after}`) : "";
       return new Option(
         "#" + (trials.length - i) + " · " + action.text + position + " · " + date(trial.at),
         trial.id,
@@ -2337,7 +2469,7 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
     session = s;
     if (!dialog.open) dialog.showModal();
     field("title").focus();
-    notice.textContent = "正在读取研究检查点…";
+    notice.textContent = uiText("正在读取研究检查点…", "Loading research checkpoint…");
     try {
       const response = await request(
         researchPath("/personality"), "GET", undefined, s.controller.signal,
@@ -2370,20 +2502,29 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
       s.trials = data.trials;
       field("context").textContent =
         data.experiment + " · " + roomLabel(owner.room) +
-        " · 检查点 " + data.checkpoint + " · " + observations + " 条获准观察";
+        uiText(
+          ` · 检查点 ${data.checkpoint} · ${observations} 条获准观察`,
+          ` · Checkpoint ${data.checkpoint} · ${observations} authorized observation${observations === 1 ? "" : "s"}`,
+        );
       showHistory(s);
       if (s.trials.length >= 32) {
-        notice.textContent = "本分支已记录 32 次试验，可在下方查看。";
+        notice.textContent = uiText("本分支已记录 32 次试验，可在下方查看。", "This branch has 32 trials. Review them below.");
         return;
       }
       if (!observations) {
-        notice.textContent = "此检查点尚无获准观察。收到新消息后，请从新的研究检查点开始。";
+        notice.textContent = uiText(
+          "此检查点尚无获准观察。收到新消息后，请从新的研究检查点开始。",
+          "This checkpoint has no authorized observations yet. After new messages arrive, start from a new research checkpoint.",
+        );
         return;
       }
       kind.querySelector('[value="swap_earlier"]').disabled = observations < 2;
       after.max = String(observations - 1);
       after.value = observations > 1 ? "1" : "";
-      field("range").textContent = "换入第几条观察后的状态（1–" + after.max + "）";
+      field("range").textContent = uiText(
+        `换入第几条观察后的状态（1–${after.max}）`,
+        `Use the state after observation (1–${after.max})`,
+      );
       inputs.disabled = setup.hidden = false;
       setup.open = !s.trials.length;
       edited();
@@ -2434,7 +2575,7 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
       confirm: true,
     };
     inputs.disabled = true;
-    notice.textContent = "正在本机计算。关闭窗口不会撤销已提交的试验。";
+    notice.textContent = uiText("正在本机计算。关闭窗口不会撤销已提交的试验。", "Running locally. Closing this window won’t cancel a submitted trial.");
     try {
       const response = await request(
         researchPath("/personality"), "POST", body, s.controller.signal,
@@ -2447,8 +2588,8 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
       edited();
       showHistory(s);
       notice.textContent = s.trials.length >= 32
-        ? "对照已完成，本分支已达到 32 次记录上限。"
-        : "对照已完成，记录仅保存在本研究分支。";
+        ? uiText("对照已完成，本分支已达到 32 次记录上限。", "Comparison complete. This branch has reached its limit of 32 trials.")
+        : uiText("对照已完成，记录仅保存在本研究分支。", "Comparison complete. Results are saved only in this research branch.");
       field("heading").focus();
     } catch (error) {
       fail(s, error);
@@ -2527,25 +2668,25 @@ function inputField(form, name, label, value, textarea = false) {
   return node;
 }
 function addEditForm(body, item, edits) {
-  body.append(el("h3", "编辑实验分支", "detail-title"));
+  body.append(el("h3", uiText("编辑实验分支", "Edit research branch"), "detail-title"));
   const form = el("form", undefined, "fields");
-  const label = inputField(form, "label", "名称", item.label);
+  const label = inputField(form, "label", uiText("名称", "Name"), item.label);
   label.maxLength = 128;
   if (item.id.startsWith("fact:")) label.readOnly = true;
-  const detail = inputField(form, "detail", "内容", item.detail, true);
+  const detail = inputField(form, "detail", uiText("内容", "Content"), item.detail, true);
   detail.maxLength = 512;
-  const why = inputField(form, "reason", "修订原因", "");
+  const why = inputField(form, "reason", uiText("修订原因", "Reason for edit"), "");
   why.maxLength = 512;
   let image = null;
   if (item.kind === "sticker") {
-    const l = el("label", "替换图片（可选）");
+    const l = el("label", uiText("替换图片（可选）", "Replace image (optional)"));
     image = el("input");
     image.type = "file";
     image.accept = "image/png,image/jpeg,image/gif,image/webp";
     l.append(image);
     form.append(l);
   }
-  const save = el("button", "保存到分支", "primary");
+  const save = el("button", uiText("保存到分支", "Save to branch"), "primary");
   save.type = "submit";
   form.append(save);
   const feedback = el("p", "", "feedback");
@@ -2558,7 +2699,7 @@ function addEditForm(body, item, edits) {
     try {
       const file = image?.files[0];
       if (file && file.size > 2 * 1024 * 1024)
-        throw Error("图片上限为 2 MiB。");
+        throw Error(uiText("图片上限为 2 MiB。", "Images must be 2 MiB or smaller."));
       await api(
         researchPath("/catalog/" + encodeURIComponent(item.id)),
         "PATCH",
@@ -2580,7 +2721,7 @@ function addEditForm(body, item, edits) {
   };
   body.append(form);
   if (edits.length) {
-    body.append(el("h3", "分支修订", "detail-title"));
+    body.append(el("h3", uiText("分支修订", "Branch edits"), "detail-title"));
     for (const edit of [...edits].reverse())
       body.append(
         el(
@@ -2589,7 +2730,7 @@ function addEditForm(body, item, edits) {
           "evidence",
         ),
       );
-    body.append(button("预览主线修订", () => prepareRepair(item.id)));
+    body.append(button(uiText("预览主线修订", "Preview mainline changes"), () => prepareRepair(item.id)));
   }
 }
 let repair = null;
@@ -2601,11 +2742,11 @@ async function prepareRepair(id) {
     );
     repair = { id, ...p };
     const nodes = [
-      el("p", "主线版本 " + p.main_revision + " · " + p.life_id, "small"),
+      el("p", uiText("主线版本 ", "Mainline version ") + p.main_revision + " · " + p.life_id, "small"),
     ];
     for (const [tag, item] of [
-      ["当前主线", p.before],
-      ["实验分支", p.after],
+      [uiText("当前主线", "Current mainline"), p.before],
+      [uiText("实验分支", "Research branch"), p.after],
     ]) {
       nodes.push(
         el("h3", tag, "detail-title"),
@@ -2613,7 +2754,7 @@ async function prepareRepair(id) {
         el("p", item.detail, "detail-text"),
       );
       if (item.media)
-        nodes.push(media(item.media, item.label, tag === "实验分支"));
+        nodes.push(media(item.media, item.label, item === p.after));
     }
     replace("repair-diff", ...nodes);
     $("repair-error").textContent = "";
@@ -2650,7 +2791,7 @@ $("repair-commit").onclick = async () => {
     $("repair-dialog").close();
     $("detail-dialog").close();
     await reload();
-    status("已写入主线，原版本可在修订历史中查看。");
+    status(uiText("已写入主线，原版本可在修订历史中查看。", "Saved to the mainline. The previous version is in the revision history."));
   } catch (e) {
     $("repair-error").textContent = e.message;
   } finally {
@@ -2675,14 +2816,17 @@ function renderPlatforms() {
       name: "QQ · OneBot v11",
       path: "/platforms/onebot",
       keys: "AIONEMA_ONEBOT_API_BASE · AIONEMA_ONEBOT_SELF_ID · AIONEMA_ONEBOT_SECRET",
-      note: "在 OneBot 端填写带签名的 HTTP POST 回调地址。",
+      note: uiText("在 OneBot 端填写带签名的 HTTP POST 回调地址。", "Set the signed HTTP POST callback URL in OneBot."),
     },
     {
       id: "telegram",
       name: "Telegram Bot API",
       path: "/platforms/telegram",
       keys: "AIONEMA_TELEGRAM_BOT_TOKEN · AIONEMA_TELEGRAM_WEBHOOK_SECRET · AIONEMA_TELEGRAM_USERNAME",
-      note: "在 Telegram 端登记 HTTPS webhook，回调密钥须与宿主一致。",
+      note: uiText(
+        "在 Telegram 端登记 HTTPS webhook，回调密钥须与宿主一致。",
+        "Register an HTTPS webhook in Telegram. Use the same callback secret as the host.",
+      ),
     },
   ];
   replace(
@@ -2693,32 +2837,27 @@ function renderPlatforms() {
       const header = el("div", undefined, "rowhead");
       header.append(
         el("h2", spec.name),
-        el("span", account ? "配置已载入" : "等待配置", "kind"),
+        el("span", account ? uiText("配置已载入", "Configured") : uiText("等待配置", "Awaiting setup"), "kind"),
       );
       card.append(header);
-      if (account)
-        card.append(
-          el(
-            "p",
-            "平台账号 " +
-              account +
-              " · 已登记 " +
-              store.rooms.filter(
-                (r) =>
-                  r.scope.platform === spec.id && r.scope.account === account,
-              ).length +
-              " 个会话",
-          ),
-        );
+      if (account) {
+        const count = store.rooms.filter(
+          (r) => r.scope.platform === spec.id && r.scope.account === account,
+        ).length;
+        card.append(el("p", uiText(
+          `平台账号 ${account} · 已登记 ${count} 个会话`,
+          `Platform account ${account} · ${count} registered chat${count === 1 ? "" : "s"}`,
+        )));
+      }
       card.append(el("p", spec.note), el("code", spec.path, "callback-path"));
       const details = el("details");
       details.append(
-        el("summary", "部署环境变量"),
+        el("summary", uiText("部署环境变量", "Deployment environment variables")),
         el("p", spec.keys, "detail-text small"),
       );
       card.append(details);
       card.append(
-        button("登记会话", () => {
+        button(uiText("登记会话", "Register chat"), () => {
           const f = $("room-form");
           f.elements.platform.value = spec.id;
           f.elements.platform.dispatchEvent(new Event("change"));
@@ -2731,26 +2870,26 @@ function renderPlatforms() {
 }
 
 const reflectKinds = {
-  consolidation: "巩固",
-  counterfactual: "反事实",
-  imagination: "想象",
-  autobiography: "自传反思",
+  consolidation: uiText("巩固", "Consolidation"),
+  counterfactual: uiText("反事实", "Counterfactual"),
+  imagination: uiText("想象", "Imagination"),
+  autobiography: uiText("自传反思", "Autobiographical reflection"),
 };
 const layers = {
-  extract: "可核验证据",
-  interpretation: "解释",
-  hypothesis: "反事实假设",
-  fiction: "虚构",
-  self_narrative: "自传叙述",
+  extract: uiText("可核验证据", "Verifiable evidence"),
+  interpretation: uiText("解释", "Interpretation"),
+  hypothesis: uiText("反事实假设", "Counterfactual hypothesis"),
+  fiction: uiText("虚构", "Fiction"),
+  self_narrative: uiText("自传叙述", "Autobiographical narrative"),
 };
 const phases = {
-  queued: "待运行",
-  running: "运行中",
-  completed: "已完成",
-  cancelled: "已取消",
-  invalidated: "来源失效",
-  expired: "已过期",
-  failed: "运行失败",
+  queued: uiText("待运行", "Queued"),
+  running: uiText("运行中", "Running"),
+  completed: uiText("已完成", "Completed"),
+  cancelled: uiText("已取消", "Cancelled"),
+  invalidated: uiText("来源失效", "Source invalidated"),
+  expired: uiText("已过期", "Expired"),
+  failed: uiText("运行失败", "Failed"),
 };
 const reflectPath = () =>
   "/api/rooms/" + encodeURIComponent(store.room) + "/reflections";
@@ -2777,8 +2916,8 @@ async function reflectionJobs() {
       try {
         if (action === "run")
           controls.replaceChildren(
-            el("span", "运行中…"),
-            button("取消作业", () => perform("cancel")),
+            el("span", uiText("运行中…", "Running…")),
+            button(uiText("取消作业", "Cancel job"), () => perform("cancel")),
           );
         await api(
           reflectPath() + "/" + encodeURIComponent(job.id) + "/" + action,
@@ -2792,14 +2931,14 @@ async function reflectionJobs() {
       }
     };
     if (job.phase === "queued") {
-      controls.append(button("本地规则运行", () => perform("run", "local")));
+      controls.append(button(uiText("本地规则运行", "Run with local rules"), () => perform("run", "local")));
       if (selectedModel())
         controls.append(
-          button("调用模型一次", () => perform("run", "profile")),
+          button(uiText("调用模型一次", "Call the model once"), () => perform("run", "profile")),
         );
     }
     if (job.phase === "queued" || job.phase === "running")
-      controls.append(button("取消作业", () => perform("cancel")));
+      controls.append(button(uiText("取消作业", "Cancel job"), () => perform("cancel")));
     box.append(controls);
     return box;
   });
@@ -2830,7 +2969,7 @@ $("reflect-form").onsubmit = async (e) => {
     d = new FormData(f),
     objects = d.getAll("source");
   if (!objects.length) {
-    $("reflect-notice").textContent = "请至少选择一项来源。";
+    $("reflect-notice").textContent = uiText("请至少选择一项来源。", "Select at least one source.");
     return;
   }
   try {
@@ -2848,33 +2987,33 @@ $("reflect-form").onsubmit = async (e) => {
 };
 
 const socialLabels = {
-  observation: "观察",
-  self_report: "自述",
-  claim: "说法",
-  hypothesis: "假设",
-  fiction: "虚构",
-  inference: "推断",
-  use: "使用",
-  retell: "带不确定性转述",
-  defer: "暂缓",
-  keep_local: "留在原会话",
-  image: "图片",
-  text: "文本",
-  delivery: "动作送达",
-  answer: "回答问题",
-  explain: "解释词义",
-  attributed_claim: "有出处的说法",
-  observed: "直接观察",
-  source_boundary: "来源边界",
-  relationship_or_attitude: "关系或态度",
-  consent: "授权条件",
-  conflicting_accounts: "说法有分歧",
-  unsettled_interpretation: "尚待判断",
-  turn_capacity: "本次上下文已满",
+  observation: uiText("观察", "Observation"),
+  self_report: uiText("自述", "Self-report"),
+  claim: uiText("说法", "Claim"),
+  hypothesis: uiText("假设", "Hypothesis"),
+  fiction: uiText("虚构", "Fiction"),
+  inference: uiText("推断", "Inference"),
+  use: uiText("使用", "Use"),
+  retell: uiText("带不确定性转述", "Retell with uncertainty"),
+  defer: uiText("暂缓", "Defer"),
+  keep_local: uiText("留在原会话", "Keep in the original chat"),
+  image: uiText("图片", "Image"),
+  text: uiText("文本", "Text"),
+  delivery: uiText("动作送达", "Action delivered"),
+  answer: uiText("回答问题", "Answer a question"),
+  explain: uiText("解释词义", "Explain a term"),
+  attributed_claim: uiText("有出处的说法", "Attributed claim"),
+  observed: uiText("直接观察", "Direct observation"),
+  source_boundary: uiText("来源边界", "Source restrictions"),
+  relationship_or_attitude: uiText("关系或态度", "Relationship or attitude"),
+  consent: uiText("授权条件", "Consent conditions"),
+  conflicting_accounts: uiText("说法有分歧", "Conflicting accounts"),
+  unsettled_interpretation: uiText("尚待判断", "Pending assessment"),
+  turn_capacity: uiText("本次上下文已满", "Context limit reached"),
 };
 const labelSocial = (s) => socialLabels[s] || s;
 const actorName = (a) =>
-  a.kind === "life" ? "恒宇" : a.platform + " / " + a.account + " / " + a.id;
+  a.kind === "life" ? uiText("恒宇", "Aionema") : a.platform + " / " + a.account + " / " + a.id;
 let socialData = null;
 let socialLimit = 25;
 const socialPath = (room) =>
@@ -2888,20 +3027,20 @@ function renderSocial(room) {
     if (tab === "knowledge") {
       box.append(
         el("strong", labelSocial(v.basis)),
-        el("p", v.text || "收到图片", "detail-text"),
+        el("p", v.text || uiText("收到图片", "Image received"), "detail-text"),
       );
       line(
         [
           actorName(v.speaker),
-          "版本 " + v.version,
-          v.confidential && "保密",
-          v.withdrawn && "已撤回",
-          v.superseded && "已有更正",
+          uiText("版本 ", "Version ") + v.version,
+          v.confidential && uiText("保密", "Confidential"),
+          v.withdrawn && uiText("已撤回", "Withdrawn"),
+          v.superseded && uiText("已有更正", "Corrected"),
         ]
           .filter(Boolean)
           .join(" · "),
       );
-      if (v.media && !v.withdrawn) box.append(media(v.media, "原会话图片"));
+      if (v.media && !v.withdrawn) box.append(media(v.media, uiText("原会话图片", "Image from the original chat")));
       if (
         !v.withdrawn &&
         !v.superseded &&
@@ -2909,18 +3048,18 @@ function renderSocial(room) {
         v.can_predict
       )
         box.append(
-          button("预测下一条消息的类型", () =>
+          button(uiText("预测下一条消息的类型", "Predict the next message type"), () =>
             socialAction(room, "predict", { source: v.event }),
           ),
         );
     } else if (tab === "relationships") {
       box.append(el("strong", actorName(v.from) + " → " + actorName(v.to)));
       line(
-        "信任 " +
+        uiText("信任 ", "Trust ") +
           v.scores.trust +
-          " · 亲近 " +
+          uiText(" · 亲近 ", " · Closeness ") +
           v.scores.affinity +
-          " · 熟悉 " +
+          uiText(" · 熟悉 ", " · Familiarity ") +
           v.scores.familiarity,
       );
       line(v.evidence.join(" · "));
@@ -2932,15 +3071,15 @@ function renderSocial(room) {
             " · " +
             (v.outcome
               ? v.outcome.supported
-                ? "观测相符"
-                : "观测不符"
+                ? uiText("观测相符", "Prediction matched")
+                : uiText("观测不符", "Prediction missed")
               : v.expires_at <= Date.now()
-                ? "已到期"
-                : "等待观测"),
+                ? uiText("已到期", "Expired")
+                : uiText("等待观测", "Awaiting observation")),
         ),
       );
-      line("预测依据 " + v.basis);
-      if (v.outcome) line("后续观测 " + v.outcome.evidence);
+      line(uiText("预测依据 ", "Prediction based on ") + v.basis);
+      if (v.outcome) line(uiText("后续观测 ", "Follow-up observation ") + v.outcome.evidence);
     } else {
       const roomForTarget = store.rooms.find((r) =>
         ["platform", "account", "audience", "conversation", "topic"].every(
@@ -2956,8 +3095,8 @@ function renderSocial(room) {
           tab === "uses"
             ? labelSocial(v.decision)
             : v.allowed
-              ? "发言人已同意"
-              : "管理员已撤销",
+              ? uiText("发言人已同意", "Speaker consented")
+              : uiText("管理员已撤销", "Revoked by an administrator"),
         ),
       );
       line(
@@ -2968,14 +3107,14 @@ function renderSocial(room) {
           labelSocial(v.purpose) +
           (v.reason ? " · " + labelSocial(v.reason) : ""),
       );
-      line("来源 " + v.source + " · 版本 " + v.version);
+      line(uiText("来源 ", "Source ") + v.source + uiText(" · 版本 ", " · Version ") + v.version);
       if (
         localSource &&
         roomForTarget &&
         (v.allowed || ["use", "retell"].includes(v.decision))
       ) {
         box.append(
-          button("撤销该目标与用途", () =>
+          button(uiText("撤销该目标与用途", "Revoke for this target and purpose"), () =>
             socialAction(room, "revoke", {
               source: v.source,
               target: roomForTarget.id,
@@ -2987,10 +3126,10 @@ function renderSocial(room) {
     }
     return box;
   });
-  if (!rows.length) nodes.push(el("p", "本会话暂无此类记录。"));
+  if (!rows.length) nodes.push(el("p", uiText("本会话暂无此类记录。", "No records of this type in this chat.")));
   if (rows.length > socialLimit)
     nodes.push(
-      button("显示更多", () => {
+      button(uiText("显示更多", "Show more"), () => {
         socialLimit += 25;
         renderSocial(room);
       }),
@@ -3009,7 +3148,7 @@ async function socialAction(room, action, body) {
     await api(socialPath(room) + "/" + action, "POST", body);
     if (store.room === room) {
       await loadSocial(room);
-      $("social-notice").textContent = "已保存。";
+      $("social-notice").textContent = uiText("已保存。", "Saved.");
     }
   } catch (e) {
     $("social-notice").textContent = e.message;
@@ -3041,82 +3180,82 @@ $("social-mode").onchange = (e) =>
 // Import drafts live only in the open dialog. Each mapping edit invalidates its receipt.
 let intakeDraft = null;
 const intakeLabels = {
-  pending_review: "存档待核实",
-  add: "写入目录",
-  archive: "保留旧档",
-  duplicate: "已存在",
-  retire: "撤下旧版",
-  tombstone: "登记删除",
-  erased: "已擦除",
-  conflict: "内容冲突",
-  missing_evidence: "缺少来源",
-  unmapped_source: "待映射",
-  audience_mismatch: "群聊／私聊不符",
-  multiple_source_scopes: "来源跨会话",
-  missing_or_excluded_evidence: "依赖条目未导入",
-  unresolved_source_reference: "来源缺失",
-  cyclic_or_dependent_record: "依赖未能解析",
-  not_selected: "未选择",
-  unknown_source_scope: "来源范围未知",
+  pending_review: uiText("存档待核实", "Archived pending verification"),
+  add: uiText("写入目录", "Add to Learning"),
+  archive: uiText("保留旧档", "Keep in archive"),
+  duplicate: uiText("已存在", "Already exists"),
+  retire: uiText("撤下旧版", "Retire previous version"),
+  tombstone: uiText("登记删除", "Record deletion"),
+  erased: uiText("已擦除", "Erased"),
+  conflict: uiText("内容冲突", "Content conflict"),
+  missing_evidence: uiText("缺少来源", "Missing source"),
+  unmapped_source: uiText("待映射", "Awaiting mapping"),
+  audience_mismatch: uiText("群聊／私聊不符", "Group and direct chat mismatch"),
+  multiple_source_scopes: uiText("来源跨会话", "Sources span multiple chats"),
+  missing_or_excluded_evidence: uiText("依赖条目未导入", "Required items weren’t imported"),
+  unresolved_source_reference: uiText("来源缺失", "Source unavailable"),
+  cyclic_or_dependent_record: uiText("依赖未能解析", "Unresolved dependencies"),
+  not_selected: uiText("未选择", "Not selected"),
+  unknown_source_scope: uiText("来源范围未知", "Unknown source scope"),
 };
 const fileFormats = {
-  "maibot.personality": "人设文件",
-  "maibot.bot_config": "人设配置",
-  "maibot.expression.export": "表达方式",
-  "maibot.jargon.export": "黑话词条",
-  "a-memorix-memory-bundle": "长期记忆包",
-  "maibot-data-archive": "整机备份",
+  "maibot.personality": uiText("人设文件", "Persona file"),
+  "maibot.bot_config": uiText("人设配置", "Persona settings"),
+  "maibot.expression.export": uiText("表达方式", "Expressions"),
+  "maibot.jargon.export": uiText("黑话词条", "Slang entries"),
+  "a-memorix-memory-bundle": uiText("长期记忆包", "Long-term memory bundle"),
+  "maibot-data-archive": uiText("整机备份", "Full instance backup"),
 };
 const archiveKinds = {
-  "legacy-message": "历史聊天原文",
-  "legacy-expression": "旧库表达",
-  "legacy-jargon": "旧库黑话",
-  "legacy-person": "原平台人物",
-  "legacy-individual": "旧库人物",
-  "legacy-image": "旧库图片",
-  persona: "人设",
-  expression: "表达",
-  jargon: "黑话",
-  paragraph: "段落",
-  entity: "实体",
-  relation: "关系",
-  episode: "情景摘要",
-  claim: "有来源的主张",
-  profile: "历史人物画像",
-  "extracted-entity": "提取的实体",
-  "extracted-triple": "提取的三元组",
-  "paragraph-state": "段落状态",
-  "episode-paragraph": "摘要与段落的关联",
-  "paragraph-entity": "段落与实体的关联",
-  "paragraph-relation": "段落与关系的关联",
-  external: "外部记录引用",
-  "claim-evidence": "主张依据",
-  "claim-transition": "主张变更",
-  "image-occurrence": "历史图片",
-  "image-link": "图片关联",
-  "image-observation": "图片描述",
-  "profile-override": "历史画像修订",
-  "alias-override": "称呼修订",
+  "legacy-message": uiText("历史聊天原文", "Original chat messages"),
+  "legacy-expression": uiText("旧库表达", "Archived expressions"),
+  "legacy-jargon": uiText("旧库黑话", "Archived slang"),
+  "legacy-person": uiText("原平台人物", "People on the source platform"),
+  "legacy-individual": uiText("旧库人物", "People in the archive"),
+  "legacy-image": uiText("旧库图片", "Archived images"),
+  persona: uiText("人设", "Persona"),
+  expression: uiText("表达", "Expressions"),
+  jargon: uiText("黑话", "Slang"),
+  paragraph: uiText("段落", "Paragraph"),
+  entity: uiText("实体", "Entity"),
+  relation: uiText("关系", "Relationship"),
+  episode: uiText("情景摘要", "Episode summary"),
+  claim: uiText("有来源的主张", "Sourced claim"),
+  profile: uiText("历史人物画像", "Archived personal profile"),
+  "extracted-entity": uiText("提取的实体", "Extracted entity"),
+  "extracted-triple": uiText("提取的三元组", "Extracted triple"),
+  "paragraph-state": uiText("段落状态", "Paragraph status"),
+  "episode-paragraph": uiText("摘要与段落的关联", "Summary–paragraph link"),
+  "paragraph-entity": uiText("段落与实体的关联", "Paragraph–entity link"),
+  "paragraph-relation": uiText("段落与关系的关联", "Paragraph–relationship link"),
+  external: uiText("外部记录引用", "External record reference"),
+  "claim-evidence": uiText("主张依据", "Supporting evidence"),
+  "claim-transition": uiText("主张变更", "Claim revision"),
+  "image-occurrence": uiText("历史图片", "Historical image"),
+  "image-link": uiText("图片关联", "Image link"),
+  "image-observation": uiText("图片描述", "Image description"),
+  "profile-override": uiText("历史画像修订", "Archived profile edit"),
+  "alias-override": uiText("称呼修订", "Alias edit"),
 };
 const archiveNotes = {
-  directory_coverage: "已检查目录主库、人设及引用的图片",
-  inventory_only_columns: "只登记范围的字段",
-  inventory_only_table: "只登记名称的数据表",
-  missing_message_text: "没有可辨认的文字",
-  unmapped_message_payload: "原始消息载荷未完整解码",
-  missing_or_unsupported_table: "数据表缺失或版本不受支持",
-  unsupported_generated_columns: "生成列未读取",
-  unsupported_table_schema: "此表结构不受支持",
-  verified_vectors_unused: "向量文件已校验，恒宇使用本地索引",
-  original_chat_history_not_supplied: "记忆包未提供逐条聊天原文",
-  only_personality_fields_read: "已提取人设字段",
-  incomplete_current_profile: "当前人设字段不完整",
-  inventory_only: "仅列入清单",
-  unknown_semantic_table: "保留待识别的数据表",
-  uninterpreted_component: "保留待识别的文件成员",
-  image_unsupported_by_host: "宿主无法显示该图片",
-  orphan_image_asset: "图片缺少出现记录",
-  image_above_native_limit: "图片超过宿主限制",
+  directory_coverage: uiText("已检查目录主库、人设及引用的图片", "Checked the main database, persona files and referenced images"),
+  inventory_only_columns: uiText("只登记范围的字段", "Fields recorded for coverage only"),
+  inventory_only_table: uiText("只登记名称的数据表", "Tables listed by name only"),
+  missing_message_text: uiText("没有可辨认的文字", "No readable text"),
+  unmapped_message_payload: uiText("原始消息载荷未完整解码", "The source message was only partially decoded"),
+  missing_or_unsupported_table: uiText("数据表缺失或版本不受支持", "Missing table or unsupported version"),
+  unsupported_generated_columns: uiText("生成列未读取", "Generated columns skipped"),
+  unsupported_table_schema: uiText("此表结构不受支持", "Unsupported table structure"),
+  verified_vectors_unused: uiText("向量文件已校验，恒宇使用本地索引", "Vector files verified. Aionema uses its local index"),
+  original_chat_history_not_supplied: uiText("记忆包未提供逐条聊天原文", "The memory bundle contains no individual chat messages"),
+  only_personality_fields_read: uiText("已提取人设字段", "Persona fields extracted"),
+  incomplete_current_profile: uiText("当前人设字段不完整", "Current persona fields are incomplete"),
+  inventory_only: uiText("仅列入清单", "Listed in inventory only"),
+  unknown_semantic_table: uiText("保留待识别的数据表", "Unrecognized table retained"),
+  uninterpreted_component: uiText("保留待识别的文件成员", "Unrecognized file retained"),
+  image_unsupported_by_host: uiText("宿主无法显示该图片", "The host can’t display this image"),
+  orphan_image_asset: uiText("图片缺少出现记录", "No record of where this image appeared"),
+  image_above_native_limit: uiText("图片超过宿主限制", "Image exceeds the host’s size limit"),
 };
 function archiveKind(key) {
   return archiveKinds[key] || key;
@@ -3124,7 +3263,7 @@ function archiveKind(key) {
 function clearIntake() {
   intakeDraft = null;
   $("intake-selection").hidden = false;
-  $("intake-title").textContent = "从旧档导入";
+  $("intake-title").textContent = uiText("从旧档导入", "Import from an archive");
   $("intake-file").value = "";
   $("intake-status").textContent = "";
   replace("intake-config");
@@ -3162,17 +3301,17 @@ function drawIntake(d, info) {
       "h3",
       (fileFormats[info.source.format] || info.source.format) +
         (info.source.level
-          ? " · " + (info.source.level === "knowledge" ? "知识级" : "完整级")
+          ? " · " + (info.source.level === "knowledge" ? uiText("知识级", "Knowledge only") : uiText("完整级", "Full"))
           : ""),
     ),
   );
-  const label = el("label", "来源实例名称");
+  const label = el("label", uiText("来源实例名称", "Source instance name"));
   d.namespace = el("input");
-  d.namespace.placeholder = "例如：原天文社机器人";
+  d.namespace.placeholder = uiText("例如：原天文社机器人", "e.g. Original astronomy club bot");
   d.namespace.maxLength = 160;
   label.append(d.namespace);
   config.append(label);
-  config.append(el("p", "重复导入同一部署的旧档时沿用这个名称。", "meta"));
+  config.append(el("p", uiText("重复导入同一部署的旧档时沿用这个名称。", "Reuse this name when importing another archive from the same deployment."), "meta"));
   for (const [origin, knownAudience] of Object.entries(info.origins)) {
     const row = el("fieldset"),
       audience = el("select"),
@@ -3181,24 +3320,24 @@ function drawIntake(d, info) {
       el(
         "legend",
         origin.startsWith("unscoped/")
-          ? "来源文件未指定会话"
+          ? uiText("来源文件未指定会话", "No chat specified in the source file")
           : origin === "persona-library"
-            ? "旧档人设库"
+            ? uiText("旧档人设库", "Archived persona database")
             : origin,
       ),
     );
-    const aLabel = el("label", "来源会话类型"),
-      tLabel = el("label", "恒宇目标会话");
+    const aLabel = el("label", uiText("来源会话类型", "Source chat type")),
+      tLabel = el("label", uiText("恒宇目标会话", "Destination chat in Aionema"));
     for (const [value, name] of [
-      ["", "选择类型"],
-      ["group", "群聊"],
-      ["direct", "私聊"],
+      ["", uiText("选择类型", "Select a type")],
+      ["group", uiText("群聊", "Group chat")],
+      ["direct", uiText("私聊", "Direct chat")],
     ])
       audience.add(new Option(name, value));
     audience.value = knownAudience || "";
     audience.disabled = !!knownAudience;
     const options = () => {
-      select.replaceChildren(new Option("留待映射", ""));
+      select.replaceChildren(new Option(uiText("留待映射", "Map later"), ""));
       for (const r of store.rooms.filter(
         (r) => r.scope.audience === audience.value,
       )) {
@@ -3233,7 +3372,7 @@ function drawIntake(d, info) {
     summary = el("summary");
   const count = () => {
     summary.textContent =
-      "选择条目 · " + d.selected.size + " / " + info.items.length;
+      uiText("选择条目 · ", "Selected items · ") + d.selected.size + " / " + info.items.length;
   };
   count();
   selection.append(summary);
@@ -3263,7 +3402,7 @@ function drawIntake(d, info) {
   config.append(selection);
   if (info.source.notes.length) {
     const notes = el("details");
-    notes.append(el("summary", "文件核验说明"));
+    notes.append(el("summary", uiText("文件核验说明", "File verification notes")));
     for (const n of info.source.notes)
       notes.append(
         el("p", (archiveNotes[n.code] || n.code) + " · " + n.subject, "meta"),
@@ -3271,7 +3410,7 @@ function drawIntake(d, info) {
     config.append(notes);
   }
   d.namespace.oninput = () => invalidateImport(d);
-  config.append(button("预览导入结果", () => reviewIntake(d), "primary"));
+  config.append(button(uiText("预览导入结果", "Preview import"), () => reviewIntake(d), "primary"));
 }
 function intakeResults(impact, omitted, d) {
   const counts = new Map();
@@ -3289,7 +3428,7 @@ function intakeResults(impact, omitted, d) {
   for (const [, s] of rows) counts.set(s, (counts.get(s) || 0) + 1);
   const details = el("details");
   details.open = rows.length <= 8;
-  details.append(el("summary", "逐项结果"));
+  details.append(el("summary", uiText("逐项结果", "Item results")));
   for (const [key, s, scope] of rows) {
     const item = d.objects.get(key);
     const label = item
@@ -3313,7 +3452,7 @@ function intakeResults(impact, omitted, d) {
       "p",
       [...counts]
         .map(([k, v]) => (intakeLabels[k] || k) + " " + v)
-        .join(" · ") || "没有可导入的条目。",
+        .join(" · ") || uiText("没有可导入的条目。", "No items available to import."),
     ),
     details,
   ];
@@ -3326,7 +3465,7 @@ function intakeStage(title, selection) {
 }
 function editIntake(d) {
   invalidateImport(d);
-  intakeStage("调整导入范围", true);
+  intakeStage(uiText("调整导入范围", "Adjust import selection"), true);
   d.namespace.focus();
 }
 async function reviewIntake(d) {
@@ -3334,10 +3473,10 @@ async function reviewIntake(d) {
   const n = d.sequence,
     mapping = importMapping(d);
   if (!mapping.namespace) {
-    $("intake-status").textContent = "请填写来源实例名称。";
+    $("intake-status").textContent = uiText("请填写来源实例名称。", "Enter a name for the source instance.");
     return;
   }
-  $("intake-status").textContent = "正在隔离副本中回放…";
+  $("intake-status").textContent = uiText("正在隔离副本中回放…", "Replaying in an isolated copy…");
   try {
     const x = await api("/api/intake/preview", "POST", {
       file: d.file,
@@ -3349,10 +3488,10 @@ async function reviewIntake(d) {
       receipt: x.review.impact.receipt,
       ticket: x.ticket,
     };
-    intakeStage("核对导入结果", false);
+    intakeStage(uiText("核对导入结果", "Review import"), false);
     const nodes = intakeResults(x.review.impact, x.review.omitted, d);
     const actions = el("div", undefined, "intake-actions");
-    actions.append(button("返回调整", () => editIntake(d)));
+    actions.append(button(uiText("返回调整", "Back to selection"), () => editIntake(d)));
     nodes.unshift(
       el("p", d.file.name + " · " + d.namespace.value.trim(), "meta"),
     );
@@ -3364,7 +3503,10 @@ async function reviewIntake(d) {
       nodes.push(
         el(
           "p",
-          "已选旧档含撤销记录，确认后会同时撤下依赖这些来源的资料。",
+          uiText(
+            "已选旧档含撤销记录，确认后会同时撤下依赖这些来源的资料。",
+            "Your selection contains withdrawals. Confirming the import also removes items that depend on those sources.",
+          ),
           "feedback",
         ),
       );
@@ -3374,10 +3516,10 @@ async function reviewIntake(d) {
       )
     )
       actions.append(
-        button("确认写入已映射资料", () => commitIntake(d), "primary"),
+        button(uiText("确认写入已映射资料", "Import mapped items"), () => commitIntake(d), "primary"),
       );
     replace("intake-result", ...nodes, actions);
-    $("intake-status").textContent = "已在隔离副本中回放。确认后写入当前主体。";
+    $("intake-status").textContent = uiText("已在隔离副本中回放。确认后写入当前主体。", "Replay complete in an isolated copy. Confirm to import into the current Life.");
   } catch (e) {
     if (intakeDraft === d && n === d.sequence)
       $("intake-status").textContent = e.message;
@@ -3388,7 +3530,7 @@ async function commitIntake(d) {
   if (!c) return;
   invalidateImport(d);
   const n = d.sequence;
-  $("intake-status").textContent = "正在写入已确认的资料…";
+  $("intake-status").textContent = uiText("正在写入已确认的资料…", "Importing confirmed items…");
   try {
     const result = await api("/api/intake/apply", "POST", {
       file: d.file,
@@ -3398,7 +3540,7 @@ async function commitIntake(d) {
       if (!$("workspace").hidden) await reload();
       return;
     }
-    intakeStage("已导入旧档", false);
+    intakeStage(uiText("已导入旧档", "Archive imported"), false);
     const links = el("div", undefined, "intake-actions");
     const mentioned = result.impact.results
       .filter((r) => r.event)
@@ -3411,7 +3553,7 @@ async function commitIntake(d) {
       ),
     )) {
       links.append(
-        button("查看" + target.scope.conversation + "的资料", async () => {
+        button(uiText(`查看${target.scope.conversation}的资料`, `View items from ${target.scope.conversation}`), async () => {
           $("intake-dialog").close();
           await switchRoom(target.id);
           $("kind").value = "";
@@ -3426,14 +3568,14 @@ async function commitIntake(d) {
       ...intakeResults(result.impact, result.omitted, d),
       links,
     );
-    $("intake-status").textContent = "导入完成。";
+    $("intake-status").textContent = uiText("导入完成。", "Import complete.");
     await reload();
   } catch (e) {
     if (intakeDraft === d && n === d.sequence) {
       $("intake-status").textContent = e.message;
       replace(
         "intake-result",
-        button("返回调整", () => editIntake(d)),
+        button(uiText("返回调整", "Back to selection"), () => editIntake(d)),
       );
     }
   }
@@ -3457,7 +3599,7 @@ $("intake-file").onchange = async () => {
   $("intake-status").textContent = "";
   if (!f) return;
   if (f.size > 2 * 1024 * 1024) {
-    $("intake-status").textContent = "超过 2 MiB，请改用本地 aionema-import。";
+    $("intake-status").textContent = uiText("超过 2 MiB，请改用本地 aionema-import。", "This file exceeds 2 MiB. Use aionema-import locally.");
     return;
   }
   try {
@@ -3476,7 +3618,7 @@ $("intake-file").onchange = async () => {
 function roomLabel(room) {
   const s = room.scope;
   return [
-    s.audience === "group" ? "群聊" : "私聊",
+    s.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
     s.platform + " / " + s.account,
     s.conversation,
     s.topic,
@@ -3527,7 +3669,7 @@ function drawFinder() {
     results.append(section);
   };
   group(
-    "已授权会话",
+    uiText("已授权会话", "Authorized chats"),
     rooms,
     (r) => [
       r.scope.conversation + (r.scope.topic ? " / " + r.scope.topic : ""),
@@ -3540,7 +3682,7 @@ function drawFinder() {
     },
   );
   group(
-    "本会话资料",
+    uiText("本会话资料", "Items in this chat"),
     items,
     (i) => [i.label, types[i.kind] + " · " + i.detail],
     async (i) => {
@@ -3550,13 +3692,13 @@ function drawFinder() {
   );
   $("finder-count").textContent =
     rooms.length + items.length === 0
-      ? "没有匹配项。可以换一个词，或用平台账号查找会话。"
-      : rooms.length +
-        " 个会话 · " +
-        items.length +
-        " 条本会话资料" +
+      ? uiText("没有匹配项。可以换一个词，或用平台账号查找会话。", "No matches. Try another term or search for a chat by platform account.")
+      : uiText(
+          `${rooms.length} 个会话 · ${items.length} 条本会话资料`,
+          `${rooms.length} chat${rooms.length === 1 ? "" : "s"} · ${items.length} item${items.length === 1 ? "" : "s"} in this chat`,
+        ) +
         (rooms.length > 12 || items.length > 12
-          ? "。每类先显示 12 项，可继续输入缩小范围。"
+          ? uiText("。每类先显示 12 项，可继续输入缩小范围。", ". Showing the first 12 in each category. Keep typing to narrow the results.")
           : "");
 }
 function openFinder() {
@@ -3630,7 +3772,7 @@ async function showSources(line) {
   clearSources();
   const n = sourceSequence;
   $("sources-scope").textContent = roomLabel(room);
-  replace("sources-list", el("p", "正在读取这次回复的决策记录…", "meta"));
+  replace("sources-list", el("p", uiText("正在读取这次回复的决策记录…", "Loading the decision record for this reply…"), "meta"));
   $("sources-dialog").showModal();
   try {
     const data = await api(
@@ -3643,13 +3785,13 @@ async function showSources(line) {
     const rows = data.sources.map((s) => {
       const row = el("div", undefined, "evidence");
       row.append(
-        el("strong", s.message ? s.speaker : "旧档 · " + archiveKind(s.kind)),
+        el("strong", s.message ? s.speaker : uiText("旧档 · ", "Archive · ") + archiveKind(s.kind)),
         el("p", s.text, "detail-text"),
       );
       if (s.message) {
         row.append(
           button(
-            "定位原消息",
+            uiText("定位原消息", "Go to original message"),
             () => {
               $("sources-dialog").close();
               navigate("chat");
@@ -3672,7 +3814,7 @@ async function showSources(line) {
       "sources-list",
       ...(rows.length
         ? rows
-        : [el("p", "这次回复没有可展示的本会话依据。", "meta")]),
+        : [el("p", uiText("这次回复没有可展示的本会话依据。", "No sources from this chat are available for this reply."), "meta")]),
     );
   } catch (e) {
     if (n === sourceSequence)
@@ -3692,22 +3834,22 @@ async function showSources(line) {
     feedback = $("ethos-status"),
     run = $("ethos-run");
   const actions = [
-    "忽略",
-    "等待",
-    "回复",
-    "主动发起",
-    "询问",
-    "回忆",
-    "反思",
-    "计划",
-    "接受",
-    "拒绝",
-    "推迟",
-    "探索",
-    "继续目标",
-    "放弃目标",
-    "休息",
-    "请求工具",
+    uiText("忽略", "Ignore"),
+    uiText("等待", "Wait"),
+    uiText("回复", "Reply"),
+    uiText("主动发起", "Initiate"),
+    uiText("询问", "Ask"),
+    uiText("回忆", "Recall"),
+    uiText("反思", "Reflect"),
+    uiText("计划", "Plan"),
+    uiText("接受", "Accept"),
+    uiText("拒绝", "Decline"),
+    uiText("推迟", "Defer"),
+    uiText("探索", "Explore"),
+    uiText("继续目标", "Continue goal"),
+    uiText("放弃目标", "Abandon goal"),
+    uiText("休息", "Rest"),
+    uiText("请求工具", "Request a tool"),
   ];
   const maxBytes = 256 * 1024;
   const encoder = new TextEncoder();
@@ -3745,19 +3887,19 @@ async function showSources(line) {
       .map((s) => s.trim());
   }
   function accessLabel() {
-    if (!recall.checked) return "不检索任何帧";
+    if (!recall.checked) return uiText("不检索任何帧", "No frames retrieved");
     const rows = observations();
-    if (rows.length === 1) return "暂无前文";
-    if (rows.length > 8 || rows.some((s) => !s)) return "请检查行数或空行";
+    if (rows.length === 1) return uiText("暂无前文", "No prior context");
+    if (rows.length > 8 || rows.some((s) => !s)) return uiText("请检查行数或空行", "Check the line count and remove blank lines");
     const range = rows.length === 2 ? "1" : "1–" + (rows.length - 1);
-    return "本次样本第 " + range + " 帧";
+    return uiText(`本次样本第 ${range} 帧`, `Sample frame${rows.length === 2 ? "" : "s"} ${range}`);
   }
   function edited() {
     replace("ethos-result");
     $("ethos-access").value = textMode.checked ? accessLabel() : "";
     const large = file.files[0]?.size > maxBytes;
     feedback.classList.toggle("probe-error", large);
-    feedback.textContent = large ? "样本超过 256 KiB。" : "";
+    feedback.textContent = large ? uiText("样本超过 256 KiB。", "Sample exceeds 256 KiB.") : "";
     controls();
   }
   function switchMode() {
@@ -3765,7 +3907,7 @@ async function showSources(line) {
     recall.checked = true;
     $("ethos-encoded-fields").hidden = textMode.checked;
     $("ethos-text-fields").hidden = !textMode.checked;
-    example.textContent = textMode.checked ? "填入示例" : "下载合成样本";
+    example.textContent = textMode.checked ? uiText("填入示例", "Load example") : uiText("下载合成样本", "Download synthetic sample");
     edited();
   }
   function reset() {
@@ -3850,13 +3992,16 @@ async function showSources(line) {
   function textSample() {
     const rows = observations();
     if (rows.length > 8 || rows.some((s) => !s))
-      throw new Error("请填写 1–8 行对话，行间不要留空。");
+      throw new Error(uiText("请填写 1–8 行对话，行间不要留空。", "Enter 1–8 lines of dialogue with no blank lines."));
     let bytes = 0;
     for (const text of [...rows, reply.value]) {
       const length = encoder.encode(text).length;
       bytes += length;
       if (length > 1024 || bytes > 8192)
-        throw new Error("每条文本最多 1 KiB，含回复合计最多 8 KiB。");
+        throw new Error(uiText(
+          "每条文本最多 1 KiB，含回复合计最多 8 KiB。",
+          "Each message can contain up to 1 KiB. The total, including the reply, is limited to 8 KiB.",
+        ));
     }
     return {
       events: rows.map((text, i) => ({
@@ -3878,11 +4023,11 @@ async function showSources(line) {
     try {
       return JSON.parse(await file.files[0].text());
     } catch {
-      throw new Error("无法读取 JSON 样本。");
+      throw new Error(uiText("无法读取 JSON 样本。", "Couldn’t read the JSON sample."));
     }
   }
   function ranking(rows) {
-    if (!rows.length) return el("p", "本帧没有可排序的候选。");
+    if (!rows.length) return el("p", uiText("本帧没有可排序的候选。", "No candidates to rank in this frame."));
     const list = el("ol", undefined, "ethos-ranking");
     for (const row of rows) {
       const li = el("li");
@@ -3891,9 +4036,9 @@ async function showSources(line) {
         el("strong", actions[row.type_id]),
         el(
           "span",
-          "动作 ID " + row.type_id + " · 候选 #" + (row.candidate_index + 1),
+          uiText("动作 ID ", "Action ID ") + row.type_id + uiText(" · 候选 #", " · Candidate #") + (row.candidate_index + 1),
         ),
-        el("code", "得分 " + row.score.toFixed(5)),
+        el("code", uiText("得分 ", "Score ") + row.score.toFixed(5)),
       );
       li.append(score);
       list.append(li);
@@ -3902,19 +4047,19 @@ async function showSources(line) {
   }
   function render(result) {
     const hashes = el("details");
-    hashes.append(el("summary", "查看模型与末帧校验摘要"));
+    hashes.append(el("summary", uiText("查看模型与末帧校验摘要", "View model and final frame checksums")));
     for (const [label, value] of [
-      ["模型", result.model_id],
-      ["权重 SHA-256", result.model_sha256],
-      ["E5 修订", result.encoder_revision],
-      ["文本资产绑定 SHA-256", result.binding_sha256],
-      ["状态 SHA-256", result.state_sha256],
-      ["检查点 SHA-256", result.checkpoint_sha256],
+      [uiText("模型", "Model"), result.model_id],
+      [uiText("权重 SHA-256", "Weights SHA-256"), result.model_sha256],
+      [uiText("E5 修订", "E5 revision"), result.encoder_revision],
+      [uiText("文本资产绑定 SHA-256", "Text asset binding SHA-256"), result.binding_sha256],
+      [uiText("状态 SHA-256", "State SHA-256"), result.state_sha256],
+      [uiText("检查点 SHA-256", "Checkpoint SHA-256"), result.checkpoint_sha256],
     ]) {
       if (value) hashes.append(el("strong", label), el("code", value));
     }
     const header = el("div", undefined, "rowhead");
-    const heading = el("h3", result.traces ? "候选行动排名" : "末帧候选排名");
+    const heading = el("h3", result.traces ? uiText("候选行动排名", "Ranked action candidates") : uiText("末帧候选排名", "Final frame rankings"));
     heading.tabIndex = -1;
     header.append(heading);
     const frame = el("div");
@@ -3922,28 +4067,28 @@ async function showSources(line) {
     if (result.traces) {
       const select = el("select");
       select.id = "ethos-frame";
-      select.setAttribute("aria-label", "查看帧");
+      select.setAttribute("aria-label", uiText("查看帧", "View frame"));
       for (const t of result.traces)
-        select.append(new Option("第 " + t.sequence + " 帧", t.sequence));
+        select.append(new Option(uiText(`第 ${t.sequence} 帧`, `Frame ${t.sequence}`), t.sequence));
       select.selectedIndex = result.traces.length - 1;
       header.append(select);
       select.onchange = () => {
         const t = result.traces[select.selectedIndex];
         const rows = result.ranks.find((r) => r.sequence === t.sequence);
-        const sources = t.selected.map((n) => "#" + n).join("、");
+        const sources = t.selected.map((n) => "#" + n).join(uiText("、", ", "));
         const strategy = {
-          mean: "均值",
-          centered_top4: "中心化相似度前四项",
-          cosine_top4: "余弦相似度前四项",
+          mean: uiText("均值", "Mean"),
+          centered_top4: uiText("中心化相似度前四项", "Top four by centered similarity"),
+          cosine_top4: uiText("余弦相似度前四项", "Top four by cosine similarity"),
         };
         frame.replaceChildren(
           el(
             "p",
             sources
-              ? "检索来源 " + sources + " · " + strategy[t.strategy]
+              ? uiText("检索来源 ", "Retrieved from ") + sources + " · " + strategy[t.strategy]
               : recall.checked
-                ? "本帧没有可检索的前文。"
-                : "已关闭前文检索。",
+                ? uiText("本帧没有可检索的前文。", "No prior context to retrieve for this frame.")
+                : uiText("已关闭前文检索。", "Context retrieval is off."),
             "hint",
           ),
           ranking(rows?.ranking || []),
@@ -3965,7 +4110,7 @@ async function showSources(line) {
     controls();
     replace("ethos-result");
     feedback.classList.remove("probe-error");
-    feedback.textContent = "正在本机计算…";
+    feedback.textContent = uiText("正在本机计算…", "Running locally…");
     try {
       const sample = text ? textSample() : await fileSample();
       if (!active(c)) return;
@@ -3976,7 +4121,7 @@ async function showSources(line) {
         sample,
       };
       if (encoder.encode(JSON.stringify(body)).length > maxBytes)
-        throw new Error("包含分支信息的请求超过 256 KiB。");
+        throw new Error(uiText("包含分支信息的请求超过 256 KiB。", "The request exceeds 256 KiB including branch details."));
       const response = await request(
         "/api/rooms/" +
           encodeURIComponent(c.room) +
@@ -3994,10 +4139,13 @@ async function showSources(line) {
         result.experiment !== c.experiment
       ) {
         dialog.close();
-        status("研究分支已变化，请重新打开探针。");
+        status(uiText("研究分支已变化，请重新打开探针。", "The research branch changed. Reopen the probe."));
         return;
       }
-      feedback.textContent = "已在本机回放 " + result.events + " 个事件。";
+      feedback.textContent = uiText(
+        `已在本机回放 ${result.events} 个事件。`,
+        `Replayed ${result.events} event${result.events === 1 ? "" : "s"} locally.`,
+      );
       render(result);
     } catch (error) {
       if (active(c)) {

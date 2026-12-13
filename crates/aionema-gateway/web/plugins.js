@@ -21,86 +21,182 @@
     file = $("plugins-file"),
     submitFile = $("plugins-import"),
     fileNote = $("plugins-import-note");
+  // Translate only host-supplied catalog notices. Plugin text and output are verbatim.
+  const reasons = new Map([
+    ["内置原生 SDK 示例。", "Built-in example for the native SDK."],
+    ["本机导入的原生插件。", "Native plugin imported on this device."],
+    [
+      "安装时检查依赖和接口。",
+      "Aionema checks dependencies and interfaces during installation.",
+    ],
+    [
+      "已安装的发布版本不再匹配目录，已停用。",
+      "Disabled because the installed release no longer matches the catalog.",
+    ],
+    [
+      "上游版本已变更，运行已停用。请重新检查并更新。",
+      "The upstream version changed. Inspect and update the plugin to run it again.",
+    ],
+    ["当前目录已不再提供此版本。", "This version is no longer in the catalog."],
+    [
+      "发布包未使用受支持的第 2 版插件清单。",
+      "This release needs a supported v2 plugin manifest.",
+    ],
+    [
+      "发布包的提交、插件标识或版本与清单不符。",
+      "The release commit, plugin ID or version differs from the manifest.",
+    ],
+    ["发布清单的宿主范围不支持 MaiBot 1.4.9。", "The release manifest excludes MaiBot 1.4.9."],
+    ["上游缺少可核验的发布索引。", "The upstream release index could not be verified."],
+    [
+      "目录与版本索引中的仓库不一致。",
+      "The catalog and release index point to different repositories.",
+    ],
+    [
+      "上游仅提供开发分支，缺少固定版本发布包。",
+      "The upstream project offers a development branch only. A versioned release is required.",
+    ],
+    ["无法识别上游的发布版本号。", "Unrecognized upstream release version."],
+    ["上游的同一版本有多条记录。", "The upstream index lists this version more than once."],
+    [
+      "已跳过上游撤回或封禁的版本。此版本尚未在恒宇中验证。",
+      "Skipped withdrawn or blocked versions. This release is unverified in Aionema.",
+    ],
+    [
+      "此版本的 SDK、依赖与运行能力尚未在恒宇中验证。",
+      "Aionema has yet to verify the SDK, dependencies and runtime capabilities for this version.",
+    ],
+    [
+      "上游已撤回或封禁可选版本。",
+      "The upstream project withdrew or blocked the available releases.",
+    ],
+    ["上游已封禁此版本。", "The upstream project blocked this version."],
+    ["上游没有可用的稳定发布包。", "No stable upstream release is available."],
+    ["上游已归档此插件。", "The upstream project archived this plugin."],
+    [
+      "规划时隐藏助手之前的回复，保留用户消息和原始记录。",
+      "Hides earlier assistant replies during planning. User messages and original records stay intact.",
+    ],
+    [
+      "发送前按设定概率去掉「属于是」等口头禅。",
+      "Uses the configured probability to remove filler phrases such as “属于是” before sending.",
+    ],
+    [
+      "用 /birthday 查询生日。生日当天，模型会收到一条生日提示。",
+      "Use /birthday to check birthdays. The model receives a reminder on the day.",
+    ],
+    [
+      "在调试面板中预览 side_reply 生成的旁白。",
+      "Preview narration from side_reply in the debugger.",
+    ],
+  ]);
+  function catalogNotice(reason) {
+    if (!reason || uiLocale() !== "en") return reason;
+    const inspected = "已完成静态检查，组件需在本机试运行。";
+    if (reason.startsWith(inspected))
+      return (
+        "Static checks passed. Test the components locally. " + reason.slice(inspected.length)
+      );
+    return reasons.get(reason) ?? reason;
+  }
   const statuses = {
-    compatible: "本机兼容",
-    candidate: "可检查",
-    inspected: "可试运行",
-    unverified: "未验证",
-    incompatible: "不兼容",
-    withdrawn: "已撤下",
+    compatible: uiText("本机兼容", "Locally compatible"),
+    candidate: uiText("可检查", "Ready to inspect"),
+    inspected: uiText("可试运行", "Ready to test"),
+    unverified: uiText("未验证", "Unverified"),
+    incompatible: uiText("不兼容", "Incompatible"),
+    withdrawn: uiText("已撤下", "Withdrawn"),
   };
   const hooks = {
     filter_history: {
-      label: "历史筛选",
-      permission: "隐藏部分助手历史",
-      effect:
+      label: uiText("历史筛选", "History filter"),
+      permission: uiText("隐藏部分助手历史", "Hide selected assistant replies"),
+      effect: uiText(
         "仅读取历史角色顺序，可让模型在本轮看不到指定的助手回复。原记录保留。",
-      input:
+        "Reads the sequence of roles only. The plugin can hide selected assistant replies from the model for this turn. Original records stay intact.",
+      ),
+      input: uiText(
         "历史角色（用英文逗号分隔 user 和 assistant，最多 64 项，留空表示无历史）",
+        "History roles (up to 64 comma-separated user or assistant entries, blank for no history)",
+      ),
     },
     before_plan: {
-      label: "规划前提示",
-      permission: "追加规划提示",
-      effect: "读取当前消息，可向规划模型追加提示，影响是否发言和回复内容。",
-      input: "模拟当前消息",
+      label: uiText("规划前提示", "Planning hint"),
+      permission: uiText("追加规划提示", "Add a planning hint"),
+      effect: uiText(
+        "读取当前消息，可向规划模型追加提示，影响是否发言和回复内容。",
+        "Reads the current message and can add a hint that influences whether and how the model replies.",
+      ),
+      input: uiText("模拟当前消息", "Simulated current message"),
     },
     after_reply: {
-      label: "回复后处理",
-      permission: "改写或拦截生成的回复",
-      effect: "读取模型生成的回复，可改写原意或拦截回复。",
-      input: "模拟生成的回复",
+      label: uiText("回复后处理", "Reply editing"),
+      permission: uiText("改写或拦截生成的回复", "Edit or block the generated reply"),
+      effect: uiText(
+        "读取模型生成的回复，可改写原意或拦截回复。",
+        "Reads the generated reply and can change its meaning or block it.",
+      ),
+      input: uiText("模拟生成的回复", "Simulated generated reply"),
     },
     before_send: {
-      label: "发送前处理",
-      permission: "改写或拦截发送",
-      effect:
+      label: uiText("发送前处理", "Before sending"),
+      permission: uiText("改写或拦截发送", "Edit or block outgoing text"),
+      effect: uiText(
         "读取待发送文本，群聊中还可能收到群号。可改写内容或拦截整条回复。",
-      input: "模拟待发送文本（调试时不提供群号）",
+        "Reads outgoing text and may receive the group ID in group chats. It can edit or block the entire reply.",
+      ),
+      input: uiText(
+        "模拟待发送文本（调试时不提供群号）",
+        "Simulated outgoing text (group ID unavailable in the debugger)",
+      ),
     },
   };
   const isHook = (kind) => Object.hasOwn(hooks, kind);
   const deliveryStatuses = {
-    uncertain: "结果未知",
-    delivered: "已送达",
-    rejected: "已拒绝",
-    suppressed: "已拦截",
+    uncertain: uiText("结果未知", "Unknown"),
+    delivered: uiText("已送达", "Delivered"),
+    rejected: uiText("已拒绝", "Rejected"),
+    suppressed: uiText("已拦截", "Blocked"),
   };
   const observers = {
     message_observed: {
-      label: "新消息",
-      permission: "订阅普通消息正文",
-      fields: "本条普通消息的正文",
-      input: "模拟普通消息（最多 16 KiB）",
+      label: uiText("新消息", "New message"),
+      permission: uiText("订阅普通消息正文", "Read incoming messages"),
+      fields: uiText("本条普通消息的正文", "Text of the current non-command message"),
+      input: uiText("模拟普通消息（最多 16 KiB）", "Simulated message (up to 16 KiB)"),
     },
     delivery_recorded: {
-      label: "投递回执",
-      permission: "订阅投递状态",
+      label: uiText("投递回执", "Delivery receipt"),
+      permission: uiText("订阅投递状态", "Read delivery status"),
       fields:
-        "投递状态（" + Object.values(deliveryStatuses).join("、") + "），不含正文",
-      input: "模拟投递状态",
+        uiText("投递状态（", "Delivery status (") +
+        Object.values(deliveryStatuses).join(uiText("、", ", ")) +
+        uiText("），不含正文", "), without message text"),
+      input: uiText("模拟投递状态", "Simulated delivery status"),
     },
   };
   const isObserver = (kind) => Object.hasOwn(observers, kind);
-  const deliveredOnly = (c) =>
-    c.kind === "delivery_recorded" && c.delivered_only === true;
+  const deliveredOnly = (c) => c.kind === "delivery_recorded" && c.delivered_only === true;
   const automatic = { ...hooks, ...observers };
-  const trigger = (kind) =>
-    Object.hasOwn(automatic, kind) ? automatic[kind] : null;
-  const components = { command: "命令", tool: "工具", event: "事件" };
+  const trigger = (kind) => (Object.hasOwn(automatic, kind) ? automatic[kind] : null);
+  const components = {
+    command: uiText("命令", "Command"),
+    tool: uiText("工具", "Tool"),
+    event: uiText("事件", "Event"),
+  };
   function componentName(c) {
     const label = trigger(c.kind)?.label ?? components[c.kind];
     return label + " · " + c.name;
   }
-  const categories = new Map(
-    Array.from(category.options, (option) => [option.value, option.text]),
-  );
-  const categoryName = (item) => categories.get(item.category) || "其他";
+  const categoryName = (item) =>
+    Array.from(category.options).find((option) => option.value === item.category)?.text ||
+    uiText("其他", "Other");
   const permissions = {
-    reply: "在触发命令的会话回复",
-    log: "返回运行日志",
-    storage: "按来源读写插件数据",
-    "config.get": "读取插件配置",
-    "send.text": "发送文本",
+    reply: uiText("在触发命令的会话回复", "Reply in the chat that triggered the command"),
+    log: uiText("返回运行日志", "Return runtime logs"),
+    storage: uiText("按来源读写插件数据", "Read and write plugin data by source"),
+    "config.get": uiText("读取插件配置", "Read plugin settings"),
+    "send.text": uiText("发送文本", "Send text"),
   };
   const bytes = (text) => new TextEncoder().encode(text).length;
   const sourceName = (item) =>
@@ -108,7 +204,7 @@
       ? "MaiBot"
       : item.source === "aionema"
         ? "Aionema"
-        : "未知来源";
+        : uiText("未知来源", "Unknown source");
   const permissionText = (values) =>
     values
       .map((v) => {
@@ -116,7 +212,7 @@
         if (action) return action.permission;
         return Object.hasOwn(permissions, v) ? permissions[v] : v;
       })
-      .join("、") || "未声明";
+      .join(uiText("、", ", ")) || uiText("未声明", "None declared");
   let session = null,
     detail = null;
 
@@ -125,11 +221,7 @@
   }
   function active(s) {
     return (
-      s &&
-      s === session &&
-      authorized() &&
-      !s.waiting &&
-      s.life === $("life-id").textContent
+      s && s === session && authorized() && !s.waiting && s.life === $("life-id").textContent
     );
   }
   function message(node, text, error = false) {
@@ -182,12 +274,7 @@
   function enter() {
     if (active(session)) return;
     const life = $("life-id").textContent;
-    if (
-      store.view !== "plugins" ||
-      !store.owner ||
-      store.continuity ||
-      $("workspace").hidden
-    )
+    if (store.view !== "plugins" || !store.owner || store.continuity || $("workspace").hidden)
       return reset();
     // Keep filters and pagination when only the chat context changes.
     // Discard all previous authorization, configuration and debug data.
@@ -197,12 +284,24 @@
     if (!store.dailyReady) {
       if (previous)
         session = { life, view: previous.view, page: previous.page, waiting: true };
-      return message(notice, "正在核对主体管理权限…");
+      return message(
+        notice,
+        uiText("正在核对主体管理权限…", "Checking your access to this Life…"),
+      );
     }
     if (store.research)
-      return message(notice, "请先退出研究模式，再管理该主体的插件。");
+      return message(
+        notice,
+        uiText(
+          "请先退出研究模式，再管理该主体的插件。",
+          "Exit Research mode to manage plugins for this Life.",
+        ),
+      );
     if (store.lifecycle !== "active")
-      return message(notice, "唤醒主体后即可管理插件。");
+      return message(
+        notice,
+        uiText("唤醒主体后即可管理插件。", "Wake this Life to manage plugins."),
+      );
     session = {
       life,
       base: "/api/plugins",
@@ -221,9 +320,7 @@
     const key = detail?.item.key;
     clearDetail();
     if (key && active(session)) {
-      const card = Array.from(list.children).find(
-        (row) => row.dataset.key === key,
-      );
+      const card = Array.from(list.children).find((row) => row.dataset.key === key);
       card?.querySelector(".plugin-details")?.focus({ preventScroll: true });
     }
   });
@@ -234,7 +331,11 @@
     if (active(session)) return load(session);
     reset();
     initialize().catch(() => {
-      message(notice, "无法重新核对权限，请重新登录。", true);
+      message(
+        notice,
+        uiText("无法重新核对权限，请重新登录。", "Could not verify access. Sign in again."),
+        true,
+      );
       $("plugins-retry").hidden = false;
     });
   };
@@ -247,8 +348,14 @@
     message(
       notice,
       error.status === 409
-        ? "插件版本或主体状态已变化，请重新读取后核对。"
-        : "该主体的插件管理权限已失效，请重新核对。",
+        ? uiText(
+            "插件版本或主体状态已变化，请重新读取后核对。",
+            "The plugin version or Life status has changed. Refresh and review.",
+          )
+        : uiText(
+            "该主体的插件管理权限已失效，请重新核对。",
+            "Your permission to manage plugins for this Life has expired. Check your access again.",
+          ),
       true,
     );
     $("plugins-retry").hidden = false;
@@ -257,12 +364,12 @@
   function badge(item) {
     let text = Object.hasOwn(statuses, item.status)
       ? statuses[item.status]
-      : "未验证";
+      : uiText("未验证", "Unverified");
     if (item.source === "maibot" && item.status === "compatible") {
       if (isHook(item.hook_kind)) text = hooks[item.hook_kind].label;
-      else if (item.simulation_only) text = "工具模拟";
+      else if (item.simulation_only) text = uiText("工具模拟", "Tool simulation");
       else if (item.components.some((c) => c.kind === "command"))
-        text = "命令兼容";
+        text = uiText("命令兼容", "Command support");
     }
     const node = el("span", text, "plugin-badge");
     node.classList.toggle("compatible", item.status === "compatible");
@@ -270,13 +377,14 @@
   }
   function installation(item) {
     if (!item.installed) return "";
-    const state = item.enabled ? "已启用" : "已停用";
+    const state = item.enabled ? uiText("已启用", "Enabled") : uiText("已停用", "Disabled");
     return (
       state +
       " · " +
       (item.installed_version || item.version) +
       (item.update
-        ? " · 可更新" + (item.update_version ? "至 " + item.update_version : "")
+        ? uiText(" · 可更新", " · Update available") +
+          (item.update_version ? uiText("至 ", " to ") + item.update_version : "")
         : "")
     );
   }
@@ -286,17 +394,15 @@
       actions = el("div", undefined, "rowhead");
     row.dataset.key = item.key;
     top.append(
-      el(
-        "span",
-        sourceName(item) + " · " + categoryName(item),
-        "plugin-source",
-      ),
+      el("span", sourceName(item) + " · " + categoryName(item), "plugin-source"),
       badge(item),
     );
     const verified = item.source === "maibot" && item.status === "compatible";
     const summary = el(
       "p",
-      (verified && item.reason) || item.description || "暂无说明",
+      (verified && catalogNotice(item.reason)) ||
+        item.description ||
+        uiText("暂无说明", "No description"),
       "plugin-summary",
     );
     row.append(
@@ -306,19 +412,26 @@
       el("p", [item.author, item.version].filter(Boolean).join(" · "), "small"),
       summary,
     );
-    if (item.installed)
-      row.append(el("strong", installation(item), "plugin-state"));
+    if (item.installed) row.append(el("strong", installation(item), "plugin-state"));
     else if (item.status !== "compatible" && item.reason)
-      row.append(el("p", item.reason, "plugin-reason"));
+      row.append(el("p", catalogNotice(item.reason), "plugin-reason"));
     else if (!verified && item.capabilities.length)
       row.append(el("p", permissionText(item.capabilities), "small"));
-    const inspect = button("查看详情", () => show(s, item), "plugin-details");
-    inspect.setAttribute("aria-label", "查看详情 · " + item.name);
+    const inspect = button(
+      uiText("查看详情", "View details"),
+      () => show(s, item),
+      "plugin-details",
+    );
+    inspect.setAttribute("aria-label", uiText("查看详情 · ", "View details · ") + item.name);
     actions.append(inspect);
-    if (!item.installed && item.status === "compatible" && (s.python || item.source === "aionema"))
+    if (
+      !item.installed &&
+      item.status === "compatible" &&
+      (s.python || item.source === "aionema")
+    )
       actions.append(
         button(
-          "安装",
+          uiText("安装", "Install"),
           () => manage(s, item, "install"),
           "primary plugin-install",
         ),
@@ -331,17 +444,20 @@
     s.python = data.python === true;
     $("plugins-python").hidden = s.python;
     $("plugins-snapshot").textContent = data.refreshed_at
-      ? "MaiBot 目录 · " + date(data.refreshed_at)
-      : "MaiBot 目录尚未同步";
+      ? uiText("MaiBot 目录 · ", "MaiBot catalog · ") + date(data.refreshed_at)
+      : uiText("MaiBot 目录尚未同步", "MaiBot catalog has not synced yet");
     $("plugins-snapshot").title = data.revision
-      ? "目录版本 " + data.revision
+      ? uiText("目录版本 ", "Catalog revision ") + data.revision
       : "";
-    count.textContent = data.total + " 个插件";
+    count.textContent =
+      data.total + uiText(" 个插件", data.total === 1 ? " plugin" : " plugins");
     const pages = Math.ceil(data.total / data.page_size);
     $("plugins-prev").disabled = s.page <= 1;
     $("plugins-next").disabled = s.page >= pages;
-    $("plugins-page").textContent =
-      "第 " + s.page + " / " + Math.max(1, pages) + " 页";
+    $("plugins-page").textContent = uiText(
+      "第 " + s.page + " / " + Math.max(1, pages) + " 页",
+      `Page ${s.page} of ${Math.max(1, pages)}`,
+    );
     $("plugins-pages").hidden = pages <= 1;
     list.replaceChildren(...data.items.map((item) => card(s, item)));
     if (!data.items.length) {
@@ -355,20 +471,29 @@
         el(
           "h3",
           filtered
-            ? "没有匹配的插件"
+            ? uiText("没有匹配的插件", "No matching plugins")
             : {
-                market: "本机目录为空",
-                installed: "该主体尚未安装插件",
-                updates: "暂无可用更新",
+                market: uiText("本机目录为空", "The local catalog is empty"),
+                installed: uiText("该主体尚未安装插件", "This Life has no plugins installed"),
+                updates: uiText("暂无可用更新", "No updates available"),
               }[s.view],
         ),
         el(
           "p",
           filtered
-            ? "试试其他关键词或重置筛选。"
+            ? uiText(
+                "试试其他关键词或重置筛选。",
+                "Try a different search or reset the filters.",
+              )
             : s.view === "market"
-              ? "可以同步 MaiBot 目录，或导入本机的原生插件包。"
-              : "可以在市场中浏览本机目录。",
+              ? uiText(
+                  "可以同步 MaiBot 目录，或导入本机的原生插件包。",
+                  "Sync the MaiBot catalog or import a native plugin package from this device.",
+                )
+              : uiText(
+                  "可以在市场中浏览本机目录。",
+                  "Browse the local catalog in the marketplace.",
+                ),
         ),
       );
       if (
@@ -378,7 +503,14 @@
         !data.refreshed_at
       )
         empty.append(
-          el("p", "要查找更多 MaiBot 插件，请先同步 MaiBot 目录。", "small"),
+          el(
+            "p",
+            uiText(
+              "要查找更多 MaiBot 插件，请先同步 MaiBot 目录。",
+              "Sync the MaiBot catalog to find more plugins.",
+            ),
+            "small",
+          ),
         );
       list.append(empty);
     }
@@ -386,10 +518,7 @@
   function selectView(s) {
     for (const b of $("plugins-views").querySelectorAll("button"))
       b.setAttribute("aria-pressed", String(b.dataset.pluginView === s.view));
-    compatible.setAttribute(
-      "aria-pressed",
-      String(status.value === "compatible"),
-    );
+    compatible.setAttribute("aria-pressed", String(status.value === "compatible"));
   }
   async function load(s, success = "", focus = false, refresh = null) {
     if (!active(s)) return;
@@ -410,20 +539,15 @@
     list.inert = true;
     list.setAttribute("aria-busy", "true");
     if (!refresh) {
-      count.textContent = "正在读取本机目录…";
+      count.textContent = uiText("正在读取本机目录…", "Loading the local catalog…");
       $("plugins-pages").hidden = true;
       $("plugins-retry").hidden = true;
       message(notice, "");
     }
     try {
       if (Array.from(search.value.trim()).length > 120)
-        throw new Error("搜索词最多 120 个字符。");
-      const result = await request(
-        s.base + "?" + params,
-        "GET",
-        undefined,
-        controller.signal,
-      );
+        throw new Error(uiText("搜索词最多 120 个字符。", "Enter up to 120 characters."));
+      const result = await request(s.base + "?" + params, "GET", undefined, controller.signal);
       const data = await result.json();
       if (!valid()) return;
       if (!data.items.length && data.total && s.page > 1) {
@@ -434,10 +558,7 @@
       if (dialog.open && detail) {
         const updated = data.items.find((v) => v.key === detail.item.key);
         if (!updated) dialog.close();
-        else if (
-          refresh === detail &&
-          updated.version_token === detail.item.version_token
-        )
+        else if (refresh === detail && updated.version_token === detail.item.version_token)
           detail.renderObservers(updated);
         else show(s, updated, success);
       }
@@ -448,14 +569,14 @@
     } catch (error) {
       if (!valid() || stale(error)) return;
       if (refresh && detail === refresh && dialog.open) {
-        message(feedback, error.message, true);
+        message(feedback, uiError(error.message), true);
         return;
       }
       dialog.close();
       clearDetail();
       list.replaceChildren();
-      count.textContent = "暂时无法显示结果";
-      message(notice, (success ? success + " " : "") + error.message, true);
+      count.textContent = uiText("暂时无法显示结果", "Results unavailable");
+      message(notice, (success ? success + " " : "") + uiError(error.message), true);
       $("plugins-retry").hidden = false;
     } finally {
       if (valid()) {
@@ -489,11 +610,7 @@
     if (!e.isComposing) filter(true);
   };
   search.oncompositionend = () => filter(true);
-  source.onchange =
-    category.onchange =
-    sort.onchange =
-    status.onchange =
-      () => filter();
+  source.onchange = category.onchange = sort.onchange = status.onchange = () => filter();
   compatible.onclick = () => {
     status.value = status.value === "compatible" ? "all" : "compatible";
     filter();
@@ -517,41 +634,61 @@
     const dl = el("dl", undefined, "plugin-meta");
     const upstream = item.source === "maibot" && !item.installed;
     const pairs = [
-      ["插件 ID", item.id],
-      ["来源", sourceName(item)],
-      ["分类", categoryName(item)],
-      ["作者", item.author],
-      ["目录版本", item.catalog_version || item.version],
-      ["许可证", item.license],
-      ["代码仓库", item.repository],
-      ["标签", item.tags.join("、")],
-      [upstream ? "上游声明" : "所需权限", permissionText(item.capabilities)],
+      [uiText("插件 ID", "Plugin ID"), item.id],
+      [uiText("来源", "Source"), sourceName(item)],
+      [uiText("分类", "Category"), categoryName(item)],
+      [uiText("作者", "Author"), item.author],
+      [uiText("目录版本", "Catalog version"), item.catalog_version || item.version],
+      [uiText("许可证", "License"), item.license],
+      [uiText("代码仓库", "Repository"), item.repository],
+      [uiText("标签", "Tags"), item.tags.join(uiText("、", ", "))],
+      [
+        upstream
+          ? uiText("上游声明", "Upstream permissions")
+          : uiText("所需权限", "Required permissions"),
+        permissionText(item.capabilities),
+      ],
     ];
-    if (item.installed) pairs.push(["主体安装状态", installation(item)]);
-    if (item.upstream_commit) pairs.push([item.installed ? "已安装提交" : "上游提交", item.upstream_commit]);
+    if (item.installed)
+      pairs.push([uiText("主体安装状态", "Installation for this Life"), installation(item)]);
+    if (item.upstream_commit)
+      pairs.push([
+        item.installed
+          ? uiText("已安装提交", "Installed commit")
+          : uiText("上游提交", "Upstream commit"),
+        item.upstream_commit,
+      ]);
     if (item.catalog_commit && item.catalog_commit !== item.upstream_commit)
-      pairs.push(["目录提交", item.catalog_commit]);
+      pairs.push([uiText("目录提交", "Catalog commit"), item.catalog_commit]);
     if (item.package_sha256)
-      pairs.push(["入口文件 SHA-256", item.package_sha256]);
+      pairs.push([uiText("入口文件 SHA-256", "Entry file SHA-256"), item.package_sha256]);
     if (!item.installed && item.settings.length)
       pairs.push([
-        "配置项",
-        item.settings.map((setting) => setting.label || setting.key).join("、"),
+        uiText("配置项", "Settings"),
+        item.settings.map((setting) => setting.label || setting.key).join(uiText("、", ", ")),
       ]);
     if (item.update && item.update_capabilities)
-      pairs.push(["新版权限", permissionText(item.update_capabilities)]);
+      pairs.push([
+        uiText("新版权限", "Permissions in the update"),
+        permissionText(item.update_capabilities),
+      ]);
     for (const [label, value] of pairs)
-      dl.append(el("dt", label), el("dd", value || "未提供"));
+      dl.append(el("dt", label), el("dd", value || uiText("未提供", "Not provided")));
     if (item.extra_files?.length) {
       const files = el("details", undefined, "plugin-files");
       files.append(
-        el("summary", "查看 " + item.extra_files.length + " 个文件的 SHA-256"),
+        el(
+          "summary",
+          uiText("查看 ", "View SHA-256 for ") +
+            item.extra_files.length +
+            uiText(" 个文件的 SHA-256", item.extra_files.length === 1 ? " file" : " files"),
+        ),
       );
       for (const file of item.extra_files)
         files.append(el("strong", file.name), el("code", file.sha256));
       const row = el("dd");
       row.append(files);
-      dl.append(el("dt", "附加模块"), row);
+      dl.append(el("dt", uiText("附加模块", "Additional modules")), row);
     }
     return dl;
   }
@@ -567,25 +704,28 @@
     const effects = el("dl", undefined, "plugin-meta");
     for (const kind of kinds)
       effects.append(el("dt", hooks[kind].label), el("dd", hooks[kind].effect));
-    section.append(el("h3", "聊天钩子"), effects);
+    section.append(el("h3", uiText("聊天钩子", "Chat hooks")), effects);
     body.append(section);
   }
   function observerStats(c, records) {
     const record = records?.find((r) => r.kind === c.kind && r.name === c.name);
     if (!record || !(record.completed || record.failed || record.dropped))
-      return el("p", "暂无运行记录", "small");
+      return el("p", uiText("暂无运行记录", "No runs yet"), "small");
     const stats = el("div", undefined, "plugin-observer-stats");
     for (const [label, value] of [
-      ["完成", record.completed],
-      ["失败", record.failed],
-      ["丢弃", record.dropped],
+      [uiText("完成", "Completed"), record.completed],
+      [uiText("失败", "Failed"), record.failed],
+      [uiText("丢弃", "Dropped"), record.dropped],
     ])
       stats.append(el("span", label + " " + value));
     if (record.last_at != null)
-      stats.append(el("span", "最近一次 " + date(record.last_at)));
+      stats.append(el("span", uiText("最近一次 ", "Last run · ") + date(record.last_at)));
     if (Object.hasOwn(deliveryStatuses, record.last_status))
       stats.append(
-        el("span", "最近回执 · " + deliveryStatuses[record.last_status]),
+        el(
+          "span",
+          uiText("最近回执 · ", "Last receipt · ") + deliveryStatuses[record.last_status],
+        ),
       );
     return stats;
   }
@@ -597,43 +737,62 @@
       fields = el("dl", undefined, "plugin-meta"),
       rows = el("div");
     section.id = "plugin-observers";
-    heading.append(el("h3", "事件订阅"));
+    heading.append(el("h3", uiText("事件订阅", "Event subscriptions")));
     section.append(
       heading,
       el(
         "p",
-        "启用后自动接收该主体全部获准会话的事件。订阅只读，不能发送或修改消息，也不能写入插件存储。",
+        uiText(
+          "启用后自动接收该主体全部获准会话的事件。订阅只读，不能发送或修改消息，也不能写入插件存储。",
+          "When enabled, this plugin receives events from all authorized chats for this Life. Subscriptions are read-only. They cannot send or edit messages or write to plugin storage.",
+        ),
         "small",
       ),
       fields,
     );
     fields.append(
-      el("dt", "共有字段"),
-      el("dd", "平台、会话类型（群聊或私聊）、不透明的事件 ID 和消息 ID"),
+      el("dt", uiText("共有字段", "Shared fields")),
+      el(
+        "dd",
+        uiText(
+          "平台、会话类型（群聊或私聊）、不透明的事件 ID 和消息 ID",
+          "Platform, chat type (group or direct), opaque event ID and message ID",
+        ),
+      ),
     );
     for (const kind of new Set(subscriptions.map((c) => c.kind))) {
-      const restricted = subscriptions
-        .filter((c) => c.kind === kind)
-        .every(deliveredOnly);
+      const restricted = subscriptions.filter((c) => c.kind === kind).every(deliveredOnly);
       fields.append(
         el("dt", observers[kind].label),
-        el("dd", restricted ? "已送达状态，不含正文" : observers[kind].fields),
+        el(
+          "dd",
+          restricted
+            ? uiText("已送达状态，不含正文", "Confirmed delivery only, without message text")
+            : observers[kind].fields,
+        ),
       );
     }
     if (d.item.enabled) {
-      const reload = button("重新读取", async () => {
+      const reload = button(uiText("重新读取", "Refresh"), async () => {
         if (!active(d.session) || detail !== d || d.session.busy) return;
         reload.disabled = true;
-        reload.textContent = "读取中…";
+        reload.textContent = uiText("读取中…", "Loading…");
         message(feedback, "");
         await load(d.session, "", false, d);
-        reload.textContent = "重新读取";
+        reload.textContent = uiText("重新读取", "Refresh");
         reload.disabled = false;
       });
       reload.id = "plugin-observers-reload";
       heading.append(reload);
       section.append(
-        el("p", "运行统计 · 本次服务启动至今 · 当前授权版本", "small"),
+        el(
+          "p",
+          uiText(
+            "运行统计 · 本次服务启动至今 · 当前授权版本",
+            "Runs since startup · Current authorization",
+          ),
+          "small",
+        ),
       );
       rows.setAttribute("aria-live", "polite");
     }
@@ -643,7 +802,9 @@
         const row = el("div", undefined, "plugin-component");
         row.append(el("strong", componentName(c)));
         if (deliveredOnly(c))
-          row.append(el("span", "仅监听送达", "plugin-badge"));
+          row.append(
+            el("span", uiText("仅监听送达", "Confirmed deliveries only"), "plugin-badge"),
+          );
         row.append(el("p", c.description, "small"));
         if (item.enabled) row.append(observerStats(c, item.observers));
         rows.append(row);
@@ -657,12 +818,15 @@
     const components = item.components.filter((c) => !isObserver(c.kind));
     if (!components.length) return;
     const section = el("section");
-    section.append(el("h3", "组件"));
+    section.append(el("h3", uiText("组件", "Components")));
     if (components.some((c) => isHook(c.kind)))
       section.append(
         el(
           "p",
-          "同一阶段按顺序值从小到大执行（−100 至 100，默认 0）。",
+          uiText(
+            "同一阶段按顺序值从小到大执行（−100 至 100，默认 0）。",
+            "Within each stage, lower order values run first (−100 to 100, default 0).",
+          ),
           "small",
         ),
       );
@@ -670,14 +834,20 @@
       const row = el("div", undefined, "plugin-component");
       row.append(el("strong", componentName(c)));
       if (isHook(c.kind))
-        row.append(el("span", "顺序 " + (c.order ?? 0), "plugin-badge"));
+        row.append(el("span", uiText("顺序 ", "Order ") + (c.order ?? 0), "plugin-badge"));
       if (c.kind === "tool" || c.kind === "event")
-        row.append(el("span", "仅调试", "plugin-badge"));
+        row.append(el("span", uiText("仅调试", "Debug only"), "plugin-badge"));
       row.append(el("p", c.description, "small"));
       if (c.kind === "command") {
         row.append(el("code", "/" + item.id + ":" + c.name));
         if (!["source", "knowledge"].includes(c.name))
-          row.append(el("p", "未重名时可简写为 /" + c.name, "small"));
+          row.append(
+            el(
+              "p",
+              uiText("未重名时可简写为 /", "When the name is unique, use /") + c.name,
+              "small",
+            ),
+          );
       }
       section.append(row);
     }
@@ -686,7 +856,7 @@
   function settings(d) {
     const section = el("section", undefined, "fields");
     section.id = "plugin-settings";
-    section.append(el("h3", "插件配置"));
+    section.append(el("h3", uiText("插件配置", "Plugin settings")));
     d.fields = [];
     for (const setting of d.item.settings) {
       const value = Object.hasOwn(d.item.config || {}, setting.key)
@@ -713,7 +883,10 @@
           input,
           el(
             "span",
-            '填写 JSON 字符串数组，如 ["你好", "早安"]。最多 64 项，每项最多 256 个 UTF-8 字节。清空请填 []。',
+            uiText(
+              '填写 JSON 字符串数组，如 ["你好", "早安"]。最多 64 项，每项最多 256 个 UTF-8 字节。清空请填 []。',
+              'Enter a JSON array of strings, such as ["你好", "早安"]. Use up to 64 strings of up to 256 UTF-8 bytes each. Enter [] to clear the list.',
+            ),
             "small",
           ),
         );
@@ -751,7 +924,7 @@
       else if (setting.kind === "integer" || setting.kind === "number") {
         value = input.valueAsNumber;
         if (!Number.isFinite(value))
-          input.setCustomValidity("请填写有限数值。");
+          input.setCustomValidity(uiText("请填写有限数值。", "Enter a finite number."));
       } else if (setting.kind === "strings") {
         try {
           value = JSON.parse(input.value);
@@ -760,19 +933,30 @@
         }
         if (!Array.isArray(value) || value.some((v) => typeof v !== "string"))
           input.setCustomValidity(
-            '请填写 JSON 字符串数组，如 ["你好", "早安"]。',
+            uiText(
+              '请填写 JSON 字符串数组，如 ["你好", "早安"]。',
+              'Enter a JSON array of strings, such as ["你好", "早安"].',
+            ),
           );
         else if (value.length > 64)
-          input.setCustomValidity("字符串数组最多 64 项。");
+          input.setCustomValidity(uiText("字符串数组最多 64 项。", "Enter up to 64 strings."));
         else {
           const index = value.findIndex((v) => bytes(v) > 256);
           if (index >= 0)
             input.setCustomValidity(
-              "第 " + (index + 1) + " 项超过 256 个 UTF-8 字节。",
+              uiText(
+                "第 " + (index + 1) + " 项超过 256 个 UTF-8 字节。",
+                `Item ${index + 1} exceeds 256 UTF-8 bytes.`,
+              ),
             );
         }
       } else if (setting.kind === "text" && bytes(value) > 1024)
-        input.setCustomValidity("每项文本配置最多 1024 字节。");
+        input.setCustomValidity(
+          uiText(
+            "每项文本配置最多 1024 字节。",
+            "Each text setting can contain up to 1,024 bytes.",
+          ),
+        );
       if (!input.reportValidity()) return null;
       values[setting.key] = value;
     }
@@ -792,22 +976,34 @@
   function removal(d) {
     const section = el("section", undefined, "plugin-removal");
     const prompt = el("div");
-    const open = button("卸载", () => {
+    const open = button(uiText("卸载", "Uninstall"), () => {
       open.hidden = true;
       prompt.hidden = false;
       cancel.focus();
     });
     open.id = "plugin-remove-open";
-    const cancel = button("取消", () => {
+    const cancel = button(uiText("取消", "Cancel"), () => {
       prompt.hidden = true;
       open.hidden = false;
       open.focus();
     });
     const row = el("div", undefined, "rowhead");
-    row.append(cancel, action(d, "remove", "确认卸载", "plugin-danger"));
+    row.append(
+      cancel,
+      action(d, "remove", uiText("确认卸载", "Confirm uninstall"), "plugin-danger"),
+    );
     prompt.append(
-      el("p", "确认从 " + lifeLabel() + " 卸载「" + d.item.name +
-        "」？该主体所有现有和未来会话都会失去此插件。"),
+      el(
+        "p",
+        uiText(
+          "确认从 " +
+            lifeLabel() +
+            " 卸载「" +
+            d.item.name +
+            "」？该主体所有现有和未来会话都会失去此插件。",
+          `Uninstall “${d.item.name}” from ${lifeLabel()}? This removes the plugin from all current and future chats for this Life.`,
+        ),
+      ),
       row,
     );
     prompt.hidden = true;
@@ -823,39 +1019,57 @@
       const omitted = new Set(data.omit);
       const kept = roles.filter((_, i) => !omitted.has(i));
       status = omitted.size
-        ? "已隐藏 " + omitted.size + " 条助手回复"
-        : "未隐藏历史";
-      add("筛选前", roles.join(", ") || "无历史");
+        ? uiText("已隐藏 ", "Hidden ") +
+          omitted.size +
+          uiText(" 条助手回复", omitted.size === 1 ? " assistant reply" : " assistant replies")
+        : uiText("未隐藏历史", "No history hidden");
+      add(
+        uiText("筛选前", "Before filtering"),
+        roles.join(", ") || uiText("无历史", "No history"),
+      );
       if (omitted.size)
         add(
-          "隐藏位置",
+          uiText("隐藏位置", "Hidden positions"),
           [...omitted]
-            .map((i) => "第 " + (i + 1) + " 条（下标 " + i + "）")
-            .join("、"),
+            .map((i) =>
+              uiText("第 " + (i + 1) + " 条（下标 " + i + "）", `Entry ${i + 1} (index ${i})`),
+            )
+            .join(uiText("、", ", ")),
         );
-      add("筛选后", kept.join(", ") || "无剩余历史");
+      add(
+        uiText("筛选后", "After filtering"),
+        kept.join(", ") || uiText("无剩余历史", "No history left"),
+      );
     } else if (kind === "before_plan") {
-      status = data.text ? "将向规划模型追加提示" : "未追加提示";
-      add("当前消息", input || "空");
-      add("追加提示", data.text || "无");
+      status = data.text
+        ? uiText("将向规划模型追加提示", "A hint will be added to the planning prompt")
+        : uiText("未追加提示", "No hint added");
+      add(uiText("当前消息", "Current message"), input || uiText("空", "Empty"));
+      add(uiText("追加提示", "Added hint"), data.text || uiText("无", "None"));
     } else if (kind === "after_reply" || kind === "before_send") {
       status = data.blocked
-        ? "已拦截"
+        ? uiText("已拦截", "Blocked")
         : data.text === input
-          ? "保留原文"
-          : "已改写";
-      add("处理前", input || "空");
-      add("处理后", data.blocked ? "不发送" : data.text || "空");
+          ? uiText("保留原文", "Unchanged")
+          : uiText("已改写", "Edited");
+      add(uiText("处理前", "Before"), input || uiText("空", "Empty"));
+      add(
+        uiText("处理后", "After"),
+        data.blocked ? uiText("不发送", "Do not send") : data.text || uiText("空", "Empty"),
+      );
     } else if (isObserver(kind)) {
-      status = "合成事件调试完成";
+      status = uiText("合成事件调试完成", "Synthetic event test complete");
       if (kind === "delivery_recorded")
-        add("投递状态", deliveryStatuses[input]);
-      else add("消息文本", input || "空");
+        add(uiText("投递状态", "Delivery status"), deliveryStatuses[input]);
+      else add(uiText("消息文本", "Message text"), input || uiText("空", "Empty"));
     } else {
-      status = "调试完成";
-      add("返回内容", data.text || "无文本返回");
+      status = uiText("调试完成", "Test complete");
+      add(uiText("返回内容", "Result"), data.text || uiText("无文本返回", "No text returned"));
     }
-    add("运行日志", data.logs.join("\n") || "无日志");
+    add(
+      uiText("运行日志", "Runtime logs"),
+      data.logs.join("\n") || uiText("无日志", "No logs"),
+    );
     output.replaceChildren(
       el("strong", status, data.blocked ? "feedback" : "plugin-state"),
       rows,
@@ -881,32 +1095,28 @@
     for (const [i, c] of d.item.components.entries())
       select.append(new Option(componentName(c), String(i)));
     const run = button(
-      "运行一次",
+      uiText("运行一次", "Run once"),
       async () => {
         const s = d.session;
-        if (!active(s) || detail !== d || d.invocation || s.busy || !box.open)
-          return;
+        if (!active(s) || detail !== d || d.invocation || s.busy || !box.open) return;
         const component = d.item.components[select.selectedIndex];
-        let input =
-          component.kind === "delivery_recorded" ? delivery.value : text.value;
+        let input = component.kind === "delivery_recorded" ? delivery.value : text.value;
         const maxBytes =
-          isHook(component.kind) || component.kind === "message_observed"
-            ? 16384
-            : 4096;
+          isHook(component.kind) || component.kind === "message_observed" ? 16384 : 4096;
         if (bytes(input) > maxBytes) {
-          output.textContent = "模拟输入最多 " + maxBytes + " 字节。";
+          output.textContent =
+            uiText("模拟输入最多 ", "Simulated input is limited to ") +
+            maxBytes +
+            uiText(" 字节。", " bytes.");
           return;
         }
         if (component.kind === "filter_history") {
-          const roles = input.trim()
-            ? input.split(",").map((role) => role.trim())
-            : [];
-          if (
-            roles.length > 64 ||
-            roles.some((r) => !["user", "assistant"].includes(r))
-          ) {
-            output.textContent =
-              "最多 64 个角色，用英文逗号分隔，如 user,assistant,user。";
+          const roles = input.trim() ? input.split(",").map((role) => role.trim()) : [];
+          if (roles.length > 64 || roles.some((r) => !["user", "assistant"].includes(r))) {
+            output.textContent = uiText(
+              "最多 64 个角色，用英文逗号分隔，如 user,assistant,user。",
+              "Enter up to 64 comma-separated roles, such as user,assistant,user.",
+            );
             return;
           }
           input = roles.join(",");
@@ -914,13 +1124,9 @@
         const controller = new AbortController();
         d.invocation = controller;
         run.disabled = true;
-        output.textContent = "正在本机运行…";
+        output.textContent = uiText("正在本机运行…", "Running locally…");
         const valid = () =>
-          active(s) &&
-          dialog.open &&
-          detail === d &&
-          d.invocation === controller &&
-          box.open;
+          active(s) && dialog.open && detail === d && d.invocation === controller && box.open;
         try {
           const result = await request(
             s.base + "/invoke",
@@ -938,7 +1144,7 @@
           if (!valid()) return;
           preview(output, component.kind, input, data);
         } catch (error) {
-          if (valid() && !stale(error)) output.textContent = error.message;
+          if (valid() && !stale(error)) output.textContent = uiError(error.message);
         } finally {
           if (valid()) {
             d.invocation = null;
@@ -955,7 +1161,7 @@
       run.disabled = false;
       output.textContent = "";
     };
-    const componentLabel = el("label", "选择组件"),
+    const componentLabel = el("label", uiText("选择组件", "Choose a component")),
       inputLabel = el("label");
     componentLabel.htmlFor = select.id;
     text.oninput = erase;
@@ -975,10 +1181,16 @@
         delivery.selectedIndex = 0;
       }
       inputLabel.htmlFor = receipt ? delivery.id : text.id;
-      inputLabel.textContent = trigger(kind)?.input ?? "模拟输入";
+      inputLabel.textContent = trigger(kind)?.input ?? uiText("模拟输入", "Simulated input");
       hint.textContent = isObserver(kind)
-        ? "用合成事件和已保存的配置调试订阅。"
-        : "用已保存的配置和临时空存储试运行。结果仅在这里预览。";
+        ? uiText(
+            "用合成事件和已保存的配置调试订阅。",
+            "Test the subscription with a synthetic event and your saved settings.",
+          )
+        : uiText(
+            "用已保存的配置和临时空存储试运行。结果仅在这里预览。",
+            "Test with saved settings and empty temporary storage. Only this preview shows the result.",
+          );
       text.value = "";
       text.placeholder = kind === "filter_history" ? "user,assistant,user" : "";
       text.autocapitalize = kind === "filter_history" ? "none" : "sentences";
@@ -991,17 +1203,8 @@
         delivery.selectedIndex = 0;
       }
     };
-    fields.append(
-      hint,
-      componentLabel,
-      select,
-      inputLabel,
-      text,
-      delivery,
-      run,
-      output,
-    );
-    box.append(el("summary", "调试组件"), fields);
+    fields.append(hint, componentLabel, select, inputLabel, text, delivery, run, output);
+    box.append(el("summary", uiText("调试组件", "Test a component")), fields);
     d.stopDebug = erase;
     return box;
   }
@@ -1018,10 +1221,10 @@
     $("plugin-context").textContent = lifeScope();
     message(feedback, success);
     const heading = el("div", undefined, "rowhead");
-    heading.append(badge(item), el("span", item.reason, "small"));
+    heading.append(badge(item), el("span", catalogNotice(item.reason), "small"));
     body.append(
       heading,
-      el("p", item.description || "暂无说明"),
+      el("p", item.description || uiText("暂无说明", "No description")),
       metadata(item),
     );
     hookAccess(body, item);
@@ -1030,7 +1233,10 @@
       body.append(
         el(
           "p",
-          "安装前会下载这个版本的清单和源码，在本机检查依赖与接口。",
+          uiText(
+            "安装前会下载这个版本的清单和源码，在本机检查依赖与接口。",
+            "Before installation, Aionema downloads the manifest and source for this version and checks its dependencies and interfaces locally.",
+          ),
           "small",
         ),
       );
@@ -1038,22 +1244,34 @@
       body.append(
         el(
           "p",
-          item.source === "maibot" ? "检查、安装和运行 MaiBot 插件需要本机 Python 3.10 或更新版本。" : "未检测到 Python。可先安装原生包，启用和调试需要本机 Python。",
+          item.source === "maibot"
+            ? uiText(
+                "检查、安装和运行 MaiBot 插件需要本机 Python 3.10 或更新版本。",
+                "Install Python 3.10 or later on this device to inspect, install or run MaiBot plugins.",
+              )
+            : uiText(
+                "未检测到 Python。可先安装原生包，启用和调试需要本机 Python。",
+                "Python was not detected. You can install native packages now. Enable and test them after installing Python.",
+              ),
           "feedback",
         ),
       );
     if (item.installed && allowed && item.settings.length) {
       const fields = settings(d);
-      fields.append(action(d, "configure", "保存主体配置"));
+      fields.append(
+        action(d, "configure", uiText("保存主体配置", "Save settings for this Life")),
+      );
       body.append(fields);
     }
     const actions = el("div", undefined, "rowhead plugin-actions");
     if (!item.installed && allowed && (s.python || item.source === "aionema"))
-      actions.append(action(d, "install", "安装", "primary"));
+      actions.append(action(d, "install", uiText("安装", "Install"), "primary"));
     if (!item.installed && candidate && s.python)
-      actions.append(action(d, "install", "检查并安装", "primary"));
+      actions.append(
+        action(d, "install", uiText("检查并安装", "Inspect and install"), "primary"),
+      );
     if (item.installed) {
-      if (item.enabled) actions.append(action(d, "disable", "停用"));
+      if (item.enabled) actions.append(action(d, "disable", uiText("停用", "Disable")));
       else if (allowed && s.python) {
         const label = el("label", undefined, "plugin-consent");
         const consent = el("input");
@@ -1061,13 +1279,31 @@
         consent.id = "plugin-consent";
         consent.autocomplete = "off";
         d.consent = consent;
-        const grant = el("span", "允许此版本在全部会话中使用所列权限");
+        const grant = el(
+          "span",
+          uiText(
+            "允许此版本在全部会话中使用所列权限",
+            "Allow this version to use the listed permissions in all chats",
+          ),
+        );
         grant.append(
-          el("span", "插件以恒宇的系统账号运行，可访问该账号的文件和网络。", "small"),
+          el(
+            "span",
+            uiText(
+              "插件以恒宇的系统账号运行，可访问该账号的文件和网络。",
+              "Plugins run under Aionema’s system account and can access its files and network.",
+            ),
+            "small",
+          ),
         );
         label.append(consent, grant);
         body.append(label);
-        d.enable = action(d, "enable", "授权并启用", "primary");
+        d.enable = action(
+          d,
+          "enable",
+          uiText("授权并启用", "Authorize and enable"),
+          "primary",
+        );
         d.enable.disabled = true;
         consent.onchange = () => {
           d.enable.disabled = !consent.checked;
@@ -1079,27 +1315,29 @@
           action(
             d,
             "update",
-            "更新" + (item.update_version ? "至 " + item.update_version : ""),
+            uiText("更新", "Update") +
+              (item.update_version ? uiText("至 ", " to ") + item.update_version : ""),
           ),
         );
       if (allowed && item.rollback_version)
         actions.append(
-          action(d, "rollback", "回退至 " + item.rollback_version),
+          action(d, "rollback", uiText("回退至 ", "Roll back to ") + item.rollback_version),
         );
     }
     if (actions.childElementCount) body.append(actions);
     if (item.installed && allowed && (item.update || item.rollback_version))
       body.append(
-        el("p", "更新或回退会停用插件并清空各会话的插件数据。", "small"),
+        el(
+          "p",
+          uiText(
+            "更新或回退会停用插件并清空各会话的插件数据。",
+            "Updating or rolling back disables the plugin and clears its data in every chat.",
+          ),
+          "small",
+        ),
       );
     componentList(body, item);
-    if (
-      allowed &&
-      item.installed &&
-      item.enabled &&
-      s.python &&
-      item.components.length
-    )
+    if (allowed && item.installed && item.enabled && s.python && item.components.length)
       body.append(debug(d));
     if (item.installed) body.append(removal(d));
     if (!dialog.open) dialog.showModal();
@@ -1108,13 +1346,19 @@
   }
 
   const saved = {
-    install: "已安装，授权后即可启用。",
-    enable: "已在全部会话启用。",
-    disable: "已停用。",
-    configure: "配置已保存。",
-    remove: "已卸载。",
-    update: "已更新，重新授权后即可启用。",
-    rollback: "已回退，重新授权后即可启用。",
+    install: uiText("已安装，授权后即可启用。", "Installed. Review permissions to enable it."),
+    enable: uiText("已在全部会话启用。", "Enabled in all chats."),
+    disable: uiText("已停用。", "Disabled."),
+    configure: uiText("配置已保存。", "Settings saved."),
+    remove: uiText("已卸载。", "Uninstalled."),
+    update: uiText(
+      "已更新，重新授权后即可启用。",
+      "Updated. Authorize this version to enable it.",
+    ),
+    rollback: uiText(
+      "已回退，重新授权后即可启用。",
+      "Rolled back. Authorize this version to enable it.",
+    ),
   };
   function manage(s, item, action) {
     if (!active(s) || s.busy) return;
@@ -1152,11 +1396,12 @@
     busy(s, true);
     const controller = new AbortController();
     s.write = controller;
-    const target = () =>
-      importer.open ? fileNote : dialog.open ? feedback : notice;
+    const target = () => (importer.open ? fileNote : dialog.open ? feedback : notice);
     message(
       target(),
-      operation === "refresh" ? "正在同步 MaiBot 目录信息…" : "正在处理…",
+      operation === "refresh"
+        ? uiText("正在同步 MaiBot 目录信息…", "Syncing the MaiBot catalog…")
+        : uiText("正在处理…", "Working…"),
     );
     try {
       await request(s.base + "/" + operation, "POST", body, controller.signal);
@@ -1176,8 +1421,10 @@
       if (interrupted) await load(s);
       if (!active(s)) return;
       const prefix =
-        operation === "refresh" ? "同步失败，保留上次读取的目录。" : "";
-      message(target(), prefix + error.message, true);
+        operation === "refresh"
+          ? uiText("同步失败，保留上次读取的目录。", "Sync failed. Keeping the last catalog. ")
+          : "";
+      message(target(), prefix + uiError(error.message), true);
     } finally {
       if (active(s)) {
         s.write = null;
@@ -1188,7 +1435,12 @@
     }
   }
   $("plugins-sync").onclick = () =>
-    write(session, "refresh", {}, "已同步 MaiBot 目录信息。");
+    write(
+      session,
+      "refresh",
+      {},
+      uiText("已同步 MaiBot 目录信息。", "MaiBot catalog synced."),
+    );
   $("plugins-import-open").onclick = () => {
     if (!active(session) || session.busy) return;
     clearFile();
@@ -1200,9 +1452,9 @@
     fileNote.textContent = !selected
       ? ""
       : !selected.name.toLowerCase().endsWith(".aionema-plugin")
-        ? "请选择 .aionema-plugin 文件。"
+        ? uiText("请选择 .aionema-plugin 文件。", "Choose an .aionema-plugin file.")
         : !selected.size || selected.size > 512 * 1024
-          ? "文件不能为空或超过 512 KiB。"
+          ? uiText("文件不能为空或超过 512 KiB。", "Choose a nonempty file of up to 512 KiB.")
           : "";
     submitFile.disabled = !selected || !!fileNote.textContent;
   };
@@ -1213,7 +1465,7 @@
       session,
       "import",
       file.files[0],
-      "已导入，可在市场中安装。",
+      uiText("已导入，可在市场中安装。", "Imported. You can install it from the marketplace."),
     );
   };
   enter();

@@ -2,6 +2,16 @@
 
 [简体中文](chat.zh-CN.md) · [Docs](../README.md)
 
+<a id="appearance"></a>
+
+## Language and theme
+
+Open **语言与外观 · English** on the sign-in page or **Language & theme** in the sidebar. Select Simplified Chinese or English and save. Switching languages reloads the console and keeps your current conversation. Messages, learned material, model responses and names stay in their original language.
+
+Choose **Light**, **Dark** or **System**. Use the color pickers or six-digit hex values to preview the accent, page background and sidebar. Light and dark modes keep separate palettes. System mode edits the currently active palette. Cancel or press Esc to discard the preview. To start over, choose **Reset theme** and save.
+
+Preferences belong to this browser. Each administrator can use a different appearance while sharing the same personality, model assignments and learning settings.
+
 ## Open the operator console
 
 From a repository checkout, use Rust 1.85 or newer and a C compiler.

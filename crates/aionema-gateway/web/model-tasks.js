@@ -3,9 +3,9 @@
 window.modelTasks = (() => {
   const path = "/api/model-tasks";
   const labels = {
-    vision: "视觉理解",
-    text_embedding: "文字向量",
-    image_embedding: "图片向量",
+    vision: uiText("视觉理解", "Vision"),
+    text_embedding: uiText("文字向量", "Text embeddings"),
+    image_embedding: uiText("图片向量", "Image embeddings"),
   };
   let current = null;
 
@@ -13,12 +13,7 @@ window.modelTasks = (() => {
     return store.view === "models" && canManageLife();
   }
   function active(s) {
-    return (
-      s &&
-      s === current &&
-      authorized() &&
-      s.life === $("life-id").textContent
-    );
+    return s && s === current && authorized() && s.life === $("life-id").textContent;
   }
   function reset() {
     current?.controller.abort();
@@ -48,12 +43,15 @@ window.modelTasks = (() => {
   }
   function usage(counts) {
     const values = [
-      ["输入", counts.input],
-      ["输出", counts.output],
-      ["合计", counts.total],
+      [uiText("输入", "Input"), counts.input],
+      [uiText("输出", "Output"), counts.output],
+      [uiText("合计", "Total"), counts.total],
     ].filter(([, value]) => value != null);
-    if (!values.length) return "服务未返回用量";
-    return "用量（tokens）" + values.map(([k, n]) => k + " " + n).join(" · ");
+    if (!values.length)
+      return uiText("服务未返回用量", "The service did not report token usage.");
+    return (
+      uiText("用量（tokens）", "Tokens · ") + values.map(([k, n]) => k + " " + n).join(" · ")
+    );
   }
   function latest(last, profiles) {
     const result = el("div", undefined, "model-task-result");
@@ -61,33 +59,44 @@ window.modelTasks = (() => {
     const { probe } = last;
     const title = [
       last.name,
-      profiles.some((p) => matches(p, last)) ? "" : "旧配置",
+      profiles.some((p) => matches(p, last)) ? "" : uiText("旧配置", "Previous settings"),
       date(last.at),
     ].filter(Boolean);
     if (last.error) {
       result.append(
-        el("strong", "试测失败 · " + title.join(" · "), "feedback"),
-        el("p", last.error),
+        el("strong", uiText("试测失败 · ", "Test failed · ") + title.join(" · "), "feedback"),
+        el("p", uiError(last.error)),
       );
       return result;
     }
     if (!probe) {
       result.append(
-        el("strong", "试测尚无结果 · " + title.join(" · ")),
-        el("p", "可稍后重新读取。再次试测会发起新请求。", "small"),
+        el("strong", uiText("试测尚无结果 · ", "Test pending · ") + title.join(" · ")),
+        el(
+          "p",
+          uiText(
+            "可稍后重新读取。再次试测会发起新请求。",
+            "Refresh for the result. Running another test sends a new request.",
+          ),
+          "small",
+        ),
       );
       return result;
     }
     title.push(probe.latency_ms + " ms");
-    if (probe.dimensions != null) title.push(probe.dimensions + " 维");
-    result.append(el("strong", "试测成功 · " + title.join(" · ")));
+    if (probe.dimensions != null) title.push(probe.dimensions + uiText(" 维", " dimensions"));
+    result.append(el("strong", uiText("试测成功 · ", "Test passed · ") + title.join(" · ")));
     if (probe.preview) result.append(el("p", probe.preview, "detail-text"));
     result.append(el("p", usage(probe.usage), "small"));
     const details = el("details");
     details.append(
-      el("summary", "模型信息"),
-      el("p", "返回模型 · " + (probe.returned_model || "未提供")),
-      el("p", "任务指纹"),
+      el("summary", uiText("模型信息", "Model details")),
+      el(
+        "p",
+        uiText("返回模型 · ", "Reported model · ") +
+          (probe.returned_model || uiText("未提供", "Not provided")),
+      ),
+      el("p", uiText("任务指纹", "Task fingerprint")),
       el("code", probe.fingerprint),
     );
     result.append(details);
@@ -104,13 +113,20 @@ window.modelTasks = (() => {
     title.id = id + "-title";
     row.setAttribute("aria-labelledby", title.id);
     summary.append(title);
-    if (!binding) summary.append(el("p", "未配置", "small"));
+    if (!binding) summary.append(el("p", uiText("未配置", "Not configured"), "small"));
     else if (!binding.valid)
-      summary.append(el("p", binding.name + " 已失效，请重新试测。", "feedback"));
+      summary.append(
+        el(
+          "p",
+          binding.name +
+            uiText(" 已失效，请重新试测。", " is no longer valid. Run a new test."),
+          "feedback",
+        ),
+      );
     else {
-      const info = ["已应用", binding.name];
+      const info = [uiText("已应用", "Active"), binding.name];
       if (binding.probe.dimensions != null)
-        info.push(binding.probe.dimensions + " 维");
+        info.push(binding.probe.dimensions + uiText(" 维", " dimensions"));
       summary.append(el("p", info.join(" · "), "model-task-active"));
     }
 
@@ -118,13 +134,20 @@ window.modelTasks = (() => {
     const controls = el("div", undefined, "model-task-controls");
     const select = el("select");
     select.id = id + "-service";
-    select.setAttribute("aria-label", name + "服务");
+    select.setAttribute("aria-label", name + uiText("服务", " service"));
     select.autocomplete = "off";
-    select.append(new Option(profiles.length ? "选择服务" : "暂无可用服务", ""));
+    select.append(
+      new Option(
+        profiles.length
+          ? uiText("选择服务", "Choose a service")
+          : uiText("暂无可用服务", "No services available"),
+        "",
+      ),
+    );
     select.disabled = profiles.length === 0;
     for (const p of profiles)
       select.append(new Option([p.name, p.provider, p.model].join(" · "), p.name));
-    const selected = s.choices.has(task) ? s.choices.get(task) : last ?? binding;
+    const selected = s.choices.has(task) ? s.choices.get(task) : (last ?? binding);
     select.value = profiles.find((p) => matches(p, selected))?.name ?? "";
     const profile = () => profiles.find((p) => p.name === select.value);
     const canApply = (p) =>
@@ -137,9 +160,15 @@ window.modelTasks = (() => {
     note.id = id + "-sample";
     const sample =
       task === "text_embedding"
-        ? "英文短句“A red circle on a blue square.”"
-        : "蓝底红圆 PNG";
-    note.textContent = "试测会向所选服务发送" + sample + "，可能产生费用。";
+        ? uiText(
+            "英文短句“A red circle on a blue square.”",
+            "the sample sentence “A red circle on a blue square.”",
+          )
+        : uiText("蓝底红圆 PNG", "a PNG of a red circle on a blue background");
+    note.textContent =
+      uiText("试测会向所选服务发送", "The test sends ") +
+      sample +
+      uiText("，可能产生费用。", " to the selected service. Charges may apply.");
     note.hidden = !profiles.length;
     const feedback = el("p", undefined, "model-task-feedback");
     feedback.setAttribute("role", "status");
@@ -151,12 +180,15 @@ window.modelTasks = (() => {
         return run(profile());
       });
       control.id = id + "-" + kind;
-      control.setAttribute("aria-label", label + name);
+      control.setAttribute(
+        "aria-label",
+        uiText(label + name, label + " " + name.toLowerCase()),
+      );
       return control;
     };
-    const test = action("probe", "试测", (p) => {
+    const test = action("probe", uiText("试测", "Test"), (p) => {
       if (!p) return;
-      feedback.textContent = "正在试测 " + p.name + "…";
+      feedback.textContent = uiText("正在试测 ", "Testing ") + p.name + "…";
       return update(s, "/probe", {
         ...base,
         name: p.name,
@@ -165,12 +197,17 @@ window.modelTasks = (() => {
     });
     test.setAttribute("aria-describedby", note.id);
     const bind = (probe_id) => {
-      feedback.textContent = "正在保存…";
+      feedback.textContent = uiText("正在保存…", "Saving…");
       return update(s, "/bind", { ...base, probe_id });
     };
-    const apply = action("apply", "应用", (p) => canApply(p) && bind(last.id));
+    const apply = action(
+      "apply",
+      uiText("应用", "Apply"),
+      (p) => canApply(p) && bind(last.id),
+    );
     controls.append(select, test, apply);
-    if (binding) controls.append(action("disable", "停用", () => bind(null)));
+    if (binding)
+      controls.append(action("disable", uiText("停用", "Disable"), () => bind(null)));
     const sync = () => {
       const p = profile();
       test.disabled = !p;
@@ -195,16 +232,28 @@ window.modelTasks = (() => {
       const profiles = data.profiles.filter((p) => p.tasks.includes(task));
       rows.push(taskRow(s, item, profiles));
     }
-    const hint = "各项服务试测通过后可单独应用。当前只保存配置，暂不处理真实对话。";
+    const hint = uiText(
+      "各项服务试测通过后可单独应用。当前只保存配置，暂不处理真实对话。",
+      "You can apply each service after a successful test. Aionema saves your choices. Live chats do not use them yet.",
+    );
     s.content.replaceChildren(
-      el("p", data.profiles.length ? hint : hint + "请先在上方添加服务。", "small"),
+      el(
+        "p",
+        data.profiles.length
+          ? hint
+          : hint + uiText("请先在上方添加服务。", " Add a service above to get started."),
+        "small",
+      ),
       ...rows,
     );
     if (body) {
       const row = $("model-task-" + body.task);
       if ("probe_id" in body) {
         const feedback = row.querySelector(".model-task-feedback");
-        feedback.textContent = body.probe_id === null ? "已停用。" : "已应用。";
+        feedback.textContent =
+          body.probe_id === null
+            ? uiText("已停用。", "Disabled.")
+            : uiText("已应用。", "Applied.");
         feedback.focus({ preventScroll: true });
       } else row.querySelector(".model-task-result")?.focus({ preventScroll: true });
     }
@@ -231,8 +280,11 @@ window.modelTasks = (() => {
       if (!active(s)) return;
       const message =
         error.status === 409
-          ? "模型或任务配置已变化，请重新读取。"
-          : error.message;
+          ? uiText(
+              "模型或任务配置已变化，请重新读取。",
+              "The model or task settings have changed. Refresh to continue.",
+            )
+          : uiError(error.message);
       const failure = el("p", message, "feedback");
       failure.setAttribute("role", "alert");
       s.content.replaceChildren(failure);
@@ -257,12 +309,12 @@ window.modelTasks = (() => {
     reset();
     const panel = $("model-tasks");
     const heading = el("div", undefined, "rowhead");
-    const title = el("h2", "模型分工", "detail-title");
+    const title = el("h2", uiText("模型分工", "Model tasks"), "detail-title");
     title.id = "model-tasks-title";
     panel.setAttribute("aria-labelledby", title.id);
-    heading.append(title, button("重新读取", render));
+    heading.append(title, button(uiText("重新读取", "Refresh"), render));
     const content = el("div");
-    content.append(el("p", "正在读取模型任务…", "small"));
+    content.append(el("p", uiText("正在读取模型任务…", "Loading model tasks…"), "small"));
     panel.replaceChildren(heading, content);
     panel.hidden = false;
     current = {

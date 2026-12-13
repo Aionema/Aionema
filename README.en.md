@@ -12,6 +12,8 @@
 
 **Preview 0.1.0-alpha.20** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.20) · [Deployment guide](docs/guides/deploy.en.md)
 
+**Make the console your own.** Switch between English and Chinese, follow your system theme or create separate palettes for light and dark modes. [Language and theme](docs/guides/chat.en.md#appearance)
+
 **Choose a model for each task.** Test vision, text embeddings and image embeddings separately. Compare results and usage with fixed samples. [Assign models](docs/guides/providers.en.md#task-models)
 
 **One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.

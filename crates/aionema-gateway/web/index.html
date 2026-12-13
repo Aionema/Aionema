@@ -17,6 +17,10 @@
     <link rel="icon" href="/brand.svg" />
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/model-tasks.css" />
+    <link rel="stylesheet" href="/appearance.css" />
+    <script defer src="/locale.js"></script>
+    <script defer src="/errors.js"></script>
+    <script defer src="/appearance.js"></script>
     <script defer src="/model-tasks.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/plugins.js"></script>
@@ -31,6 +35,7 @@
       <div class="login-brand">
         <img class="brand-mark" src="/brand.svg" alt="" /> Aionema
         <span>恒宇</span>
+        <button id="login-appearance" type="button" aria-haspopup="dialog">语言与外观 · English</button>
       </div>
       <main class="login-main">
         <section class="hero login-hero" data-enter>
@@ -92,6 +97,9 @@
           </button>
           <button type="button" id="life-archive-open" aria-haspopup="dialog">
             <span aria-hidden="true">↓</span>生命档案
+          </button>
+          <button type="button" id="workspace-appearance" aria-haspopup="dialog">
+            <span aria-hidden="true">◐</span>语言与外观
           </button>
         </nav>
         <div class="identity">

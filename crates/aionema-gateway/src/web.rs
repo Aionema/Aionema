@@ -923,6 +923,42 @@ pub fn router(app: App) -> Router {
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
         .route(
+            "/locale.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/locale.js"),
+                )
+            }),
+        )
+        .route(
+            "/errors.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/errors.js"),
+                )
+            }),
+        )
+        .route(
+            "/appearance.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/appearance.js"),
+                )
+            }),
+        )
+        .route(
+            "/appearance.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/appearance.css"),
+                )
+            }),
+        )
+        .route(
             "/model-tasks.css",
             get(|| async {
                 (

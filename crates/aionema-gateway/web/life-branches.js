@@ -112,8 +112,11 @@
       s.data = s.preview = s.view = null;
       note(
         e.status === 409
-          ? "主线或分支资料已变化，请重新读取后再操作。"
-          : e.message,
+          ? uiText(
+              "主线或分支资料已变化，请重新读取后再操作。",
+              "The mainline or branch records have changed. Refresh to continue.",
+            )
+          : uiError(e.message),
         true,
       );
     } finally {
@@ -127,20 +130,34 @@
     return s.base + "/" + encodeURIComponent(life);
   }
   function personalityName(info) {
-    if (!info) return "结构化人格";
+    if (!info) return uiText("结构化人格", "Structured personality");
     return info.mode === "birth" ? birth.text : fork.text;
   }
   function personalityImpact(info) {
-    if (!info) return "使用结构化人格，不继承父主体的神经状态。";
+    if (!info)
+      return uiText(
+        "使用结构化人格，不继承父主体的神经状态。",
+        "The child uses a structured personality and inherits no neural state from the parent.",
+      );
     const source =
       info.mode === "birth"
-        ? "从初态开始，只用子生命自己的新消息更新人格。"
-        : "按顺序延续父检查点的全部 " +
+        ? uiText(
+            "从初态开始，只用子生命自己的新消息更新人格。",
+            "The child starts from the initial state. Only its new messages update its personality.",
+          )
+        : uiText("按顺序延续父检查点的全部 ", "The child replays ") +
           info.inherited +
-          " 条获准观察，再随子生命的新消息更新。";
+          uiText(
+            " 条获准观察，再随子生命的新消息更新。",
+            (info.inherited === 1 ? " authorized observation" : " authorized observations") +
+              " from the parent checkpoint in order. New messages then update the child’s state.",
+          );
     return (
       source +
-      "只用本机已加载的模型比较状态，回复仍由本机规则模拟，不更改主线人格。"
+      uiText(
+        "只用本机已加载的模型比较状态，回复仍由本机规则模拟，不更改主线人格。",
+        " The local model compares states. Local rules simulate replies. The mainline personality stays unchanged.",
+      )
     );
   }
   function matchesPersonality(info, spec, observations) {
@@ -153,14 +170,14 @@
     );
   }
   const axes = [
-    "正向情绪",
-    "负向情绪",
-    "激活水平",
-    "压力",
-    "社交接近",
-    "社交回避",
-    "目标投入",
-    "疲劳",
+    uiText("正向情绪", "Positive affect"),
+    uiText("负向情绪", "Negative affect"),
+    uiText("激活水平", "Activation"),
+    uiText("压力", "Stress"),
+    uiText("社交接近", "Social approach"),
+    uiText("社交回避", "Social avoidance"),
+    uiText("目标投入", "Goal engagement"),
+    uiText("疲劳", "Fatigue"),
   ];
   function clearReadout(close = true) {
     reading?.abort();
@@ -194,7 +211,10 @@
     const controller = new AbortController();
     reading = controller;
     refresh.disabled = true;
-    readingStatus.textContent = "正在本机读取子生命状态…";
+    readingStatus.textContent = uiText(
+      "正在本机读取子生命状态…",
+      "Loading the child’s local state…",
+    );
     try {
       const response = await request(
         childPath(s, b.life) + "/personality",
@@ -221,8 +241,7 @@
         !Number.isSafeInteger(result.own) ||
         result.own < 0 ||
         ![result.initial, result.current, result.delta].every(
-          (v) =>
-            Array.isArray(v) && v.length === axes.length && v.every(Number.isFinite),
+          (v) => Array.isArray(v) && v.length === axes.length && v.every(Number.isFinite),
         )
       )
         throw new Error("Invalid branch readout");
@@ -239,14 +258,10 @@
         );
         return row;
       });
-      readingStatus.textContent =
-        "有效父来源 " +
-        result.inherited +
-        " 条 · 已撤回 " +
-        result.removed +
-        " 条 · 子生命新消息 " +
-        result.own +
-        " 条";
+      readingStatus.textContent = uiText(
+        `有效父来源 ${result.inherited} 条 · 已撤回 ${result.removed} 条 · 子生命新消息 ${result.own} 条`,
+        `Active parent sources ${result.inherited} · Withdrawn ${result.removed} · New child messages ${result.own}`,
+      );
       replace("branch-personality-rows", ...rows);
       $("branch-personality-table").hidden = false;
     } catch (error) {
@@ -254,9 +269,18 @@
       if ([403, 404, 409].includes(error.status)) {
         clear();
         s.data = s.preview = s.view = null;
-        note("分支授权、修订或来源已变化，请重新读取。", true);
+        note(
+          uiText(
+            "分支授权、修订或来源已变化，请重新读取。",
+            "Branch access, revision or sources have changed. Refresh to continue.",
+          ),
+          true,
+        );
       } else {
-        readingStatus.textContent = "暂时无法读取子生命的人格状态，请稍后刷新。";
+        readingStatus.textContent = uiText(
+          "暂时无法读取子生命的人格状态，请稍后刷新。",
+          "Could not load the child’s personality state. Try refreshing later.",
+        );
       }
     } finally {
       if (reading === controller) {
@@ -268,24 +292,19 @@
   readout.ontoggle = () => (readout.open ? loadReadout() : clearReadout());
   refresh.onclick = loadReadout;
   function image(s, ref, life) {
-    if (!life) return media(ref, "主线图片");
+    if (!life) return media(ref, uiText("主线图片", "Mainline image"));
     const img = el("img", undefined, "media");
-    img.alt = "分支图片";
+    img.alt = uiText("分支图片", "Branch image");
     img.src = childPath(s, life) + "/media/" + encodeURIComponent(ref.digest);
     return img;
   }
   function entry(s, item, life) {
     const row = el("span", undefined, "branch-entry");
     row.append(
-      el(
-        "small",
-        types[item.kind] + " · v" + item.version + " · " + date(item.at),
-        "small",
-      ),
+      el("small", types[item.kind] + " · v" + item.version + " · " + date(item.at), "small"),
       el("strong", item.label),
     );
-    if (item.detail && item.detail !== item.label)
-      row.append(el("span", item.detail));
+    if (item.detail && item.detail !== item.label) row.append(el("span", item.detail));
     if (item.media) row.append(image(s, item.media, life));
     return row;
   }
@@ -294,29 +313,29 @@
     details.append(
       el(
         "summary",
-        "分叉点 · 主线修订 " +
+        uiText("分叉点 · 主线修订 ", "Fork point · Mainline revision ") +
           info.checkpoint +
           (info.created_at
             ? " · " +
-              new Date(info.created_at).toLocaleString("zh-CN", {
+              new Date(info.created_at).toLocaleString(uiLocale(), {
                 hour12: false,
               })
             : ""),
       ),
-      el("small", "检查点 SHA-256"),
+      el("small", uiText("检查点 SHA-256", "Checkpoint SHA-256")),
       el("code", info.checkpoint_hash),
-      el("small", "前史 SHA-256"),
+      el("small", uiText("前史 SHA-256", "Shared history SHA-256")),
       el("code", info.sources_hash),
     );
     if (info.personality)
       details.append(
-        el("small", "人格模型绑定 SHA-256"),
+        el("small", uiText("人格模型绑定 SHA-256", "Personality model binding SHA-256")),
         el("code", info.personality.binding_sha256),
       );
     return details;
   }
   function home(focus = true) {
-    return run("正在读取分支…", async (s) => {
+    return run(uiText("正在读取分支…", "Loading branches…"), async (s) => {
       clear();
       s.data = s.preview = s.view = null;
       s.library = false;
@@ -325,11 +344,14 @@
       if (
         data.parent !== s.parent ||
         !data.sources.every((item) => sameScope(s, item.scope)) ||
-        !data.branches.every(
-          (b) => b.parent === s.parent && sameScope(s, b.scope),
-        )
+        !data.branches.every((b) => b.parent === s.parent && sameScope(s, b.scope))
       )
-        throw new Error("分支来源与当前主体或会话不符。");
+        throw new Error(
+          uiText(
+            "分支来源与当前主体或会话不符。",
+            "The branch sources do not match this Life or chat.",
+          ),
+        );
       s.data = data;
       s.binding = data.personality?.binding_sha256;
       const list = $("branch-list");
@@ -340,13 +362,10 @@
           el(
             "small",
             personalityName(b.personality) +
-              " · 分叉于修订 " +
-              b.checkpoint +
-              " · 共享 " +
-              b.inherited +
-              " 条 · 对话 " +
-              b.turns +
-              " 轮",
+              uiText(
+                ` · 分叉于修订 ${b.checkpoint} · 共享 ${b.inherited} 条 · 对话 ${b.turns} 轮`,
+                ` · Forked at revision ${b.checkpoint} · Shared items ${b.inherited} · Turns ${b.turns}`,
+              ),
             "small",
           ),
           el("code", b.life, "branch-id"),
@@ -354,7 +373,13 @@
         list.append(row);
       }
       if (!data.branches.length)
-        list.append(el("p", "本会话还没有独立分支。", "small"));
+        list.append(
+          el(
+            "p",
+            uiText("本会话还没有独立分支。", "This chat has no independent branches yet."),
+            "small",
+          ),
+        );
       show("branch-home", focus ? "branch-list-title" : null);
     });
   }
@@ -383,39 +408,60 @@
   $("branch-refresh").onclick = () =>
     session?.view ? read(session.view.branch.life) : home();
   function selection() {
-    return Array.from(
-      $("branch-sources").querySelectorAll("input:checked"),
-      (n) => n.value,
-    );
+    return Array.from($("branch-sources").querySelectorAll("input:checked"), (n) => n.value);
   }
   function count() {
     const selected = selection();
-    $("branch-count").textContent = "已选 " + selected.length + " / 64 条";
+    $("branch-count").textContent =
+      uiText("已选 ", "Selected ") + selected.length + uiText(" / 64 条", " / 64");
     const info = session.data.personality;
     const extending = origin.value === "branch";
-    const missing = extending && !fork.disabled
-      ? info.required_items.filter((id) => !selected.includes(id)).length
-      : 0;
+    const missing =
+      extending && !fork.disabled
+        ? info.required_items.filter((id) => !selected.includes(id)).length
+        : 0;
     for (const label of $("branch-sources").querySelectorAll(".branch-required"))
       label.hidden = !extending;
     effect.classList.toggle("incomplete", missing > 0);
     if (!info) {
-      effect.textContent =
-        "本机未加载可用的 Ethos5M 模型。这里不会下载模型或启用主线人格。";
+      effect.textContent = uiText(
+        "本机未加载可用的 Ethos5M 模型。这里不会下载模型或启用主线人格。",
+        "No compatible Ethos5M model is loaded locally. This dialog cannot download models or enable the mainline personality.",
+      );
     } else if (extending) {
       effect.textContent =
-        "须覆盖父检查点全部 " +
+        uiText(
+          "须覆盖父检查点全部 ",
+          "Your selection must cover " + (info.observations === 1 ? "the " : "all "),
+        ) +
         info.observations +
-        " 条获准观察，且都须来自你在当前本机会话中有权共享的资料。" +
+        uiText(
+          " 条获准观察，且都须来自你在当前本机会话中有权共享的资料。",
+          (info.observations === 1 ? " authorized observation" : " authorized observations") +
+            " in the parent checkpoint. You must have permission to share each source from this local chat.",
+        ) +
         (missing
-          ? "还需勾选 " + missing + " 条标为「延续必选」的资料。"
-          : "已选齐延续所需的资料。") +
-        "只在本机比较状态，不更改主线。";
+          ? uiText("还需勾选 ", " Select ") +
+            missing +
+            uiText(
+              " 条标为「延续必选」的资料。",
+              missing === 1
+                ? " more item marked “Required to resume”."
+                : " more items marked “Required to resume”.",
+            )
+          : uiText("已选齐延续所需的资料。", " All required items are selected.")) +
+        uiText(
+          "只在本机比较状态，不更改主线。",
+          " The comparison runs locally and leaves the mainline unchanged.",
+        );
     } else {
       effect.textContent =
         personalityImpact(origin.value === "birth" ? { mode: "birth" } : null) +
         (fork.disabled
-          ? "只有父主体的全部获准观察都来自你在当前本机会话中有权共享的资料，才能延续父检查点。不能只复制其中一部分。"
+          ? uiText(
+              "只有父主体的全部获准观察都来自你在当前本机会话中有权共享的资料，才能延续父检查点。不能只复制其中一部分。",
+              " To resume the parent checkpoint, you must be able to share every authorized observation from this local chat. Partial copies are unavailable.",
+            )
           : "");
     }
     $("branch-preview").disabled = !!missing;
@@ -446,19 +492,31 @@
       box.onchange = () => {
         if (selection().length > 64) {
           box.checked = false;
-          note("每个分支最多共享 64 条资料。", true);
+          note(
+            uiText("每个分支最多共享 64 条资料。", "Each branch can share up to 64 items."),
+            true,
+          );
         } else note("");
         count();
       };
       const source = entry(s, item);
       if (!fork.disabled && required.has(item.id))
-        source.append(el("small", "延续必选", "branch-required"));
+        source.append(
+          el("small", uiText("延续必选", "Required to resume"), "branch-required"),
+        );
       label.append(box, source);
       container.append(label);
     }
     if (!s.data.sources.length)
       container.append(
-        el("p", "暂无可共享的资料，可以创建空白分支。", "small"),
+        el(
+          "p",
+          uiText(
+            "暂无可共享的资料，可以创建空白分支。",
+            "No items are available to share. You can start with an empty branch.",
+          ),
+          "small",
+        ),
       );
     count();
     show("branch-form", "branch-name");
@@ -477,10 +535,15 @@
       if (!info || birth.disabled) return;
       if (
         origin.value === "branch" &&
-        (fork.disabled ||
-          !info.required_items.every((id) => spec.items.includes(id)))
+        (fork.disabled || !info.required_items.every((id) => spec.items.includes(id)))
       ) {
-        note("请先选齐延续父检查点所需的全部资料。", true);
+        note(
+          uiText(
+            "请先选齐延续父检查点所需的全部资料。",
+            "Select all items needed to resume the parent checkpoint.",
+          ),
+          true,
+        );
         return;
       }
       spec.personality = {
@@ -495,43 +558,54 @@
       key === $("life-name").textContent.trim().toLowerCase() ||
       session.data.branches.some((b) => b.name.toLowerCase() === key)
     ) {
-      note("请使用 1 至 80 个字符的新名字，避免与已有主体重名。", true);
+      note(
+        uiText(
+          "请使用 1 至 80 个字符的新名字，避免与已有主体重名。",
+          "Choose a unique name between 1 and 80 characters.",
+        ),
+        true,
+      );
       name.focus();
       return;
     }
-    run("正在核对共享前史…", async (s) => {
+    run(uiText("正在核对共享前史…", "Checking shared history…"), async (s) => {
       const preview = await api(s.base + "/preview", "POST", spec);
       if (!active(s)) return;
       if (
         !preview.receipt ||
         preview.parent !== s.parent ||
         preview.name !== spec.name ||
-        !matchesPersonality(
-          preview.personality,
-          spec.personality,
-          info?.observations,
-        ) ||
+        !matchesPersonality(preview.personality, spec.personality, info?.observations) ||
         !sameScope(s, preview.scope) ||
         preview.items.length !== spec.items.length ||
-        !preview.items.every(
-          (i, index) => spec.items[index] === i.id && sameScope(s, i.scope),
-        )
+        !preview.items.every((i, index) => spec.items[index] === i.id && sameScope(s, i.scope))
       )
-        throw new Error("预览与当前选择不符。");
+        throw new Error(
+          uiText("预览与当前选择不符。", "The preview does not match your selection."),
+        );
       s.preview = { ...spec, receipt: preview.receipt };
-      $("branch-review-title").textContent = "预览 · " + preview.name;
+      $("branch-review-title").textContent = uiText("预览 · ", "Preview · ") + preview.name;
       replace(
         "branch-preview-content",
-        el("p", "父主体 · " + $("life-name").textContent),
+        el("p", uiText("父主体 · ", "Parent Life · ") + $("life-name").textContent),
         el("code", s.parent, "branch-id"),
         checkpoint(preview),
-        el("h4", "人格起点 · " + personalityName(preview.personality)),
+        el(
+          "h4",
+          uiText("人格起点 · ", "Starting personality · ") +
+            personalityName(preview.personality),
+        ),
         el("p", personalityImpact(preview.personality), "small"),
         el(
           "h4",
           preview.items.length
-            ? "将共享 " + preview.items.length + " 条前史"
-            : "空白分支 · 不继承任何前史",
+            ? uiText("将共享 ", "Sharing ") +
+                preview.items.length +
+                uiText(
+                  " 条前史",
+                  preview.items.length === 1 ? " history item" : " history items",
+                )
+            : uiText("空白分支 · 不继承任何前史", "Empty branch · No inherited history"),
         ),
         ...preview.items.map((i) => entry(s, i)),
       );
@@ -540,7 +614,7 @@
   };
   $("branch-create").onclick = () => {
     if (!session?.preview || $("branch-review").hidden) return;
-    run("正在创建独立生命…", async (s) => {
+    run(uiText("正在创建独立生命…", "Creating an independent Life…"), async (s) => {
       const approved = s.preview;
       s.preview = null;
       const view = await api(s.base, "POST", approved);
@@ -552,18 +626,19 @@
           s.data.personality?.observations,
         )
       )
-        throw new Error("子生命的人格起点与预览不符，请重新读取。");
+        throw new Error(
+          uiText(
+            "子生命的人格起点与预览不符，请重新读取。",
+            "The child’s starting personality differs from the preview. Refresh to continue.",
+          ),
+        );
       clear();
       await render(s, view, view.branch.life);
     });
   };
 
   function line(s, message, life) {
-    const row = el(
-      "div",
-      undefined,
-      "branch-line" + (message.from_subject ? "" : " own"),
-    );
+    const row = el("div", undefined, "branch-line" + (message.from_subject ? "" : " own"));
     row.append(el("div", message.display + " · " + date(message.at), "meta"));
     if (message.text) row.append(el("div", message.text, "bodytext"));
     if (message.media) row.append(image(s, message.media, life));
@@ -584,21 +659,36 @@
       target.append(el("h5", title + " · " + rows.length));
       for (const row of rows) target.append(renderRow(row));
     };
-    group(child, "继承前史", inherited, (i) => entry(s, i, b.life));
-    if (library) group(child, "独立学习", catalog, (i) => entry(s, i, b.life));
-    else group(child, "分支对话", messages, (m) => line(s, m, b.life));
+    group(child, uiText("继承前史", "Inherited history"), inherited, (i) =>
+      entry(s, i, b.life),
+    );
+    if (library)
+      group(child, uiText("独立学习", "Independent learning"), catalog, (i) =>
+        entry(s, i, b.life),
+      );
+    else group(child, uiText("分支对话", "Branch chat"), messages, (m) => line(s, m, b.life));
     if (!library && !messages.length)
-      child.append(el("p", "发送第一条模拟消息，开始独立学习。", "small"));
+      child.append(
+        el(
+          "p",
+          uiText(
+            "发送第一条模拟消息，开始独立学习。",
+            "Send a simulated message to start independent learning.",
+          ),
+          "small",
+        ),
+      );
     const records = library ? store.items : store.messages;
     const draw = library ? (i) => entry(s, i) : (m) => line(s, m);
     group(
       parent,
-      library ? "主线当前可见资料" : "主线当前可见消息",
+      library
+        ? uiText("主线当前可见资料", "Visible mainline records")
+        : uiText("主线当前可见消息", "Visible mainline messages"),
       records,
       draw,
     );
-    for (const panel of [child, parent])
-      panel.scrollTop = library ? 0 : panel.scrollHeight;
+    for (const panel of [child, parent]) panel.scrollTop = library ? 0 : panel.scrollHeight;
   }
   $("branch-timeline").onclick = () => feeds(session, false);
   $("branch-library").onclick = () => feeds(session, true);
@@ -614,43 +704,65 @@
         rows.every((row) => sameScope(s, row.scope)),
       )
     )
-      throw new Error("分支与当前会话不符。");
+      throw new Error(uiText("分支与当前会话不符。", "The branch does not match this chat."));
     await reload();
     if (!active(s)) return;
-    if (open.hidden) throw new Error("请回到已授权的主线会话。");
+    if (open.hidden)
+      throw new Error(
+        uiText("请回到已授权的主线会话。", "Return to an authorized mainline chat."),
+      );
     s.view = view;
     s.data = null;
-    $("branch-view-title").textContent = b.name + " · 分支对照";
+    $("branch-view-title").textContent =
+      b.name + uiText(" · 分支对照", " · Branch comparison");
     replace("branch-origin", checkpoint(b));
     const info = b.personality;
     readout.hidden = !info || info.binding_sha256 !== s.binding;
     $("branch-personality-origin").textContent =
       personalityName(info) +
-      (info ? " · 有效父来源 " + info.inherited + " 条 · 已撤回 " + info.removed + " 条" : "") +
-      (info && readout.hidden ? " · 本机未加载匹配的模型，暂时无法查看状态。" : "");
+      (info
+        ? uiText(
+            ` · 有效父来源 ${info.inherited} 条 · 已撤回 ${info.removed} 条`,
+            ` · Active parent sources ${info.inherited} · Withdrawn ${info.removed}`,
+          )
+        : "") +
+      (info && readout.hidden
+        ? uiText(
+            " · 本机未加载匹配的模型，暂时无法查看状态。",
+            " · Load the matching model locally to view the state.",
+          )
+        : "");
     if (b.removed)
       $("branch-origin").append(
         el(
           "p",
-          "因主线资料变化，已移除 " + b.removed + " 条共享前史。",
+          uiText("因主线资料变化，已移除 ", "Changes to the mainline removed ") +
+            b.removed +
+            uiText(
+              " 条共享前史。",
+              b.removed === 1 ? " shared history item." : " shared history items.",
+            ),
           "small",
         ),
       );
     $("branch-child-title").textContent =
-      "子生命 · " + b.name + " · 修订 " + b.revision;
+      uiText("子生命 · ", "Child Life · ") +
+      b.name +
+      uiText(" · 修订 ", " · Revision ") +
+      b.revision;
     $("branch-child-id").textContent = b.life;
     $("branch-parent-title").textContent =
-      "父主体 · " + $("life-name").textContent;
+      uiText("父主体 · ", "Parent Life · ") + $("life-name").textContent;
     $("branch-parent-id").textContent = s.parent;
     show("branch-view", sent ? null : "branch-view-title");
     feeds(s, s.library);
     if (sent) {
       input.value = "";
-      note("已更新子生命的模拟会话。");
+      note(uiText("已更新子生命的模拟会话。", "Updated the child’s simulated chat."));
     }
   }
   function read(life) {
-    return run("正在读取分支…", async (s) => {
+    return run(uiText("正在读取分支…", "Loading branches…"), async (s) => {
       clear();
       s.view = null;
       const view = await api(childPath(s, life));
@@ -667,19 +779,25 @@
     e.preventDefault();
     const text = input.value.trim();
     if (text.startsWith("/knowledge")) {
-      note("请在主线会话中管理资料授权。", true);
+      note(
+        uiText(
+          "请在主线会话中管理资料授权。",
+          "Manage data permissions in the mainline chat.",
+        ),
+        true,
+      );
       input.focus();
       return;
     }
     if (!text || new TextEncoder().encode(text).length > 16384) {
-      note("请输入不超过 16 KiB 的文字。", true);
+      note(uiText("请输入不超过 16 KiB 的文字。", "Enter up to 16 KiB of text."), true);
       input.focus();
       return;
     }
     const s = session;
     if (!s?.view || s.busy) return;
     const life = s.view.branch.life;
-    await run("正在本机模拟…", async () => {
+    await run(uiText("正在本机模拟…", "Running a local simulation…"), async () => {
       const view = await api(childPath(s, life) + "/messages", "POST", {
         id: crypto.randomUUID(),
         text,
