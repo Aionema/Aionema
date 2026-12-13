@@ -312,7 +312,7 @@
               <h1 id="plugins-title">插件市场</h1>
             </div>
             <div class="rowhead" id="plugins-tools" hidden>
-              <button type="button" id="plugins-sync">同步 MaiBot 目录</button>
+              <button type="button" id="plugins-sync" title="更新本机的 MaiBot 插件目录">同步 MaiBot 目录</button>
               <button type="button" id="plugins-import-open" aria-haspopup="dialog">
                 导入原生包
               </button>
@@ -321,11 +321,6 @@
           <p id="plugins-notice" role="status" tabindex="-1"></p>
           <button type="button" id="plugins-retry" hidden>重新读取</button>
           <div id="plugins-market" hidden>
-            <p class="plugin-warning">
-              <strong>只启用你信任的插件。</strong>
-              插件在本机运行代码，独立进程不具备安全沙箱的隔离能力。安装不会执行代码，启用须单独授权。
-              配置和授权适用于该人格所有现有和未来会话，插件业务数据按来源隔离。聊天钩子启用后会自动运行，可能影响模型判断、改写或拦截回复。
-            </p>
             <div class="rowhead" id="plugins-list-head">
               <div id="plugins-views" role="group" aria-label="插件列表">
                 <button type="button" data-plugin-view="market" aria-pressed="true">市场</button>
@@ -374,11 +369,8 @@
                 <option value="installed">已安装优先</option>
               </select>
             </form>
-            <p class="small" id="plugins-local">
-              搜索只查询本机目录。点击同步仅从 MaiBot 获取公开目录信息。
-            </p>
             <p class="feedback" id="plugins-python" hidden>
-              未检测到 Python。可先安装原生包。检查和安装 MaiBot 插件、启用和调试所有插件需要 Python 3.10 或更新版本。
+              安装 MaiBot 插件或运行插件需要 Python 3.10 及以上版本。
             </p>
             <div class="rowhead" id="plugins-result-head">
               <h2 tabindex="-1" id="plugins-count" aria-live="polite"></h2>
@@ -490,7 +482,7 @@
           <button aria-label="关闭导入插件包">×</button>
         </form>
       </header>
-      <p>导入只将包加入本机目录，不执行代码。安装和启用会影响本主体所有现有和未来会话。请只安装你信任的插件。</p>
+      <p>导入后，在市场中安装并启用插件。</p>
       <form class="fields" id="plugins-import-form">
         <label for="plugins-file">选择 .aionema-plugin 文件，最大 512 KiB</label>
         <input type="file" id="plugins-file" accept=".aionema-plugin" required />

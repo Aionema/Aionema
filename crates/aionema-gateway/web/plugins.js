@@ -265,7 +265,12 @@
       ),
       badge(item),
     );
-    const summary = el("p", item.description || "暂无说明", "plugin-summary");
+    const verified = item.source === "maibot" && item.status === "compatible";
+    const summary = el(
+      "p",
+      (verified && item.reason) || item.description || "暂无说明",
+      "plugin-summary",
+    );
     row.append(
       top,
       el("h3", item.name),
@@ -275,15 +280,9 @@
     );
     if (item.installed)
       row.append(el("strong", installation(item), "plugin-state"));
-    else if (
-      item.status === "compatible" &&
-      item.source === "maibot" &&
-      item.reason
-    )
-      row.append(el("p", item.reason, "small"));
     else if (item.status !== "compatible" && item.reason)
       row.append(el("p", item.reason, "plugin-reason"));
-    else if (item.capabilities.length)
+    else if (!verified && item.capabilities.length)
       row.append(el("p", permissionText(item.capabilities), "small"));
     const inspect = button("查看详情", () => show(s, item), "plugin-details");
     inspect.setAttribute("aria-label", "查看详情 · " + item.name);
@@ -529,15 +528,7 @@
     const effects = el("dl", undefined, "plugin-meta");
     for (const kind of kinds)
       effects.append(el("dt", hooks[kind].label), el("dd", hooks[kind].effect));
-    section.append(
-      el("h3", "聊天钩子"),
-      el(
-        "p",
-        "启用后自动作用于该人格所有现有和未来的普通群聊与私聊。",
-        "small",
-      ),
-      effects,
-    );
+    section.append(el("h3", "聊天钩子"), effects);
     body.append(section);
   }
   function componentList(item) {
@@ -571,7 +562,7 @@
   function settings(d) {
     const section = el("section", undefined, "fields");
     section.id = "plugin-settings";
-    section.append(el("h3", "主体配置 · 所有现有和未来会话"));
+    section.append(el("h3", "插件配置"));
     d.fields = [];
     for (const setting of d.item.settings) {
       const value = Object.hasOwn(d.item.config || {}, setting.key)
@@ -851,7 +842,7 @@
     fields.append(
       el(
         "p",
-        "仅运行选中的组件，使用已保存的配置、临时空存储和手工输入。调试不读取实际会话，不发送消息，不保存本轮修改。",
+        "用已保存的配置和临时空存储试运行。结果仅在这里预览。",
         "small",
       ),
       componentLabel,
@@ -889,16 +880,8 @@
       body.append(
         el(
           "p",
-          "检查会下载固定提交的清单、入口源码及所需的相对导入模块，在本机分析声明，不执行插件。外部依赖、平台适配器及未适配的钩子可能无法使用。",
+          "安装前会下载这个版本的清单和源码，在本机检查依赖与接口。",
           "small",
-        ),
-      );
-    if (allowed || candidate || item.installed)
-      body.append(
-        el(
-          "p",
-          "插件在本机运行代码，独立进程不具备安全沙箱的隔离能力。请核对来源和权限，只启用你信任的插件。",
-          "plugin-warning",
         ),
       );
     if (!s.python && (allowed || candidate))
@@ -928,13 +911,11 @@
         consent.id = "plugin-consent";
         consent.autocomplete = "off";
         d.consent = consent;
-        label.append(
-          consent,
-          el(
-            "span",
-            "我信任当前安装版本的代码，授权它在该主体所有现有和未来会话中运行并使用所列权限。",
-          ),
+        const grant = el("span", "允许此版本在全部会话中使用所列权限");
+        grant.append(
+          el("span", "插件以恒宇的系统账号运行，可访问该账号的文件和网络。", "small"),
         );
+        label.append(consent, grant);
         body.append(label);
         d.enable = action(d, "enable", "授权并启用", "primary");
         d.enable.disabled = true;
@@ -959,7 +940,7 @@
     if (actions.childElementCount) body.append(actions);
     if (item.installed && allowed && (item.update || item.rollback_version))
       body.append(
-        el("p", "更新或回退会在主体的所有会话停用插件并重置插件业务数据，请先核对版本和权限。", "small"),
+        el("p", "更新或回退会停用插件并清空各会话的插件数据。", "small"),
       );
     if (item.components.length) body.append(componentList(item));
     if (
@@ -977,13 +958,13 @@
   }
 
   const saved = {
-    install: "已为该主体安装，尚未授权运行。",
-    enable: "已为该主体所有现有和未来会话启用。",
-    disable: "已为该主体的全部会话停用。",
-    configure: "主体配置已保存，所有现有和未来会话使用同一份配置。",
-    remove: "已从该主体的全部会话卸载。",
-    update: "已为该主体更新并停用插件，请重新核对权限。",
-    rollback: "已为该主体回退版本并停用插件。",
+    install: "已安装，授权后即可启用。",
+    enable: "已在全部会话启用。",
+    disable: "已停用。",
+    configure: "配置已保存。",
+    remove: "已卸载。",
+    update: "已更新，重新授权后即可启用。",
+    rollback: "已回退，重新授权后即可启用。",
   };
   function manage(s, item, action) {
     if (!active(s) || s.busy) return;
@@ -1082,7 +1063,7 @@
       session,
       "import",
       file.files[0],
-      "已导入本机目录。安装和授权需单独操作。",
+      "已导入，可在市场中安装。",
     );
   };
   enter();

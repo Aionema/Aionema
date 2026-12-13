@@ -33,7 +33,7 @@ const TESTED: &[Tested] = &[
             "42f403a137f4779c4ec91bb7f744b7ed3d7c5e5692d96ff3270daf41e1b96e54",
         )],
         hook: Some("filter_history"),
-        description: "规划前可按角色隐藏历史中的助手消息，原始记录保留。",
+        description: "规划时隐藏助手之前的回复，保留用户消息和原始记录。",
     },
     Tested {
         id: "github.morphieendless.shuyushi-slayer",
@@ -44,7 +44,7 @@ const TESTED: &[Tested] = &[
         manifest: "2af457b6f61c291a317cffedf7c5575e73732e157e22e0c0c0a3eb6a519041e6",
         modules: &[],
         hook: Some("before_send"),
-        description: "发送前按概率清除口癖。支持普通聊天纯文本与全局配置。",
+        description: "发送前按设定概率去掉「属于是」等口头禅。",
     },
     Tested {
         id: "github.sodacodesave.birthday-plugin",
@@ -55,7 +55,7 @@ const TESTED: &[Tested] = &[
         manifest: "555a4a3d5c20d6ed21adc2c6fdfe7ef5aff0c68b12b8a871f09f36c0c1a76e67",
         modules: &[],
         hook: Some("before_plan"),
-        description: "可用 /birthday 查询生日。生日当天为外部规划模型追加提示。",
+        description: "用 /birthday 查询生日。生日当天，模型会收到一条生日提示。",
     },
     Tested {
         id: "com.0-hz.side-reply-channel",
@@ -66,7 +66,7 @@ const TESTED: &[Tested] = &[
         manifest: "800feaa16321135f8b3b4ec13cc0836beec5c493cc32e32bc861f0594a716541",
         modules: &[],
         hook: None,
-        description: "已实测 side_reply 工具的本机模拟。只查看候选文本，不向聊天发送，不修改模型历史。",
+        description: "在调试面板中预览 side_reply 生成的旁白。",
     },
 ];
 

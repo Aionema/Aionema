@@ -4,21 +4,21 @@
 
 For `main` and `0.1.0-alpha.20` with the native Python SDK `1.1.0`. Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
 
-## Check the life and permissions
+## Installation and activation
 
-Sign in to the [local console](http://127.0.0.1:8787) with the **deployer token**, wake the life, leave research mode and open **插件** (Plugins). Plugin management is unavailable to other administrators and offline shadows. Check the name and LifeId at the top of the page.
+Sign in to the [local console](http://127.0.0.1:8787) with the **deployer token**, wake the life, leave research mode and open **插件** (Plugins). The header identifies the life by name and LifeId. The deployer manages its plugins.
 
-**Installation, authorization, activation, configuration, updates, rollback and removal apply to every current and future conversation of that LifeId.** Switching chats leaves the plugin list unchanged. Each group or private conversation has separate plugin data and its own permission to send messages.
+**One configuration applies to every current and future group and private chat for this life.** Each conversation keeps its own plugin data and sending permissions.
 
-**Run only code you trust.** A separate Python process provides no security sandbox. Plugin code can access files and networks available to the system account. Check the source, version, files and requested permissions. Import and installation do not execute plugin code. New installations start disabled. Enabling a hook activates it for ordinary chat immediately, even before you open the debugger.
+New installations start disabled. Review the version and permissions before granting access. Each plugin runs in a separate Python process with the file and network access of the Aionema system account. Enabled hooks apply to the next ordinary chat turn.
 
-All plugins require **Python 3.10 or later** to run. The Docker image includes Python. Native deployments search `PATH` or use the absolute path in `AIONEMA_PLUGIN_PYTHON`. Restart the service after changing interpreters. You can install native packages without Python. Checking and installing MaiBot releases, enabling plugins and debugging require a working interpreter.
+Running plugins and installing MaiBot releases require **Python 3.10 or later**. Docker includes Python. Native deployments search `PATH` or use the absolute path specified by `AIONEMA_PLUGIN_PYTHON`. Restart the service after changing interpreters.
 
 ## Compare chat and debugging with Starlight
 
 1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `1.0.0`.
 2. Select **安装** (Install). Keep the defaults or adjust the greeting `greeting`, increment `step` and counter visibility `show_count`. Select **保存主体配置** (Save life settings) to save changes.
-3. Review the reply, storage and logging permissions. Check the box confirming that you trust this version, then select **授权并启用** (Authorize and enable).
+3. Review the reply, storage and logging permissions. Check the permission box, then select **授权并启用** (Authorize and enable).
 4. Open **会话** (Chat) and send the following command in a fresh console conversation.
 
 ```text
@@ -27,7 +27,7 @@ All plugins require **Python 3.10 or later** to run. The Docker image includes P
 
 With the defaults, the first reply reads “你好，Mira！ ✦ 1”. Send a new message with the same command and the count reaches 2. Another fresh conversation already has the same plugin configuration and starts its own count at 1.
 
-Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → Details → Debug components). Select one component, enter synthetic input and choose **运行一次** (Run once). Each call uses the life’s saved settings and **empty temporary storage**. Aionema supplies no chat transcript, group ID or live plugin data. It sends no message and discards proposed storage changes. Debugging still executes local code.
+Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → Details → Debug components). Select one component, enter synthetic input and choose **运行一次** (Run once). The component runs locally with your input, the saved settings and **empty temporary storage**. Results appear in the preview panel. Temporary data expires when the run ends.
 
 | Component | Simulated input | Result with defaults |
 | --- | --- | --- |

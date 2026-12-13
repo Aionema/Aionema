@@ -1033,15 +1033,8 @@ dialog::backdrop {
 #plugin-output:empty {
   display: none;
 }
-.plugin-warning {
-  border-left: 3px solid #aa7342;
-  background: #f4ead9;
-  color: #694621;
-  padding: 12px 16px;
-  margin: 16px 0;
-  font-size: 14px;
-}
 #plugins-list-head {
+  margin-top: 12px;
   border-bottom: 1px solid var(--line);
   margin-bottom: 16px;
 }
@@ -1084,9 +1077,6 @@ dialog::backdrop {
 #plugin-dialog textarea {
   width: 100%;
   min-width: 0;
-}
-#plugins-local {
-  margin-top: 8px;
 }
 #plugins-count {
   margin: 0;
@@ -1232,9 +1222,6 @@ dialog::backdrop {
   font-size: 13px;
   user-select: all;
 }
-.plugin-hooks p {
-  margin: 4px 0;
-}
 #plugin-body .fields {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
@@ -1249,11 +1236,13 @@ dialog::backdrop {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  border-radius: 8px;
-  background: var(--pale);
-  padding: 12px;
-  margin: 16px 0;
+  margin: 18px 0 12px;
   cursor: pointer;
+}
+.plugin-consent .small {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
 }
 #plugin-body input[type="checkbox"] {
   flex-shrink: 0;

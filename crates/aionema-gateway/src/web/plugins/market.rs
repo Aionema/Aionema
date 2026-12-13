@@ -294,7 +294,7 @@ impl Listing {
             reason: if builtin {
                 "内置原生 SDK 示例。".into()
             } else {
-                "本地导入，清单符合协议。请自行确认代码来源。".into()
+                "本机导入的原生插件。".into()
             },
             revision: package.digest()?,
             aliases: vec![],
@@ -334,7 +334,7 @@ impl Listing {
             reason: if let Some(pin) = tested {
                 pin.description.into()
             } else if candidate {
-                "可下载固定版本进行静态检查，检查通过后才安装；运行能力待实际验证。".into()
+                "安装时检查依赖和接口。".into()
             } else {
                 e.reason
             },
