@@ -140,3 +140,19 @@ Turning off a category’s recommendations in the parent room pauses new inherit
 Only the creator can reopen a branch in its original room. Recreating a revoked account with the same name does not restore access.
 
 The branch uses local rules and simulated delivery receipts. The parent life archive covers the parent alone. Independent children stay in the original deployment. For manual memory edits, see [research mode](research.en.md).
+
+<a id="branch-personality"></a>
+
+### Choose a starting state for a child life
+
+This feature is available in builds from `main`. [Load Ethos5M and E5 locally](ethos.en.md#first-download), then open **独立分支 → 新建分支**.
+
+| Starting point | Initial state |
+| --- | --- |
+| Structured personality | Default. No neural model is required. |
+| Ethos5M 初态 | Start at the model’s initial state. Only the child’s own eligible observations change its neural state, even when it inherits catalog entries. |
+| Ethos5M 延续父检查点 | Reconstruct the parent’s complete eligible trajectory at the fork from the selected sources, then append only the child’s observations. |
+
+Continuation requires the same enabled model, a bound external planner in the parent room and full coverage by eligible entries you supplied there. Select the required entries and review the preview before confirming. Other participants’ messages, missing authorship records or incomplete coverage prevent this option. You can still choose the initial state.
+
+Open **查看人格状态** to compare starting and current readings with their differences. Replay runs locally on demand in observation order. Local rules simulate the replies. Restore the original model if its fingerprint differs. Withdrawal, confidentiality or corrections retire affected sources. Disabling neural personality in the parent room retires the inherited neural history. The child retains its own observations, so the recomputed starting point may change.

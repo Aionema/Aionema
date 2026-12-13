@@ -46,6 +46,84 @@ pub fn readout(bundle: &Bundle, scope: &Scope, events: &[PersonalityEvent]) -> R
     .map(|(out, _)| out)
 }
 
+/// Read the child's starting affect, current affect and their difference.
+/// The caller supplies only the authorized parent prefix and this child's own
+/// observations. No checkpoint is loaded, published or shared with the parent.
+pub(crate) fn branch_readout(
+    bundle: &Bundle,
+    scope: &Scope,
+    inherited: &[PersonalityEvent],
+    own: &[PersonalityEvent],
+    cancelled: impl Fn() -> bool,
+) -> Result<([f32; 8], [f32; 8], [f32; 8])> {
+    branch_signals(
+        bundle.core.model(),
+        &bundle.projection,
+        scope,
+        inherited,
+        own,
+        cancelled,
+        |text| Ok(bundle.encoder.encode(text)?.embedding),
+    )
+}
+
+fn branch_signals(
+    model: &Ethos5M,
+    projection: &MemoryProjection,
+    scope: &Scope,
+    inherited: &[PersonalityEvent],
+    own: &[PersonalityEvent],
+    cancelled: impl Fn() -> bool,
+    mut encode: impl FnMut(&str) -> Result<Vec<f32>>,
+) -> Result<([f32; 8], [f32; 8], [f32; 8])> {
+    let check = || require(!cancelled(), "branch personality replay cancelled");
+    check()?;
+    require(scope.is_complete(), "incomplete personality scope")?;
+    let mut state = State::initial();
+    let mut z = model.readout(&state)?;
+    let mut initial = affect(model, &z)?;
+    if inherited.is_empty() && own.is_empty() {
+        return Ok((initial, initial, [0.; 8]));
+    }
+
+    // Keep the same causal memory and clock across the fork. The first
+    // independent observation can retrieve the final inherited observation.
+    walk(
+        scope,
+        inherited.iter().chain(own),
+        model.config(),
+        projection,
+        None,
+        |text| {
+            check()?;
+            encode(text)
+        },
+        |frame| {
+            check()?;
+            let next =
+                model.transition(&state, &frame.x, frame.dt_seconds, Step::Active, frame.caps)?;
+            state = next.state;
+            z = next.z;
+            if frame.sequence == inherited.len() as u64 {
+                initial = affect(model, &z)?;
+            }
+            Ok(())
+        },
+    )?;
+    check()?;
+    let current = if own.is_empty() {
+        initial
+    } else {
+        affect(model, &z)?
+    };
+    let change = std::array::from_fn(|i| current[i] - initial[i]);
+    require(
+        change.iter().all(|v| v.is_finite()),
+        "non-finite branch affect change",
+    )?;
+    Ok((initial, current, change))
+}
+
 /// Advance from a local checkpoint of the approved prefix ending immediately before
 /// the current event. The caller must bind the cache to the same life, scope and
 /// authorization generation. A missing or invalid checkpoint triggers reconstruction.
@@ -340,9 +418,9 @@ fn run(
     ))
 }
 
-fn walk(
+fn walk<'a>(
     scope: &Scope,
-    events: &[PersonalityEvent],
+    events: impl IntoIterator<Item = &'a PersonalityEvent>,
     config: &InferenceConfig,
     projection: &MemoryProjection,
     prior: Option<History>,
@@ -350,18 +428,20 @@ fn walk(
     mut advance: impl FnMut(&EventInput) -> Result<()>,
 ) -> Result<(usize, History)> {
     require(scope.is_complete(), "incomplete personality scope")?;
-    let first = events
-        .first()
-        .ok_or(Error::Invalid("missing personality observations"))?;
+    let mut events = events.into_iter().enumerate().peekable();
+    let mut at = events
+        .peek()
+        .ok_or(Error::Invalid("missing personality observations"))?
+        .1
+        .at;
     let mut seen = HashSet::new();
-    let mut at = first.at;
-    let start = if prior.is_some() { events.len() - 1 } else { 0 };
+    let resumed = prior.is_some();
     let mut history = prior.unwrap_or_default();
     // Borrow text only for this invocation. Duplicate messages share an immutable
     // vector, while each distinct observation still contributes its own transition.
     let mut vectors = HashMap::<&str, Arc<[f32]>>::new();
     let mut recalled = 0;
-    for (index, event) in events.iter().enumerate() {
+    while let Some((index, event)) = events.next() {
         require(
             !event.id.trim().is_empty() && seen.insert(&event.id),
             "invalid or repeated personality event",
@@ -371,7 +451,7 @@ fn walk(
             "personality event text exceeds 16 KiB",
         )?;
         require(event.at >= at, "personality clock moved backwards")?;
-        if index < start {
+        if resumed && events.peek().is_some() {
             at = event.at;
             continue;
         }
@@ -487,6 +567,31 @@ mod tests {
             })
             .collect();
         Ethos5M::from_tensors(tensors).unwrap()
+    }
+
+    #[test]
+    fn branch_start_and_current_share_one_causal_history() {
+        let model = synthetic_model();
+        let events = [event(0, "mint"), event(1, "basil"), event(2, "mint")];
+        let branch = |prefix: &[PersonalityEvent], own: &[PersonalityEvent]| {
+            branch_signals(&model, projection(), &room(), prefix, own, || false, encode).unwrap()
+        };
+        let birth = affect(&model, &model.readout(&State::initial()).unwrap()).unwrap();
+        assert_eq!(branch(&[], &[]), (birth, birth, [0.; 8]));
+        let (initial, current, change) = branch(&events[..1], &events[1..]);
+        assert_eq!(branch(&events[..1], &[]), (initial, initial, [0.; 8]));
+        assert_eq!(branch(&[], &events).0, birth);
+        assert_eq!(
+            current,
+            run(&model, projection(), &room(), &events, None, encode)
+                .unwrap()
+                .0
+                .affect
+        );
+        assert_eq!(change, std::array::from_fn(|i| current[i] - initial[i]));
+        assert!(
+            branch_signals(&model, projection(), &room(), &events, &[], || true, encode).is_err()
+        );
     }
 
     #[test]

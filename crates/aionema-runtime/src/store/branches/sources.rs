@@ -177,7 +177,15 @@ pub(super) fn preview(
         }
         items.push(item.clone());
     }
-    let sources_hash = archive::digest(&("aionema-fork-sources-v1", &items, evidence))?;
+    let (personality, origin) =
+        personality::select(parent, scope, &items, spec.personality.as_ref())?;
+    let sources_hash = archive::digest(&(
+        "aionema-fork-sources-v2",
+        &items,
+        evidence,
+        &personality,
+        &origin,
+    ))?;
     let checkpoint_hash = archive::digest(parent)?;
     let receipt = archive::digest(&(
         "aionema-fork-receipt-v1",
@@ -196,5 +204,7 @@ pub(super) fn preview(
         sources_hash,
         items,
         receipt,
+        personality,
+        origin,
     })
 }

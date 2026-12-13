@@ -8,6 +8,8 @@ pub(super) struct Record {
     pub inherited: Vec<Learned>,
     pub subject: Subject,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<personality::Origin>,
 }
 
 pub(super) fn projection_id(source: &Learned) -> Result<String> {
@@ -98,7 +100,9 @@ impl Record {
                 inherited: plan.items.len(),
                 removed: 0,
                 turns: 0,
+                personality: plan.personality,
             },
+            origin: plan.origin,
             inherited: plan.items,
             subject,
             updated_at: at,
@@ -195,6 +199,7 @@ impl Record {
     }
 
     pub fn validate(&self, tx: &Transaction<'_>, parent: &Snapshot, owner: &str) -> Result<()> {
+        personality::verify(parent, self)?;
         for item in &self.inherited {
             if !sources::allowed(tx, parent, &self.info.scope, owner, item)? {
                 return Err(StoreError::Stale);

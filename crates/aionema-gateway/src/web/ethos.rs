@@ -25,7 +25,7 @@ const MAX_FRAMES: usize = 8;
 const MAX_TEXT_CANDIDATES: usize = 8;
 const MAX_TEXT_BYTES: usize = 1024;
 const MAX_TOTAL_TEXT_BYTES: usize = 8 * 1024;
-const TIME_LIMIT: Duration = Duration::from_secs(30);
+pub(super) const TIME_LIMIT: Duration = Duration::from_secs(30);
 
 enum Model {
     Unconfigured,
@@ -61,7 +61,7 @@ impl Model {
 
 pub(super) struct Backend {
     model: Model,
-    slot: Semaphore,
+    pub(super) slot: Semaphore,
     managed: bool,
     installed: OnceLock<Model>,
     transfer: Mutex<Transfer>,
@@ -499,7 +499,7 @@ async fn probe<S: Input + DeserializeOwned + Send + 'static>(
     .await
 }
 
-async fn bounded(
+pub(super) async fn bounded(
     limit: Duration,
     work: impl FnOnce(CancellationToken) -> Result<Response, HostError> + Send + 'static,
 ) -> Result<Response, HostError> {

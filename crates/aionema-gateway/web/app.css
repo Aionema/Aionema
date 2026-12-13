@@ -2415,6 +2415,54 @@ dialog::backdrop {
   margin: 6px 0 16px;
   width: 100%;
 }
+#branch-personality {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 6px 0;
+}
+#life-branches-dialog #branch-personality-note {
+  margin-bottom: 16px;
+}
+#branch-personality-note.incomplete {
+  color: #8c4026;
+}
+.branch-required {
+  color: var(--action);
+  font-weight: 600;
+}
+#branch-personality-readout {
+  margin: 4px 0 12px;
+}
+#branch-personality-readout summary {
+  color: var(--action);
+  cursor: pointer;
+  width: fit-content;
+  min-height: 44px;
+  padding-block: 10px;
+}
+#branch-personality-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-size: clamp(12px, 3.8vw, 14px);
+  font-variant-numeric: tabular-nums;
+}
+#branch-personality-table th,
+#branch-personality-table td {
+  padding-block: 7px;
+  border-bottom: 1px solid var(--line);
+}
+#branch-personality-table th:first-child {
+  text-align: left;
+}
+#branch-personality-table caption {
+  text-align: left;
+  caption-side: bottom;
+  color: var(--muted);
+  font-size: 13px;
+  padding-top: 8px;
+}
 #branch-form fieldset {
   margin: 0 0 16px;
   padding: 0;
@@ -2548,6 +2596,7 @@ dialog::backdrop {
     grid-template-columns: minmax(0, 1fr);
   }
   #branch-name,
+  #branch-personality,
   #branch-message {
     font-size: 16px;
   }

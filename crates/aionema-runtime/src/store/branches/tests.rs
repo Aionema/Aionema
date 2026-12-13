@@ -91,6 +91,7 @@ fn spec(db: &Ledger, name: &str) -> BranchSpec {
         .map(|v| v.id)
         .collect();
     BranchSpec {
+        personality: None,
         name: name.into(),
         items,
     }
@@ -106,6 +107,94 @@ fn query(id: &str, text: &str) -> BranchTurn {
         id: id.into(),
         text: text.into(),
     }
+}
+
+#[cfg(feature = "ethos5m")]
+#[test]
+fn neural_fork_requires_full_coverage_and_never_follows_new_parent_turns() {
+    use crate::store::{binding::ModelRef, personality::PersonalityConsent};
+    use personality::{Mode, Selection};
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = start(&temp.path().join("life"));
+    let parent = db.snapshot().unwrap().birth().life_id;
+    let hash = "c".repeat(64);
+    db.select_room_model(
+        &room(),
+        0,
+        Some(ModelRef {
+            name: "fixture".into(),
+            generation: "one".into(),
+            provider: "openai_compatible".into(),
+            model: "test".into(),
+        }),
+        "admin",
+        &AT,
+    )
+    .unwrap();
+    let consent = PersonalityConsent {
+        life: parent,
+        version: 0,
+        model_version: 1,
+        login_expires_at: 500,
+        continuation: None,
+    };
+    db.set_personality(&operator().editor, &room(), consent, Some(&hash), &AT)
+        .unwrap();
+    observe(&mut db, "source", DEFINITION);
+    observe(&mut db, "promise", PROMISE);
+    let mut plan = spec(&db, "Cedar");
+    plan.personality = Some(Selection {
+        mode: Mode::Branch,
+        binding_sha256: hash.clone(),
+    });
+    let preview = db.preview_branch(&operator(), &room(), &plan, &AT).unwrap();
+    assert_eq!(preview.personality.as_ref().unwrap().inherited, 2);
+    let mut partial = plan.clone();
+    partial.items.clear();
+    assert!(
+        db.preview_branch(&operator(), &room(), &partial, &AT)
+            .is_err()
+    );
+    let mut fresh = plan.clone();
+    fresh.personality.as_mut().unwrap().mode = Mode::Birth;
+    assert!(
+        db.create_branch(&operator(), &room(), &fresh, &preview.receipt, &AT)
+            .is_err()
+    );
+    let child = db
+        .create_branch(&operator(), &room(), &plan, &preview.receipt, &AT)
+        .unwrap()
+        .branch
+        .life;
+    turn(&mut db, child, "child", "Hello from a new life.");
+    observe(&mut db, "other", "Separate means new-only.");
+    let summary = |db: &Ledger| {
+        db.branch(&operator(), &room(), child, &AT)
+            .unwrap()
+            .branch
+            .personality
+            .unwrap()
+    };
+    assert_eq!(summary(&db).inherited, 2);
+    assert!(
+        db.branch_personality_input(&alternate(), &room(), child, &AT)
+            .is_err()
+    );
+    observe(&mut db, "hold", "/knowledge hold source");
+    assert_eq!((summary(&db).inherited, summary(&db).removed), (1, 1));
+    db.set_personality(
+        &operator().editor,
+        &room(),
+        PersonalityConsent {
+            version: 1,
+            ..consent
+        },
+        None,
+        &AT,
+    )
+    .unwrap();
+    assert_eq!((summary(&db).inherited, summary(&db).removed), (0, 2));
+    assert_eq!(state(&db, child).info.turns, 1);
 }
 struct Local;
 impl Model for Local {
@@ -348,6 +437,7 @@ fn only_attested_first_hand_sources_from_this_exact_room_and_account_generation_
         "Berry"
     );
     let forbidden = BranchSpec {
+        personality: None,
         name: "Forbidden".into(),
         items: vec![options[0].id.clone()],
     };
@@ -369,6 +459,7 @@ fn only_attested_first_hand_sources_from_this_exact_room_and_account_generation_
             .is_empty()
     );
     let blank = BranchSpec {
+        personality: None,
         name: "Cedar".into(),
         items: vec![],
     };
@@ -382,6 +473,7 @@ fn only_attested_first_hand_sources_from_this_exact_room_and_account_generation_
             &operator(),
             &room(),
             &BranchSpec {
+                personality: None,
                 name: "parent".into(),
                 items: vec![]
             },
@@ -399,6 +491,7 @@ fn confirmation_is_bound_to_login_revision_and_selection_while_an_empty_child_is
     observe(&mut db, "seed", DEFINITION);
     let full = spec(&db, "Seedling");
     let blank = BranchSpec {
+        personality: None,
         name: full.name.clone(),
         items: vec![],
     };
@@ -571,6 +664,7 @@ fn parent_hold_recall_correction_and_erasure_remove_derived_replies_while_retain
                 &operator(),
                 &room(),
                 &BranchSpec {
+                    personality: None,
                     name: "Retry".into(),
                     items: plan.items
                 },

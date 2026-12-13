@@ -23,6 +23,8 @@ pub(in crate::store) fn reconcile(
             | "settle_model"
             | "review_archive_entry"
             | "import_archive"
+            | crate::store::personality::OPERATION
+            | "knowledge_revocation"
             | "terminate"
     ) {
         return Ok(());
@@ -71,7 +73,8 @@ pub(in crate::store) fn reconcile(
                 }
             }
         }
-        if roots.is_empty() {
+        let changed = personality::prune(parent, &mut record, &retained)?;
+        if roots.is_empty() && !changed {
             continue;
         }
         record.inherited = retained;

@@ -1,5 +1,6 @@
 //! Independent children of a native life. Only the local, authenticated console
 //! can seed these children. They have separate identities and no live transport.
+pub mod personality;
 mod retirement;
 pub(super) use retirement::reconcile;
 mod sources;
@@ -26,6 +27,8 @@ pub struct BranchIdentity {
 pub struct BranchSpec {
     pub name: String,
     pub items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personality: Option<personality::Selection>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +49,9 @@ pub struct BranchPreview {
     pub sources_hash: String,
     pub items: Vec<Learned>,
     pub receipt: String,
+    pub personality: Option<personality::Summary>,
+    #[serde(skip)]
+    origin: Option<personality::Origin>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +69,8 @@ pub struct BranchInfo {
     pub inherited: usize,
     pub removed: usize,
     pub turns: usize,
+    #[serde(default)]
+    pub personality: Option<personality::Summary>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

@@ -423,6 +423,17 @@
           autocomplete="off"
           placeholder="输入与父主体和其他分支不同的名字"
         />
+        <label for="branch-personality">人格起点</label>
+        <select
+          id="branch-personality"
+          aria-describedby="branch-personality-note"
+          autocomplete="off"
+        >
+          <option value="structured" selected>结构化人格（默认）</option>
+          <option value="birth" disabled>Ethos5M 初态</option>
+          <option value="branch" disabled>Ethos5M 延续父检查点</option>
+        </select>
+        <p id="branch-personality-note" class="small" role="status"></p>
         <fieldset>
           <legend>选择共享前史</legend>
           <p class="small" id="branch-hint">
@@ -445,7 +456,7 @@
         <h3 tabindex="-1" id="branch-review-title"></h3>
         <div id="branch-preview-content"></div>
         <p class="small">
-          确认后将创建独立生命。只有上方列出的资料会传给新生命。主线保密、撤回或擦除资料后，相关内容也会从分支移除。
+          确认后将按上述起点和资料创建独立生命。主线保密、撤回或擦除资料后，相关内容也会从分支移除。
         </p>
         <div class="branch-actions">
           <button id="branch-edit" type="button">修改选择</button>
@@ -460,6 +471,28 @@
           <button id="branch-back" type="button">返回列表</button>
         </div>
         <div id="branch-origin"></div>
+        <p id="branch-personality-origin" class="small"></p>
+        <details id="branch-personality-readout" hidden>
+          <summary>查看人格状态</summary>
+          <div class="branch-row">
+            <p id="branch-personality-status" class="small" role="status"></p>
+            <button type="button" class="quiet" id="branch-personality-refresh">
+              刷新读数
+            </button>
+          </div>
+          <table id="branch-personality-table" hidden>
+            <caption>变化为当前读数减去子生命的起点读数。仅供本机对照，不决定模拟回复。</caption>
+            <thead>
+              <tr>
+                <th scope="col">维度</th>
+                <th scope="col">起点</th>
+                <th scope="col">当前</th>
+                <th scope="col">变化</th>
+              </tr>
+            </thead>
+            <tbody id="branch-personality-rows"></tbody>
+          </table>
+        </details>
         <div class="branch-row branch-mode">
           <div role="group" aria-label="对照内容">
             <button

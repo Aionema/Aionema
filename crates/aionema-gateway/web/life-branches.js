@@ -6,12 +6,21 @@
     open = $("life-branches-open"),
     name = $("branch-name"),
     input = $("branch-message"),
+    origin = $("branch-personality"),
+    birth = origin.querySelector('[value="birth"]'),
+    fork = origin.querySelector('[value="branch"]'),
+    effect = $("branch-personality-note"),
+    readout = $("branch-personality-readout"),
+    readingStatus = $("branch-personality-status"),
+    refresh = $("branch-personality-refresh"),
     status = $("branch-status"),
     panels = ["branch-home", "branch-form", "branch-review", "branch-view"];
-  let session = null;
+  let session = null,
+    reading = null;
 
   function active(s) {
     return (
+      s &&
       session === s &&
       dialog.open &&
       store.room === s.room.id &&
@@ -38,6 +47,11 @@
     }
   }
   function clear() {
+    clearReadout();
+    readout.hidden = true;
+    origin.value = "structured";
+    birth.disabled = fork.disabled = true;
+    effect.classList.remove("incomplete");
     for (const id of [
       "branch-list",
       "branch-sources",
@@ -52,6 +66,8 @@
       "branch-child-feed",
       "branch-parent-feed",
       "branch-count",
+      "branch-personality-note",
+      "branch-personality-origin",
     ])
       replace(id);
     name.value = input.value = "";
@@ -67,17 +83,23 @@
     if (!dialog.open) end();
   });
   document.addEventListener("aionema-session-ended", end);
+  window.addEventListener("pagehide", () => {
+    dialog.close();
+    end();
+  });
 
   function lock(busy) {
     for (const node of dialog.querySelectorAll(
-      "button:not(.dialog-close button), input, textarea",
+      "button:not(.dialog-close button), input, textarea, select",
     ))
       node.disabled = busy;
+    if (!busy && !$("branch-form").hidden) count();
     dialog.setAttribute("aria-busy", String(busy));
   }
   async function run(label, action) {
     const s = session;
     if (!s || s.busy || !active(s)) return;
+    clearReadout();
     s.busy = true;
     lock(true);
     note(label);
@@ -104,6 +126,147 @@
   function childPath(s, life) {
     return s.base + "/" + encodeURIComponent(life);
   }
+  function personalityName(info) {
+    if (!info) return "结构化人格";
+    return info.mode === "birth" ? birth.text : fork.text;
+  }
+  function personalityImpact(info) {
+    if (!info) return "使用结构化人格，不继承父主体的神经状态。";
+    const source =
+      info.mode === "birth"
+        ? "从初态开始，只用子生命自己的新消息更新人格。"
+        : "延续父检查点的 " +
+          info.inherited +
+          " 条获准观察，再随子生命的新消息更新。";
+    return (
+      source +
+      "只用本机已加载的模型比较状态，回复仍由本机规则模拟，不更改主线人格。"
+    );
+  }
+  function matchesPersonality(info, spec, observations) {
+    if (!spec) return info == null;
+    return (
+      info?.mode === spec.mode &&
+      info.binding_sha256 === spec.binding_sha256 &&
+      info.inherited === (spec.mode === "branch" ? observations : 0) &&
+      info.removed === 0
+    );
+  }
+  const axes = [
+    "正向情绪",
+    "负向情绪",
+    "激活水平",
+    "压力",
+    "社交接近",
+    "社交回避",
+    "目标投入",
+    "疲劳",
+  ];
+  function clearReadout(close = true) {
+    reading?.abort();
+    reading = null;
+    if (close) readout.open = false;
+    readingStatus.textContent = "";
+    refresh.disabled = false;
+    $("branch-personality-table").hidden = true;
+    replace("branch-personality-rows");
+  }
+  function signal(n) {
+    return n !== 0 && Math.abs(n) < 0.0001 ? n.toExponential(2) : n.toFixed(4);
+  }
+  async function loadReadout() {
+    clearReadout(false);
+    const s = session;
+    const b = s?.view?.branch;
+    const info = b?.personality;
+    if (
+      !active(s) ||
+      s.busy ||
+      !readout.open ||
+      readout.hidden ||
+      !info ||
+      info.binding_sha256 !== s.binding ||
+      store.continuity ||
+      store.research ||
+      open.hidden
+    )
+      return;
+    const controller = new AbortController();
+    reading = controller;
+    refresh.disabled = true;
+    readingStatus.textContent = "正在本机读取子生命状态…";
+    try {
+      const response = await request(
+        childPath(s, b.life) + "/personality",
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      const result = await response.json();
+      if (reading !== controller || !active(s) || !readout.open) return;
+      if (
+        s.view?.branch !== b ||
+        result.life !== b.life ||
+        result.revision !== b.revision ||
+        result.binding_sha256 !== info.binding_sha256 ||
+        result.mode !== info.mode ||
+        result.inherited !== info.inherited ||
+        result.removed !== info.removed ||
+        store.continuity ||
+        store.research ||
+        open.hidden
+      )
+        throw Object.assign(new Error("Stale branch"), { status: 409 });
+      if (
+        !Number.isSafeInteger(result.own) ||
+        result.own < 0 ||
+        ![result.initial, result.current, result.delta].every(
+          (v) =>
+            Array.isArray(v) && v.length === axes.length && v.every(Number.isFinite),
+        )
+      )
+        throw new Error("Invalid branch readout");
+      const rows = axes.map((axis, i) => {
+        const row = el("tr"),
+          label = el("th", axis);
+        label.scope = "row";
+        const delta = result.delta[i];
+        row.append(
+          label,
+          el("td", signal(result.initial[i])),
+          el("td", signal(result.current[i])),
+          el("td", (delta > 0 ? "+" : "") + signal(delta)),
+        );
+        return row;
+      });
+      readingStatus.textContent =
+        "有效父来源 " +
+        result.inherited +
+        " 条 · 已撤回 " +
+        result.removed +
+        " 条 · 子生命新消息 " +
+        result.own +
+        " 条";
+      replace("branch-personality-rows", ...rows);
+      $("branch-personality-table").hidden = false;
+    } catch (error) {
+      if (reading !== controller || !active(s)) return;
+      if ([403, 404, 409].includes(error.status)) {
+        clear();
+        s.data = s.preview = s.view = null;
+        note("分支授权、修订或来源已变化，请重新读取。", true);
+      } else {
+        readingStatus.textContent = "暂时无法读取子生命的人格状态，请稍后刷新。";
+      }
+    } finally {
+      if (reading === controller) {
+        reading = null;
+        refresh.disabled = false;
+      }
+    }
+  }
+  readout.ontoggle = () => (readout.open ? loadReadout() : clearReadout());
+  refresh.onclick = loadReadout;
   function image(s, ref, life) {
     if (!life) return media(ref, "主线图片");
     const img = el("img", undefined, "media");
@@ -145,6 +308,11 @@
       el("small", "前史 SHA-256"),
       el("code", info.sources_hash),
     );
+    if (info.personality)
+      details.append(
+        el("small", "人格模型绑定 SHA-256"),
+        el("code", info.personality.binding_sha256),
+      );
     return details;
   }
   function home(focus = true) {
@@ -163,6 +331,7 @@
       )
         throw new Error("分支来源与当前主体或会话不符。");
       s.data = data;
+      s.binding = data.personality?.binding_sha256;
       const list = $("branch-list");
       for (const b of data.branches) {
         const row = button("", () => read(b.life), "branch-choice");
@@ -170,7 +339,8 @@
           el("strong", b.name),
           el(
             "small",
-            "分叉于修订 " +
+            personalityName(b.personality) +
+              " · 分叉于修订 " +
               b.checkpoint +
               " · 共享 " +
               b.inherited +
@@ -219,10 +389,53 @@
     );
   }
   function count() {
-    $("branch-count").textContent = "已选 " + selection().length + " / 64 条";
+    const selected = selection();
+    $("branch-count").textContent = "已选 " + selected.length + " / 64 条";
+    const info = session.data.personality;
+    const extending = origin.value === "branch";
+    const missing = extending && !fork.disabled
+      ? info.required_items.filter((id) => !selected.includes(id)).length
+      : 0;
+    for (const label of $("branch-sources").querySelectorAll(".branch-required"))
+      label.hidden = !extending;
+    effect.classList.toggle("incomplete", missing > 0);
+    if (!info) {
+      effect.textContent =
+        "本机未加载可用的 Ethos5M 模型。这里不会下载模型或启用主线人格。";
+    } else if (extending) {
+      effect.textContent =
+        "须覆盖父检查点全部 " +
+        info.observations +
+        " 条获准观察，只能使用你本人有权共享的资料。" +
+        (missing
+          ? "还需勾选 " + missing + " 条标为「延续必选」的资料。"
+          : "已选齐延续所需的资料。") +
+        "只在本机比较状态，不更改主线。";
+    } else {
+      effect.textContent =
+        personalityImpact(origin.value === "birth" ? { mode: "birth" } : null) +
+        (fork.disabled
+          ? "当前无法用本人的可共享资料完整延续父检查点。"
+          : "");
+    }
+    $("branch-preview").disabled = !!missing;
   }
+  origin.onchange = count;
   $("branch-new").onclick = () => {
     const s = session;
+    if (!s?.data || !active(s) || s.busy) return;
+    const info = s.data.personality;
+    const required = new Set(info?.can_fork ? info.required_items : []);
+    const ids = new Set(s.data.sources.map((v) => v.id));
+    origin.value = "structured";
+    birth.disabled = !info?.binding_sha256;
+    fork.disabled =
+      birth.disabled ||
+      !info.can_fork ||
+      !info.observations ||
+      !required.size ||
+      required.size > 64 ||
+      !Array.from(required).every((id) => ids.has(id));
     const container = $("branch-sources");
     container.replaceChildren();
     for (const item of s.data.sources) {
@@ -237,7 +450,10 @@
         } else note("");
         count();
       };
-      label.append(box, entry(s, item));
+      const source = entry(s, item);
+      if (!fork.disabled && required.has(item.id))
+        source.append(el("small", "延续必选", "branch-required"));
+      label.append(box, source);
       container.append(label);
     }
     if (!s.data.sources.length)
@@ -254,7 +470,24 @@
   };
   $("branch-form").onsubmit = (e) => {
     e.preventDefault();
+    if (!session?.data || !active(session) || session.busy) return;
     const spec = { name: name.value.trim(), items: selection() };
+    const info = session.data.personality;
+    if (origin.value !== "structured") {
+      if (!info || birth.disabled) return;
+      if (
+        origin.value === "branch" &&
+        (fork.disabled ||
+          !info.required_items.every((id) => spec.items.includes(id)))
+      ) {
+        note("请先选齐延续父检查点所需的全部资料。", true);
+        return;
+      }
+      spec.personality = {
+        mode: origin.value,
+        binding_sha256: info.binding_sha256,
+      };
+    }
     const key = spec.name.toLowerCase();
     if (
       !spec.name ||
@@ -273,6 +506,11 @@
         !preview.receipt ||
         preview.parent !== s.parent ||
         preview.name !== spec.name ||
+        !matchesPersonality(
+          preview.personality,
+          spec.personality,
+          info?.observations,
+        ) ||
         !sameScope(s, preview.scope) ||
         preview.items.length !== spec.items.length ||
         !preview.items.every(
@@ -287,6 +525,8 @@
         el("p", "父主体 · " + $("life-name").textContent),
         el("code", s.parent, "branch-id"),
         checkpoint(preview),
+        el("h4", "人格起点 · " + personalityName(preview.personality)),
+        el("p", personalityImpact(preview.personality), "small"),
         el(
           "h4",
           preview.items.length
@@ -305,6 +545,14 @@
       s.preview = null;
       const view = await api(s.base, "POST", approved);
       if (!active(s)) return;
+      if (
+        !matchesPersonality(
+          view.branch.personality,
+          approved.personality,
+          s.data.personality?.observations,
+        )
+      )
+        throw new Error("子生命的人格起点与预览不符，请重新读取。");
       clear();
       await render(s, view, view.branch.life);
     });
@@ -322,6 +570,7 @@
     return row;
   }
   function feeds(s, library) {
+    clearReadout();
     s.library = library;
     const { branch: b, inherited, catalog, messages } = s.view;
     const child = $("branch-child-feed"),
@@ -373,6 +622,12 @@
     s.data = null;
     $("branch-view-title").textContent = b.name + " · 分支对照";
     replace("branch-origin", checkpoint(b));
+    const info = b.personality;
+    readout.hidden = !info || info.binding_sha256 !== s.binding;
+    $("branch-personality-origin").textContent =
+      personalityName(info) +
+      (info ? " · 有效父来源 " + info.inherited + " 条 · 已撤回 " + info.removed + " 条" : "") +
+      (info && readout.hidden ? " · 本机未加载匹配的模型，暂时无法查看状态。" : "");
     if (b.removed)
       $("branch-origin").append(
         el(

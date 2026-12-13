@@ -34,9 +34,9 @@ pub struct Preview {
 }
 
 // Position in the authoritative trace resolves ties between millisecond stamps.
-type Index<'a> = BTreeMap<&'a str, (usize, i64, &'a Event)>;
+pub(in crate::store) type Index<'a> = BTreeMap<&'a str, (usize, i64, &'a Event)>;
 
-fn eligible(subject: &Subject) -> Index<'_> {
+pub(in crate::store) fn eligible(subject: &Subject) -> Index<'_> {
     let withdrawn: BTreeSet<_> = subject
         .events
         .values()
