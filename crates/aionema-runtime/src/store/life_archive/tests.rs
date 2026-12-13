@@ -118,8 +118,6 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
         &mut Delivery(Receipt::Delivered("simulated-1".into())),
     )
     .unwrap();
-    db.observe(msg(&bridge(), "external", "Ordinary external history"), &at)
-        .unwrap();
     db.select_room_model(
         &bridge(),
         0,
@@ -133,6 +131,8 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
         &at,
     )
     .unwrap();
+    db.observe(msg(&bridge(), "external", "Ordinary external history"), &at)
+        .unwrap();
     db.decide("external", &at, &mut Reply).unwrap();
     let source = db.checkpoint().unwrap();
     assert!(source.queued_reply("external"));
@@ -155,6 +155,13 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
     );
     assert!(restored.model_binding(&bridge()).unwrap().target.is_none());
     assert_eq!(copy.model_history(&bridge()).unwrap().len(), 1);
+    assert!(
+        restored
+            .model_bindings()
+            .iter()
+            .all(|b| b.version == 1 && b.target.is_none())
+    );
+    assert_eq!(copy.model_history(&direct).unwrap().len(), 1);
     assert!(copy.heartbeat(&old, &at).is_err());
     let fresh = copy.acquire(99, &at).unwrap();
     assert!(copy.heartbeat(&old, &at).is_err());

@@ -1,0 +1,278 @@
+"""Create, inspect, package and explicitly simulate native plugins."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+from . import (
+    PluginError, Storage, _KINDS, _OUTPUT_LIMIT, _decode, _encode, _key, _require,
+    _setting, _text, __version__,
+)
+
+FORMAT = "aionema.plugin.v1"
+EXTENSION = ".aionema-plugin"
+SOURCE_LIMIT = 128 * 1024
+MANIFEST_LIMIT = 64 * 1024
+PACKAGE_LIMIT = 512 * 1024
+_ID = re.compile(r"[a-z][a-z0-9._-]{2,79}")
+_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:\.(?:0|[1-9][0-9]{0,9})){2}")
+_SCAFFOLD = '''from aionema_plugin import Context, Plugin
+
+plugin = Plugin()
+
+
+@plugin.command("hello")
+def hello(ctx: Context) -> str:
+    name = ctx.text.strip()[:64] or "world"
+    return f"{ctx.config.text('greeting')}, {name}!"
+'''
+
+
+def _fields(obj: object, names: str, where: str) -> None:
+    _require(type(obj) is dict and obj.keys() == set(names.split()),
+             f"{where} must have exactly these fields: {names}")
+
+
+def _read(path: Path, limit: int) -> str:
+    _require(not path.is_symlink() and path.is_file(), "expected a regular plugin file")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    _require(len(data) <= limit, f"file exceeds {limit} bytes")
+    return data.decode("utf-8")
+
+
+def _list(items: object, name: str, limit: int) -> list:
+    _require(type(items) is list and len(items) <= limit, f"{name} must be a list of at most {limit} items")
+    return items
+
+
+def _label(value: object, name: str, limit: int) -> None:
+    _require(type(value) is str and bool(value.strip()) and len(value) <= limit
+             and all(c in "\r\n\t" or unicodedata.category(c) != "Cc" for c in value),
+             f"{name} must contain 1–{limit} characters")
+
+
+def _manifest(m: dict) -> set[tuple[str, str]]:
+    _fields(m, "format id name version author license description tags components settings capabilities",
+            "manifest")
+    _require(m["format"] == FORMAT, "unsupported manifest format")
+    _require(type(m["id"]) is str and _ID.fullmatch(m["id"]), "invalid plugin ID")
+    _require(type(m["version"]) is str and _VERSION.fullmatch(m["version"])
+             and all(int(part) < 2**32 for part in m["version"].split(".")),
+             "version must have three decimal parts such as 1.0.0")
+    for key, limit in (("name", 100), ("author", 100), ("license", 80), ("description", 1000)):
+        _label(m[key], key, limit)
+    tags = _list(m["tags"], "tags", 8)
+    for tag in tags:
+        _label(tag, "tag", 40)
+    caps = _list(m["capabilities"], "capabilities", 3)
+    _require(all(cap in ("reply", "storage", "log") for cap in caps)
+             and len(set(caps)) == len(caps), "invalid or repeated capability")
+    components = set()
+    for entry in _list(m["components"], "components", 16):
+        _fields(entry, "kind name description", "component")
+        kind, name = entry["kind"], _key(entry["name"])
+        _require(kind in _KINDS and (kind, name) not in components,
+                 "invalid or repeated component")
+        _label(entry["description"], "component description", 200)
+        components.add((kind, name))
+    _require(components, "declare at least one component")
+    keys = set()
+    for entry in _list(m["settings"], "settings", 16):
+        _fields(entry, "key label kind default", "setting")
+        key = _key(entry["key"])
+        _require(key not in keys and entry["kind"] in ("text", "integer", "boolean"),
+                 "invalid or repeated setting")
+        _label(entry["label"], "setting label", 200)
+        _setting(entry["default"], entry["kind"])
+        keys.add(key)
+    return components
+
+
+def _check_code(code: str, expected: set[tuple[str, str]]) -> None:
+    _text(code, SOURCE_LIMIT, "plugin.py")
+    try:
+        tree = ast.parse(code, "plugin.py", feature_version=(3, 10))
+    except SyntaxError as exc:
+        raise PluginError(f"plugin.py syntax error on line {exc.lineno}") from None
+    handlers = set()
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+                continue
+            owner, kind = decorator.func.value, decorator.func.attr
+            if not isinstance(owner, ast.Name) or owner.id != "plugin" or kind not in _KINDS:
+                continue
+            _require(isinstance(node, ast.FunctionDef), "use synchronous plugin handlers")
+            args = decorator.args + [kw.value for kw in decorator.keywords if kw.arg == "name"]
+            _require(len(args) == 1 and isinstance(args[0], ast.Constant),
+                     "use a literal component name in each decorator")
+            key = kind, _key(args[0].value)
+            _require(key not in handlers, "duplicate component decorator")
+            handlers.add(key)
+    _require(handlers == expected, "manifest components must match the decorators on plugin")
+
+
+def _package(path: Path) -> dict:
+    _require(not path.is_symlink(), "plugin paths must not be symbolic links")
+    if path.is_dir():
+        package = {"manifest": _decode(_read(path / "manifest.json", MANIFEST_LIMIT)),
+                   "code": _read(path / "plugin.py", SOURCE_LIMIT)}
+    else:
+        _require(path.suffix == EXTENSION, "expected a plugin directory or .aionema-plugin file")
+        package = _decode(_read(path, PACKAGE_LIMIT))
+        _fields(package, "manifest code", "package")
+    _check_code(package["code"], _manifest(package["manifest"]))
+    _require(len(_encode(package["manifest"])) <= MANIFEST_LIMIT, "manifest exceeds 64 KiB")
+    _require(len(_encode(package)) + 1 <= PACKAGE_LIMIT, "package exceeds 512 KiB")
+    return package
+
+
+def _new(path: Path, identifier: str | None) -> None:
+    stem = re.sub(r"[^a-z0-9._-]", "-", path.absolute().name.lower()).strip(".-_") or "hello"
+    default = stem if "." in stem and _ID.fullmatch(stem) else "demo." + stem[:75]
+    manifest = {
+        "format": FORMAT, "id": identifier if identifier is not None else default,
+        "name": "Hello", "version": "1.0.0", "author": "Local developer",
+        "license": "AGPL-3.0-only", "description": "Greet a chat participant.", "tags": ["greeting"],
+        "components": [{"kind": "command", "name": "hello", "description": "Say hello."}],
+        "settings": [{"key": "greeting", "label": "Greeting", "kind": "text", "default": "Hello"}],
+        "capabilities": ["reply"],
+    }
+    _manifest(manifest)
+    _require(not path.is_symlink(), "choose a real directory")
+    path.mkdir(parents=True, exist_ok=True)
+    _require(not any(os.path.lexists(path / f) for f in ("manifest.json", "plugin.py")),
+             "plugin.py or manifest.json already exists")
+    with (path / "manifest.json").open("x", encoding="utf-8", newline="\n") as out:
+        out.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    with (path / "plugin.py").open("x", encoding="utf-8", newline="\n") as out:
+        out.write(_SCAFFOLD)
+    print(f"Created {manifest['id']} in {path}")
+
+
+# Reserve a response pipe before executing any module-level plugin code.
+_BOOTSTRAP = """import os, sys
+with os.fdopen(os.dup(1), 'wb') as pipe, open(os.devnull, 'wb') as sink:
+    os.dup2(sink.fileno(), 1)
+    sys.path.insert(0, sys.argv[1])
+    import plugin
+    plugin.plugin.serve(pipe)
+"""
+
+
+def _run(package: dict, args: argparse.Namespace) -> bytes:
+    manifest = package["manifest"]
+    options = [c["name"] for c in manifest["components"] if c["kind"] == args.kind]
+    _require(options and (args.name is None or args.name in options), "component not declared")
+    supplied = _decode(args.config)
+    config = {}
+    for setting in manifest["settings"]:
+        key = setting["key"]
+        config[key] = _setting(supplied.pop(key, setting["default"]), setting["kind"])
+    _require(not supplied, "unknown configuration key")
+    storage = dict(Storage(_decode(args.storage)))
+    caps = manifest["capabilities"]
+    _require(not storage or "storage" in caps, "storage capability not declared")
+    request = {
+        "protocol": 1, "request_id": "local-simulation", "action": "invoke",
+        "kind": args.kind, "name": args.name or options[0],
+        "text": _text(args.text, 4096, "input"), "config": config, "storage": storage,
+    }
+    with tempfile.TemporaryDirectory(prefix="aionema-plugin-") as directory:
+        root = Path(directory)
+        (root / "aionema_plugin.py").write_bytes(Path(__file__).with_name("__init__.py").read_bytes())
+        (root / "plugin.py").write_bytes(package["code"].encode("utf-8"))
+        environment = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "TMPDIR", "TMP", "TEMP")
+                       if k in os.environ}
+        child = subprocess.run(
+            [sys.executable, "-I", "-B", "-S", "-c", _BOOTSTRAP, directory],
+            input=_encode(request) + b"\n", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd=directory, env=environment, timeout=5, check=False,
+        )
+    _require(child.returncode == 0, "plugin process failed")
+    _require(len(child.stdout) <= _OUTPUT_LIMIT and child.stdout.count(b"\n") == 1
+             and child.stdout.endswith(b"\n"), "invalid response frame")
+    result = _decode(child.stdout)
+    _fields(result, "protocol request_id text storage logs", "response")
+    _require(type(result["protocol"]) is int and result["protocol"] == 1
+             and result["request_id"] == request["request_id"], "response does not match request")
+    _text(result["text"], 4096, "text candidate")
+    Storage(result["storage"])
+    for entry in _list(result["logs"], "logs", 8):
+        _text(entry, 512, "log entry")
+    _require(not result["text"] or "reply" in caps, "reply capability not declared")
+    _require(not result["storage"] or "storage" in caps, "storage capability not declared")
+    _require(not result["logs"] or "log" in caps, "log capability not declared")
+    return _encode(result)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m aionema_plugin", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    new = commands.add_parser("new", help="create a starter command")
+    new.add_argument("path", type=Path, metavar="DIR")
+    new.add_argument("--id", dest="identifier", help="plugin ID, for example demo.hello")
+    for name, description in (
+        ("check", "inspect a manifest and Python syntax without running the plugin"),
+        ("pack", "write a UTF-8 .aionema-plugin file without running the plugin"),
+        ("run", "execute trusted code locally with one synthetic request"),
+    ):
+        cmd = commands.add_parser(name, help=description, description=description)
+        cmd.add_argument("path", type=Path, nargs="?", default=Path("."), metavar="PATH")
+        if name == "pack":
+            cmd.add_argument("-o", "--output", type=Path, help="new .aionema-plugin file")
+        if name == "run":
+            cmd.add_argument("--kind", choices=_KINDS, default="command")
+            cmd.add_argument("--name", help="default to the first component of this kind")
+            cmd.add_argument("--text", default="", help="synthetic input text")
+            cmd.add_argument("--config", default="{}", help="JSON configuration overrides")
+            cmd.add_argument("--storage", default="{}", help="JSON map of string values")
+    return parser
+
+
+def main() -> int:
+    args = _parser().parse_args()
+    try:
+        if args.action == "new":
+            _new(args.path, args.identifier)
+            return 0
+        package = _package(args.path)
+        manifest = package["manifest"]
+        if args.action == "check":
+            print(f"OK {manifest['id']} {manifest['version']} ({len(manifest['components'])} components)")
+        elif args.action == "pack":
+            path = args.output or Path(f"{manifest['id']}-{manifest['version']}{EXTENSION}")
+            _require(path.suffix == EXTENSION, "output name must end with .aionema-plugin")
+            with path.open("xb") as out:
+                out.write(_encode(package))
+            print(path)
+        else:
+            sys.stdout.buffer.write(_run(package, args) + b"\n")
+        return 0
+    except PluginError as exc:
+        message = str(exc)
+    except FileExistsError:
+        message = "output already exists"
+    except subprocess.TimeoutExpired:
+        message = "plugin timed out"
+    except (OSError, ValueError, RecursionError, OverflowError):
+        message = "check the file path, permissions and UTF-8 JSON syntax"
+    print(f"error: {message}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

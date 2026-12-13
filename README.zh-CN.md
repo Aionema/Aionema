@@ -10,7 +10,11 @@
 
 <p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a></p>
 
-**0.1.0-alpha.18 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.18) · [部署指南](docs/guides/deploy.zh-CN.md)
+**0.1.0-alpha.19 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.19) · [部署指南](docs/guides/deploy.zh-CN.md)
+
+**同一个人格，走进不同的聊天。** 私聊里的一件开心事，可以改变 Aster 在群里说话时的心情。它在所有群聊和私聊里共享同一条人格状态，原始对话仍按来源和授权取用。模型、学习策略和插件只需为这个 LifeId 配置一次。
+
+**直接在恒宇里找插件。** 搜索 MaiBot 目录，核对兼容范围后安装。也可以用原生 Python SDK 写一个命令。插件对该人格现在和将来加入的会话生效。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
 
 ## 聊过的话，有迹可循
 
@@ -65,9 +69,9 @@ Aster 喜欢私下唱歌，却在一次公开表演中被观众取笑。再邀�
 
 南站把一个夜班用语告诉北站。下次有人问起，北站可以引用自己实际听到的那条消息。两位观察者各有账本、会话权限和每日预算。科研工具可以重放一个月的合成值班记录，逐次比较固定策略与学习策略使用了哪些证据。[复现实验](docs/guides/research.zh-CN.md#two-observers)
 
-**按会话决定怎么学、怎么用。** 想让 Aster 记下本群的黑话，又不希望它主动套用？在会话设置中保留「自动学习」，关闭回复时的目录推荐。聊天中刚说过的原话仍可理解。[会话学习设置](docs/guides/chat.zh-CN.md#catalog-settings)
+**为同一个人格选择怎么学、怎么用。** 想让 Aster 记下本群的黑话，又不希望它主动套用？在「人格学习设置」中保留「自动学习」，关闭回复时的目录推荐。聊天中刚说过的原话仍可理解。[人格学习设置](docs/guides/chat.zh-CN.md#catalog-settings)
 
-**人格如何延续，下一句话由谁决定？** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 首次启用时自动下载，在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [查看八项读数](docs/guides/ethos.zh-CN.md#state-readout) · [选择分支的人格起点 · main](docs/guides/chat.zh-CN.md#branch-personality) · [用同一条邀请比较两种状态](docs/guides/research.zh-CN.md#personality-study) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
+**人格如何延续，下一句话由谁决定？** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 首次启用时自动下载，在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [查看八项读数](docs/guides/ethos.zh-CN.md#state-readout) · [选择分支的人格起点](docs/guides/chat.zh-CN.md#branch-personality) · [用同一条邀请比较两种状态](docs/guides/research.zh-CN.md#personality-study) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
 
 训练包里的实际推理参数、投影和参考向量可以直接核对。首份训练权重已通过五组数值参考样本。
 
@@ -87,7 +91,7 @@ Aster 喜欢私下唱歌，却在一次公开表演中被观众取笑。再邀�
 
 **研究者**可以用两种策略回放同一组事件，逐次查看模型看到了什么、调用了几次、哪些回复实际送达。[进入科研使用指南](docs/guides/research.zh-CN.md)
 
-**用自己的模型遇见 Aster。** 同一段群聊可以交给 OpenAI、DeepSeek、通义千问 Qwen、Google Gemini 或自托管的 OpenAI 兼容服务。让两个服务在同一检查点回答，再切换当前会话。回退模型后，新收到和已送达的消息都能继续查阅。[选择与比较模型服务](docs/guides/providers.zh-CN.md#switch-model)
+**用自己的模型遇见 Aster。** 为同一个人格接入 OpenAI、DeepSeek、通义千问 Qwen、Google Gemini 或自托管的 OpenAI 兼容服务。在一个会话选择比较样本，确认切换后所有会话使用新模型。[选择与比较模型服务](docs/guides/providers.zh-CN.md#switch-model)
 
 默认回放在本机运行，使用合成事件、固定模型选择和模拟发送器。QQ 与 Telegram 的实群试点仍待指定。
 

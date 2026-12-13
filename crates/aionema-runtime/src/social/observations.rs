@@ -83,7 +83,7 @@ impl Subject {
         else {
             return;
         };
-        if e.text.trim_start().starts_with("/knowledge") {
+        if is_knowledge_command(&e.text) {
             let (source, reply) = self.knowledge_command(e, at);
             self.social.controls.push(Control {
                 event: e.id.clone(),

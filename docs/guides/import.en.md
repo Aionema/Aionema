@@ -8,7 +8,7 @@ Deployers and authorized administrators can bring an old expression, a profile c
 
 Each archive represents one LifeId. [Independent children](chat.en.md#life-branches) remain on the original installation. Operators can review restored history within the original room permissions. Restoring messages does not grant permission to copy them into new branches.
 
-A single life archive omits local Ethos5M consent and the incremental cache. On a new installation, rebind the provider and enable personality again for the intended room.
+All conversations under one LifeId share the same learning and recommendation settings. The archive preserves those settings and the provenance of each conversation’s material. On the new host, rebind the external model and optionally enable Ethos5M for the whole life. Local model consent, the incremental cache, plugin installations and plugin grants stay on the original host.
 
 1. Sign in as the deployer or an authorized administrator. Choose **生命档案** and download the current life as a `.lifebundle`.
 2. On the destination host, choose the file in **生命档案** and press **恢复到本机**. The original machine can be offline. Aionema checks the version, size, internal digests and native records automatically.
@@ -46,10 +46,13 @@ A v1 `.lifebundle` is a readable ZIP. Keep it private. Anyone holding the file c
 
 Use the same alpha on both hosts. This build supports two archive formats, v1 and v2. Other alpha builds may use different archive and data formats.
 
-1. In **生命档案**, select **附带 Ethos5M 延续信息** before downloading. The exporter produces v2 when at least one room has eligible observations. The default export and an empty selection produce v1.
-2. Restore the file normally on the destination. The source machine can be offline. Check the number of eligible rooms and start the restored life from its displayed directory. This imports no active personality grants, external models or platform sending authority.
-3. [Bind an external model](providers.en.md#switch-model) in the original room. Rooms with a binding history use **比较后切换**, which makes separate comparison requests to the selected service. Open **模型服务 → 本会话人格 → 启用 Ethos5M**. With the matching Ethos5M and E5 assets, choose continuation and review the count. The public pair supports first-use downloads.
-4. Confirm to replay locally, then check the [eight readings](ethos.en.md#state-readout). Replay sends no historical messages to the planner or chat platform. If the fingerprints differ, restore the original files and restart, or explicitly choose a fresh state. Starting fresh discards that room’s pending selection on this host. The original archive remains intact.
+1. In **生命档案**, select **附带 Ethos5M 延续信息** before downloading. The exporter produces v2 if the life has eligible observations. The default export and an empty selection produce v1.
+2. Restore the file on the destination. The original machine can be offline. The result shows one personality timeline and the number of conversations represented. Start the restored life from the displayed directory. Ethos5M, external model access and platform sending remain inactive.
+3. Under **模型服务**, [bind an external model](providers.en.md#switch-model) for the restored LifeId. If prompted to use **比较后切换**, choose authorized samples from one conversation. Comparison makes separate provider calls. Confirming the switch sets the service for every conversation.
+4. Open **模型服务 → 持续人格 → 启用 Ethos5M**. Under **档案中的人格状态**, review the observation count and model fingerprints. With matching Ethos5M and E5 assets, choose continuation and select **授权并启用**. **One confirmation resumes the entire life’s shared trajectory.** The public pair supports first-use downloads.
+5. The host replays the approved observations locally in ledger order, using each observation’s original conversation metadata and retrieving memories within that conversation. Replay sends no history to the planner or chat platform. Check the [eight readings](ethos.en.md#state-readout).
+
+If the fingerprints differ, restore the original files and restart or choose **从新状态开始（放弃此次延续）**. Starting fresh discards the entire pending trajectory for this life on the destination host. The original archive remains intact.
 
 For the CLI, append the opt-in flag to the export command. Inspection and restore use the same commands as above.
 
@@ -57,7 +60,7 @@ For the CLI, append the opt-in flag to the export command. Inspection and restor
 ./aionema-import life-export /path/to/data/life.db Aster-v2.lifebundle --with-personality
 ```
 
-The v2 index holds eligible observation IDs, a model binding and a checksum for each room of this life. Withdrawn, confidential or superseded observations are excluded. Weights, caches, research trials and sending credentials stay on the source host. Both formats contain unencrypted private history. Transfer files only between trusted devices. Floating-point results may vary slightly across machines.
+The v2 archive adds one ordered index of eligible observation references, a model binding and a checksum for the whole life. Withdrawn, confidential or superseded observations are excluded. An experience in a private conversation may affect the life’s mood in a later group chat. Access to the original text still depends on its source and intended use. Weights, caches, research trials and sending credentials stay on the source host. Both formats contain unencrypted private history. Transfer files only between trusted devices. Floating-point results may vary slightly across machines.
 
 ## Review a file
 

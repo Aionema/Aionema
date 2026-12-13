@@ -29,10 +29,10 @@ thiserror.workspace = true
 reqwest = { version = "0.12.24", default-features = false, features = ["blocking", "json", "rustls-tls", "multipart"] }
 hmac = "0.12"
 sha1 = "0.10"
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"], optional = true }
 
 [dev-dependencies]
 image = { version = "0.25.6", default-features = false, features = ["webp"] }
-tempfile = "3"

@@ -135,7 +135,7 @@
     const source =
       info.mode === "birth"
         ? "从初态开始，只用子生命自己的新消息更新人格。"
-        : "延续父检查点的 " +
+        : "按顺序延续父检查点的全部 " +
           info.inherited +
           " 条获准观察，再随子生命的新消息更新。";
     return (
@@ -406,7 +406,7 @@
       effect.textContent =
         "须覆盖父检查点全部 " +
         info.observations +
-        " 条获准观察，只能使用你本人有权共享的资料。" +
+        " 条获准观察，且都须来自你在当前本机会话中有权共享的资料。" +
         (missing
           ? "还需勾选 " + missing + " 条标为「延续必选」的资料。"
           : "已选齐延续所需的资料。") +
@@ -415,7 +415,7 @@
       effect.textContent =
         personalityImpact(origin.value === "birth" ? { mode: "birth" } : null) +
         (fork.disabled
-          ? "当前无法用本人的可共享资料完整延续父检查点。"
+          ? "只有父主体的全部获准观察都来自你在当前本机会话中有权共享的资料，才能延续父检查点。不能只复制其中一部分。"
           : "");
     }
     $("branch-preview").disabled = !!missing;

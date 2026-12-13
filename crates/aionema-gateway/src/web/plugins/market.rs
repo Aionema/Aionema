@@ -1,0 +1,668 @@
+//! One local search over the native package library and the last catalog snapshot.
+use super::{package::*, *};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+const PAGE: usize = 12;
+const NATIVE: &str = "aionema";
+const MAI: &str = "maibot";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Search {
+    #[serde(default)]
+    q: String,
+    source: Option<String>,
+    status: Option<String>,
+    view: Option<String>,
+    category: Option<String>,
+    sort: Option<String>,
+    page: Option<usize>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Manage {
+    pub key: String,
+    pub version_token: String,
+    pub action: String,
+    pub config: Option<Config>,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Revision {
+    package: Package,
+    config: Config,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Install {
+    current: Revision,
+    previous: Option<Revision>,
+    pub generation: String,
+    pub enabled: bool,
+    source: String,
+}
+impl Install {
+    pub fn package(&self) -> &Package {
+        &self.current.package
+    }
+    pub fn config(&self) -> &Config {
+        &self.current.config
+    }
+    pub fn id(&self) -> &str {
+        &self.package().manifest.id
+    }
+    fn check(&self) -> Result<(), HostError> {
+        self.package().validate()?;
+        self.package().manifest.validate_config(self.config())?;
+        if self.source == MAI || self.id() == compat::BIRTHDAY {
+            if self.source != MAI {
+                return Err(HostError::Forbidden);
+            }
+            compat::verify(self.package())?;
+        } else if self.source != NATIVE || self.package().upstream.is_some() {
+            return Err(HostError::Forbidden);
+        }
+        Ok(())
+    }
+}
+
+fn key(source: &str, id: &str) -> String {
+    sha(format!("{source}/{id}"))
+}
+
+pub(super) fn installed(
+    c: &Connection,
+    life: &str,
+    id: &str,
+) -> Result<Option<Install>, HostError> {
+    let row: Option<String> = c
+        .query_row(
+            "SELECT record FROM plugin_installs WHERE life=?1 AND plugin=?2",
+            params![life, id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    row.map(|json| {
+        let install: Install = serde_json::from_str(&json)?;
+        if install.id() != id {
+            return Err(HostError::Forbidden);
+        }
+        install.check()?;
+        Ok(install)
+    })
+    .transpose()
+}
+
+/// Never pick by installation order when more than one plugin owns a name.
+pub(super) fn resolve_command(
+    c: &Connection,
+    life: &str,
+    id: &str,
+    name: &str,
+) -> Result<Option<Install>, HostError> {
+    if !id.is_empty() {
+        return Ok(installed(c, life, id)?
+            .filter(|i| i.enabled && i.package().manifest.component("command", name)));
+    }
+    let mut stmt = c.prepare(
+        "SELECT plugin FROM plugin_installs WHERE life=?1 AND json_extract(record,'$.enabled')=1",
+    )?;
+    let mut found = None;
+    for row in stmt.query_map([life], |r| r.get::<_, String>(0))? {
+        let Some(item) = installed(c, life, &row?)? else {
+            continue;
+        };
+        if item.package().manifest.component("command", name) {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(item);
+        }
+    }
+    Ok(found)
+}
+
+fn catalog(c: &Connection) -> Result<Option<(i64, catalog::Snapshot)>, HostError> {
+    let data: Option<(i64, String)> = c
+        .query_row(
+            "SELECT refreshed,snapshot FROM plugin_catalog WHERE singleton=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    data.map(|(at, doc)| Ok((at, serde_json::from_str(&doc)?)))
+        .transpose()
+}
+
+pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), HostError> {
+    // A yanked release, changed source or missing pin cannot keep running
+    // under the previous grant. Existing local files remain available for removal.
+    let mut stmt = c.prepare("SELECT life,record FROM plugin_installs")?;
+    let records = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (life, row) in records {
+        let mut installed: Install = serde_json::from_str(&row)?;
+        if installed.source != MAI || !installed.enabled {
+            continue;
+        }
+        let active = new.items.iter().any(|e| {
+            e.id == installed.id()
+                && match &installed.package().upstream {
+                    Some(proof) => {
+                        compat::eligible(e)
+                            && e.repository == proof.repository
+                            && e.commit == proof.commit
+                            && e.version == installed.package().manifest.version
+                    }
+                    None => compat::matched(e),
+                }
+        });
+        if !active {
+            installed.enabled = false;
+            installed.generation = uuid::Uuid::new_v4().to_string();
+            save(c, &life, &installed)?;
+        }
+    }
+    c.execute(
+        "INSERT OR REPLACE INTO plugin_catalog VALUES(1,?1,?2)",
+        params![config::now(), serde_json::to_string(new)?],
+    )?;
+    Ok(())
+}
+
+pub(super) fn import(c: &Connection, p: &Package) -> Result<(), HostError> {
+    if p.upstream.is_some() {
+        return Err(HostError::Forbidden);
+    }
+    p.validate()?;
+    let id = &p.manifest.id;
+    if id == EXAMPLE && p.digest()? == Package::example()?.digest()? {
+        return Ok(());
+    }
+    if id == EXAMPLE || id == compat::BIRTHDAY || id.starts_with("aionema.") {
+        return Err(HostError::Bad(
+            "该标识属于内置或受支持的上游插件，请为自建插件选择其他标识。",
+        ));
+    }
+    let old: Option<String> = c
+        .query_row(
+            "SELECT package FROM plugin_packages WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(old) = old {
+        let previous: Package = serde_json::from_str(&old)?;
+        if p.digest()? == previous.digest()? {
+            return Ok(());
+        }
+        if version(&p.manifest.version) <= version(&previous.manifest.version) {
+            return Err(HostError::Bad("同一插件的不同内容需要更高的版本号。"));
+        }
+    } else {
+        let count: i64 = c.query_row("SELECT count(*) FROM plugin_packages", [], |r| r.get(0))?;
+        if count >= 256 {
+            return Err(HostError::Bad("本机插件库已达到 256 项。"));
+        }
+    }
+    c.execute(
+        "INSERT OR REPLACE INTO plugin_packages VALUES(?1,?2)",
+        params![id, serde_json::to_string(p)?],
+    )?;
+    Ok(())
+}
+
+struct Listing {
+    source: &'static str,
+    meta: Manifest,
+    repository: String,
+    aliases: Vec<String>,
+    status: String,
+    reason: String,
+    revision: String,
+    remote: Option<catalog::Entry>,
+    package: Option<Package>,
+    installed: Option<Install>,
+}
+
+fn category(meta: &Manifest) -> &'static str {
+    if meta.components.iter().any(|c| c.kind == "command") {
+        return "chat";
+    }
+    if meta.components.iter().any(|c| c.kind == "tool") {
+        return "tool";
+    }
+    let terms = format!("{} {}", meta.name, meta.tags.join(" ")).to_lowercase();
+    for (name, tags) in [
+        (
+            "media",
+            &["图片", "音乐", "语音", "视频", "image", "audio", "媒体"][..],
+        ),
+        ("management", &["群管", "管理", "禁言", "管理器", "admin"]),
+        (
+            "integration",
+            &["适配器", "adapter", "integration", "外部集成"],
+        ),
+        ("chat", &["聊天", "对话", "chat", "交互"]),
+        ("tool", &["工具", "tool", "查询", "搜索"]),
+    ] {
+        if tags.iter().any(|k| terms.contains(k)) {
+            return name;
+        }
+    }
+    "other"
+}
+impl Listing {
+    fn native(package: Package) -> Result<Self, HostError> {
+        let builtin = package.manifest.id == EXAMPLE;
+        Ok(Self {
+            source: NATIVE,
+            meta: package.manifest.clone(),
+            repository: if builtin {
+                "https://github.com/KohakuKirisame/Aionema".into()
+            } else {
+                String::new()
+            },
+            status: "compatible".into(),
+            reason: if builtin {
+                "内置原生 SDK 示例。".into()
+            } else {
+                "本地导入，清单符合协议。请自行确认代码来源。".into()
+            },
+            revision: package.digest()?,
+            aliases: vec![],
+            remote: None,
+            package: Some(package),
+            installed: None,
+        })
+    }
+    fn upstream(e: catalog::Entry) -> Self {
+        let supported = compat::matched(&e);
+        let tool = compat::tested_tool(&e);
+        let candidate = compat::eligible(&e);
+        let remote = (supported || candidate).then(|| e.clone());
+        let meta = if supported {
+            compat::manifest()
+        } else {
+            Manifest {
+                format: "maibot".into(),
+                id: e.id,
+                version: e.version,
+                name: e.name,
+                author: e.author,
+                license: e.license,
+                description: e.description,
+                tags: e.tags,
+                settings: vec![],
+                components: vec![],
+                capabilities: e.manifest["capabilities"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect(),
+            }
+        };
+        Self {
+            source: MAI,
+            meta,
+            repository: e.repository,
+            aliases: e.aliases,
+            revision: e.commit,
+            reason: if supported {
+                compat::NOTICE.into()
+            } else if tool {
+                "已实测 side_reply 工具的本机模拟。只查看候选文本，不向聊天发送，不修改模型历史。"
+                    .into()
+            } else if candidate {
+                "可下载固定版本进行静态检查，检查通过后才安装；运行能力待实际验证。".into()
+            } else {
+                e.reason
+            },
+            status: if supported || tool {
+                "compatible".into()
+            } else if candidate {
+                "candidate".into()
+            } else {
+                e.status
+            },
+            remote,
+            package: None,
+            installed: None,
+        }
+    }
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+    fn key(&self) -> String {
+        key(self.source, self.id())
+    }
+    fn upgrade(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "compatible" | "candidate" | "inspected"
+        ) && self
+            .installed
+            .as_ref()
+            .is_some_and(|i| version(&i.package().manifest.version) < version(&self.meta.version))
+    }
+    fn token(&self, life: &str) -> String {
+        let installed = self
+            .installed
+            .as_ref()
+            .map_or("", |i| i.generation.as_str());
+        sha(format!(
+            "{life}/{}/{}/{}/{}/{installed}",
+            self.key(),
+            self.meta.version,
+            self.revision,
+            self.status
+        ))
+    }
+    fn matches(&self, q: &Search, query: &str) -> bool {
+        let filter = |value: &Option<String>, candidate: &str| {
+            value
+                .as_deref()
+                .is_none_or(|s| s == "all" || s == candidate)
+        };
+        filter(&q.source, self.source)
+            && filter(&q.status, &self.status)
+            && filter(&q.category, category(&self.meta))
+            && match q.view.as_deref() {
+                Some("installed") => self.installed.is_some(),
+                Some("updates") => self.upgrade(),
+                None | Some("market") => true,
+                _ => false,
+            }
+            && (query.is_empty()
+                || [
+                    &self.meta.name,
+                    &self.meta.id,
+                    &self.meta.description,
+                    &self.meta.author,
+                ]
+                .into_iter()
+                .chain(self.meta.tags.iter())
+                .chain(self.aliases.iter())
+                .any(|v| v.to_lowercase().contains(query)))
+    }
+    fn view(&self, life: &str) -> Result<Value, HostError> {
+        let i = self.installed.as_ref();
+        let m = i.map_or(&self.meta, |v| &v.package().manifest);
+        let mut row = serde_json::to_value(m)?;
+        let fields = json!({"source":self.source,"key":self.key(),"repository":self.repository,
+            "status":self.status,"reason":self.reason,"category":category(m),
+            "version_token":self.token(life),"installed":i.is_some(),"enabled":i.is_some_and(|v|v.enabled),
+            "installed_version":i.map(|v|&v.package().manifest.version),
+            "upstream_commit":self.remote.as_ref().map(|e|&e.commit),
+            "simulation_only":self.remote.as_ref().is_some_and(compat::tested_tool),
+            "package_sha256":i.map(|v|sha(&v.package().code)),"update":self.upgrade(),
+            "update_version":self.upgrade().then_some(&self.meta.version),"update_capabilities":self.meta.capabilities,
+            "rollback_version":i.filter(|v|v.source==NATIVE).and_then(|v|v.previous.as_ref()).map(|r|&r.package.manifest.version),
+            "config":i.map(Install::config)});
+        row.as_object_mut()
+            .expect("manifest object")
+            .extend(fields.as_object().unwrap().clone());
+        Ok(row)
+    }
+}
+
+struct Market {
+    items: Vec<Listing>,
+    revision: Option<String>,
+    refreshed: Option<i64>,
+}
+impl Market {
+    fn load(c: &Connection, life: &str) -> Result<Self, HostError> {
+        let mut items = vec![Listing::native(Package::example()?)?];
+        let mut native = c.prepare("SELECT package FROM plugin_packages ORDER BY id")?;
+        for row in native.query_map([], |r| r.get::<_, String>(0))? {
+            items.push(Listing::native(serde_json::from_str(&row?)?)?);
+        }
+        let mut revision = None;
+        let mut refreshed = None;
+        if let Some((at, snapshot)) = catalog(c)? {
+            refreshed = Some(at);
+            revision = Some(snapshot.revision);
+            items.extend(snapshot.items.into_iter().map(Listing::upstream));
+        }
+        let mut stmt = c.prepare("SELECT record FROM plugin_installs WHERE life=?1")?;
+        for row in stmt.query_map([life], |r| r.get::<_, String>(0))? {
+            let install: Install = serde_json::from_str(&row?)?;
+            let entry = items
+                .iter_mut()
+                .find(|e| e.source == install.source && e.id() == install.id());
+            if let Some(entry) = entry {
+                if let Some(proof) = &install.package().upstream {
+                    if proof.commit == entry.revision
+                        && proof.repository == entry.repository
+                        && install.package().manifest.version == entry.meta.version
+                        && entry.remote.as_ref().is_some_and(compat::tested_tool)
+                    {
+                        entry.status = "compatible".into();
+                    } else if proof.commit == entry.revision
+                        && proof.repository == entry.repository
+                        && install.package().manifest.version == entry.meta.version
+                        && entry.status == "candidate"
+                    {
+                        entry.status = "inspected".into();
+                        entry.reason = format!(
+                            "已完成静态检查，组件需在本机试运行。{}",
+                            proof.limitations.join(" · ")
+                        );
+                    } else if entry.status == "candidate"
+                        && proof.repository == entry.repository
+                        && version(&entry.meta.version)
+                            > version(&install.package().manifest.version)
+                    {
+                        entry.reason = "上游版本已变更，运行已停用。请重新检查并更新。".into();
+                    } else {
+                        entry.status = "incompatible".into();
+                        entry.reason = "已安装的发布版本不再匹配目录，已停用。".into();
+                    }
+                }
+                entry.installed = Some(install);
+            } else {
+                items.push(Listing {
+                    source: MAI,
+                    meta: install.package().manifest.clone(),
+                    repository: String::new(),
+                    aliases: vec![],
+                    status: "withdrawn".into(),
+                    reason: "当前目录已不再提供此版本。".into(),
+                    revision: String::new(),
+                    remote: None,
+                    package: None,
+                    installed: Some(install),
+                });
+            }
+        }
+        Ok(Self {
+            items,
+            revision,
+            refreshed,
+        })
+    }
+    fn locate(self, life: &str, key: &str, token: &str) -> Result<Listing, HostError> {
+        let row = self
+            .items
+            .into_iter()
+            .find(|i| i.key() == key)
+            .ok_or(HostError::NotFound)?;
+        if row.token(life) != token {
+            return Err(StoreError::Stale.into());
+        }
+        Ok(row)
+    }
+}
+
+pub(super) fn search(
+    c: &Connection,
+    life: &str,
+    query: Search,
+    python: bool,
+) -> Result<Value, HostError> {
+    if query.q.chars().count() > 120 {
+        return Err(HostError::Bad("搜索词最多 120 个字符。"));
+    }
+    let q = query.q.trim().to_lowercase();
+    let mut list = Market::load(c, life)?;
+    list.items.retain(|i| i.matches(&query, &q));
+    let sort = query.sort.as_deref().unwrap_or("default");
+    list.items.sort_by_cached_key(|i| {
+        (
+            sort == "installed" && i.installed.is_none(),
+            if sort == "name" {
+                0
+            } else {
+                match i.status.as_str() {
+                    "compatible" => 0,
+                    "inspected" => 1,
+                    "candidate" => 2,
+                    _ => 3,
+                }
+            },
+            sort == "default" && i.source != NATIVE,
+            i.meta.name.to_lowercase(),
+            i.key(),
+        )
+    });
+    let total = list.items.len();
+    let page = query.page.unwrap_or(1).max(1);
+    let rows = list
+        .items
+        .iter()
+        .skip((page - 1).saturating_mul(PAGE))
+        .take(PAGE)
+        .map(|i| i.view(life))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(
+        json!({"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,
+        "refreshed_at":list.refreshed,"python":python}),
+    )
+}
+
+pub(super) fn requested_release(
+    c: &Connection,
+    life: &str,
+    m: &Manage,
+) -> Result<Option<catalog::Entry>, HostError> {
+    let item = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
+    if item.source == MAI
+        && ((m.action == "install" && item.installed.is_none())
+            || (m.action == "update" && item.upgrade()))
+    {
+        return item.remote.map(Some).ok_or(HostError::Forbidden);
+    }
+    Ok(None)
+}
+
+pub(super) fn for_debug(
+    c: &Connection,
+    life: &str,
+    key: &str,
+    token: &str,
+) -> Result<Install, HostError> {
+    let item = Market::load(c, life)?.locate(life, key, token)?;
+    if !matches!(item.status.as_str(), "compatible" | "inspected") {
+        return Err(HostError::Forbidden);
+    }
+    let i = item
+        .installed
+        .filter(|i| i.enabled)
+        .ok_or(HostError::Forbidden)?;
+    i.check()?;
+    Ok(i)
+}
+
+fn save(c: &Connection, life: &str, install: &Install) -> Result<(), HostError> {
+    c.execute(
+        "INSERT OR REPLACE INTO plugin_installs(life,plugin,record) VALUES(?1,?2,?3)",
+        params![life, install.id(), serde_json::to_string(install)?],
+    )?;
+    Ok(())
+}
+
+pub(super) fn manage(
+    c: &Connection,
+    life: &str,
+    m: Manage,
+    fetched: Option<Package>,
+    python: bool,
+) -> Result<String, HostError> {
+    let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
+    let id = row.id().to_owned();
+    if !matches!(row.status.as_str(), "compatible" | "inspected")
+        && !(row.status == "candidate" && matches!(m.action.as_str(), "install" | "update"))
+        && !matches!(m.action.as_str(), "remove" | "disable")
+    {
+        return Err(HostError::Forbidden);
+    }
+    let mut install = match m.action.as_str() {
+        "install" if row.installed.is_none() => {
+            if installed(c, life, &id)?.is_some() {
+                return Err(HostError::Bad(
+                    "相同 ID 的另一个来源已安装。请先核对来源并卸载旧包。",
+                ));
+            }
+            let p = row.package.or(fetched).ok_or(HostError::Forbidden)?;
+            if p.manifest.id != id {
+                return Err(HostError::Forbidden);
+            }
+            let config = p.manifest.defaults();
+            Install {
+                source: row.source.into(),
+                current: Revision { package: p, config },
+                previous: None,
+                enabled: false,
+                generation: String::new(),
+            }
+        }
+        "remove" if m.confirm && row.installed.is_some() => {
+            c.execute(
+                "DELETE FROM plugin_installs WHERE life=?1 AND plugin=?2",
+                params![life, id],
+            )?;
+            return Ok(id);
+        }
+        action => {
+            let mut item = row.installed.take().ok_or(HostError::Forbidden)?;
+            match action {
+                "enable" if m.confirm && !item.enabled && python => item.enabled = true,
+                "disable" if item.enabled => item.enabled = false,
+                "configure" if m.config.is_some() => {}
+                "update"
+                    if version(&row.meta.version) > version(&item.package().manifest.version) =>
+                {
+                    let p = row.package.or(fetched).ok_or(HostError::Forbidden)?;
+                    let next = Revision {
+                        config: p.manifest.defaults(),
+                        package: p,
+                    };
+                    item.previous = Some(std::mem::replace(&mut item.current, next));
+                    item.enabled = false;
+                }
+                "rollback" if item.source == NATIVE => {
+                    item.current = item.previous.take().ok_or(StoreError::Stale)?;
+                    item.enabled = false;
+                }
+                _ => return Err(HostError::Bad("插件状态、确认或 Python 环境不满足该操作。")),
+            }
+            item
+        }
+    };
+    if let Some(config) = m.config {
+        if !matches!(m.action.as_str(), "configure" | "enable") {
+            return Err(HostError::Forbidden);
+        }
+        install.current.config = config;
+    }
+    install.generation = uuid::Uuid::new_v4().to_string();
+    install.check()?;
+    save(c, life, &install)?;
+    Ok(id)
+}

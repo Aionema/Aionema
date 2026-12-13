@@ -345,10 +345,12 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
     a.install(&h, "one");
     b.install_protocol(&h, "two", "gemini");
     activate_initial(&h, room, "one");
+    let private_id = other["id"].as_str().unwrap();
+    assert_eq!(details(&h, private_id)["binding"]["target"]["name"], "one");
     assert_eq!(
         h.post(
             "/api/profiles/active",
-            json!({"room":room,"name":"two","version":1})
+            json!({"room":private_id,"name":"two","version":1})
         )
         .status(),
         409
@@ -381,11 +383,11 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
         409
     );
     let other_login = h.login(ADMIN);
-    let mut second = req.clone();
-    second["id"] = json!(Uuid::new_v4());
+    // A pending review from a different conversation must expire on the same global switch.
+    let second = request(&h, private_id, "two");
     let other_preview = h
         .client
-        .post(format!("{}{}/reviews", h.url, path(room)))
+        .post(format!("{}{}/reviews", h.url, path(private_id)))
         .header("cookie", &other_login)
         .header("x-aionema-request", "console")
         .json(&second)
@@ -431,7 +433,7 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
                 .starts_with("shadow/")
         );
     }
-    assert_eq!(h.info()["profiles"]["by_room"][room], "one");
+    assert_eq!(h.info()["profiles"]["global_model"], "one");
     h.send(room, "before", "hello", None);
     let changed = h
         .post(&format!("{base}/activate"), json!({}))
@@ -440,6 +442,10 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
         .json::<Value>()
         .unwrap();
     assert_eq!(changed["version"], 2);
+    let elsewhere = details(&h, private_id);
+    assert_eq!(elsewhere["binding"]["version"], 2);
+    assert_eq!(elsewhere["binding"]["target"]["name"], "two");
+    assert!(elsewhere["history"][0]["review"].is_null());
     assert_eq!(
         h.post(&format!("{base}/activate"), json!({}))
             .json::<Value>()
@@ -455,7 +461,7 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
         .post(format!(
             "{}{}/reviews/{}/run",
             h.url,
-            path(room),
+            path(private_id),
             other_preview["id"].as_str().unwrap()
         ))
         .header("cookie", &other_login)
@@ -466,9 +472,9 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
     assert_eq!(other_run.status(), 409);
     drop(h);
     let h = Host::start(dir.path());
-    assert_eq!(h.info()["profiles"]["by_room"][room], "two");
+    assert_eq!(h.info()["profiles"]["global_model"], "two");
     assert_eq!(h.post(&format!("{base}/activate"), json!({})).status(), 409);
-    let rollback = format!("{}/rollback", path(room));
+    let rollback = format!("{}/rollback", path(private_id));
     assert_eq!(h.post(&rollback, json!({"version":1})).status(), 409);
     let restored = h
         .post(&rollback, json!({"version":2}))
@@ -530,10 +536,9 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
     assert_eq!(h.get(&audit).status(), 409);
     assert_eq!(details(&h, room)["history"][0]["version"], 4);
     assert_eq!(h.info()["life"], state["life"]);
-    assert_eq!(
-        details(&h, other["id"].as_str().unwrap())["binding"]["version"],
-        0
-    );
+    assert_eq!(details(&h, private_id)["binding"]["version"], 4);
+    assert_eq!(h.info()["profiles"]["global_model"], "two");
+    assert_eq!(h.info()["profiles"]["global_version"], 4);
 }
 
 #[test]
@@ -590,7 +595,7 @@ fn cancellation_and_configuration_changes_fence_shadow_calls() {
         .status(),
         409
     );
-    assert_eq!(h.info()["profiles"]["by_room"][&room], "left");
+    assert_eq!(h.info()["profiles"]["global_model"], "left");
     a.install(&h, "left");
     let detached = details(&h, &room);
     assert!(detached["binding"]["target"].is_null());
@@ -651,7 +656,7 @@ fn a_live_room_preserves_its_binding_and_later_detachment_across_restarts() {
     let h = Host::start(dir.path());
     assert_eq!(h.info()["life"], state["life"]);
     assert_eq!(details(&h, room)["binding"]["version"], 2);
-    assert!(h.info()["profiles"]["by_room"].get(room).is_none());
+    assert!(h.info()["profiles"]["global_model"].is_null());
 }
 
 #[test]
@@ -699,7 +704,7 @@ fn uncertain_model_calls_are_not_submitted_again_and_foreign_items_are_rejected(
     );
     assert_eq!(h.post(&format!("{api}/activate"), json!({})).status(), 409);
     assert_eq!((a.count(), b.count()), (1, 0));
-    assert_eq!(h.info()["profiles"]["by_room"][room], "one");
+    assert_eq!(h.info()["profiles"]["global_model"], "one");
     h.post("/api/logout", json!({})).error_for_status().unwrap();
     let fresh = h.login(ADMIN);
     assert_eq!(

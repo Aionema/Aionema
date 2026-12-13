@@ -31,7 +31,7 @@ pub(super) const TABLES: &[Table] = &[
         "TTTTTTt"
     ),
     table!("erased_sources", "fingerprint,recorded", "TI"),
-    table!("model_changes", "scope,version,record", "TIT"),
+    table!("model_changes", "life,version,record", "TIT"),
     table!(
         "archive_objects",
         "key_hash,scope,digest,status,event,record,namespace,files",

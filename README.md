@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.18"><strong>下载预览版 · Download 0.1.0-alpha.18</strong></a>
+  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.19"><strong>下载预览版 · Download 0.1.0-alpha.19</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -38,7 +38,7 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 **聊天与学习。** 表达、黑话、表情包、人物画像和记忆都有出处。部署者与授权管理员可按会话查看和检索，群成员通过聊天平台互动。QQ 和 Telegram 已通过本地协议验收，实群试点待指定。[聊天指南](docs/guides/chat.zh-CN.md) · [平台接入](docs/guides/platforms.zh-CN.md)
 
-**Chat and learning.** Inspect the source of a phrase, a sticker, a profile or a memory. Administrators can control collection and suggestions separately in each room. Members use their existing chat clients. QQ and Telegram have passed local protocol tests. [Chat guide](docs/guides/chat.en.md) · [Platform adapters](docs/guides/platforms.en.md)
+**Chat and learning.** Inspect the source of a phrase, a sticker, a profile or a memory. Administrators set learning and recommendation preferences independently for the whole life. Members use their existing chat clients. QQ and Telegram have passed local protocol tests. [Chat guide](docs/guides/chat.en.md) · [Platform adapters](docs/guides/platforms.en.md)
 
 **新的生命，独立的身份。** 每个分支都有自己的 LifeId，记录父主体和分叉点。本机模拟对话只写入分支。要研究改变记忆的效果，可以在限时研究会话中修订条目，预览实际模型输入。[独立生命分支](docs/guides/chat.zh-CN.md#life-branches) · [研究模式](docs/guides/research.zh-CN.md)
 
@@ -48,11 +48,23 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 **Two people, one name.** When two members share a display name, Aster can recall each person’s own promise. Ask about the shared name and it can ask which person you mean. [Group chat example](docs/guides/chat.en.md#speaker-recall)
 
+**同一个人格，走进不同的聊天。** 私聊里的一件开心事，可以改变 Aster 在群里说话时的心情。它在所有群聊和私聊里共享同一条人格状态，原始对话仍按来源和授权取用。模型、学习策略和插件只需为这个 LifeId 配置一次。
+
+**One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
+
+## 插件市场 · Plugin marketplace
+
+**直接在恒宇里找插件。** 搜索 MaiBot 目录，核对兼容范围后安装。也可以用原生 Python SDK 写一个命令。插件对该人格现在和将来加入的会话生效。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
+
+**Find plugins inside Aionema.** Search the MaiBot catalog, inspect the supported components and install a matching release. Build your own command with the native Python SDK. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+
+![恒宇插件市场 · Aionema marketplace](assets/screens/plugins.png)
+
 ## 让人格状态可以复验 · Inspect persistent personality
 
-**人格如何延续，下一句话由谁决定？** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 首次启用时自动下载，在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [查看八项读数](docs/guides/ethos.zh-CN.md#state-readout) · [选择分支的人格起点 · main](docs/guides/chat.zh-CN.md#branch-personality) · [用同一条邀请比较两种状态](docs/guides/research.zh-CN.md#personality-study) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
+**人格如何延续，下一句话由谁决定？** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) 首次启用时自动下载，在本机维护随经历变化的人格状态。每轮日常对话，外部大语言模型结合人格摘要和获准的记忆，决定怎么回应，也可以保持沉默。[启用持续人格](docs/guides/ethos.zh-CN.md#live-personality) · [查看八项读数](docs/guides/ethos.zh-CN.md#state-readout) · [选择分支的人格起点](docs/guides/chat.zh-CN.md#branch-personality) · [用同一条邀请比较两种状态](docs/guides/research.zh-CN.md#personality-study) · [离线研究](docs/guides/ethos.zh-CN.md#raw-text)
 
-**What changes from one conversation to the next?** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) downloads on first use and maintains an evolving personality state locally. Every live turn goes to the external language model, which considers the personality summary and authorized memories, plans a response and may choose silence. [Enable persistent personality](docs/guides/ethos.en.md#live-personality) · [View eight readings](docs/guides/ethos.en.md#state-readout) · [Choose a branch starting state · main](docs/guides/chat.en.md#branch-personality) · [Try one invitation with two states](docs/guides/research.en.md#personality-study) · [Offline research](docs/guides/ethos.en.md#raw-text)
+**What changes from one conversation to the next?** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) downloads on first use and maintains an evolving personality state locally. Every live turn goes to the external language model, which considers the personality summary and authorized memories, plans a response and may choose silence. [Enable persistent personality](docs/guides/ethos.en.md#live-personality) · [View eight readings](docs/guides/ethos.en.md#state-readout) · [Choose a branch starting state](docs/guides/chat.en.md#branch-personality) · [Try one invitation with two states](docs/guides/research.en.md#personality-study) · [Offline research](docs/guides/ethos.en.md#raw-text)
 
 **换台机器，接着聊。** 从生命档案恢复相同的 LifeId、记忆和旧对话。选择附带人格延续信息后，还能在同版本的另一台机器上重建 Ethos5M 状态。[单文件恢复](docs/guides/import.zh-CN.md#personality-continuation)
 
@@ -119,7 +131,7 @@ One observer learns a watchword from another. Both keep their own history. Repla
 | 用一份文件找回同一主体 · Restore the same life from one file | [生命档案](docs/guides/import.zh-CN.md#life-archive) | [Life archives](docs/guides/import.en.md#life-archive) |
 | 换机后延续人格 · Resume personality on a new host | [可选人格延续](docs/guides/import.zh-CN.md#personality-continuation) | [Continue Ethos5M](docs/guides/import.en.md#personality-continuation) |
 | 预览并带入 MaiBot 旧资料 · Review legacy profiles, phrases and memories | [旧档导入](docs/guides/import.zh-CN.md) | [Archive import](docs/guides/import.en.md) |
-| 按会话比较、切换和回退模型 · Compare, switch and restore a room model | [模型切换](docs/guides/providers.zh-CN.md#switch-model) | [Switching guide](docs/guides/providers.en.md#switch-model) |
+| 比较样本并切换主体模型 · Compare samples and switch the model for a life | [模型切换](docs/guides/providers.zh-CN.md#switch-model) | [Switching guide](docs/guides/providers.en.md#switch-model) |
 | 体验聊天回放，保存并唤醒 Aster · Watch the conversation and reopen a saved life | [聊天机器人用户指南](docs/guides/chat.zh-CN.md) | [Chat companion guide](docs/guides/chat.en.md) |
 | 比较两种提名策略，复核证据和成本 · Compare attention policies and audit their evidence and cost | [科研使用指南](docs/guides/research.zh-CN.md) | [Research guide](docs/guides/research.en.md) |
 | 换用自己的模型 · Replay with your model service | [模型服务接入](docs/guides/providers.zh-CN.md) | [Model providers](docs/guides/providers.en.md) |

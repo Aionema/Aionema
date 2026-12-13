@@ -3,6 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -
 WORKDIR /work
 COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
+COPY sdk ./sdk
 COPY assets/brand/aionema.svg ./assets/brand/aionema.svg
 ARG REVISION=unversioned
 ARG SOURCE_URL
@@ -14,11 +15,12 @@ RUN cargo build --locked --release --workspace --bins --features aionema-researc
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG REVISION=unversioned
 LABEL org.opencontainers.image.title="Aionema 恒宇" \
-      org.opencontainers.image.version="0.1.0-alpha.18" \
+      org.opencontainers.image.version="0.1.0-alpha.19" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/KohakuKirisame/Aionema" \
       org.opencontainers.image.revision=$REVISION
-RUN groupadd --system --gid 10001 aionema && useradd --system --uid 10001 --gid aionema --home-dir /data aionema \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 aionema && useradd --system --uid 10001 --gid aionema --home-dir /data aionema \
     && install -d -o aionema -g aionema /data /usr/share/doc/aionema
 COPY --from=build /work/target/release/aionema /work/target/release/aionema-replay /work/target/release/aionema-ledger /work/target/release/aionema-study /work/target/release/aionema-attention /work/target/release/aionema-reflect /work/target/release/aionema-society /work/target/release/aionema-import /work/target/release/aionema-ethos /usr/local/bin/
 COPY docs/guides/recall-policy.wat docs/guides/recall-policy.wasm /usr/share/doc/aionema/

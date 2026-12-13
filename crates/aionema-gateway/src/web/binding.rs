@@ -18,8 +18,11 @@ async fn detail(
         let mut ledger=app.ledger()?;let scope=resolve(&ledger,&room)?;
         app.settings()?.with_registry(&mut ledger,Some(&who),|_,registry,ledger|{
             let state=ledger.snapshot()?;let history=ledger.model_history(&scope)?;
-            let can_rollback=history.first().is_some_and(|last|last.previous.as_ref().is_none_or(|p|registry.get(&p.name)==Some(p)));
-            Ok(Json(json!({"life_id":state.birth().life_id,"binding":state.model_binding(&scope)?,"history":history,
+            let binding = state.model_binding(&scope)?;
+            let can_rollback = history.first().is_some_and(|last| last.version == binding.version
+                && last.previous != binding.target
+                && last.previous.as_ref().is_none_or(|p|registry.get(&p.name)==Some(p)));
+            Ok(Json(json!({"life_id":state.birth().life_id,"binding":binding,"history":history,
                 "can_rollback":can_rollback,"evidence":state.binding_evidence(&scope)?,"pending":ledger.pending_model_review(&who,&scope,&WallClock)?})))
         })
     }).await
@@ -259,12 +262,12 @@ async fn rollback(
         let scope = resolve(&ledger, &room)?;
         app.settings()?
             .with_registry(&mut ledger, Some(&who), |_, registry, ledger| {
-                Ok(Json(json!(ledger.rollback_room_model(
+                Ok(Json(json!(ledger.rollback_room_model_as(
                     &scope,
                     x.version,
                     x.restore_version,
                     registry,
-                    &who.operator,
+                    &who,
                     &WallClock
                 )?)))
             })

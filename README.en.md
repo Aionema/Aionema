@@ -10,7 +10,11 @@
 
 <p align="center"><a href="docs/guides/chat.en.md">Meet Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.en.md">Reproduce the study</a></p>
 
-**Preview 0.1.0-alpha.18** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.18) · [Deployment guide](docs/guides/deploy.en.md)
+**Preview 0.1.0-alpha.19** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.19) · [Deployment guide](docs/guides/deploy.en.md)
+
+**One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
+
+**Find plugins inside Aionema.** Search the MaiBot catalog, inspect the supported components and install a matching release. Build your own command with the native Python SDK. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
 
 ## A conversation that leaves a record
 
@@ -71,9 +75,9 @@ The south observer passes a watchword to the north observer. Later, the other ob
 
 **Research guide** — Replay the same events under both policies. Check which evidence entered the model, how many calls each policy made and which replies were delivered. [Reproduce the star-chart study](docs/guides/research.en.md)
 
-**Choose how a room learns and recalls.** Aster can keep learning a group's slang while the reply model stops receiving suggestions from the jargon catalog. The original conversation still supplies its authorized context. [Room learning settings](docs/guides/chat.en.md#catalog-settings)
+**Choose how Aster learns.** Learning and recommendation switches apply across the life. Aster can learn a group's slang while keeping it out of catalog suggestions. Authorized chat text remains available. [Learning settings](docs/guides/chat.en.md#catalog-settings)
 
-**What changes from one conversation to the next?** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) downloads on first use and maintains an evolving personality state locally. Every live turn goes to the external language model, which considers the personality summary and authorized memories, plans a response and may choose silence. [Enable persistent personality](docs/guides/ethos.en.md#live-personality) · [View eight readings](docs/guides/ethos.en.md#state-readout) · [Choose a branch starting state · main](docs/guides/chat.en.md#branch-personality) · [Try one invitation with two states](docs/guides/research.en.md#personality-study) · [Offline research](docs/guides/ethos.en.md#raw-text)
+**What changes from one conversation to the next?** [Ethos5M](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0) downloads on first use and maintains an evolving personality state locally. Every live turn goes to the external language model, which considers the personality summary and authorized memories, plans a response and may choose silence. [Enable persistent personality](docs/guides/ethos.en.md#live-personality) · [View eight readings](docs/guides/ethos.en.md#state-readout) · [Choose a branch starting state](docs/guides/chat.en.md#branch-personality) · [Try one invitation with two states](docs/guides/research.en.md#personality-study) · [Offline research](docs/guides/ethos.en.md#raw-text)
 
 Inspect the actual inference settings and check every prediction head against the publisher’s reference vectors. The first trained export passed all five supplied numerical cases.
 
@@ -85,7 +89,7 @@ A raw historical database can take the same route. A message without reliable re
 
 **Keep an identity across sealed backups.** Register the previous deployment once, then inspect its later snapshots and receipt evidence under the same LifeId in a read-only shadow console. [Offline continuity](docs/guides/import.en.md#offline-continuity)
 
-**Bring your own model.** Give the same conversation to OpenAI, DeepSeek, Qwen, Gemini or a self-hosted OpenAI-compatible service. Compare two services on the same checkpoint, switch one room, and return to an earlier binding with its conversation history intact. [Choose and compare model providers](docs/guides/providers.en.md#switch-model)
+**Bring your own model.** Choose OpenAI, DeepSeek, Qwen, Gemini or an OpenAI-compatible endpoint for this life. Compare services using selected evidence from one conversation, then switch the model for all chats. [Choose a provider](docs/guides/providers.en.md#switch-model)
 
 The default replay runs locally with synthetic events, fixed model choices and a simulated sender. Live QQ and Telegram pilots await a designated test room.
 

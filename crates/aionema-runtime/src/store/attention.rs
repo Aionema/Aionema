@@ -705,7 +705,7 @@ impl Ledger {
             return Ok(());
         };
         let binding = base.subject.model_version(&topic.scope);
-        let learning = base.subject.learning_version(&topic.scope);
+        let learning = base.subject.learning_version();
         if expected.is_some_and(|v| v != binding) {
             return Err(StoreError::Stale);
         }
@@ -735,7 +735,7 @@ impl Ledger {
             }
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
             let current = a.runnable(id, at).ok_or(StoreError::Stale)?;
-            if state.subject.learning_version(&topic.scope) != learning
+            if state.subject.learning_version() != learning
                 || state.subject.model_version(&topic.scope) != binding
                 || current.version != topic.version
                 || Attention::context(&state.subject, current, at) != ctx
@@ -839,7 +839,7 @@ impl Ledger {
             else {
                 return Ok(((), true));
             };
-            if state.subject.learning_version(&ctx.question.scope) != learning
+            if state.subject.learning_version() != learning
                 || state.subject.model_version(&ctx.question.scope) != binding
                 || state.subject.personality_version(&ctx.question.scope) != personality
                 || state.subject.admission_failure(&ctx.question).is_some()

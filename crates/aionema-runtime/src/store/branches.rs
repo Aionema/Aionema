@@ -338,7 +338,7 @@ impl Ledger {
         let mut record = Record::load(&tx, &parent, scope, who, &child.to_string())?;
         let owner = who.owner()?;
         record.validate(&tx, &parent, &owner)?;
-        if record.turn(turn, at, model, parent.subject.library.settings(scope))? {
+        if record.turn(turn, at, model, parent.subject.library.settings())? {
             record.save(&tx, "turn", at)?;
         }
         let view = record.view(&tx, &parent, &owner)?;

@@ -1,29 +1,29 @@
 # Optional Ethos5M personality inference
 
-Ethos5M is an optional local personality state machine. It evolves with the observations in a room. An external language model plans and writes each live response. Structured personality is the default. Download the weights and E5 snapshot on first activation or use your own installation. Training takes place outside Aionema.
+**Each LifeId has one persistent personality.** Structured personality is the default. When you enable Ethos5M, it incorporates authorized observations from all conversations into one local state in ledger order. An external language model plans each live turn and writes any reply. Download the weights and E5 snapshot on first activation or use your own installation. Training takes place outside Aionema.
 
 <a id="live-personality"></a>
 
-## Enable Ethos5M in a conversation
+## Enable Ethos5M for a life
 
-Ethos5M maintains a local personality state as each conversation unfolds. On every eligible turn, the external language model considers the authorized conversation and personality summary, decides whether to participate, and writes any reply. It can also wait, decline, stay silent or rest.
+Suppose Aster receives a private message and then a group invitation. The private experience may affect Aster’s mood when it sees the invitation. Each observation keeps its original audience and reply metadata. Memory retrieval stays within its source conversation. The group request carries the updated personality summary. **Sharing a personality does not automatically include private messages in group context.** The external model considers the authorized context and can reply, wait, decline, remain silent or rest.
 
 1. Start an [official package or Docker deployment](deploy.en.md). No model preparation is required. For source builds, enable `aionema-gateway/ethos5m`.
-2. Select a room, open **模型服务** and [bind an external model for planning and replies](providers.en.md#switch-model). Check the account, conversation and audience. **Once a model is bound, every eligible ordinary message can incur an inference charge, including group messages that do not mention the bot.**
-3. Under **本会话人格**, choose **启用 Ethos5M**. Review the scope, select the consent checkbox and choose **授权并启用**. This requires an authorized operator in everyday mode. Close any active research branch first.
-4. Send two new test messages. Return to **模型服务** to inspect **已纳入消息** and **查看授权与版本**. Restarting with the same data continues the same life and room. Switching language models preserves personality. The new provider receives subsequent summaries.
+2. Open **模型服务**, check the LifeId and [bind the external model](providers.en.md#switch-model) under **规划与回答**. The binding applies to all current and future conversations of this life. **Every eligible ordinary message can incur an inference charge, including group messages that do not mention the bot.**
+3. Under **持续人格**, choose **启用 Ethos5M**. Review the life, provider, permissions and costs. Select the consent checkbox and choose **授权并启用** once for all conversations. This requires an authorized operator in everyday mode. Close any active research branch first.
+4. Send one new message in each of two authorized test conversations. Return to **模型服务** and check **累计获准观察** and **查看授权与版本**. Both observations contribute to the same count. Restarting with the same data preserves the personality. Switching or rolling back the language model changes the provider for all conversations. The new provider receives subsequent summaries.
 
-![Room-specific personality consent](../../assets/screens/personality-consent.png)
+![Authorizing Ethos5M for all conversations of one LifeId](../../assets/screens/personality-consent.png)
 
 <a id="state-readout"></a>
 
 ### See what one message changed
 
-Open **模型服务 → 本会话人格 → 查看状态读数**. After the first eligible message, the change column compares the reading with the initial state. Send a second message and select **刷新读数** to compare it with the first. Opening or refreshing the panel stays local, leaves the message count unchanged and makes no language model request.
+Open **模型服务 → 持续人格 → 查看状态读数**. When starting fresh, the first observation is compared with the model’s initial state. Select **刷新读数** to compare the latest eligible observation with its predecessor. The two can come from different conversations. Opening or refreshing the panel stays local, leaves the count unchanged and makes no language model request.
 
 The eight rows show positive affect, negative affect, activation, stress, social approach, social avoidance, goal engagement and fatigue. These uncalibrated model signals can fall below zero or exceed one. Compare each row with its own previous value. Avoid interpreting them as percentages or assessments of participants.
 
-Only authorized operators in daily mode can view the current room. Switching rooms or closing the panel clears the display. An empty panel can mean no eligible observation yet, an older cache after an upgrade or a checkpoint that is no longer valid. The next eligible message rebuilds the state from the observations that remain authorized.
+Only authorized operators in daily mode can view the life’s readings. The panel omits message text. An empty panel can mean there is no eligible observation yet or the checkpoint is no longer valid. The next eligible message rebuilds the state from the observations that remain authorized.
 
 In research mode, compare four interventions on the same message from an authorized checkpoint. [Run a paired trial](research.en.md#personality-study)
 
@@ -33,9 +33,9 @@ In research mode, compare four interventions on the same message from an authori
 
 When you first confirm, Aionema downloads pinned releases of [Ethos5M on Hugging Face](https://huggingface.co/Kohaku2580/ethos-5m-open-v0.1.0/tree/edb7cfde1347b871c88051fb27b4a60f9914dbe8) and [multilingual-e5-small from its publisher](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3). The 23 installed files total **490.6 MiB**, mostly the E5 encoder. No Hugging Face account, token, Python installation or GPU is required. The Ethos5M weights are released under AGPL-3.0-only. E5 comes from its own repository.
 
-- Browsing the console or cancelling before confirmation leaves the network idle for model installation. After **授权并启用**, the dialog shows transfer progress. Dismissing progress lets the task continue. The host checks the login, room, personality version and provider binding again before activation. If you log out, change providers or pause the life, review the settings again. Completed downloads remain reusable.
-- The cache lives under `models/ethos-5m-open-v0.1.0-edb7cfde1347b871c88051fb27b4a60f9914dbe8/` in the data directory. Each installation shares one copy across rooms. Consent remains room-specific. On restart the host verifies and loads the cache without contacting Hugging Face. Live planning still needs access to the selected language model.
-- Check connectivity and free space if the download fails. Retry to reuse complete, verified files. A partially transferred file starts over. Aionema publishes the installation locally only after checking lengths, SHA-256 digests and loading the paired models. Disabling one room keeps the shared model files.
+- Browsing the console or cancelling before confirmation starts no download. After **授权并启用**, the dialog shows transfer progress. Dismissing progress lets the task continue. Before activation the host rechecks the login, LifeId, personality version and provider binding. If you log out, change providers or pause the life, review the settings again under **模型服务**. Completed downloads remain reusable.
+- The cache lives under `models/ethos-5m-open-v0.1.0-edb7cfde1347b871c88051fb27b4a60f9914dbe8/` in the data directory. Each installation keeps one copy. On restart the host verifies and loads the cache without contacting Hugging Face. Live planning still needs access to the selected language model.
+- Check connectivity and free space if the download fails. Retry to reuse complete, verified files. A partially transferred file starts over. Aionema publishes the installation locally only after checking lengths, SHA-256 digests and loading the paired models. Disabling Ethos5M keeps the local model files.
 - Supplying either `AIONEMA_ETHOS_BUNDLE` or `AIONEMA_ETHOS_E5` selects manual installation and protects those paths from replacement. A standalone core still supports preencoded probes. The training export and public package have different manifests and fixtures. To switch between them, explicitly turn off the previous personality, change paths, restart and enable a fresh state.
 
 For an offline check after download, set `MODEL_DIR` to the version directory above and run the following commands.
@@ -49,10 +49,10 @@ The public release uses new synthetic fixtures. The first command checks 92,445 
 
 ### Data and permissions
 
-- Normal activation starts with new observations in this room. Restoring a v2 archive also allows [explicit continuation of eligible observations](import.en.md#personality-continuation) from the same life. Chat history, learned entries and cross-room knowledge retain their existing permissions.
+- Normal activation starts with new, eligible observations from all conversations of this life. After restoring a v2 archive, you can [resume the life’s shared history](import.en.md#personality-continuation) with one confirmation. Chat history, learned entries and knowledge sharing retain their source and purpose restrictions.
 - The frozen encoder, memory projection and recurrent network run locally. The additional `personality` field contains the backend name, eight affect readings and their changes. These uncalibrated signals accompany the ordinary authorized chat context. Hidden tensors, fast weights and neural action rankings remain local.
 - The provider plans and returns any reply in one structured request. If the binding disappears or a call fails, live chat never substitutes a rule-based reply. An interrupted attempt is not automatically repeated. Reconnecting a provider lets new messages proceed. The host processes source and permission commands directly.
-- Choose **解绑模型** to suspend external planning. Choose **停用 Ethos5M** and confirm to return to structured personality with the same selected provider. Re-enabling starts a fresh state. Withdrawal, correction, confidentiality or erasure retires affected sources from future updates. Local erasure cannot recall requests already received by a provider.
+- Choose **解绑模型** to pause external planning across the life while retaining its personality state. **停用 Ethos5M** returns all conversations to structured personality with the same selected provider. Re-enabling starts a fresh state. Withdrawal, correction, confidentiality or erasure retires affected sources from future updates. Local erasure cannot recall requests already received by a provider.
 - Local checkpoints and retrieval vectors contain sensitive derived data. When a checkpoint is invalidated, the host rebuilds only from still-authorized observations. A single life archive omits local personality consent and caches. Rebind and opt in again on a new installation. Treat full data-directory backups as private.
 
 ### Research and everyday chat
@@ -133,7 +133,7 @@ With only `AIONEMA_ETHOS_BUNDLE` configured, the preencoded probe remains availa
 
 The example represents a synthetic observation and two candidates. Each event supplies 512 features comprising 384 semantic values, 32 metadata values, their 32 availability masks and a 64-dimensional authorized memory readout. A candidate has 416 features, combining its semantic vector with action metadata. A step supports up to 32 candidates. The caller sets each candidate's validity. Scores and auxiliary predictions remain local research outputs.
 
-The result includes the final state, readout, candidate scores, auxiliary heads and per-step ranking summaries. The best index refers to the original candidate order. The five individual tensors `f/a/p/i/P` occupy 68 KiB per allocated scope. Checkpoints also record asset bindings, version and event-chain information. Resume with the same LifeId, scope, branch and model bundle. Use an increasing stream position for the next event. Repeating the identical last frame preserves state. Idle advances decay time-dependent tensors. Padding preserves life time and state.
+The result includes the final state, readout, candidate scores, auxiliary heads and per-step ranking summaries. The best index refers to the original candidate order. The five tensors `f/a/p/i/P` occupy 68 KiB per offline experiment trajectory. Checkpoints also record asset bindings, version and event-chain information. Resume with the same LifeId, scope, branch and model bundle. Use an increasing stream position for the next experimental event. Repeating the identical last frame preserves state. Idle advances decay time-dependent tensors. Padding preserves life time and state.
 
 ```sh
 ./aionema-ethos replay /path/to/ethos-bundle next-observation.json --resume state-1.json --save state-2.json

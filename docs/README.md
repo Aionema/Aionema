@@ -5,8 +5,9 @@
 | 一键包与 Docker · Native packages and Docker | [部署指南](guides/deploy.zh-CN.md) | [Deployment guide](guides/deploy.en.md) |
 | 交给部署助手 · Install with a deployment assistant | [部署 Prompt](guides/deploy-prompt.zh-CN.md) | [Deployment prompt](guides/deploy-prompt.en.md) |
 | 管理台聊天、学习目录与主体重启 · Chat, inspect learned material and reopen a life | [聊天机器人用户指南](guides/chat.zh-CN.md) | [Chat companion guide](guides/chat.en.md) |
+| 插件市场与开发 · Plugin marketplace and SDK | [搜索、安装与开发](guides/plugins.zh-CN.md) | [Browse, install and develop](guides/plugins.en.md) |
 | 从获准的前史创建新 LifeId · Fork a life from selected history | [独立生命分支](guides/chat.zh-CN.md#life-branches) | [Independent life branches](guides/chat.en.md#life-branches) |
-| 子生命的独立人格起点 · Choose a child’s initial state (`main`) | [分支人格](guides/chat.zh-CN.md#branch-personality) | [Branch personality](guides/chat.en.md#branch-personality) |
+| 子生命的独立人格起点 · Choose a child’s initial state | [分支人格](guides/chat.zh-CN.md#branch-personality) | [Branch personality](guides/chat.en.md#branch-personality) |
 | 从单个文件恢复恒宇主体 · Restore a native life from one file | [生命档案](guides/import.zh-CN.md#life-archive) | [Life archives](guides/import.en.md#life-archive) |
 | 换机后延续人格 · Resume personality on a new host | [可选人格延续](guides/import.zh-CN.md#personality-continuation) | [Continue Ethos5M](guides/import.en.md#personality-continuation) |
 | 从旧档映射会话、预览并导入 · Review and import archived material | [旧档导入](guides/import.zh-CN.md) | [Archive import](guides/import.en.md) |

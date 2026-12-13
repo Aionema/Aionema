@@ -137,7 +137,7 @@ fn old_inflight_results_are_fenced_in_both_schedulers_and_usage_is_settled() {
         db.observe(event("question", &s), &Timestamp(2)).unwrap();
         let mut model = Interleave {
             peer: Ledger::open(&path).unwrap(),
-            scope: s.clone(),
+            scope: scope("other"),
         };
         let result = db.decide_with_binding("question", Some(1), &Timestamp(3), &mut model);
         let snap = db.snapshot().unwrap();
@@ -156,30 +156,144 @@ fn old_inflight_results_are_fenced_in_both_schedulers_and_usage_is_settled() {
     }
 }
 #[test]
-fn a_change_only_cancels_the_affected_outbox_and_fences_a_claimed_copy() {
+fn a_change_cancels_every_outbox_and_fences_a_claimed_copy_from_another_room() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = ledger(&dir.path().join("life.db"));
     let s = scope("alpha");
     let other = scope("other");
     db.select_room_model(&s, 0, Some(pin()), "operator", &Timestamp(1))
         .unwrap();
-    for (id, sc, stamp) in [("held", &s, 1), ("unrelated", &other, 0)] {
+    for (id, sc) in [("held", &s), ("other", &other)] {
         db.observe(event(id, sc), &Timestamp(2)).unwrap();
-        db.decide_with_binding(id, Some(stamp), &Timestamp(2), &mut Reply)
+        db.decide_with_binding(id, Some(1), &Timestamp(2), &mut Reply)
             .unwrap();
     }
     let frozen = db.snapshot().unwrap();
-    let claimed = frozen.subject.outbox.get("held").unwrap().clone();
+    assert!(frozen.queued_action("held").is_some());
+    let claimed = frozen.subject.outbox.get("other").unwrap().clone();
     db.select_room_model(&s, 1, None, "operator", &Timestamp(3))
         .unwrap();
     let live = db.snapshot().unwrap();
-    assert!(live.queued_action("unrelated").is_some());
+    assert!(live.queued_action("other").is_none());
     assert!(live.queued_action("held").is_none());
     assert!(matches!(
         live.subject.block_delivery(&claimed, 4),
         Some((Stage::EvidenceChanged, _))
     ));
     assert_eq!(live.birth().life_id, frozen.birth().life_id);
+}
+
+#[test]
+fn new_grants_share_one_model_version_and_cross_room_rollback_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life.db");
+    let mut db = ledger(&path);
+    let first = scope("alpha");
+    let private = Scope {
+        audience: Audience::Direct,
+        ..scope("late")
+    };
+    let registry = Registry::from([(pin().name, pin())]);
+    db.select_room_model(&first, 0, Some(pin()), "owner", &Timestamp(1))
+        .unwrap();
+    assert!(db.snapshot().unwrap().model_binding(&private).is_err());
+    db.grant_chat_scope(
+        Grant {
+            scope: private.clone(),
+            can_send: true,
+        },
+        &Timestamp(2),
+    )
+    .unwrap();
+    let active = db.snapshot().unwrap();
+    assert_eq!(active.model_bindings().len(), 3);
+    for view in active.model_bindings() {
+        assert_eq!((view.version, view.target), (1, Some(pin())));
+    }
+    assert!(
+        db.select_room_model(&private, 0, None, "owner", &Timestamp(3))
+            .is_err()
+    );
+    db.select_room_model(&private, 1, None, "owner", &Timestamp(3))
+        .unwrap();
+    drop(db);
+    let mut db = Ledger::open(&path).unwrap();
+    assert_eq!(db.snapshot().unwrap().global_model_binding().version, 2);
+    db.rollback_room_model(&first, 2, Some(1), &registry, "owner", &Timestamp(4))
+        .unwrap();
+    assert_eq!(
+        db.snapshot()
+            .unwrap()
+            .model_binding(&private)
+            .unwrap()
+            .target,
+        Some(pin())
+    );
+    assert_eq!(db.model_history(&private).unwrap().len(), 3);
+    db.sync_model_registry(&Registry::new(), &Timestamp(5))
+        .unwrap();
+    let retired = db.snapshot().unwrap();
+    assert!(
+        retired
+            .model_bindings()
+            .iter()
+            .all(|b| b.version == 4 && b.target.is_none())
+    );
+}
+
+#[test]
+fn a_research_login_cannot_change_the_selection_via_another_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = ledger(&dir.path().join("life.db"));
+    let who = editor::EditorIdentity {
+        operator: "reviewer".into(),
+        login: "same-login".into(),
+        expected_branch: None,
+    };
+    let room = scope("alpha");
+    let other = scope("other");
+    let now = Timestamp(2);
+    db.select_room_model_as(&room, 0, Some(pin()), &who, &now)
+        .unwrap();
+    let mut claim = event("profile", &room);
+    claim.text = "I like orchids".into();
+    db.observe(claim, &now).unwrap();
+    db.enable_editor(&who, &room, "branch-only", 100, &now)
+        .unwrap();
+    assert!(
+        db.select_room_model_as(&other, 1, None, &who, &now)
+            .is_err()
+    );
+    assert!(
+        db.rollback_room_model_as(&other, 1, None, &Registry::new(), &who, &now)
+            .is_err()
+    );
+    let request = ReviewRequest {
+        id: Uuid::new_v4(),
+        expected_version: 1,
+        candidate: ModelRef {
+            name: "candidate".into(),
+            ..pin()
+        },
+        objects: vec![],
+        prompts: std::array::from_fn(|i| format!("probe {i}")),
+    };
+    assert!(
+        db.prepare_model_review(&who, &other, request, 100, &now)
+            .is_err()
+    );
+    assert_eq!(db.snapshot().unwrap().global_model_binding().version, 1);
+    db.disable_editor(&who, Some(&room)).unwrap();
+    db.select_room_model_as(&other, 1, None, &who, &now)
+        .unwrap();
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .model_binding(&room)
+            .unwrap()
+            .target
+            .is_none()
+    );
 }
 
 #[test]

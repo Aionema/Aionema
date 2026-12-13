@@ -1,0 +1,282 @@
+//! Deployment-owner marketplace. Search and installation never execute code.
+//! A separate, explicit grant is scoped to a life across all of its current and future conversations.
+mod catalog;
+mod compat;
+mod market;
+mod package;
+mod runner;
+
+use super::*;
+use aionema_runtime::store::plugins as commands;
+use rusqlite::Connection;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Default)]
+pub(super) struct Host {
+    python: OnceLock<Option<PathBuf>>,
+    syncing: Mutex<()>,
+    executing: Mutex<()>,
+}
+impl Host {
+    fn python(&self) -> Option<&Path> {
+        self.python.get_or_init(runner::detect).as_deref()
+    }
+    fn execute(
+        &self,
+        installed: &market::Install,
+        storage: &runner::Storage,
+        call: runner::Invocation<'_>,
+    ) -> Result<runner::Outcome, HostError> {
+        let _slot = self
+            .executing
+            .try_lock()
+            .map_err(|_| HostError::Bad("本机插件正在运行，请稍后再试。"))?;
+        let python = self
+            .python()
+            .ok_or(HostError::Bad("运行插件需要 Python 3.10 或更新版本。"))?;
+        runner::run(
+            python,
+            installed.package(),
+            installed.config(),
+            storage,
+            call,
+        )
+    }
+}
+
+fn owner<T>(
+    app: &App,
+    who: &EditorIdentity,
+    work: impl FnOnce(&Connection, &Ledger, &str) -> Result<T, HostError>,
+) -> Result<T, HostError> {
+    if app.shadow {
+        return Err(HostError::Forbidden);
+    }
+    let db = app.ledger()?;
+    app.settings()?.with_login(who, |c| {
+        let owner: bool = c.query_row(
+            "SELECT owner FROM operators WHERE name=?1",
+            [&who.operator],
+            |r| r.get(0),
+        )?;
+        if !owner {
+            return Err(HostError::Forbidden);
+        }
+        db.check_life_operator(who, &WallClock)?;
+        let key = db.snapshot()?.birth().life_id.to_string();
+        work(c, &db, &key)
+    })
+}
+
+async fn list(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Query(q): Query<market::Search>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || {
+        owner(&app, &who, |c, _, key| {
+            Ok(Json(market::search(
+                c,
+                key,
+                q,
+                app.plugins.python().is_some(),
+            )?))
+        })
+    })
+    .await
+}
+
+async fn refresh(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+) -> Result<StatusCode, HostError> {
+    blocking(move || {
+        owner(&app, &who, |_, _, _| Ok(()))?;
+        let _slot = app
+            .plugins
+            .syncing
+            .try_lock()
+            .map_err(|_| HostError::Bad("目录正在同步。"))?;
+        let snapshot = catalog::refresh().map_err(HostError::PluginDirectory)?;
+        owner(&app, &who, |c, _, _| market::refresh(c, &snapshot))?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn import(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    body: Result<Json<package::Package>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, HostError> {
+    let Json(p) =
+        body.map_err(|_| HostError::Bad("请使用 SDK 生成的原生插件包，文件上限为 512 KiB。"))?;
+    blocking(move || {
+        owner(&app, &who, |c, _, _| market::import(c, &p))?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn manage(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(data): Json<market::Manage>,
+) -> Result<StatusCode, HostError> {
+    blocking(move || {
+        let download = owner(&app, &who, |c, _, key| {
+            market::requested_release(c, key, &data)
+        })?;
+        let fetched = if let Some(release) = download {
+            Some(compat::checked_release(&release, app.plugins.python())?)
+        } else {
+            None
+        };
+        owner(&app, &who, |c, db, key| {
+            if data.action == "enable" && db.snapshot()?.lifecycle() != Lifecycle::Active {
+                return Err(HostError::Forbidden);
+            }
+            let keep = matches!(data.action.as_str(), "enable" | "disable" | "configure");
+            let plugin = market::manage(c, key, data, fetched, app.plugins.python().is_some())?;
+            let current = if keep {
+                market::installed(c, key, &plugin)?
+            } else {
+                None
+            };
+            db.set_plugin_storage_generation(
+                &plugin,
+                current.as_ref().map(|p| p.generation.as_str()),
+            )?;
+            Ok(StatusCode::NO_CONTENT)
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invoke {
+    key: String,
+    version_token: String,
+    kind: String,
+    name: String,
+    text: String,
+}
+
+async fn invoke(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(data): Json<Invoke>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || {
+        let prepare = || {
+            owner(&app, &who, |c, db, key| {
+                if db.snapshot()?.lifecycle() != Lifecycle::Active {
+                    return Err(HostError::Forbidden);
+                }
+                market::for_debug(c, key, &data.key, &data.version_token)
+            })
+        };
+        let install = prepare()?;
+        let storage = runner::Storage::new();
+        let out = app.plugins.execute(
+            &install,
+            &storage,
+            runner::Invocation {
+                kind: &data.kind,
+                name: &data.name,
+                text: &data.text,
+            },
+        )?;
+        let fresh = prepare()?;
+        if fresh.generation != install.generation {
+            return Err(StoreError::Stale.into());
+        }
+        // Interactive trials leave storage and the outbound queue unchanged.
+        Ok(Json(json!({"text":out.text,"logs":out.logs})))
+    })
+    .await
+}
+
+/// A command is addressed to one exact plugin. No read API accepts the
+/// event object, the caller's credentials or the rest of the conversation.
+pub(super) fn plan(
+    app: &App,
+    db: &mut Ledger,
+    scope: &Scope,
+    id: &str,
+    plugin: &str,
+    name: &str,
+) -> Result<(), HostError> {
+    let settings = app.settings()?;
+    let admitted = settings.with_registry(db, None, |c, _, db| {
+        let snap = db.snapshot()?;
+        let key = snap.birth().life_id.to_string();
+        if scope.platform != "console"
+            && !app.local_simulation
+            && !snap
+                .model_binding(scope)?
+                .target
+                .is_some_and(|p| p.provider != "local")
+        {
+            return Ok(None);
+        }
+        let Some(item) = market::resolve_command(c, &key, plugin, name)? else {
+            return Ok(None);
+        };
+        let Some(claim) =
+            db.claim_plugin_command(scope, id, item.id(), &item.generation, &WallClock)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((key, item, claim)))
+    })?;
+    let Some((key, item, claim)) = admitted else {
+        db.skip_chat_decision(scope, id, &WallClock)?;
+        return Ok(());
+    };
+    let result = app.plugins.execute(
+        &item,
+        &claim.storage,
+        runner::Invocation {
+            kind: "command",
+            name: &claim.name,
+            text: &claim.text,
+        },
+    )?;
+    app.settings()?.with_plugin_host(|c| {
+        let fresh = market::resolve_command(c, &key, plugin, name)?.ok_or(StoreError::Stale)?;
+        if !fresh.enabled || fresh.generation != item.generation {
+            return Err(StoreError::Stale.into());
+        }
+        Ok(db.commit_plugin_command(claim, result.text, result.storage, &WallClock)?)
+    })
+}
+
+pub(super) fn suppressed(c: &Connection, db: &mut Ledger, id: &str) -> Result<bool, HostError> {
+    let snap = db.snapshot()?;
+    let Some(event) = snap.event(id) else {
+        return Ok(false);
+    };
+    let Some((plugin, name, _)) = commands::command(&event.text) else {
+        return Ok(false);
+    };
+    let life = snap.birth().life_id.to_string();
+    let active = market::resolve_command(c, &life, plugin, name)?;
+    Ok(db.guard_plugin_handoff(
+        id,
+        active.as_ref().map(|p| p.generation.as_str()),
+        &WallClock,
+    )?)
+}
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/plugins", get(list))
+        .route("/api/plugins/refresh", post(refresh))
+        .route("/api/plugins/import", post(import))
+        .route("/api/plugins/manage", post(manage))
+        .route("/api/plugins/invoke", post(invoke))
+        .layer(DefaultBodyLimit::max(512 * 1024))
+}

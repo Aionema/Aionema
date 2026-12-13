@@ -58,7 +58,9 @@ impl Settings {
           CREATE TABLE IF NOT EXISTS operators (name TEXT PRIMARY KEY, digest BLOB NOT NULL UNIQUE, owner INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS sessions (digest BLOB PRIMARY KEY, name TEXT NOT NULL REFERENCES operators(name) ON DELETE CASCADE, expires INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, config TEXT NOT NULL, secret TEXT);
-          CREATE TABLE IF NOT EXISTS room_models (room TEXT PRIMARY KEY, name TEXT NOT NULL REFERENCES profiles(name));
+          CREATE TABLE IF NOT EXISTS plugin_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1), refreshed INTEGER NOT NULL, snapshot TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS plugin_packages(id TEXT PRIMARY KEY, package TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS plugin_installs(life TEXT NOT NULL,plugin TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,plugin));
         ")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > 2 {
@@ -204,6 +206,19 @@ impl Settings {
         self.with_login(who, |_| operation())
     }
 
+    /// Keep a grant change ordered with invocation and account revocation.
+    pub(crate) fn with_plugin_host<T>(
+        &mut self,
+        operation: impl FnOnce(&Connection) -> Result<T, HostError>,
+    ) -> Result<T, HostError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = operation(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub(crate) fn with_branch_operator<T>(
         &mut self,
         who: &EditorIdentity,
@@ -286,9 +301,16 @@ impl Settings {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         if let Some(who) = who {
+            let path = self
+                .conn
+                .path()
+                .and_then(|path| Path::new(path).parent())
+                .map(crate::life_path)
+                .ok_or(HostError::Forbidden)?;
+            aionema_runtime::store::Ledger::open_read_only(path)?
+                .check_life_operator(who, &crate::WallClock)?;
             Self::login_expiry(&tx, who)?;
         }
-        tx.execute("DELETE FROM room_models WHERE name=?1", [name])?;
         tx.execute("INSERT INTO profiles VALUES (?1,?2,?3) ON CONFLICT(name) DO UPDATE SET config=excluded.config,secret=excluded.secret",
             params![name,serde_json::to_string(&config)?,key.filter(|k|!k.is_empty())])?;
         tx.execute("INSERT INTO profile_versions VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET generation=excluded.generation",

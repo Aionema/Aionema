@@ -217,7 +217,7 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
         )?;
     }
     snapshot::verify(db, head, head)?;
-    if !head.subject.continuations.is_empty() {
+    if head.subject.continuation.is_some() {
         require(!head.is_shadow() && head.lifecycle() != Lifecycle::Terminated)?;
         personality::continuation::validate(&head.subject)?;
     }
@@ -229,7 +229,7 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
         require(
             older.revision == row.get::<_, i64>(0)? && serde_json::to_string(&older)? == encoded,
         )?;
-        require(older.subject.continuations.is_empty())?;
+        require(older.subject.continuation.is_none())?;
         snapshot::verify(db, &older, head)?;
     }
     projections::verify(db, head)?;
@@ -272,18 +272,21 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
                 && hash(&r.get::<_, String>(2)?.to_ascii_lowercase()),
         )?;
     }
-    let mut q = db.prepare("SELECT scope,version,record FROM model_changes")?;
+    let life = head.birth().life_id.to_string();
+    let mut q = db.prepare("SELECT life,version,record FROM model_changes ORDER BY version")?;
     let mut cur = q.query([])?;
+    let mut version = 0;
     while let Some(r) = cur.next()? {
-        let scope: Scope = serde_json::from_str(&r.get::<_, String>(0)?)?;
+        version += 1;
         let change: binding::Change = serde_json::from_str(&r.get::<_, String>(2)?)?;
         require(
-            change.version > 0
+            r.get::<_, String>(0)? == life
+                && change.version == version
                 && change.version == r.get::<_, i64>(1)?
-                && change.version <= head.model_binding(&scope)?.version
                 && change.at <= head.committed_at,
         )?;
     }
+    require(version == head.global_model_binding().version)?;
     Ok(())
 }
 

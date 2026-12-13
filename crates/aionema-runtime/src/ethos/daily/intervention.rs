@@ -207,6 +207,7 @@ mod tests {
             topic: None,
         };
         let events = ["dawn", "noon"].map(|s| PersonalityEvent {
+            scope: scope.clone(),
             id: s.into(),
             text: s.into(),
             at: 100,

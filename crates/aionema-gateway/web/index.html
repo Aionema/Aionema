@@ -17,6 +17,7 @@
     <link rel="icon" href="/brand.svg" />
     <link rel="stylesheet" href="/app.css" />
     <script defer src="/app.js"></script>
+    <script defer src="/plugins.js"></script>
     <script defer src="/archive-review.js"></script>
     <script defer src="/life-archive.js"></script>
     <script defer src="/life-branches.js"></script>
@@ -84,6 +85,9 @@
           <button data-view="platforms">
             <span aria-hidden="true">↗</span>平台接入
           </button>
+          <button type="button" id="plugins-nav" data-view="plugins" hidden>
+            <span aria-hidden="true">▦</span>插件
+          </button>
           <button type="button" id="life-archive-open" aria-haspopup="dialog">
             <span aria-hidden="true">↓</span>生命档案
           </button>
@@ -111,7 +115,7 @@
         <header id="toolbar" class="toolbar">
           <div class="crumb">管理台 <span>/</span> <b id="crumb">会话</b></div>
           <div class="toolbar-actions">
-            <label class="sr" for="room">当前会话</label
+            <label class="sr" for="room" id="room-label">当前会话</label
             ><select id="room"></select
             ><button
               id="finder-open"
@@ -183,7 +187,7 @@
                 独立分支
               </button>
               <button id="chat-learning-settings" type="button" hidden>
-                会话设置
+                学习设置
               </button>
               <button id="model-shortcut" class="pill"></button>
             </div>
@@ -253,7 +257,7 @@
             </div>
             <div class="rowhead">
               <button id="library-learning-settings" type="button" hidden>
-                会话设置
+                学习设置
               </button>
               <button id="intake-open" type="button">从文件导入</button>
               <button id="archive-review-open" type="button">旧档核实</button>
@@ -301,6 +305,93 @@
           </div>
           <div class="platform-list" id="platform-list"></div>
         </section>
+        <section id="plugins" class="screen" aria-labelledby="plugins-title" hidden>
+          <div class="section-head">
+            <div>
+              <span class="sub" id="plugins-room"></span>
+              <h1 id="plugins-title">插件市场</h1>
+            </div>
+            <div class="rowhead" id="plugins-tools" hidden>
+              <button type="button" id="plugins-sync">同步 MaiBot 目录</button>
+              <button type="button" id="plugins-import-open" aria-haspopup="dialog">
+                导入原生包
+              </button>
+            </div>
+          </div>
+          <p id="plugins-notice" role="status" tabindex="-1"></p>
+          <button type="button" id="plugins-retry" hidden>重新读取</button>
+          <div id="plugins-market" hidden>
+            <p class="plugin-warning">
+              <strong>只启用你信任的插件。</strong>
+              插件在本机运行代码，独立进程不具备安全沙箱的隔离能力。安装不会执行代码，启用须单独授权。
+              安装、配置和授权适用于本主体所有现有和未来会话，插件业务数据按来源隔离。
+            </p>
+            <div class="rowhead" id="plugins-list-head">
+              <div id="plugins-views" role="group" aria-label="插件列表">
+                <button type="button" data-plugin-view="market" aria-pressed="true">市场</button>
+                <button type="button" data-plugin-view="installed" aria-pressed="false">已安装</button>
+                <button type="button" data-plugin-view="updates" aria-pressed="false">可更新</button>
+              </div>
+              <span id="plugins-snapshot" class="small"></span>
+            </div>
+            <form id="plugins-query" role="search" autocomplete="off">
+              <label class="sr" for="plugins-search">搜索插件</label>
+              <div class="plugin-searchbox">
+                <input id="plugins-search" type="search" placeholder="名称、ID、作者、描述或标签" />
+                <button type="submit" class="primary">搜索</button>
+                <button type="button" id="plugins-compatible" class="type-filter" aria-pressed="false">仅兼容</button>
+              </div>
+              <label class="sr" for="plugins-source">插件来源</label>
+              <select id="plugins-source">
+                <option value="all">全部来源</option>
+                <option value="aionema">Aionema</option>
+                <option value="maibot">MaiBot</option>
+              </select>
+              <label class="sr" for="plugins-category">插件分类</label>
+              <select id="plugins-category">
+                <option value="all">全部分类</option>
+                <option value="chat">聊天</option>
+                <option value="tool">工具</option>
+                <option value="media">多媒体</option>
+                <option value="management">管理</option>
+                <option value="integration">集成</option>
+                <option value="other">其他</option>
+              </select>
+              <label class="sr" for="plugins-status">兼容性</label>
+              <select id="plugins-status">
+                <option value="all">全部兼容状态</option>
+                <option value="compatible">兼容</option>
+                <option value="candidate">可检查</option>
+                <option value="inspected">可试运行</option>
+                <option value="unverified">未验证</option>
+                <option value="incompatible">不兼容</option>
+                <option value="withdrawn">已撤下</option>
+              </select>
+              <label class="sr" for="plugins-sort">排序方式</label>
+              <select id="plugins-sort">
+                <option value="default">默认排序</option>
+                <option value="name">按名称排序</option>
+                <option value="installed">已安装优先</option>
+              </select>
+            </form>
+            <p class="small" id="plugins-local">
+              搜索只查询本机目录。点击同步仅从 MaiBot 获取公开目录信息。
+            </p>
+            <p class="feedback" id="plugins-python" hidden>
+              未检测到 Python。可以安装兼容插件，启用和调试需要本机 Python。
+            </p>
+            <div class="rowhead" id="plugins-result-head">
+              <h2 tabindex="-1" id="plugins-count" aria-live="polite"></h2>
+              <button type="button" class="quiet" id="plugins-reset">重置筛选</button>
+            </div>
+            <div id="plugins-list" aria-labelledby="plugins-count"></div>
+            <nav id="plugins-pages" aria-label="插件翻页" hidden>
+              <button type="button" id="plugins-prev">上一页</button>
+              <span id="plugins-page"></span>
+              <button type="button" id="plugins-next">下一页</button>
+            </nav>
+          </div>
+        </section>
         <section
           id="models"
           class="screen"
@@ -309,7 +400,7 @@
         >
           <div class="section-head">
             <div>
-              <span class="sub">实例设置</span>
+              <span class="sub" id="models-life"></span>
               <h1 id="models-title">模型服务</h1>
             </div>
             <button id="add-model" class="primary">添加服务</button>
@@ -321,7 +412,7 @@
           >
             <div class="rowhead">
               <div>
-                <h2 id="personality-title">本会话人格</h2>
+                <h2 id="personality-title">持续人格</h2>
                 <p id="personality-scope"></p>
               </div>
               <span class="personality-actions">
@@ -345,6 +436,9 @@
             </div>
             <dl id="personality-summary" hidden></dl>
             <p id="personality-note"></p>
+            <p class="small" id="personality-privacy">
+              每个 LifeId 只有一个持续人格。私聊经历可能影响随后群聊中的情绪，消息原文仍按来源和用途授权。
+            </p>
             <p id="personality-status" role="status"></p>
             <div id="personality-transfer">
               <div id="personality-progress" hidden>
@@ -360,7 +454,7 @@
                 <button id="readout-refresh" type="button">刷新读数</button>
               </div>
               <table id="readout-table" hidden>
-                <caption>Ethos5M 的原始状态读数，尚未校准。</caption>
+                <caption>八项读数反映整个主体的状态，尚未校准。这里不显示消息原文。</caption>
                 <thead>
                   <tr>
                     <th scope="col">维度</th>
@@ -381,13 +475,40 @@
           </section>
           <h2 class="detail-title">规划与回答</h2>
           <p id="model-cost">
-            绑定后，外部大语言模型负责规划和回答，也可选择沉默。每条符合条件的普通消息都可能产生模型费用，包括未点名的群消息。
+            绑定、切换、解绑和回退会同时影响该主体所有现有和未来会话。外部大语言模型负责规划和回答，也可选择沉默。每条符合条件的普通消息都可能产生费用，包括未点名的群消息。
           </p>
+          <p class="small" id="model-sample-scope"></p>
           <div id="profile-list" class="profile-list"></div>
           <div id="binding-history"></div>
         </section>
       </main>
     </div>
+    <dialog id="plugins-import-dialog" aria-labelledby="plugins-import-title">
+      <header class="life-archive-heading">
+        <h2 id="plugins-import-title">导入原生插件包</h2>
+        <form method="dialog" class="dialog-close">
+          <button aria-label="关闭导入插件包">×</button>
+        </form>
+      </header>
+      <p>导入只将包加入本机目录，不执行代码。安装和启用会影响本主体所有现有和未来会话。请只安装你信任的插件。</p>
+      <form class="fields" id="plugins-import-form">
+        <label for="plugins-file">选择 .aionema-plugin 文件，最大 512 KiB</label>
+        <input type="file" id="plugins-file" accept=".aionema-plugin" required />
+        <p id="plugins-import-note" class="feedback" role="status"></p>
+        <button type="submit" class="primary" id="plugins-import" disabled>导入本机目录</button>
+      </form>
+    </dialog>
+    <dialog id="plugin-dialog" aria-labelledby="plugin-name">
+      <header class="life-archive-heading">
+        <h2 id="plugin-name" tabindex="-1"></h2>
+        <form method="dialog" class="dialog-close">
+          <button aria-label="关闭插件详情">×</button>
+        </form>
+      </header>
+      <p id="plugin-context" class="small"></p>
+      <p id="plugin-notice" role="status" tabindex="-1"></p>
+      <div id="plugin-body"></div>
+    </dialog>
     <dialog id="life-branches-dialog" aria-labelledby="life-branches-title">
       <header class="life-archive-heading">
         <h2 id="life-branches-title" tabindex="-1">独立生命分支</h2>
@@ -438,7 +559,7 @@
           <legend>选择共享前史</legend>
           <p class="small" id="branch-hint">
             只列出你在本机当前会话中提供、有来源记录且允许共享的表达、黑话、记忆和表情。最多选择
-            64 条，也可以从空白开始。
+            64 条，也可以从空白开始。只有父主体完整的人格经历都在这些资料的授权范围内，才能延续父检查点。
           </p>
           <div id="branch-sources" aria-describedby="branch-hint"></div>
         </fieldset>
@@ -618,7 +739,7 @@
             附带 Ethos5M 延续信息
           </label>
           <p id="life-archive-option-note" class="small">
-            存在可延续的记录时生成 v2 档案，仅附加本主体各会话获准观察的引用和模型指纹。恢复后须重新授权，使用相同版本的 Ethos5M 和 E5 在本机重放。
+            存在可延续的记录时生成 v2 档案。按时间顺序附加整个主体获准观察的引用和模型指纹。恢复后为该主体授权一次，使用相同版本的 Ethos5M 和 E5 在本机重放。
           </p>
         </div>
         <button type="button" id="life-archive-export">下载 .lifebundle</button>
@@ -652,9 +773,9 @@
       aria-labelledby="learning-settings-title"
     >
       <form method="dialog" class="dialog-close">
-        <button aria-label="关闭会话设置">×</button>
+        <button aria-label="关闭学习设置">×</button>
       </form>
-      <h2 id="learning-settings-title" tabindex="-1">会话设置</h2>
+      <h2 id="learning-settings-title" tabindex="-1">人格学习设置</h2>
       <p class="meta learning-scope" id="learning-settings-scope"></p>
       <p
         id="learning-settings-status"
@@ -671,11 +792,11 @@
           <p id="learning-settings-version" class="meta"></p>
         </div>
         <p class="meta">
-          自动学习从本会话的新消息中提取目录条目。回复时推荐决定已有条目是否进入回复的候选资料。
+          所有现有和未来的群聊、私聊共用这些开关。自动学习从获准的新消息提取目录条目，回复时推荐决定已有条目是否进入候选资料。
         </p>
         <div id="learning-settings-rows" class="learning-policy"></div>
         <p class="meta learning-boundaries">
-          关闭后，已有资料仍保留在学习目录。关闭黑话推荐后，主体仍能理解当前获准的聊天原文。
+          关闭后，已有资料仍保留在各自的学习目录。关闭黑话推荐后，主体仍能理解当前获准的聊天原文。
           跨会话知识共通、研究分支和旧档核实沿用各自的权限。
         </p>
         <section
@@ -684,12 +805,12 @@
           aria-labelledby="learning-settings-impact-title"
           hidden
         >
-          <h3 id="learning-settings-impact-title">待保存的变更</h3>
+          <h3 id="learning-settings-impact-title">将应用到该主体的全部会话</h3>
           <ul id="learning-settings-diff"></ul>
         </section>
         <div class="learning-actions">
           <button id="learning-settings-library" type="button">
-            查看学习目录
+            查看当前会话目录
           </button>
           <button id="learning-settings-default" type="button">
             恢复内置默认
@@ -756,7 +877,7 @@
       <form id="personality-form" autocomplete="off">
         <div id="personality-install" hidden>
           <strong id="personality-install-title"></strong>
-          <p>联网从 Hugging Face 下载。本机各会话共用，停用后保留文件。</p>
+          <p>联网从 Hugging Face 下载。文件保存在本机，停用后仍保留。</p>
           <div id="personality-sources"></div>
         </div>
         <div id="personality-transfer-dialog"></div>
@@ -795,7 +916,7 @@
           </fieldset>
           <p id="personality-continuity"></p>
           <p>
-            本会话选用的外部模型接收已授权的聊天上下文。人格数据只发送状态摘要，换模型后交给新模型。
+            各会话共用同一个人格。私聊经历可能影响群聊中的情绪。外部模型接收人格状态摘要和当前用途获准的上下文，原文权限不随人格共享。
           </p>
           <p>
             模型负责规划和回答，也可沉默。模型缺失或调用失败时，不用本机规则代答。
@@ -811,7 +932,7 @@
         </div>
         <div id="personality-stop" hidden>
           <p>
-            本会话将改用结构化人格，保留本机模型文件。<strong
+            该主体的所有现有和未来会话将改用结构化人格，保留本机模型文件。<strong
               >下次启用 Ethos5M 时，状态从头开始。</strong
             >
           </p>
@@ -834,8 +955,9 @@
       <form method="dialog" class="dialog-close">
         <button aria-label="关闭模型比较">×</button>
       </form>
-      <h2 id="binding-title">模型切换</h2>
+      <h2 id="binding-title">主体模型切换</h2>
       <p id="binding-route" class="detail-text"></p>
+      <p id="binding-scope" class="small"></p>
       <form id="binding-form" class="fields">
         <fieldset>
           <legend>交给两个模型的当前会话资料</legend>
@@ -931,7 +1053,7 @@
       <details id="intervention-setup" hidden>
         <summary>新建试验</summary>
         <p>
-          每次从研究检查点的获准观察重建人格。对照组与干预组使用相同的消息和检索结果，时间间隔为零。干预只影响这一步，不外发，不写入日常状态。每个分支最多记录 32 次。
+          每次只用当前会话在研究检查点获准的观察独立重放，不读取整个主体的实时人格状态。两组使用相同消息和检索结果，时间间隔为零。干预只影响这一步，不外发，不写入日常状态。每个分支最多记录 32 次。
         </p>
         <form id="intervention-form" class="fields" autocomplete="off">
           <fieldset id="intervention-inputs">
@@ -1098,7 +1220,7 @@
           ><button id="probe-run" type="button">调用模型一次</button>
         </div>
         <p class="small">
-          模型调用使用当前会话的服务与计费，出站结果只写模拟回执。
+          本次仅以当前会话取样，调用主体绑定的模型可能产生费用，出站结果只写模拟回执。
         </p>
         <p class="feedback" role="status"></p>
       </form>
@@ -1125,6 +1247,7 @@
         <button aria-label="取消新建">×</button>
       </form>
       <h2>新建会话</h2>
+      <p class="small" id="room-life"></p>
       <form id="room-form" class="fields">
         <label
           >入口<select name="platform">
@@ -1155,6 +1278,7 @@
         <button aria-label="取消添加">×</button>
       </form>
       <h2>添加模型服务</h2>
+      <p class="small" id="model-life"></p>
       <form id="model-form" class="fields">
         <label>配置名称<input name="name" required maxlength="80" /></label
         ><label

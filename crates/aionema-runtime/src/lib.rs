@@ -55,6 +55,11 @@ struct Queued {
     personality_version: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     personality_sources: Vec<String>,
+    /// Ordered storage dependencies followed by the invoking command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    plugin_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin_id: Option<String>,
     #[serde(default)]
     expected_chat: Option<Vec<(String, u64)>>,
     #[serde(default)]
@@ -81,13 +86,13 @@ fn is_zero_version(version: &i64) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subject {
     birth: Birth,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    bindings: Vec<store::binding::RoomBinding>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    personalities: Vec<store::personality::Control>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_binding: Option<store::binding::ModelBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    personality: Option<store::personality::Control>,
     // Inert archive references. They never authorize observation, model use or delivery.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    continuations: Vec<store::personality::continuation::Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continuation: Option<store::personality::continuation::Pending>,
     #[serde(default = "social::legacy")]
     social: social::Social,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,9 +128,9 @@ impl Subject {
     pub fn born(profile: BirthProfile, clock: &impl Clock, gate: Gate) -> Result<Self, Error> {
         Ok(Self {
             grants: None,
-            bindings: vec![],
-            personalities: vec![],
-            continuations: vec![],
+            model_binding: None,
+            personality: None,
+            continuation: None,
             social: social::Social::default(),
             persona: None,
             birth: Birth::register(profile, clock.now()).map_err(Error::Birth)?,
@@ -191,8 +196,8 @@ impl Subject {
         let disabled_learning = if stage == Stage::Observed {
             self.event(id)
                 .filter(|e| matches!(e.kind, EventKind::Message { .. }))
-                .map(|e| {
-                    let settings = self.library.settings(&e.scope);
+                .map(|_| {
+                    let settings = self.library.settings();
                     [
                         LearnedKind::Expression,
                         LearnedKind::Jargon,
@@ -653,9 +658,11 @@ impl Subject {
                 id.to_owned(),
                 Queued {
                     binding_version: self.model_version(&context.question.scope),
-                    learning_version: self.learning_version(&context.question.scope),
+                    learning_version: self.learning_version(),
                     personality_version: self.personality_version(&context.question.scope),
                     personality_sources,
+                    plugin_sources: Vec::new(),
+                    plugin_id: None,
                     knowledge: context.knowledge.iter().map(|s| s.permit.clone()).collect(),
                     expected_chat,
                     expected_evidence,
@@ -688,9 +695,12 @@ impl Subject {
 
     fn block_delivery(&self, queued: &Queued, at: i64) -> Option<(Stage, Vec<String>)> {
         let id = &queued.action.question;
+        if !store::plugins::sources_valid(self, queued) {
+            return Some((Stage::SendDenied, queued.evidence.clone()));
+        }
         if self.event(id).is_none()
             || self.model_version(&queued.action.scope) != queued.binding_version
-            || self.learning_version(&queued.action.scope) != queued.learning_version
+            || self.learning_version() != queued.learning_version
             || self.personality_version(&queued.action.scope) != queued.personality_version
             || (!cfg!(feature = "ethos5m") && !queued.personality_sources.is_empty())
             || self

@@ -1,0 +1,514 @@
+//! Native acceptance of explicit commands. Plugins receive no conversation
+//! context and cannot acquire a delivery lease or modify the subject.
+use super::*;
+use crate::{Choice, Context, EventKind, Stage};
+use aionema_life::Scope;
+use std::collections::BTreeMap;
+
+pub type Storage = BTreeMap<String, String>;
+
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS plugin_command_state(
+        room TEXT NOT NULL,plugin TEXT NOT NULL,generation TEXT NOT NULL,
+        storage TEXT NOT NULL,basis TEXT NOT NULL,PRIMARY KEY(room,plugin));
+        CREATE TABLE IF NOT EXISTS plugin_command_calls(
+        event TEXT PRIMARY KEY,room TEXT NOT NULL,plugin TEXT NOT NULL,generation TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
+/// An empty plugin id asks the host to resolve a unique enabled command.
+pub fn command(text: &str) -> Option<(&str, &str, &str)> {
+    let line = text.trim().strip_prefix('/')?;
+    let (head, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let (id, name) = match head.split_once(':') {
+        Some(("", _)) => return None,
+        Some(pair) => pair,
+        None if matches!(head, "source" | "knowledge") => return None,
+        None => ("", head),
+    };
+    if (!id.is_empty() && !(3..=80).contains(&id.len()))
+        || !(1..=48).contains(&name.len())
+        || !name.as_bytes()[0].is_ascii_lowercase()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    {
+        return None;
+    }
+    Some((id, name, args.trim()))
+}
+
+pub struct CommandClaim {
+    pub storage: Storage,
+    pub name: String,
+    pub text: String,
+    scope: Scope,
+    event: String,
+    plugin: String,
+    revision: i64,
+    life: LifeId,
+    generation: String,
+    basis: Vec<String>,
+}
+
+struct Answer(String);
+impl Model for Answer {
+    fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+        Ok(if self.0.trim().is_empty() {
+            Choice::Silence
+        } else {
+            Choice::Reply(std::mem::take(&mut self.0))
+        })
+    }
+}
+
+fn allowed(s: &Subject, scope: &Scope, id: &str, plugin: &str) -> bool {
+    s.event(id).is_some_and(|e| {
+        e.scope == *scope
+            && matches!(e.kind, EventKind::Message { .. })
+            && command(&e.text).is_some_and(|(target, _, _)| target.is_empty() || target == plugin)
+    }) && s.grant(scope).is_some_and(|g| g.can_send)
+        && !s.withdrawn(id)
+        && !s.social.holds.contains_key(id)
+        && !s.social.superseded.contains_key(id)
+}
+
+/// A storage-derived reply must keep its own inputs even when the plugin
+/// clears its keys. Both delivery transactions recheck this exact dependency set.
+pub(crate) fn sources_valid(subject: &Subject, queued: &crate::Queued) -> bool {
+    let id = &queued.action.question;
+    let Some((target, _, _)) = subject
+        .event(id)
+        .filter(|e| matches!(e.kind, EventKind::Message { .. }))
+        .and_then(|event| command(&event.text))
+    else {
+        return queued.plugin_sources.is_empty() && queued.plugin_id.is_none();
+    };
+    let Some(plugin) = queued.plugin_id.as_deref() else {
+        return false;
+    };
+    (target.is_empty() || target == plugin)
+        && queued.plugin_sources.last() == Some(id)
+        && queued
+            .plugin_sources
+            .iter()
+            .all(|source| allowed(subject, &queued.action.scope, source, plugin))
+}
+
+fn memory(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    scope: &Scope,
+    plugin: &str,
+    generation: &str,
+) -> Result<(Storage, Vec<String>)> {
+    let row: Option<(String, String)> = tx.query_row(
+        "SELECT storage,basis FROM plugin_command_state WHERE room=?1 AND plugin=?2 AND generation=?3",
+        params![serde_json::to_string(scope)?, plugin, generation],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    let Some((encoded, basis)) = row else {
+        return Ok((Storage::new(), vec![]));
+    };
+    let basis: Vec<String> = serde_json::from_str(&basis)?;
+    if basis
+        .iter()
+        .any(|id| !allowed(&state.subject, scope, id, plugin))
+    {
+        return Err(StoreError::Stale);
+    }
+    Ok((serde_json::from_str(&encoded)?, basis))
+}
+
+impl Ledger {
+    pub fn check_life_operator(
+        &self,
+        who: &editor::EditorIdentity,
+        clock: &impl Clock,
+    ) -> Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        let at = clock.now();
+        state.check_time(at)?;
+        let floor: i64 = tx.query_row("SELECT wall_floor FROM life", [], |r| r.get(0))?;
+        if state.is_shadow() || state.lifecycle == Lifecycle::Terminated || at < floor {
+            return Err(Error::Scope.into());
+        }
+        editor::life_operator(&tx, &state, who, at)
+    }
+
+    /// Rotate a same-version grant without changing its values or evidence.
+    /// Removal and incompatible replacements pass None to retire the storage.
+    pub fn set_plugin_storage_generation(
+        &self,
+        plugin: &str,
+        generation: Option<&str>,
+    ) -> Result<()> {
+        if let Some(generation) = generation {
+            if generation.trim().is_empty() {
+                return Err(Error::InvalidEvent.into());
+            }
+            self.connection.execute(
+                "UPDATE plugin_command_state SET generation=?2 WHERE plugin=?1",
+                params![plugin, generation],
+            )?;
+        } else {
+            self.connection
+                .execute("DELETE FROM plugin_command_state WHERE plugin=?1", [plugin])?;
+        }
+        Ok(())
+    }
+
+    pub fn plugin_storage(&self, scope: &Scope, plugin: &str, generation: &str) -> Result<Storage> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        state.active()?;
+        if !state.subject.grant(scope).is_some_and(|g| g.can_send) {
+            return Err(Error::Scope.into());
+        }
+        Ok(memory(&tx, &state, scope, plugin, generation)?.0)
+    }
+
+    /// Reserve before starting the process. Losing the response never retries a side effect.
+    pub fn claim_plugin_command(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        plugin: &str,
+        generation: &str,
+        clock: &impl Clock,
+    ) -> Result<Option<CommandClaim>> {
+        self.change_in_room(clock, "claim_plugin", scope, |tx, state, at| {
+            if !state.needs_plan(id) {
+                return Ok((None, false));
+            }
+            state.active()?;
+            editor::writable(tx, scope, at)?;
+            if generation.is_empty()
+                || !allowed(&state.subject, scope, id, plugin)
+                || state.subject.closed(id, at).is_some()
+            {
+                return Err(Error::Scope.into());
+            }
+            let event = state.event(id).ok_or(StoreError::Stale)?;
+            let (target, name, text) = command(&event.text).ok_or(Error::InvalidEvent)?;
+            if plugin.is_empty() || (!target.is_empty() && target != plugin) || text.len() > 4096 {
+                return Err(Error::InvalidEvent.into());
+            }
+            let (storage, basis) = memory(tx, state, scope, plugin, generation)?;
+            let claim = CommandClaim {
+                scope: scope.clone(),
+                event: id.into(),
+                plugin: plugin.into(),
+                revision: state.revision + 1,
+                life: state.birth().life_id,
+                generation: generation.into(),
+                name: name.into(),
+                text: text.into(),
+                storage,
+                basis,
+            };
+            tx.execute(
+                "INSERT INTO plugin_command_calls VALUES(?1,?2,?3,?4)",
+                params![id, serde_json::to_string(scope)?, plugin, generation],
+            )?;
+            state.subject.pending.remove(id);
+            if let Some(attention) = &mut state.attention {
+                attention.claimed_for_delivery(id);
+            }
+            state
+                .subject
+                .log(at, id, Stage::PluginRequested, vec![id.into()]);
+            Ok((Some(claim), true))
+        })
+    }
+
+    pub fn commit_plugin_command(
+        &mut self,
+        claim: CommandClaim,
+        reply: String,
+        storage: Storage,
+        clock: &impl Clock,
+    ) -> Result<()> {
+        let scope = claim.scope.clone();
+        let id = &claim.event;
+        self.change_in_room(clock, "plugin_result", &scope, |tx, state, at| {
+            state.active()?;
+            editor::writable(tx, &scope, at)?;
+            if state.revision != claim.revision
+                || state.birth().life_id != claim.life
+                || !allowed(&state.subject, &scope, id, &claim.plugin)
+                || claim
+                    .basis
+                    .iter()
+                    .any(|source| !allowed(&state.subject, &scope, source, &claim.plugin))
+                || state.subject.closed(id, at).is_some()
+            {
+                return Err(StoreError::Stale);
+            }
+            let encoded = serde_json::to_string(&storage)?;
+            if reply.len() > 4096
+                || encoded.len() > 16384
+                || storage.len() > 32
+                || storage.iter().any(|(k, v)| k.len() > 48 || v.len() > 1024)
+            {
+                return Err(Error::InvalidEvent.into());
+            }
+            let turn = state.subject.prepare_turn(id, at, &mut Answer(reply))?;
+            state.subject.finish_turn(id, at, turn)?;
+            let mut basis = claim.basis;
+            if let Some(queued) = state.subject.outbox.get_mut(id) {
+                queued.plugin_sources.clone_from(&basis);
+                queued.plugin_sources.push(id.clone());
+                queued.plugin_id = Some(claim.plugin.clone());
+                for source in &basis {
+                    if !queued.evidence.contains(source) {
+                        queued.evidence.push(source.clone());
+                    }
+                }
+            }
+            if let Some(row) = state.subject.trace.last_mut().filter(|r| r.event == *id) {
+                for source in &basis {
+                    if !row.evidence.contains(source) {
+                        row.evidence.push(source.clone());
+                    }
+                }
+            }
+            if !storage.is_empty() {
+                basis.push(id.clone());
+                if basis.len() > 1024 {
+                    return Err(StoreError::Budget("plugin state history limit reached"));
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO plugin_command_state VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        serde_json::to_string(&scope)?,
+                        claim.plugin,
+                        claim.generation,
+                        encoded,
+                        serde_json::to_string(&basis)?
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM plugin_command_state WHERE room=?1 AND plugin=?2",
+                    params![serde_json::to_string(&scope)?, claim.plugin],
+                )?;
+            }
+            Ok(((), true))
+        })
+    }
+
+    /// Fail closed at handoff if an operator has changed the grant since planning.
+    pub fn guard_plugin_handoff(
+        &mut self,
+        id: &str,
+        generation: Option<&str>,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        self.change(clock, "plugin_guard", |tx, state, at| {
+            let Some(event) = state.event(id) else {
+                return Ok((false, false));
+            };
+            let Some(_) = command(&event.text) else {
+                return Ok((false, false));
+            };
+            let Some(queued) = state.subject.outbox.get(id) else {
+                return Ok((false, false));
+            };
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM plugin_command_calls
+                 WHERE event=?1 AND generation=?2 AND room=?3 AND plugin=?4)",
+                params![
+                    id,
+                    generation,
+                    serde_json::to_string(&event.scope)?,
+                    queued.plugin_id
+                ],
+                |r| r.get(0),
+            )?;
+            if current && sources_valid(&state.subject, queued) {
+                return Ok((false, false));
+            }
+            let queued = state.subject.outbox.remove(id).ok_or(StoreError::Stale)?;
+            state
+                .subject
+                .log(at, id, Stage::SendDenied, queued.evidence);
+            Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
+            Ok((true, true))
+        })
+    }
+}
+
+/// A retained key can depend on any previous command. Invalidate the whole
+/// affected storage record atomically instead of guessing at individual fields.
+pub(super) fn retire(
+    tx: &Transaction<'_>,
+    state: &mut Snapshot,
+    operation: &str,
+    scope: Option<&Scope>,
+) -> Result<()> {
+    if !matches!(
+        operation,
+        "observe"
+            | "chat_observe"
+            | "chat_recall"
+            | "erase_evidence"
+            | "grant_chat_scope"
+            | "terminate"
+            | "knowledge_revocation"
+            | "catalog_repair"
+    ) {
+        return Ok(());
+    }
+    if state.lifecycle == Lifecycle::Terminated {
+        tx.execute_batch("DELETE FROM plugin_command_state; DELETE FROM plugin_command_calls;")?;
+        return Ok(());
+    }
+    let room = scope.map(serde_json::to_string).transpose()?;
+    let mut q = tx.prepare(
+        "SELECT room,plugin,basis FROM plugin_command_state WHERE ?1 IS NULL OR room=?1",
+    )?;
+    let records = q
+        .query_map([&room], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    for (key, plugin, basis) in records {
+        let scope: Scope = serde_json::from_str(&key)?;
+        if serde_json::from_str::<Vec<String>>(&basis)?
+            .iter()
+            .any(|id| !allowed(&state.subject, &scope, id, &plugin))
+        {
+            tx.execute(
+                "DELETE FROM plugin_command_state WHERE room=?1 AND plugin=?2",
+                params![key, plugin],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aionema_life::{Audience, Grant};
+
+    #[test]
+    fn a_plugin_command_keeps_its_own_route_and_requires_every_prior_storage_source() {
+        const PLUGIN: &str = "knowledge.demo";
+        const AT: Timestamp = Timestamp(10);
+        let scope = Scope {
+            platform: "console".into(),
+            account: "local".into(),
+            audience: Audience::Group,
+            conversation: "test".into(),
+            topic: None,
+        };
+        let message = |id: &str, speaker: &str, text: &str| Event {
+            version: crate::EVENT_VERSION,
+            id: id.into(),
+            scope: scope.clone(),
+            speaker: speaker.into(),
+            text: text.into(),
+            platform_time: None,
+            kind: EventKind::Message {
+                reply_to: None,
+                display: "Participant".into(),
+                addressed: false,
+                deadline: 100,
+                media: None,
+            },
+        };
+        for hold in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let profile = BirthProfile {
+                name: "Synthetic".into(),
+                source: "native/test".into(),
+                grants: vec![Grant {
+                    scope: scope.clone(),
+                    can_send: true,
+                }],
+            };
+            let mut db =
+                Ledger::create(tmp.path().join("life"), profile, &AT, Gate::MentionsOnly).unwrap();
+            db.transition(Lifecycle::Active, &AT).unwrap();
+            db.observe(message("first", "a", "/knowledge.demo:remember comet"), &AT)
+                .unwrap();
+            assert!(
+                db.snapshot()
+                    .unwrap()
+                    .subject
+                    .control_feedback("first")
+                    .is_none()
+            );
+            let first = db
+                .claim_plugin_command(&scope, "first", PLUGIN, "one", &AT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(first.text, "comet");
+            let values = Storage::from([("word".into(), "comet".into())]);
+            db.commit_plugin_command(first, String::new(), values.clone(), &AT)
+                .unwrap();
+            db.set_plugin_storage_generation(PLUGIN, Some("two"))
+                .unwrap();
+            assert!(db.plugin_storage(&scope, PLUGIN, "one").unwrap().is_empty());
+            db.observe(message("foreign", "b", "/knowledge hold first"), &AT)
+                .unwrap();
+            assert_eq!(db.plugin_storage(&scope, PLUGIN, "two").unwrap(), values);
+
+            db.observe(message("second", "a", "/knowledge.demo:recall"), &AT)
+                .unwrap();
+            let second = db
+                .claim_plugin_command(&scope, "second", PLUGIN, "two", &AT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(second.storage, values);
+            // Even a read-and-delete command has a reply derived from the old value.
+            let next = if hold { Storage::new() } else { values };
+            db.commit_plugin_command(second, "comet".into(), next, &AT)
+                .unwrap();
+            assert!(!db.guard_plugin_handoff("second", Some("two"), &AT).unwrap());
+            let claimed = db.snapshot().unwrap().subject.outbox["second"].clone();
+            if hold {
+                db.observe(message("hold", "a", "/knowledge hold first"), &AT)
+                    .unwrap();
+            } else {
+                db.recall_chat(
+                    Event {
+                        kind: EventKind::Withdraw {
+                            question: "first".into(),
+                        },
+                        ..message("withdraw", "a", "recalled")
+                    },
+                    &AT,
+                )
+                .unwrap();
+            }
+            assert!(db.plugin_storage(&scope, PLUGIN, "two").unwrap().is_empty());
+            assert!(
+                db.snapshot()
+                    .unwrap()
+                    .subject
+                    .block_delivery(&claimed, AT.0)
+                    .is_some()
+            );
+            assert!(db.guard_plugin_handoff("second", Some("two"), &AT).unwrap());
+            assert_eq!(
+                db.delivery_status("second").unwrap(),
+                Some(DeliveryStatus::Suppressed)
+            );
+            assert!(!db.snapshot().unwrap().queued_reply("second"));
+        }
+    }
+}

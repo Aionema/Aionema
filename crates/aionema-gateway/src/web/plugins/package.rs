@@ -1,0 +1,195 @@
+//! Declarative native packages. Parsing or installing never imports Python.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) const EXAMPLE: &str = "aionema.starlight";
+pub(super) type Config = BTreeMap<String, Value>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Component {
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Setting {
+    pub key: String,
+    pub label: String,
+    pub kind: String,
+    pub default: Value,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Manifest {
+    pub format: String,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub license: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub components: Vec<Component>,
+    pub settings: Vec<Setting>,
+    pub capabilities: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Package {
+    pub manifest: Manifest,
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<super::compat::Proof>,
+}
+
+pub(super) fn sha(data: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(data.as_ref()))
+}
+
+pub(super) fn version(value: &str) -> Option<[u32; 3]> {
+    let parse = |s: &str| {
+        if s.is_empty()
+            || (s.starts_with('0') && s.len() != 1)
+            || !s.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        s.parse::<u32>().ok()
+    };
+    let mut fields = value.split('.');
+    let result = [
+        parse(fields.next()?)?,
+        parse(fields.next()?)?,
+        parse(fields.next()?)?,
+    ];
+    fields.next().is_none().then_some(result)
+}
+pub(super) fn valid_name(name: &str) -> bool {
+    (1..=48).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+fn label(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= limit
+        && !value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
+impl Setting {
+    fn accepts(&self, value: &Value) -> bool {
+        match self.kind.as_str() {
+            "text" => value.as_str().is_some_and(|s| s.len() <= 1024),
+            "integer" => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+            "boolean" => value.is_boolean(),
+            _ => false,
+        }
+    }
+}
+
+impl Manifest {
+    pub fn defaults(&self) -> Config {
+        self.settings
+            .iter()
+            .map(|s| (s.key.clone(), s.default.clone()))
+            .collect()
+    }
+    pub fn validate_config(&self, values: &Config) -> Result<(), HostError> {
+        if self.settings.len() != values.len()
+            || !self
+                .settings
+                .iter()
+                .all(|s| values.get(&s.key).is_some_and(|v| s.accepts(v)))
+        {
+            return Err(HostError::Bad("插件设置的字段、类型或长度不符合清单。"));
+        }
+        if self.id == super::compat::BIRTHDAY {
+            super::compat::validate_config(values)?;
+        }
+        Ok(())
+    }
+    pub fn allows(&self, cap: &str) -> bool {
+        self.capabilities.iter().any(|v| v == cap)
+    }
+    pub fn component(&self, kind: &str, name: &str) -> bool {
+        self.components
+            .iter()
+            .any(|c| c.kind == kind && c.name == name)
+    }
+}
+
+impl Package {
+    pub fn example() -> Result<Self, HostError> {
+        let package = Self {
+            upstream: None,
+            manifest: serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../sdk/python/examples/starlight/manifest.json"
+            )))?,
+            code: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../sdk/python/examples/starlight/plugin.py"
+            ))
+            .into(),
+        };
+        package.validate()?;
+        Ok(package)
+    }
+    pub fn digest(&self) -> Result<String, HostError> {
+        Ok(sha(serde_json::to_vec(self)?))
+    }
+    pub fn validate(&self) -> Result<(), HostError> {
+        let m = &self.manifest;
+        let mut components = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        let mut capabilities = BTreeSet::new();
+        let valid = (m.format == "aionema.plugin.v1" && self.upstream.is_none()
+            || m.format == "maibot.plugin.v2" && self.upstream.is_some())
+            && (3..=80).contains(&m.id.len())
+            && (m.id.as_bytes()[0].is_ascii_lowercase() || self.upstream.is_some())
+            && m.id.bytes().all(|c| {
+                c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, b'.' | b'-' | b'_')
+                    || self.upstream.is_some() && c.is_ascii_uppercase()
+            })
+            && version(&m.version).is_some()
+            && label(&m.name, 100)
+            && label(&m.author, 100)
+            && label(&m.license, 80)
+            && label(&m.description, 1000)
+            && m.tags.len() <= 8
+            && m.tags.iter().all(|t| label(t, 40))
+            && (1..=16).contains(&m.components.len())
+            && m.components.iter().all(|c| {
+                matches!(c.kind.as_str(), "command" | "tool" | "event")
+                    && valid_name(&c.name)
+                    && label(&c.description, 200)
+                    && components.insert((&c.kind, &c.name))
+            })
+            && m.settings.len() <= 16
+            && m.settings.iter().all(|s| {
+                valid_name(&s.key)
+                    && keys.insert(&s.key)
+                    && label(&s.label, 200)
+                    && s.accepts(&s.default)
+            })
+            && m.capabilities.iter().all(|c| {
+                matches!(c.as_str(), "reply" | "storage" | "log") && capabilities.insert(c)
+            })
+            && !self.code.trim().is_empty()
+            && self.code.len() <= 128 * 1024
+            && !self.code.contains('\0');
+        if !valid {
+            return Err(HostError::Bad(
+                "原生插件清单、组件、权限、配置或源文件无效。",
+            ));
+        }
+        m.validate_config(&m.defaults())
+    }
+}

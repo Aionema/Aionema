@@ -10,7 +10,7 @@ const types = {
 const store = {
   room: null,
   rooms: [],
-  profiles: { items: [], by_room: {} },
+  profiles: { items: [], global_model: null, global_version: 0 },
   items: [],
   messages: [],
   view: "chat",
@@ -18,7 +18,22 @@ const store = {
   request: 0,
   research: null,
   continuity: null,
+  owner: false,
+  dailyReady: false,
 };
+function lifeLabel() {
+  return $("life-name").textContent + " · LifeId " + $("life-id").textContent.slice(0, 8);
+}
+function lifeScope() {
+  return lifeLabel() + " · 所有现有和未来会话";
+}
+function canManageLife() {
+  return store.dailyReady && store.lifecycle === "active" &&
+    !store.research && !store.continuity && !$("workspace").hidden;
+}
+function selectedModel() {
+  return store.profiles.global_model ?? null;
+}
 function el(tag, text, cls) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -39,6 +54,9 @@ function status(text) {
   $("status").hidden = !text;
 }
 function loginView() {
+  store.owner = store.dailyReady = false;
+  $("plugins-nav").hidden = $("plugins").hidden = true;
+  if (store.view === "plugins") store.view = "chat";
   document.dispatchEvent(new Event("aionema-session-ended"));
   $("life-branches-open").hidden = true;
   clearFinder();
@@ -47,7 +65,7 @@ function loginView() {
   reviewDraft = null;
   store.room = null;
   store.rooms = [];
-  store.profiles = { items: [], by_room: {}, versions: {} };
+  store.profiles = { items: [], global_model: null, global_version: 0 };
   store.request++;
   repair = null;
   pending = null;
@@ -67,6 +85,11 @@ function loginView() {
     "social-list",
     "profile-list",
     "binding-route",
+    "binding-scope",
+    "models-life",
+    "model-sample-scope",
+    "room-life",
+    "model-life",
     "binding-notice",
     "binding-history",
     "binding-evidence",
@@ -118,7 +141,9 @@ async function request(path, method = "GET", body, signal) {
     opts.headers["X-Aionema-Branch"] = store.research.branch;
   }
   if (body instanceof Blob) {
-    opts.headers["Content-Type"] = "application/octet-stream";
+    opts.headers["Content-Type"] = path.endsWith("/plugins/import")
+      ? "application/json"
+      : "application/octet-stream";
     opts.body = body;
   } else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -149,6 +174,7 @@ async function initialize() {
   store.ethosProbe = data.ethos_probe;
   store.ethosTextProbe = data.ethos_text_probe;
   store.localSimulation = data.local_simulation === true;
+  store.owner = data.operator.owner === true;
   store.continuity = data.continuity || null;
   store.platforms = data.platforms || {};
   store.rooms = data.rooms;
@@ -167,6 +193,11 @@ async function initialize() {
   $("operator").textContent = data.operator.name;
   $("life-name").textContent = data.name;
   $("life-id").textContent = String(data.life);
+  $("models-life").textContent = lifeLabel();
+  $("room-life").textContent = lifeLabel() +
+    " · 新会话沿用该主体的人格状态、外部模型、学习选项和插件授权。原文访问与发送权限按会话核对。";
+  $("model-life").textContent = lifeScope() +
+    "。修改正在使用的模型配置会影响整个主体，请核对后再保存。";
   const preferred = store.room || sessionStorage.getItem("aionema.room");
   store.room =
     data.rooms.find((r) => r.id === preferred)?.id || data.rooms[0]?.id;
@@ -192,6 +223,7 @@ async function initialize() {
       b.dataset.view === "continuity"
         ? !shadow
         : shadow && (b.dataset.view !== "library" || !store.room);
+  $("plugins-nav").hidden = shadow || !store.owner;
   $("toolbar").hidden = shadow && !store.room;
   $("finder-open").hidden = shadow && !store.room;
   $("life-control").hidden = $("add-room").hidden = shadow;
@@ -254,13 +286,22 @@ $("life-control").onclick = async () => {
   }
 };
 function navigate(view) {
+  if (view === "plugins" && !store.owner) view = "chat";
   if (store.continuity && !(view === "library" && store.room))
     view = "continuity";
   if (!store.continuity && view === "continuity") view = "chat";
   if (store.view === "chat" && view === "models") status("");
   if (store.view === "models" && view !== "models") personality.closeReadout();
   store.view = view;
-  for (const name of ["chat", "library", "models", "platforms", "continuity"]) {
+  $("room-label").textContent = view === "models" ? "模型比较取样会话" : "聊天会话";
+  for (const name of [
+    "chat",
+    "library",
+    "models",
+    "platforms",
+    "plugins",
+    "continuity",
+  ]) {
     $(name).hidden = name !== view;
   }
   for (const node of $("nav").querySelectorAll("[data-view]")) {
@@ -273,7 +314,9 @@ function navigate(view) {
     library: "学习目录",
     models: "模型服务",
     platforms: "平台接入",
+    plugins: "插件",
   }[view];
+  document.dispatchEvent(new Event("aionema-plugins-context"));
   if (view === "models") renderModels();
   if (view === "platforms") renderPlatforms();
 }
@@ -293,6 +336,10 @@ function media(m, alt, branch = false) {
   return img;
 }
 async function reload() {
+  store.dailyReady = false;
+  $("add-model").disabled = true;
+  $("profile-list").inert = $("binding-history").inert = true;
+  document.dispatchEvent(new Event("aionema-plugins-context"));
   if ($("ethos-dialog").open) $("ethos-dialog").close();
   personality.reset();
   $("life-branches-open").hidden = true;
@@ -367,6 +414,13 @@ async function reload() {
   renderTimeline();
   renderCatalog();
   renderCounts();
+  store.dailyReady = true;
+  const locked = !canManageLife();
+  $("chat-learning-settings").disabled = $("library-learning-settings").disabled = locked;
+  $("add-model").disabled = locked;
+  $("profile-list").inert = $("binding-history").inert = locked;
+  if (store.view === "plugins")
+    document.dispatchEvent(new Event("aionema-plugins-context"));
   if (store.view === "models") renderModels();
   else personality.load();
 }
@@ -633,7 +687,6 @@ const personality = (() => {
     return (
       s &&
       s === current &&
-      store.room === s.room.id &&
       s.life === $("life-id").textContent &&
       !$("workspace").hidden &&
       !store.continuity
@@ -712,7 +765,7 @@ const personality = (() => {
     const checking = status === "ready" || bytes >= total;
     $("personality-step").textContent =
       status === "ready"
-        ? "文件已就绪，正在核对本会话授权…"
+        ? "文件已就绪，正在核对主体授权…"
         : checking
           ? "正在校验模型文件…"
           : "正在下载模型文件…";
@@ -747,8 +800,8 @@ const personality = (() => {
         const data = await api(s.path);
         if (!active(s) || timer !== ticket || s.busy !== submitted) return;
         if (submitted) {
-          // A shared download becoming ready never authorizes a room. Only
-          // the original POST can commit and report a change to this room.
+          // A completed download does not grant consent. Only the original
+          // POST can commit and report a change for this LifeId.
           if (
             data.download?.status === "downloading" ||
             data.download?.status === "ready"
@@ -766,7 +819,7 @@ const personality = (() => {
         if (!active(s) || timer !== ticket || s.busy !== submitted) return;
         if (error.status === 403 || error.status === 404) {
           reset();
-          status("此会话已不可访问，请重新核对授权。");
+          status("无法访问该主体的人格设置，请重新核对授权。");
           return;
         }
         $("personality-step").textContent = "正在重新读取下载进度…";
@@ -788,40 +841,39 @@ const personality = (() => {
       // Reloading the console also refreshes the optional research probe.
     }
   }
-  function unbound(roomId, structured = false) {
-    const room = store.rooms.find((v) => v.id === roomId);
-    if (!current?.data || current.room.id !== roomId)
+  function unbound(structured = false) {
+    if (!current?.data)
       return {
         name: "未绑定外部模型",
-        description: "请核对本会话的人格设置。",
+        description: "请核对主体的人格设置。",
       };
-    if (!structured && current?.room.id === roomId && current.data?.enabled)
+    if (!structured && current.data.enabled)
       return {
-        name: current.data.model ? "暂停规划和回答" : "未绑定外部模型",
-        description: "解绑后保留 Ethos5M 状态，暂停规划和回答。",
+        name: selectedModel() ? "暂停规划和回答" : "未绑定外部模型",
+        description: "解绑后保留 Ethos5M 状态，所有会话暂停规划和回答。",
       };
-    if (room?.scope.platform === "console" || store.localSimulation)
-      return {
-        name: "本机模拟",
-        description: "使用本机规则演示，不调用外部模型。",
-      };
-    return { name: "未绑定外部模型", description: "仅收件，不自动回复。" };
+    return {
+      name: "未绑定外部模型",
+      description: store.localSimulation
+        ? "已开启本机规则模拟，不调用外部模型。"
+        : "管理台使用本机规则演示，外部平台仅收件、不自动回复。",
+    };
   }
   function unavailable(s) {
     if (!s.data.available && !canDownload(s.data)) {
       if (s.data.download?.status === "manual")
         return "请检查手动配置的 Ethos5M 和 E5 目录。本机不会自动覆盖这些文件。";
       if (s.data.download?.status === "downloading")
-        return "本机正在下载共享文件，完成后各会话仍按各自的授权运行。";
+        return "本机正在下载模型文件，完成后仍需核对主体授权。";
       return (
         "本机缺少可用且匹配的 Ethos5M 权重或 E5 文本资产。" +
-        (s.data.model ? "" : "还需为本会话绑定外部模型。")
+        (selectedModel() ? "" : "还需为主体绑定外部模型。")
       );
     }
-    if (!s.data.model) return "请先为本会话绑定外部模型。";
-    if (!store.profiles.items.some((p) => p.name === s.data.model))
+    if (!selectedModel()) return "请先为该主体绑定外部模型。";
+    if (s.data.model_version !== store.profiles.global_version ||
+        !store.profiles.items.some((p) => p.name === selectedModel()))
       return "当前模型配置已失效或已更改，请重新核对模型服务。";
-    if (!s.room.can_send) return "本会话没有发送权限。";
     if (store.lifecycle !== "active") return "请先唤醒主体。";
     return "";
   }
@@ -836,19 +888,17 @@ const personality = (() => {
     );
   }
   function matches(s, data) {
-    const sameRoom = [
-      "platform",
-      "account",
-      "audience",
-      "conversation",
-      "topic",
-    ].every((key) => data.scope?.[key] === s.room.scope[key]);
     return (
       data.life === s.life &&
-      sameRoom &&
       Number.isSafeInteger(data.version) &&
       Number.isSafeInteger(data.model_version)
     );
+  }
+  function matchesResearch(s, data) {
+    return matches(s, data) && s.room?.id === store.room &&
+      ["platform", "account", "audience", "conversation", "topic"].every(
+        (key) => data.scope?.[key] === s.room.scope[key],
+      );
   }
   const axes = [
     "正向情绪",
@@ -861,8 +911,8 @@ const personality = (() => {
     "疲劳",
   ];
   const interventions = interventionPanel({
-    active,
-    matches,
+    active: (s) => active(s) && s.room?.id === store.room,
+    matches: matchesResearch,
     axes,
     formatSignal,
   });
@@ -917,13 +967,13 @@ const personality = (() => {
     $("readout-baseline").textContent =
       row.observations === 1 ? "较初态变化" : "较上条变化";
     readoutStatus.textContent =
-      date(row.at) + " · 已纳入 " + row.observations + " 条消息";
+      date(row.at) + " · 全部会话共 " + row.observations + " 条获准观察";
     $("readout-table").hidden = false;
   }
   function readable(s) {
     return (
       active(s) &&
-      !store.research &&
+      canManageLife() &&
       !s.busy &&
       s.data?.enabled &&
       s.data.available &&
@@ -974,7 +1024,7 @@ const personality = (() => {
         $("personality-refresh").hidden = false;
         $("personality-status").classList.remove("saved");
         $("personality-status").textContent =
-          "授权或设置已变化，请重新读取本会话设置。";
+          "授权或设置已变化，请重新读取主体设置。";
       } else {
         readoutStatus.textContent = "暂时无法读取状态，请稍后刷新。";
       }
@@ -991,15 +1041,15 @@ const personality = (() => {
   function showSummary(s) {
     const data = s.data;
     fields("personality-summary", [
-      ["当前人格", data.enabled ? "Ethos5M" : "结构化人格"],
-      ["规划与回答", data.model || unbound(s.room.id).name],
-      ["已纳入消息", data.observations + " 条"],
+      ["人格模式", data.enabled ? "Ethos5M" : "结构化人格"],
+      ["规划与回答", selectedModel() || "未绑定外部模型"],
+      ["累计获准观察", data.observations + " 条"],
       ["设置版本", "v" + data.version],
     ]);
   }
   function display(s, data) {
     if (!matches(s, data))
-      throw new Error("主体或会话版本已变化，请重新读取。");
+      throw new Error("主体或设置版本已变化，请重新读取。");
     const carry = !data.enabled && data.continuation;
     if (
       carry &&
@@ -1025,13 +1075,15 @@ const personality = (() => {
       (!data.enabled && !!fault);
     restore.hidden = !data.enabled || !canDownload(data);
     restore.disabled = change.disabled || !!fault;
-    const model = data.model || unbound(s.room.id).name;
+    const model = selectedModel();
+    const demo = store.localSimulation || s.room?.scope.platform === "console";
     shortcut.textContent = data.enabled
       ? "Ethos5M · " + (paused ? "规划暂停" : model)
-      : model;
+      : model || (demo ? "本机模拟" : "未绑定外部模型");
     showSummary(s);
     const record = [
-      ["发送权限", s.room.can_send ? "允许发送" : "仅接收"],
+      ["配置范围", "本主体所有现有和未来会话"],
+      ["发送权限", "各会话分别核对"],
       ["模型绑定", "v" + data.model_version],
       [
         "本机文本资产",
@@ -1052,7 +1104,7 @@ const personality = (() => {
     const description = data.enabled
       ? paused
         ? "人格状态已保留，暂停规划和回答。不会改用本机规则。"
-        : "Ethos5M 依照本会话获准的观察延续人格。切换外部模型会保留人格状态，由新模型接收后续摘要和已授权的聊天上下文。"
+        : "Ethos5M 按时间顺序纳入所有会话的获准观察。切换外部模型会保留人格状态，后续摘要交给新模型。"
       : carry
         ? "档案中有 " +
           carry.observations +
@@ -1062,7 +1114,7 @@ const personality = (() => {
             : "模型指纹不匹配。若要延续，请恢复原版本的 Ethos5M 和 E5 文件，再重启本机服务。")
         : data.version
           ? "Ethos5M 已停用，下次启用时从头开始。"
-          : "Ethos5M 可在本机维护本会话的人格状态。";
+          : "启用 Ethos5M 后，本机将按时间顺序更新该主体的统一人格状态。";
     const hint = canDownload(data)
       ? data.enabled
         ? "请重新下载本机模型文件，已纳入的消息会保留。"
@@ -1077,9 +1129,9 @@ const personality = (() => {
       ? description + (fault || hint)
       : "";
     $("personality-status").textContent = store.research
-      ? "退出研究模式后才能更改本会话人格。"
+      ? "退出研究模式后才能更改主体设置。"
       : store.lifecycle !== "active"
-        ? "唤醒主体后才能更改本会话人格。"
+        ? "唤醒主体后才能更改主体设置。"
         : fault ||
           (data.download?.status === "failed"
             ? data.download.error || "下载失败，可重新确认后重试。"
@@ -1093,26 +1145,22 @@ const personality = (() => {
       poll(s, false);
     }
     if (store.view === "models")
-      renderModelRows(s.room.id, store.profiles.versions?.[s.room.id] || 0);
+      renderModelRows(store.room, store.profiles.global_version);
   }
   async function load() {
     reset();
     const room = store.rooms.find((v) => v.id === store.room);
-    if (!room || store.continuity || $("workspace").hidden) return;
+    if (store.continuity || $("workspace").hidden) return;
     const s = {
       room,
       life: $("life-id").textContent,
-      path: "/api/rooms/" + encodeURIComponent(room.id) + "/personality",
+      path: "/api/personality",
       data: null,
       busy: false,
     };
     current = s;
     panel.hidden = false;
-    replace(
-      "personality-scope",
-      roomLabel(room),
-      el("span", room.can_send ? " · 允许发送" : " · 仅接收"),
-    );
+    $("personality-scope").textContent = lifeScope();
     $("personality-note").textContent = "正在读取人格设置…";
     try {
       const data = await api(s.path);
@@ -1123,7 +1171,7 @@ const personality = (() => {
       }
     } catch (error) {
       if (!active(s)) return;
-      $("personality-note").textContent = "无法确认本会话的人格设置。";
+      $("personality-note").textContent = "无法确认主体的人格设置。";
       $("personality-status").textContent = error.message;
       $("personality-refresh").hidden = false;
     }
@@ -1138,14 +1186,14 @@ const personality = (() => {
     consent.disabled = !useArchive && !restart.checked;
     confirm.disabled = true;
     $("personality-continuity").textContent = useArchive
-      ? "在本机用相同版本的模型重放获准观察，再随本会话的新消息更新。"
+      ? "在本机用相同版本的模型按时间重放整个主体的获准观察，再随各会话的新消息更新。"
       : restart.checked
-        ? "确认启用后将放弃此次延续，只用本会话的新消息更新人格。"
+        ? "确认启用后将放弃整个主体的此次延续，只纳入各会话今后获准的新观察。"
         : "如要放弃此次延续，请明确选择从新状态开始。";
   }
   continuation.onchange = chooseContinuation;
   function prompt(s, repair, failure = "") {
-    if (!active(s) || store.view !== "models" || !s.data || s.busy) return;
+    if (!active(s) || !canManageLife() || store.view !== "models" || !s.data || s.busy) return;
     const enable = !s.data.enabled || repair;
     const download = enable && canDownload(s.data);
     if (repair && (!download || !s.data.enabled || restore.disabled)) return;
@@ -1158,7 +1206,7 @@ const personality = (() => {
     s.offer = { life, version, enabled: enable, model_version };
     s.carry = enable && !repair ? s.data.continuation : null;
     if (download) s.offer.download = true;
-    const profile = store.profiles.items.find((p) => p.name === s.data.model);
+    const profile = store.profiles.items.find((p) => p.name === selectedModel());
     $("personality-prompt").textContent = repair
       ? "重新下载人格模型"
       : enable
@@ -1166,23 +1214,23 @@ const personality = (() => {
         : "停用 Ethos5M 人格";
     replace(
       "personality-target",
-      roomLabel(s.room),
+      lifeScope(),
       el(
         "span",
-        (profile ? modelName(profile) : s.data.model || "未绑定外部模型") +
+        (profile ? modelName(profile) : selectedModel() || "未绑定外部模型") +
           " · 模型绑定 v" +
           s.data.model_version,
       ),
     );
     $("personality-start").hidden = !enable;
     $("personality-stop").hidden = enable;
-    $("personality-after-stop").textContent = s.data.model
+    $("personality-after-stop").textContent = selectedModel()
       ? "当前外部模型仍负责规划和回答，后续消息仍可能产生费用。"
-      : unbound(s.room.id, true).description;
+      : unbound(true).description;
     clearContinuation();
     $("personality-continuity").textContent = repair
       ? "只恢复本机模型文件，保留当前人格版本和已纳入的消息。"
-      : "Ethos5M 在本机维护人格，只用本会话启用后收到的新消息更新。";
+      : "从启用起，所有会话获准的新观察按时间顺序更新同一个人格状态。";
     install.hidden = !download;
     if (download) {
       const d = s.data.download;
@@ -1195,8 +1243,8 @@ const personality = (() => {
       );
     }
     $("personality-terms").textContent = download
-      ? "我同意联网下载，授权本会话向外部模型发送人格摘要，了解调用费用。"
-      : "我授权本会话使用人格摘要并调用外部模型，了解可能产生的费用。";
+      ? "我同意联网下载，授权本主体所有现有和未来会话向外部模型发送人格摘要，了解调用费用。"
+      : "我授权本主体所有现有和未来会话使用人格摘要并调用外部模型，了解可能产生的费用。";
     feedback.classList.remove("pending");
     feedback.textContent = failure;
     consent.checked = false;
@@ -1226,11 +1274,11 @@ const personality = (() => {
   }
   change.onclick = async () => {
     // A repair may continue in the background. The operator can still
-    // revoke consent after re-reading the current room and generation.
+    // revoke consent after re-reading the current life and generation.
     if (current?.busy && current.repair) {
       const previous = current;
       await load();
-      if (current?.room.id !== previous.room.id || !current?.data?.enabled)
+      if (current?.life !== previous.life || !current?.data?.enabled)
         return;
     }
     prompt(current, false);
@@ -1254,7 +1302,7 @@ const personality = (() => {
       $("personality-status").classList.add("pending");
       $("personality-note").textContent = current.repair
         ? "正在恢复本机模型文件，保留原有人格状态。"
-        : "文件校验后会再次核对本会话授权。";
+        : "文件校验后会再次核对主体授权。";
       $("personality-status").textContent = "下载在后台继续。";
     }
   });
@@ -1265,11 +1313,10 @@ const personality = (() => {
       !active(s) ||
       !dialog.open ||
       store.view !== "models" ||
-      store.research ||
+      !canManageLife() ||
       !s.data ||
       s.busy ||
-      confirm.disabled ||
-      store.lifecycle !== "active"
+      confirm.disabled
     )
       return;
     const { enabled: enable, version, model_version } = s.offer;
@@ -1297,7 +1344,7 @@ const personality = (() => {
       $("personality-start").hidden = confirm.hidden = true;
       cancel.textContent = "收起进度";
       feedback.textContent =
-        "收起后仍会在后台下载。文件校验后会再次核对本会话授权。";
+        "收起后仍会在后台下载。文件校验后会再次核对主体授权。";
       showProgress({ ...s.data.download, bytes: 0 }, true);
       cancel.focus();
       poll(s, true);
@@ -1334,10 +1381,10 @@ const personality = (() => {
       } else if (!$("personality-status").textContent) {
         $("personality-status").classList.add("saved");
         $("personality-status").textContent = s.repair
-          ? "已恢复模型文件，本会话人格版本不变。"
+          ? "已恢复模型文件，主体人格版本不变。"
           : !enable
             ? "已改用结构化人格。"
-            : "本会话已启用 Ethos5M。";
+            : "已为该主体的全部会话启用 Ethos5M。";
       }
       if (s.downloading) refreshProbes(s);
     } catch (error) {
@@ -1388,15 +1435,22 @@ const bindingPath = (room) =>
 const modelName = (p) => (p ? p.name + " · " + p.model : "未绑定外部模型");
 let reviewDraft = null;
 let bindingFetch = 0;
-async function refreshBinding(room) {
+async function refreshBinding() {
   const state = await api("/api/state");
-  if (store.room !== room || $("workspace").hidden) return;
+  if (
+    state.life !== $("life-id").textContent ||
+    $("workspace").hidden ||
+    store.continuity ||
+    state.profiles.global_version < store.profiles.global_version
+  )
+    return;
   status("");
   store.profiles = state.profiles;
-  renderModels();
+  if (store.view === "models") renderModels();
+  else personality.load();
 }
 function renderModelRows(room, version) {
-  const local = personality.unbound(room);
+  const local = personality.unbound();
   const rows = [{ name: null, model: local.name }, ...store.profiles.items];
   replace(
     "profile-list",
@@ -1407,7 +1461,7 @@ function renderModelRows(room, version) {
         el("strong", p.name || p.model),
         el("small", p.name ? p.provider + " · " + p.model : local.description),
       );
-      const active = p.name === (store.profiles.by_room?.[room] ?? null);
+      const active = p.name === selectedModel();
       const needsReview = p.name !== null && version > 0 && !active;
       const b = button(
         active
@@ -1420,6 +1474,7 @@ function renderModelRows(room, version) {
               ? "使用此服务"
               : "解绑模型",
         async () => {
+          if (!canManageLife() || store.room !== room) return;
           try {
             if (needsReview) {
               await startBindingDialog(room, p);
@@ -1430,13 +1485,14 @@ function renderModelRows(room, version) {
               name: p.name,
               version,
             });
-            await refreshBinding(room);
+            await refreshBinding();
           } catch (e) {
             status(e.message);
           }
         },
       );
-      b.disabled = active;
+      b.disabled = active || !canManageLife();
+      if (!active) b.title = lifeScope();
       const actions = el("div", undefined, "rowhead");
       if (p.name && !active && version === 0)
         actions.append(
@@ -1453,10 +1509,15 @@ function renderModelRows(room, version) {
 function renderModels() {
   const room = store.room;
   const generation = ++bindingFetch;
-  if (!room) return;
+  $("profile-list").inert = $("binding-history").inert = !canManageLife();
+  const sample = store.rooms.find((value) => value.id === room);
+  $("model-sample-scope").textContent = sample
+    ? "比较取样 · " + roomLabel(sample) + "。切换取样会话不会改变主体的模型绑定。"
+    : "选择聊天会话后即可取样比较。";
   personality.load();
-  renderModelRows(room, store.profiles.versions?.[room] || 0);
+  renderModelRows(room, store.profiles.global_version);
   replace("binding-history");
+  if (!room || !canManageLife()) return;
   api(bindingPath(room))
     .then((info) => {
       if (
@@ -1466,12 +1527,13 @@ function renderModels() {
         $("workspace").hidden
       )
         return;
-      const target = info.binding.target;
-      if (target) store.profiles.by_room[room] = target.name;
-      else delete store.profiles.by_room[room];
-      store.profiles.versions ??= {};
-      store.profiles.versions[room] = info.binding.version;
-      renderModelRows(room, info.binding.version);
+      if (info.life_id !== $("life-id").textContent || !canManageLife()) return;
+      if (info.binding.version !== store.profiles.global_version) {
+        $("profile-list").inert = true;
+        $("personality-refresh").hidden = false;
+        status("主体模型绑定已变化，请重新读取设置。");
+        return;
+      }
       const history = el("div", undefined, "binding-history");
       if (info.pending)
         history.append(
@@ -1480,16 +1542,20 @@ function renderModels() {
           ),
         );
       if (info.history.length) {
-        history.append(el("h2", "本会话的切换记录", "detail-title"));
+        history.append(
+          el("h2", "主体模型切换记录", "detail-title"),
+          el("p", lifeScope() + "。回退或恢复历史版本会同步改变全部会话的绑定。", "small"),
+        );
         const previous = info.history[0].previous;
         if (info.can_rollback)
           history.append(
             button("回退到" + modelName(previous), async () => {
+              if (!canManageLife() || store.room !== room) return;
               try {
                 await api(bindingPath(room) + "/rollback", "POST", {
                   version: info.binding.version,
                 });
-                await refreshBinding(room);
+                await refreshBinding();
               } catch (e) {
                 status(e.message);
               }
@@ -1533,7 +1599,8 @@ function renderModels() {
                       "/history/" +
                       encodeURIComponent(v.review),
                   );
-                  if (store.room !== room || $("workspace").hidden) return;
+                  if (store.room !== room || !canManageLife() ||
+                      past.life_id !== $("life-id").textContent) return;
                   const d = {
                     room,
                     id: past.id,
@@ -1561,12 +1628,13 @@ function renderModels() {
           ) {
             actions.append(
               button("恢复 v" + v.version, async () => {
+                if (!canManageLife() || store.room !== room) return;
                 try {
                   await api(bindingPath(room) + "/rollback", "POST", {
                     version: info.binding.version,
                     restore_version: v.version,
                   });
-                  await refreshBinding(room);
+                  await refreshBinding();
                 } catch (e) {
                   status(e.message);
                 }
@@ -1586,6 +1654,8 @@ function renderModels() {
 function isReview(d) {
   return (
     reviewDraft === d &&
+    canManageLife() &&
+    d.life === $("life-id").textContent &&
     store.room === d.room &&
     !$("workspace").hidden &&
     $("binding-dialog").open
@@ -1593,6 +1663,11 @@ function isReview(d) {
 }
 function openBinding(d) {
   reviewDraft = d;
+  d.life = $("life-id").textContent;
+  const sample = store.rooms.find((r) => r.id === d.room);
+  $("binding-scope").textContent = d.archived
+    ? "主体模型历史 · " + lifeLabel()
+    : "只在「" + roomLabel(sample) + "」取样比较。确认切换后应用于 " + lifeScope() + "。";
   $("binding-route").textContent =
     modelName(d.source) + " → " + modelName(d.candidate);
   $("binding-notice").textContent = "";
@@ -1601,8 +1676,9 @@ function openBinding(d) {
   if (!$("binding-dialog").open) $("binding-dialog").showModal();
 }
 async function startBindingDialog(room, candidate) {
+  if (!canManageLife() || room !== store.room) return;
   const info = await api(bindingPath(room));
-  if (store.room !== room || $("workspace").hidden) return;
+  if (store.room !== room || !canManageLife() || info.life_id !== $("life-id").textContent) return;
   const d = {
     room,
     source: info.binding.target,
@@ -1652,7 +1728,8 @@ async function startBindingDialog(room, candidate) {
 async function resumeBindingDialog(room, id) {
   try {
     const v = await api(bindingPath(room) + "/reviews/" + id);
-    if (store.room !== room || $("workspace").hidden) return;
+    if (store.room !== room || !canManageLife() ||
+        v.life_id !== $("life-id").textContent) return;
     const d = { room, id, source: v.source, candidate: v.candidate };
     openBinding(d);
     drawReview(d, v);
@@ -1771,6 +1848,7 @@ function drawReview(d, v) {
   }
   const base = bindingPath(d.room) + "/reviews/" + d.id;
   const cancel = button("放弃比较", async () => {
+    if (!isReview(d)) return;
     try {
       await api(base, "DELETE");
       if (isReview(d)) $("binding-dialog").close();
@@ -1782,11 +1860,12 @@ function drawReview(d, v) {
   const awaiting = v.probes.some((p) => p.uncertain);
   const primary = button(
     v.ready
-      ? "切换到 " + v.candidate.name
+      ? "将主体模型切换到 " + v.candidate.name
       : awaiting
         ? "刷新比较结果"
         : "运行模拟 · 最多 " + v.remote_calls + " 次服务调用",
     async () => {
+      if (!isReview(d)) return;
       primary.disabled = true;
       try {
         if (awaiting && !v.ready) {
@@ -1796,13 +1875,13 @@ function drawReview(d, v) {
         if (v.ready) {
           await api(base + "/activate", "POST", {});
           if (isReview(d)) $("binding-dialog").close();
-          await refreshBinding(d.room);
+          await refreshBinding();
         } else {
           $("binding-notice").textContent =
-            "正在比较，当前会话继续使用原模型。";
+            "正在比较，主体的全部会话继续使用原模型。";
           const done = await api(base + "/run", "POST", {});
           if (isReview(d)) {
-            $("binding-notice").textContent = "可核对成对结果后切换。";
+            $("binding-notice").textContent = "请核对结果。确认切换将影响全部现有和未来会话。";
             drawReview(d, done);
           }
         }
@@ -1848,6 +1927,7 @@ $("binding-dialog").addEventListener("close", () => {
   reviewDraft = null;
   if (store.view === "models" && !$("workspace").hidden) renderModels();
   for (const id of [
+    "binding-scope",
     "binding-evidence",
     "binding-prompts",
     "binding-projection",
@@ -2037,7 +2117,9 @@ $("composer").addEventListener("submit", async (e) => {
   }
 });
 $("add-room").onclick = () => $("room-dialog").showModal();
-$("add-model").onclick = () => $("model-dialog").showModal();
+$("add-model").onclick = () => {
+  if (canManageLife()) $("model-dialog").showModal();
+};
 modal("room-form", "room-dialog", async (f) => {
   const r = await api("/api/rooms", "POST", {
     platform: f.platform,
@@ -2052,14 +2134,18 @@ modal("room-form", "room-dialog", async (f) => {
   navigate("chat");
 });
 modal("model-form", "model-dialog", async (f) => {
+  if (!canManageLife()) throw new Error("请在主体运行时退出研究模式，再管理模型。");
+  const life = $("life-id").textContent;
   const config = { provider: f.provider, model: f.model.trim() };
   if (f.base_url.trim()) config.base_url = f.base_url.trim();
   if (f.effort.trim()) config.reasoning = { effort: f.effort.trim() };
-  store.profiles = await api("/api/profiles", "POST", {
+  const profiles = await api("/api/profiles", "POST", {
     name: f.name.trim(),
     config,
     key: f.key || null,
   });
+  if (!canManageLife() || life !== $("life-id").textContent) return;
+  store.profiles = profiles;
   renderModels();
 });
 initialize().catch((e) => {
@@ -2125,8 +2211,8 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
       !active(s) ||
       !s.data.enabled ||
       !s.data.available ||
-      !s.data.model ||
-      !s.room.can_send ||
+      !selectedModel() ||
+      !s.room?.can_send ||
       !store.research ||
       store.lifecycle !== "active"
     )
@@ -2383,7 +2469,7 @@ $("research-close").onclick = async () => {
 };
 $("probe-open").onclick = () => {
   $("probe-output").textContent = "";
-  $("probe-run").disabled = !store.profiles.by_room?.[store.room];
+  $("probe-run").disabled = !selectedModel();
   $("probe-dialog").showModal();
 };
 async function probe(live) {
@@ -2417,7 +2503,7 @@ async function probe(live) {
     feedback.textContent = e.message;
   } finally {
     for (const b of form.querySelectorAll("button")) b.disabled = false;
-    $("probe-run").disabled = !store.profiles.by_room?.[store.room];
+    $("probe-run").disabled = !selectedModel();
   }
 }
 $("probe-form").onsubmit = (e) => {
@@ -2703,7 +2789,7 @@ async function reflectionJobs() {
     };
     if (job.phase === "queued") {
       controls.append(button("本地规则运行", () => perform("run", "local")));
-      if (store.profiles.by_room?.[store.room])
+      if (selectedModel())
         controls.append(
           button("调用模型一次", () => perform("run", "profile")),
         );

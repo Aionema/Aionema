@@ -98,10 +98,10 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
     // Effective model selections and time-limited permissions are local capabilities.
     // Keep the model audit trail and explicit denials. Removing a prior allow must
     // not silently enable autonomous sharing for the same item on another host.
-    for binding in &mut s.subject.bindings {
+    if let Some(binding) = &mut s.subject.model_binding {
         binding.target = None;
     }
-    s.subject.personalities.clear();
+    s.subject.personality = None;
     for permission in &mut s.subject.social.permissions {
         permission.allowed = false;
     }
@@ -223,7 +223,7 @@ impl NativeArchive {
 
     /// Verify the payload against a clean native schema before exposing manifest metadata.
     pub fn info(&self) -> Result<ArchiveInfo> {
-        let expected = if self.snapshot.subject.continuations.is_empty() {
+        let expected = if self.snapshot.subject.continuation.is_none() {
             VERSION
         } else {
             WITH_PERSONALITY
@@ -259,7 +259,7 @@ impl NativeArchive {
         if self.version == WITH_PERSONALITY {
             counts.insert(
                 "personality_rooms".into(),
-                self.snapshot.subject.continuations.len(),
+                self.snapshot.pending_personality_rooms(),
             );
         }
         counts.insert("trace".into(), self.snapshot.trace().len());
@@ -389,7 +389,7 @@ impl Ledger {
         if with_personality && !state.is_shadow() && state.lifecycle() != Lifecycle::Terminated {
             personality::continuation::capture(&mut state.subject, &grants);
         } else {
-            state.subject.continuations.clear();
+            state.subject.continuation = None;
         }
         portable(&mut state, &grants);
         reflections::prune(&tx, &mut state)?;
@@ -426,7 +426,7 @@ impl Ledger {
                 tx.execute("DELETE FROM checkpoints WHERE revision=?1", [revision])?;
                 continue;
             }
-            older.subject.continuations.clear();
+            older.subject.continuation = None;
             portable(&mut older, &grants);
             reflections::prune(&tx, &mut older)?;
             tx.execute(
@@ -436,7 +436,7 @@ impl Ledger {
         }
         validation::verify(&tx, &state)?;
         Ok(NativeArchive {
-            version: if state.subject.continuations.is_empty() {
+            version: if state.subject.continuation.is_none() {
                 VERSION
             } else {
                 WITH_PERSONALITY
@@ -472,23 +472,17 @@ impl Ledger {
             Self::initialize_schema(&tx)?;
             RestoreStatus::Restored
         } else {
-            if app != APPLICATION || !(1..=SCHEMA_VERSION).contains(&schema) {
+            if app != APPLICATION {
                 return Err(StoreError::Occupied);
             }
-            // Older restore points predate independent lives or personality caches.
-            // Upgrade inside the same transaction, so keeping a
-            // local copy never migrates or otherwise mutates that destination.
-            if (12..SCHEMA_VERSION).contains(&schema) {
-                study::migrate_tx(&tx)?;
-            }
-            if schema >= 12 && !tables::native_schema(&tx)? {
+            if schema != SCHEMA_VERSION || !tables::native_schema(&tx)? {
                 return Err(StoreError::Format);
             }
             let existing = Self::read(&tx)?;
             if existing.birth().life_id != archive.snapshot.birth().life_id {
                 return Err(StoreError::Occupied);
             }
-            if schema < 12 || existing.revision > archive.snapshot.revision {
+            if existing.revision > archive.snapshot.revision {
                 return Ok(RestoreStatus::KeptLocal);
             }
             let marker:Option<(i64,String,String)>=tx.query_row("SELECT source_revision,source_hash,baseline FROM archive_restore_point WHERE singleton=1",[],
@@ -547,9 +541,11 @@ fn quiescent(db: &Connection) -> Result<bool> {
         OR EXISTS(SELECT 1 FROM independent_lives) OR EXISTS(SELECT 1 FROM independent_history)
         OR EXISTS(SELECT 1 FROM personality_cache)
         OR EXISTS(SELECT 1 FROM personality_trials)
+        OR EXISTS(SELECT 1 FROM plugin_command_state)
+        OR EXISTS(SELECT 1 FROM plugin_command_calls)
         OR EXISTS(SELECT 1 FROM console_source_owners)
         OR EXISTS(SELECT 1 FROM research_sessions) OR EXISTS(SELECT 1 FROM revoked_editor_logins)
-        OR EXISTS(SELECT 1 FROM model_registry_import) OR EXISTS(SELECT 1 FROM model_reviews)
+        OR EXISTS(SELECT 1 FROM model_reviews)
         OR EXISTS(SELECT 1 FROM platform_media) OR EXISTS(SELECT 1 FROM reflections WHERE phase<>'completed' OR ticket IS NOT NULL)
         OR EXISTS(SELECT 1 FROM deliveries WHERE status=?1)",[serde_json::to_string(&DeliveryStatus::Uncertain)?],|r|r.get(0))?;
     Ok(!busy)

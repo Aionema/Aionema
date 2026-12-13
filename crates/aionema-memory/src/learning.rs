@@ -1,6 +1,6 @@
 //! Versioned observations of language, media use and people inside a conversation.
 
-use crate::Scope;
+use aionema_life::{LifeId, Scope};
 use serde::{Deserialize, Serialize};
 mod personal;
 pub use personal::{PersonalQuery, RecallTarget};
@@ -51,8 +51,9 @@ impl LearningSettings {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct RoomLearningSettings {
-    pub scope: Scope,
+#[serde(deny_unknown_fields)]
+pub struct LifeLearningSettings {
+    pub life: LifeId,
     pub version: i64,
     pub settings: LearningSettings,
     pub operator: Option<String>,
@@ -117,25 +118,27 @@ pub struct Observation<'a> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Library {
     versions: Vec<Learned>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    room_settings: Vec<RoomLearningSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    life_settings: Option<LifeLearningSettings>,
 }
 
 impl Library {
-    pub fn room_settings(&self, scope: &Scope) -> Option<&RoomLearningSettings> {
-        self.room_settings.iter().find(|row| row.scope == *scope)
+    pub fn life_settings(&self) -> Option<&LifeLearningSettings> {
+        self.life_settings.as_ref()
     }
-    pub fn settings(&self, scope: &Scope) -> LearningSettings {
-        self.room_settings(scope)
+    /// One policy applies to all observations of this life, including future rooms.
+    /// Catalog entries and their evidence retain their original scope.
+    pub fn settings(&self) -> LearningSettings {
+        self.life_settings()
             .map(|row| row.settings)
             .unwrap_or_default()
     }
-    /// Install a change after the state owner checks authorization and the room version.
-    pub fn set_room_settings(&mut self, row: RoomLearningSettings) {
-        self.room_settings.retain(|old| old.scope != row.scope);
-        self.room_settings.push(row);
+    /// Install a change after the state owner checks authorization and version.
+    pub fn set_life_settings(&mut self, row: LifeLearningSettings) {
+        self.life_settings = Some(row);
     }
 
     pub fn inherit(&mut self, item: Learned) -> Result<(), &'static str> {
@@ -249,7 +252,7 @@ impl Library {
     ) {
         let label = label.trim();
         let detail = detail.trim();
-        if !self.settings(obs.scope).category(kind).learn
+        if !self.settings().category(kind).learn
             || label.is_empty()
             || detail.is_empty()
             || label.chars().count() > 128
@@ -430,7 +433,7 @@ impl Library {
         speaker: &str,
         query: &PersonalQuery,
     ) -> Vec<Learned> {
-        if !self.settings(scope).category(query.kind).use_catalog {
+        if !self.settings().category(query.kind).use_catalog {
             return vec![];
         }
         let mut rows = self.all(scope);
@@ -488,7 +491,7 @@ impl Library {
             0
         };
         let mut known = self.all(scope);
-        let settings = self.settings(scope);
+        let settings = self.settings();
         known.retain(|v| settings.category(v.kind).use_catalog && matches(v) > 0);
         known.sort_by_key(|v| {
             (

@@ -8,6 +8,7 @@
   const form = $("learning-settings-form");
   const reset = $("learning-settings-default");
   const save = $("learning-settings-save");
+  const path = "/api/learning-settings";
   const kinds = ["expression", "jargon", "sticker"];
   const actions = [
     ["learn", "自动学习"],
@@ -45,11 +46,8 @@
   }
 
   function isCurrent(session) {
-    return current === session && dialog.open && store.room === session.room.id;
-  }
-
-  function path(session) {
-    return "/api/rooms/" + encodeURIComponent(session.room.id) + "/learning-settings";
+    return current === session && dialog.open && canManageLife() &&
+      session.life === $("life-id").textContent;
   }
 
   function setFeedback(message, error = false) {
@@ -90,6 +88,8 @@
   }
 
   function drawSaved(response) {
+    if (response.life !== current.life || !Number.isSafeInteger(response.version))
+      throw new Error("主体或学习设置版本已变化，请重新读取。");
     current.saved = response;
     current.stale = false;
     for (const { kind, action, input } of controls) {
@@ -105,9 +105,9 @@
   async function load(session, reread = false) {
     form.hidden = true;
     reloadButton.hidden = true;
-    setFeedback("正在读取本会话的设置…");
+    setFeedback("正在读取主体学习设置…");
     try {
-      const response = await api(path(session));
+      const response = await api(path);
       if (!isCurrent(session)) return;
       drawSaved(response);
       drawChanges();
@@ -122,11 +122,10 @@
   }
 
   function open() {
-    const room = store.rooms.find((value) => value.id === store.room);
-    if (!room || store.research) return;
-    const session = { room, saved: null, busy: false, stale: false };
+    if (!canManageLife()) return;
+    const session = { life: $("life-id").textContent, saved: null, busy: false, stale: false };
     current = session;
-    $("learning-settings-scope").textContent = roomLabel(room);
+    $("learning-settings-scope").textContent = lifeScope();
     dialog.showModal();
     title.focus();
     load(session);
@@ -145,23 +144,33 @@
     navigate("library");
     $("library-title").focus();
   };
+  function clear() {
+    current = null;
+    form.hidden = true;
+    for (const { input } of controls) input.checked = false;
+    replace("learning-settings-diff");
+    $("learning-settings-version").textContent = "";
+    $("learning-settings-scope").textContent = "";
+    setFeedback("");
+  }
   dialog.addEventListener("close", () => {
-    if (!dialog.open) current = null;
+    if (!dialog.open) clear();
   });
+  document.addEventListener("aionema-session-ended", clear);
 
   form.onsubmit = async (event) => {
     event.preventDefault();
     const session = current;
-    if (!session?.saved || save.disabled) return;
+    if (!session?.saved || !isCurrent(session) || save.disabled) return;
     const payload = { version: session.saved.version, settings: draft() };
     session.busy = true;
     drawChanges();
-    setFeedback("正在保存本会话的设置…");
+    setFeedback("正在保存主体学习设置…");
     try {
-      const response = await api(path(session), "POST", payload);
+      const response = await api(path, "POST", payload);
       if (!isCurrent(session)) return;
       drawSaved(response);
-      setFeedback("本会话的设置已保存。");
+      setFeedback("已保存，所有现有和未来会话统一使用这些学习设置。");
       feedback.focus();
     } catch (error) {
       if (!isCurrent(session)) return;

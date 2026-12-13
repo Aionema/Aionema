@@ -5,7 +5,6 @@ use aionema_runtime::store::{
     binding::{ModelRef, Registry},
     editor::EditorIdentity,
 };
-use std::collections::BTreeMap;
 
 impl Settings {
     fn native(&self) -> Result<Ledger, HostError> {
@@ -47,15 +46,7 @@ impl Settings {
                 })?
                 .collect::<rusqlite::Result<Registry>>()?
         };
-        let legacy = {
-            let mut q = tx.prepare("SELECT room,name FROM room_models")?;
-            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<BTreeMap<String, String>>>()?
-        };
-        ledger.sync_model_registry(&registry, &legacy, &crate::WallClock)?;
-        if !legacy.is_empty() {
-            tx.execute("DELETE FROM room_models", [])?;
-        }
+        ledger.sync_model_registry(&registry, &crate::WallClock)?;
         let value = operation(&tx, &registry, ledger)?;
         tx.commit()?;
         Ok(value)
@@ -102,8 +93,8 @@ impl Settings {
     pub(crate) fn profiles_for(&self, ledger: &mut Ledger) -> Result<Value, HostError> {
         self.with_registry(ledger,None,|conn,registry,ledger|{
             let state=ledger.snapshot()?;
-            let active:BTreeMap<_,_>=state.model_bindings().iter().filter_map(|b|Some((crate::room_id(&b.scope),&b.target.as_ref()?.name))).collect();
-            let versions:BTreeMap<_,_>=state.model_bindings().iter().map(|b|(crate::room_id(&b.scope),b.version)).collect();
+            let binding = state.global_model_binding();
+            let global_model = binding.target.as_ref().map(|target| target.name.as_str());
             let mut items=Vec::new();
             for pin in registry.values(){
                 let encoded:String=conn.query_row("SELECT config FROM profiles WHERE name=?1",[&pin.name],|r|r.get(0))?;
@@ -111,7 +102,8 @@ impl Settings {
                 items.push(json!({"name":pin.name,"generation":pin.generation,"provider":pin.provider,"model":pin.model,
                     "base_url":config["base_url"],"reasoning":config["reasoning"]}));
             }
-            Ok(json!({"by_room":active,"versions":versions,"items":items}))
+            Ok(json!({"global_model":global_model,"global_version":binding.version,
+                "items":items}))
         })
     }
     pub fn profiles(&self) -> Result<Value, HostError> {

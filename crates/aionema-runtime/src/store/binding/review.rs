@@ -102,17 +102,6 @@ impl Snapshot {
         Ok(options)
     }
 }
-fn check_login(tx: &Transaction<'_>, who: &EditorIdentity) -> Result<()> {
-    let revoked: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM revoked_editor_logins WHERE login=?1 AND until>unixepoch())",
-        [&who.login],
-        |r| r.get(0),
-    )?;
-    if who.operator.is_empty() || who.login.is_empty() || revoked {
-        return Err(denied("模型比较会话已失效。"));
-    }
-    Ok(())
-}
 fn check_objects(s: &Snapshot, scope: &Scope, picks: &[Pick]) -> Result<()> {
     let available = s.binding_evidence(scope)?;
     if picks.len() > 32
@@ -161,7 +150,7 @@ pub(in crate::store) fn validate_branch(
             login,
             expected_branch: None,
         };
-        check_login(tx, &who)?;
+        editor::life_operator(tx, state, &who, at)?;
         let b = state.model_binding(&spec.scope)?;
         if r.until <= at
             || r.life != state.birth().life_id
@@ -183,7 +172,7 @@ fn fetch(
     id: Uuid,
     at: i64,
 ) -> Result<Review> {
-    check_login(tx, who)?;
+    editor::life_operator(tx, s, who, at)?;
     let row:Option<(String,String,String)>=tx.query_row("SELECT request,source_branch,candidate_branch FROM model_reviews WHERE id=?1 AND login=?2 AND scope=?3",
         params![id.to_string(),who.login,serde_json::to_string(scope)?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
     let (json, a, b) = row.ok_or_else(|| denied("找不到本次登录在当前会话创建的比较。"))?;
@@ -314,8 +303,7 @@ fn open_review(
     at: i64,
 ) -> Result<SwitchPreview> {
     state.active()?;
-    editor::writable(tx, scope, at)?;
-    check_login(tx, who)?;
+    editor::life_operator(tx, state, who, at)?;
     let id = request.id;
     let scoped = serde_json::to_string(scope)?;
     let exists: bool = tx.query_row(
@@ -517,11 +505,10 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<RoomBinding> {
         self.change(clock, "model_switch", |tx, s, at| {
-            check_login(tx, who)?;
-            editor::writable(tx, scope, at)?;
+            editor::life_operator(tx, s, who, at)?;
             let old = s.model_binding(scope)?;
             let key = id.to_string();
-            if history(tx, scope, 1)?.last().is_some_and(|last| {
+            if history(tx, s.birth().life_id, scope, 1)?.last().is_some_and(|last| {
                 last.review.as_deref() == Some(key.as_str()) && last.operator == who.operator
             }) {
                 let owned:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM model_reviews WHERE id=?1 AND login=?2 AND scope=?3 AND applied=1 AND json_extract(request,'$.until')>?4)",
@@ -535,11 +522,9 @@ impl Ledger {
                 return Err(denied("请先完成并查看四组模拟结果。"));
             }
             tx.execute("UPDATE model_reviews SET applied=1 WHERE id=?1", [&key])?;
-            Ok((
-                write(
+            write(
                     tx,
                     s,
-                    old,
                     Some(v.candidate),
                     at,
                     Update {
@@ -548,9 +533,8 @@ impl Ledger {
                         checkpoint: Some(v.checkpoint),
                         review: Some(&key),
                     },
-                )?,
-                true,
-            ))
+                )?;
+            Ok((s.model_binding(scope)?, true))
         })
     }
     pub fn applied_model_review(

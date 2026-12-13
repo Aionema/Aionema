@@ -1,4 +1,4 @@
-//! Room-scoped consent and causal inputs for an optional personality readout.
+//! Life-wide consent and chronological inputs for an optional personality readout.
 //! Consent history stores no text copies or tensors. Native observations remain
 //! authoritative for the local derived state in [`super::personality_cache`].
 pub mod continuation;
@@ -13,7 +13,6 @@ pub(super) const OPERATION: &str = "personality_settings";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Control {
-    scope: Scope,
     version: i64,
     binding_sha256: Option<String>,
     operator: String,
@@ -23,7 +22,6 @@ pub(crate) struct Control {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PersonalitySettings {
     pub life: LifeId,
-    pub scope: Scope,
     pub version: i64,
     pub enabled: bool,
     pub binding_sha256: Option<String>,
@@ -68,10 +66,7 @@ impl PersonalityConsent<'_> {
         {
             return Err(StoreError::Stale);
         }
-        match (
-            continuation::preview(&state.subject, scope),
-            self.continuation,
-        ) {
+        match (continuation::preview(&state.subject), self.continuation) {
             (None, None) => {}
             (Some(pending), Some(choice))
                 if pending.binding_sha256 == choice.binding_sha256
@@ -85,6 +80,7 @@ impl PersonalityConsent<'_> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalityEvent {
+    pub scope: Scope,
     pub id: String,
     pub text: String,
     pub at: i64,
@@ -94,6 +90,7 @@ pub struct PersonalityEvent {
 impl PersonalityEvent {
     pub(super) fn from_observation((event, at): (&Event, i64)) -> Self {
         Self {
+            scope: event.scope.clone(),
             id: event.id.clone(),
             text: event.text.clone(),
             at,
@@ -114,8 +111,9 @@ pub struct PersonalityBasis {
 
 pub(crate) fn ordinary_message(event: &Event) -> bool {
     matches!(event.kind, EventKind::Message { .. })
-        && !event.text.trim_start().starts_with("/knowledge")
+        && !crate::social::is_knowledge_command(&event.text)
         && !matches!(event.text.trim(), "/source" | "/源码")
+        && plugins::command(&event.text).is_none()
 }
 
 impl Subject {
@@ -136,7 +134,7 @@ impl Subject {
         if !ordinary_message(event) || !self.personality_enabled(&event.scope) {
             return Vec::new();
         }
-        self.personality_rows(&event.scope, Some(&event.id))
+        self.life_rows(Some(&event.id))
             .into_iter()
             .map(|(e, _)| e.id.clone())
             .collect()
@@ -165,8 +163,8 @@ impl Subject {
         Ok(())
     }
 
-    fn personality_control(&self, scope: &Scope) -> Option<&Control> {
-        self.personalities.iter().find(|row| row.scope == *scope)
+    fn personality_control(&self, _scope: &Scope) -> Option<&Control> {
+        self.personality.as_ref()
     }
 
     pub(crate) fn personality_version(&self, scope: &Scope) -> i64 {
@@ -179,9 +177,9 @@ impl Subject {
     }
 
     pub(crate) fn external_profile(&self, scope: &Scope) -> Option<&binding::ModelRef> {
-        self.bindings
-            .iter()
-            .find(|row| row.scope == *scope)
+        self.grant(scope)?;
+        self.model_binding
+            .as_ref()
             .and_then(|row| row.target.as_ref())
             .filter(|pin| pin.provider != "local")
     }
@@ -207,14 +205,28 @@ impl Subject {
         scope: &Scope,
         through: Option<&str>,
     ) -> Vec<(&'a Event, i64)> {
-        let version = self.personality_version(scope);
+        self.life_rows(through)
+            .into_iter()
+            .filter(|(event, _)| event.scope == *scope)
+            .collect()
+    }
+
+    /// The one event stream for this life. Room filtering belongs to
+    /// evidence lookup and research, never to the recurrent trajectory.
+    pub(super) fn life_rows(&self, through: Option<&str>) -> Vec<(&Event, i64)> {
+        let Some(control) = self
+            .personality
+            .as_ref()
+            .filter(|row| row.binding_sha256.is_some())
+        else {
+            return Vec::new();
+        };
+        let version = control.version;
         let withdrawn: BTreeSet<_> = self
             .events
             .values()
             .filter_map(|event| match &event.kind {
-                EventKind::Withdraw { question } if event.scope == *scope => {
-                    Some(question.as_str())
-                }
+                EventKind::Withdraw { question } => Some(question.as_str()),
                 _ => None,
             })
             .collect();
@@ -223,7 +235,10 @@ impl Subject {
             if row.stage != Stage::Observed || row.personality_version != Some(version) {
                 continue;
             }
-            let Some(event) = self.event(&row.event).filter(|e| e.scope == *scope) else {
+            let Some(event) = self
+                .event(&row.event)
+                .filter(|e| self.grant(&e.scope).is_some())
+            else {
                 continue;
             };
             let current = through == Some(&row.event);
@@ -259,9 +274,9 @@ impl Subject {
 }
 
 impl Snapshot {
-    /// Archive trajectories awaiting local consent on this installation.
+    /// Number of originating rooms in the one pending trajectory.
     pub fn pending_personality_rooms(&self) -> usize {
-        self.subject.continuations.len()
+        continuation::rooms(&self.subject)
     }
 
     /// Validate the readout before disclosing the context to a provider, including token counters.
@@ -318,20 +333,19 @@ impl Snapshot {
     }
 
     pub fn personality(&self, scope: &Scope) -> Result<PersonalitySettings> {
-        let grant = self.subject.grant(scope).ok_or(Error::Scope)?;
+        self.subject.grant(scope).ok_or(Error::Scope)?;
         let row = self.subject.personality_control(scope);
         let enabled = self.subject.personality_enabled(scope);
         Ok(PersonalitySettings {
-            continuation: continuation::preview(&self.subject, scope),
+            continuation: continuation::preview(&self.subject),
             life: self.birth().life_id,
-            scope: scope.clone(),
             version: self.subject.personality_version(scope),
             enabled,
             binding_sha256: row.and_then(|r| r.binding_sha256.clone()),
             operator: row.map(|r| r.operator.clone()),
             updated_at: row.map(|r| r.updated_at),
-            observations: if enabled && grant.can_send {
-                self.subject.personality_rows(scope, None).len()
+            observations: if enabled {
+                self.subject.life_rows(None).len()
             } else {
                 0
             },
@@ -339,7 +353,7 @@ impl Snapshot {
     }
 
     /// Return the authorized prefix through one exact input, never a later observation.
-    pub fn personality_events(
+    pub(super) fn personality_events(
         &self,
         scope: &Scope,
         through_event: &str,
@@ -351,8 +365,11 @@ impl Snapshot {
         {
             return Err(Error::Scope.into());
         }
-        let rows = self.subject.personality_rows(scope, Some(through_event));
-        if rows.last().is_none_or(|(e, _)| e.id != through_event) {
+        let rows = self.subject.life_rows(Some(through_event));
+        if rows
+            .last()
+            .is_none_or(|(e, _)| e.id != through_event || e.scope != *scope)
+        {
             return Err(StoreError::Stale);
         }
         Ok(rows
@@ -468,10 +485,10 @@ impl Ledger {
         if at < floor {
             return Err(Error::Clock.into());
         }
-        editor::daily_operator(&tx, &state, who, scope, at)?;
+        editor::life_operator(&tx, &state, who, at)?;
         consent.check(&state, scope, at)?;
         if !cfg!(feature = "ethos5m")
-            || !state.subject.grant(scope).is_some_and(|g| g.can_send)
+            || state.subject.grant(scope).is_none()
             || state.subject.external_profile(scope).is_none()
         {
             return Err(Error::Scope.into());
@@ -488,10 +505,10 @@ impl Ledger {
         binding: Option<&str>,
         clock: &impl Clock,
     ) -> Result<PersonalitySettings> {
-        self.change_in_room(clock, OPERATION, scope, |tx, state, at| {
+        self.change(clock, OPERATION, |tx, state, at| {
             state.active()?;
             consent.check(state, scope, at)?;
-            editor::daily_operator(tx, state, who, scope, at)?;
+            editor::life_operator(tx, state, who, at)?;
             let old = state.personality(scope)?;
             let version = consent.version.checked_add(1).ok_or(StoreError::Stale)?;
             if let Some(choice) = consent.continuation {
@@ -500,7 +517,7 @@ impl Ledger {
                 if resume && choice.binding_sha256 != digest {
                     return Err(StoreError::Stale);
                 }
-                continuation::consume(&mut state.subject, scope, resume, version)?;
+                continuation::consume(&mut state.subject, resume, version)?;
             }
             if let Some(digest) = binding {
                 if !cfg!(feature = "ethos5m")
@@ -508,7 +525,7 @@ impl Ledger {
                     || !digest
                         .bytes()
                         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-                    || !state.subject.grant(scope).is_some_and(|g| g.can_send)
+                    || state.subject.grant(scope).is_none()
                     || state.subject.external_profile(scope).is_none()
                 {
                     return Err(StoreError::Research(
@@ -519,13 +536,10 @@ impl Ledger {
             if old.binding_sha256.as_deref() == binding {
                 return Ok((old, false));
             }
-            state.cancel_room_decisions(scope, at);
-            state
-                .subject
-                .personalities
-                .retain(|row| row.scope != *scope);
-            state.subject.personalities.push(Control {
-                scope: scope.clone(),
+            for grant in state.grants().to_vec() {
+                state.cancel_room_decisions(&grant.scope, at);
+            }
+            state.subject.personality = Some(Control {
                 version,
                 binding_sha256: binding.map(str::to_owned),
                 operator: who.operator.clone(),

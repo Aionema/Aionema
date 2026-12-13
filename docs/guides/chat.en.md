@@ -10,7 +10,11 @@ From a repository checkout, use Rust 1.85 or newer and a C compiler.
 cargo run --locked -p aionema-gateway --features ethos5m --bin aionema -- serve
 ```
 
-Open [the local console](http://127.0.0.1:8787). On first launch the terminal prints a deployer token once. Paste it into the sign-in form. The **会话** view lets you send text and pictures to Aster. The built-in local rule mode can learn explicit definitions, repeated phrases, personal self-reports, promises and sticker usage. For free-form model responses, open **模型服务**, add a profile, save it and select **使用此服务**. Selection authorizes the profile for the current conversation. The unbound local console can simulate replies. Replacing a profile clears its previous bindings. Its credential stays in local service configuration outside the life archive. Subsequent profile changes use a checkpoint comparison and an explicit switch. [Switch or restore a room model](providers.en.md#switch-model)
+Open [the local console](http://127.0.0.1:8787). On first launch the terminal prints a deployer token once. Paste it into the sign-in form. The **会话** view lets you send text and pictures to Aster. Before you bind an external model, the local simulation can learn explicit definitions, repeated phrases, personal self-reports, promises and sticker usage.
+
+**All conversations under one LifeId share a model.** Open **模型服务**, add a profile, save it and choose **使用此服务** for the first binding. The same choice applies to future group chats and direct conversations. To compare providers, choose a conversation as the source of authorized samples. Switching, rolling back or unbinding affects the entire life. Replacing the active profile or credential requires a fresh binding. Credentials stay on the host outside the life archive. [Compare, switch or restore models](providers.en.md#switch-model)
+
+The same life also shares its [personality state](ethos.en.md#live-personality), [learning settings](#catalog-settings) and [plugins](plugins.en.md). The deployer installs, authorizes, enables, disables and configures each plugin once for the life under **插件**. Access to messages, delivery permissions and plugin data remain scoped to their source conversations.
 
 **Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
 
@@ -77,7 +81,7 @@ Keep `aster.db` to inspect it again. Each `birth` needs a fresh database. Use an
 
 ## Knowledge across conversations
 
-In a private chat, tell Aster “Moonbell means the end of a night shift.” Ask “What does Moonbell mean?” in a different registered room. The built-in policy can recall the meaning as an unverified claim. A model assigned to the destination sees the selected topic, content, basis and expression. It can choose its own reply or remain silent.
+In a private chat, tell Aster “Moonbell means the end of a night shift.” Ask “What does Moonbell mean?” in a different registered room. The built-in policy can recall the meaning as an unverified claim. When sharing is permitted, the cross-room knowledge entry gives the life’s model only the selected topic, content, basis and expression. The model can reply or remain silent.
 
 Open **学习目录 → 知识与关系** as an administrator. The source room lists what people actually said, including conflicting accounts, self-reports, observed images and later corrections. Switch the view to **跨会话判断** to see the item, version, destination, purpose and decision. The local policy considers relevant subjects, directed trust and the life’s current attitudes. Raw attachments and the source identity stay in the source room.
 
@@ -104,9 +108,9 @@ Messages from a legacy instance that lack receipt evidence appear in the adminis
 
 <a id="catalog-settings"></a>
 
-## Learning settings for one room
+## Learning and recommendations across conversations
 
-Open **会话设置** and check the audience, platform and account. Expressions, jargon and stickers each have a learning switch and a reply recommendation switch. Both default to enabled in new rooms and after an upgrade.
+Choose **学习设置** from **会话** or **学习目录**. Check the life and version in **人格学习设置**. Expressions, jargon and stickers each have a learning switch and a reply recommendation switch. All six default to on for a new life. Save once to apply your choices to every existing and future conversation.
 
 | Desired behavior | Learn automatically | Recommend for replies |
 | --- | --- | --- |
@@ -115,9 +119,9 @@ Open **会话设置** and check the audience, platform and account. Expressions,
 | Collect new entries without suggestions | On | Off |
 | Pause automatic collection and catalog suggestions | Off | Off |
 
-For example, turn off jargon recommendations to stop supplying jargon catalog entries to ordinary replies in this room. Administrators can still inspect the entries. Authorized original messages remain in conversational context, so a model can understand a recently used word. Receipt verification, confidentiality, withdrawal and source scope still apply. Review the changes and save them for this room. Restoring built-in defaults also requires saving.
+For example, switching off **回复时推荐** for jargon stops catalog suggestions in every group and direct chat. Administrators can still inspect entries in the original conversation. Authorized text remains available to the model in the current conversation, so it can still understand a recently used word. Receipt verification, confidentiality, withdrawal and cross-room sharing continue to follow source permissions. Review and save your changes, including any reset to defaults.
 
-![Room-scoped learning and catalog recommendations in Aionema](../../assets/screens/room-learning.png)
+![Learning and recommendation switches shared by all conversations of one life](../../assets/screens/room-learning.png)
 
 Move an existing life to another machine by opening a native archive in the console. [Life archives](import.en.md#life-archive)
 
@@ -133,9 +137,9 @@ Here the child inherited only the promise to bring the star chart. After the for
 
 ![Local comparison of the parent and child](../../assets/screens/life-branches.png)
 
-Each new LifeId records its parent, room and fork revision. Choose up to 64 eligible expressions, slang entries, stickers or memories that you supplied directly in this room. Profiles, other people’s contributions, pre-upgrade history and restored records are excluded. Marking a source confidential, withdrawing it, correcting it or erasing it removes affected content from the child.
+The child gets a distinct LifeId. The host records its parent, conversation and fork revision. Choose up to 64 eligible expressions, slang entries, stickers or memories that you supplied directly in this local room. Profiles, other people’s contributions, records without verified authorship and restored history are excluded. Marking a source confidential, withdrawing it, correcting it or erasing it removes affected content from the child.
 
-Turning off a category’s recommendations in the parent room pauses new inheritance and suggestions from inherited entries in that category. Existing records and permitted conversation text remain visible. Re-enable recommendations to use those entries again.
+Turning off a category’s recommendations for the parent life pauses new inheritance and suggestions from inherited entries in that category. Existing records and permitted conversation text remain visible. Re-enable recommendations to use those entries again.
 
 Only the creator can reopen a branch in its original room. Recreating a revoked account with the same name does not restore access.
 
@@ -145,7 +149,7 @@ The branch uses local rules and simulated delivery receipts. The parent life arc
 
 ### Choose a starting state for a child life
 
-This feature is available in builds from `main`. [Load Ethos5M and E5 locally](ethos.en.md#first-download), then open **独立分支 → 新建分支**.
+Open **独立分支 → 新建分支** and choose **人格起点**. For either neural option, first [load Ethos5M and E5 locally](ethos.en.md#first-download).
 
 | Starting point | Initial state |
 | --- | --- |
@@ -153,6 +157,6 @@ This feature is available in builds from `main`. [Load Ethos5M and E5 locally](e
 | Ethos5M 初态 | Start at the model’s initial state. Only the child’s own eligible observations change its neural state, even when it inherits catalog entries. |
 | Ethos5M 延续父检查点 | Reconstruct the parent’s complete eligible trajectory at the fork from the selected sources, then append only the child’s observations. |
 
-Continuation requires the same enabled model, a bound external planner in the parent room and full coverage by eligible entries you supplied there. Select the required entries and review the preview before confirming. Other participants’ messages, missing authorship records or incomplete coverage prevent this option. You can still choose the initial state.
+To continue from the parent checkpoint, the parent life must have the matching Ethos5M model enabled and an external planner bound. **The parent’s entire eligible personality history must come from this one local conversation.** Select your own authorized entries covering every observation, then review the preview. If even one observation comes from another room or another participant, you cannot continue from a partial history. The **Ethos5M 初态** option has no such inheritance requirements.
 
-Open **查看人格状态** to compare starting and current readings with their differences. Replay runs locally on demand in observation order. Local rules simulate the replies. Restore the original model if its fingerprint differs. Withdrawal, confidentiality or corrections retire affected sources. Disabling neural personality in the parent room retires the inherited neural history. The child retains its own observations, so the recomputed starting point may change.
+Open **查看人格状态** to compare starting and current readings with their differences. Replay runs locally on demand in observation order. Local rules simulate the replies. Restore the original model if its fingerprint differs. Withdrawal, confidentiality or corrections retire affected sources. Disabling neural personality for the parent life retires the inherited neural history. The child retains its own observations, so the recomputed starting point may change.

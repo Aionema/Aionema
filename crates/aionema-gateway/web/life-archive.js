@@ -113,9 +113,10 @@
       const notice = $("life-archive-continuation");
       notice.hidden = false;
       notice.textContent = record.personality_rooms
-        ? record.personality_rooms +
-          " 个会话可延续 Ethos5M 人格。启动恢复后的主体，在「模型服务」逐个会话绑定外部模型，再选择「启用 Ethos5M」并确认延续。"
-        : "当前没有可延续 Ethos5M 人格的会话。";
+        ? "该主体有一条可延续的 Ethos5M 人格时间线，来源涉及 " +
+          record.personality_rooms +
+          " 个会话。启动恢复后的主体，在「模型服务」绑定外部模型，再选择「启用 Ethos5M」并确认延续一次即可。"
+        : "当前主体没有待延续的 Ethos5M 人格记录。";
     }
   }
   function showResult(record) {

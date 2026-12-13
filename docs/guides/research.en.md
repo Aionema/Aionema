@@ -8,14 +8,16 @@ The question is whether an unaddressed invitation reaches the subject before the
 
 1. Sign in as an authorized administrator. Select a conversation with learned material, open **学习目录 → 开启研究模式**, and name the experiment. This freezes a scoped checkpoint for a 30-minute session bound to this administrator login.
 2. Open an expression, jargon entry, sticker, person profile or memory. Edit its label or value, give a reason and select **保存到分支**. Stickers also accept a replacement image. The lookup key of a native fact stays fixed. The original source messages, operator and revisions are available in the detail view.
-3. Choose **预览分支** to inspect the assembled input. **调用模型一次** uses the service selected for this conversation and makes one model call with a simulated sender. Previewing the input is local. Closing research mode revokes edit rights. Ordinary chat uses the mainline catalog.
+3. Choose **预览分支** to inspect the assembled input locally. **调用模型一次** sends the authorized branch input to the external model bound to this LifeId. The trial uses a simulated sender. Closing research mode revokes edit rights. Ordinary chat uses the mainline catalog.
 4. To apply one saved edit to the mainline, choose **预览主线修订**. The host briefly pauses writes in that conversation and displays the before and after values. Select **取消并恢复写入** to release the pause, or **提交到主线** to confirm. The preview expires after 60 seconds or when the research session ends. A version conflict requires a fresh preview. The LifeId and prior revision remain available after repair.
 
 ![A scoped mainline repair preview](../../assets/screens/research.png)
 
 ### Choose a branch for your experiment
 
-Research mode applies controlled interventions at a checkpoint and has time-limited edit rights. An independent life branch receives a fresh LifeId and a persistent record of its selected starting material. Record both LifeIds, the fork revision, source versions, subsequent conversations and withdrawals when comparing their behavior. [Create a life branch](chat.en.md#life-branches)
+A research branch keeps the same LifeId and grants temporary access to compare material or simulated inputs at a checkpoint in the selected conversation. An independent child gets a new LifeId. To compare parent and child, record both LifeIds, the fork revision, starting personality, source versions, subsequent conversations and withdrawals. [Create a life branch](chat.en.md#life-branches)
+
+To continue from the parent checkpoint, the parent’s entire eligible personality history must come from the selected local conversation. The creator’s own selected entries must cover every observation. An observation from another conversation or another participant prevents continuation from that checkpoint. **Ethos5M 初态** lets the child start from the model’s initial state without those inheritance requirements. [Choose a starting state](chat.en.md#branch-personality)
 
 <a id="personality-study"></a>
 
@@ -23,8 +25,8 @@ Research mode applies controlled interventions at a checkpoint and has time-limi
 
 “We're watching meteors on the north slope this Saturday. Want to join us?” What would change if Aionema read that invitation with an earlier personality state? This experiment measures one local Ethos5M transition. It makes no language model call and never posts the invitation.
 
-1. [Enable Ethos5M](ethos.en.md#live-personality) in a test room. Collect at least two eligible observations in daily mode and check the count in the [readout panel](ethos.en.md#state-readout). Daily messages use the external planner and can incur charges.
-2. Start research mode, name the branch and open **人格干预**. Check the room, checkpoint and observation count. Later messages stay out of this comparison.
+1. [Enable Ethos5M](ethos.en.md#live-personality) for a test life. Collect at least two eligible observations in the same conversation you plan to study. Daily messages use the external planner and can incur charges. The [daily readout panel](ethos.en.md#state-readout) counts observations across all conversations of this LifeId.
+2. Start research mode in the selected conversation, name the branch and open **人格干预**. Use the conversation, checkpoint and observation count shown here. The trial replays only authorized observations in that conversation through the checkpoint. Other conversations and later messages stay outside the trial.
 3. Select **换入较早状态** and enter 1 to use the state after the first observation. Select **填入示例**, enter the reason, confirm and run. The invitation accepts up to 1,024 UTF-8 bytes and the reason up to 160 characters.
 4. The change column subtracts the control from the treatment. Open **查看操作审计与回滚点** to compare SHA-256 hashes of the starting state, shared input and control result across runs. Each run starts independently at the same checkpoint.
 
@@ -37,7 +39,7 @@ Research mode applies controlled interventions at a checkpoint and has time-limi
 | Mask affect | Zero the affect state before the step and leave the other layers intact. |
 | Use an earlier state | Replace the full state with one from an earlier observation. Indices start at 1 and must precede the final observation. |
 
-Both arms use the same message, retrieval from the entire authorized history and zero elapsed time. The uncalibrated readings cannot establish whether the planner would accept the invitation. Each branch holds up to 32 records with the operator, reason, sample hash, readings and state hashes. The host discards the simulated text. Keep private content out of the reason.
+Both arms use the same simulated invitation, identical retrieval results from the selected conversation and zero elapsed time. The daily personality incorporates authorized experiences across conversations in ledger order, so its readings can differ from this isolated replay. The uncalibrated readings cannot establish whether the planner would accept the invitation. Each branch holds up to 32 records with the operator, reason, sample hash, readings and state hashes. The host discards the simulated text. Keep private content out of the reason.
 
 Closing research mode ends access. Life archives exclude the trial records. Withdrawal, confidentiality changes or corrections that invalidate the observation prefix clear affected comparisons. If a grant or checkpoint changes, review the room in daily mode and start a fresh branch. Trials leave daily personality unchanged.
 
@@ -108,7 +110,7 @@ The life clock records wall time, logical revision and the active time witnessed
 
 ## Reflect on authorized evidence
 
-Open **学习目录 → 反思作业** in a mainline conversation. Select sources and a kind, name the topic and queue the job. A local rule run costs no API calls. **调用模型一次** uses the profile authorized for that conversation. Jobs can run in Active or Sleeping state. A cancellation or a changed source fences an in-flight result. A stopped life admits no new jobs.
+Open **学习目录 → 反思作业** in a mainline conversation. Select sources and a kind, name the topic and queue the job. A local rule run costs no API calls. **调用模型一次** sends the job’s authorized material to the provider bound to the life. Jobs can run in Active or Sleeping state. A cancellation or a changed source invalidates an in-flight result. A stopped life admits no new jobs.
 
 Set `AIONEMA_REFLECTION_INTERVAL_SECONDS` to opt into periodic local maintenance. Each wake handles at most one conversation. A given set of source versions is consolidated once, including across restart. The worker uses local rules and pauses with the life.
 
@@ -126,7 +128,7 @@ The local deployer command `aionema erase-event ROOM_ID EVENT_ID LIFE_ID` perman
 
 ## Reproduce the social and world-model cases
 
-Run `cargo test --locked -p aionema-runtime store::social::tests` for message correction, version fences, erasure across rooms and an upgrade from schema 6. Run `cargo test --locked -p aionema-gateway --test console` for authorized messages, model payloads, strict consent, restart and multimodal outcomes. These cases use temporary ledgers, a loopback provider and simulated platform delivery.
+Run `cargo test --locked -p aionema-runtime store::social::tests` for message correction, version checks and erasure across rooms. Run `cargo test --locked -p aionema-gateway --test console` for authorized messages, model payloads, strict consent, restart and multimodal outcomes. These cases use temporary ledgers, a loopback provider and simulated platform delivery.
 
 The **知识与关系** view keeps relationship directions and platform/account/member IDs explicit. Trust, affinity and familiarity have separate evidence. A speaker who promises a photo next makes a testable forecast. Text and photos from other accounts or participants do not settle it. The next observed message from that participant can confirm or contradict it. An outbound action has its own delivery prediction. An unknown receipt stays unresolved until the platform confirms it. Administrators can also forecast the next message’s modality from a selected observation. A deadline leaves a missing outcome unknown.
 
@@ -171,7 +173,7 @@ aionema-society --soak-stop study-week
 
 Use status or stop from a second terminal. Resume reopens the same lives after an interrupted process, reconciles uncertain receipts, and records missed slots and interrupted cycles. An explicit stop suspends both lives and ends the run. The report records observed process time, the longest gap between samples and whether the full requested window was observed continuously. The accelerated results above are reported separately from this measurement.
 
-To compare services on selected, authorized material from an actual room, use its operator console. The room keeps its active binding through the shadow run. An explicit switch and each rollback are recorded in binding history. [Room model comparison](providers.en.md#switch-model)
+Under **模型服务**, select a conversation as the source of authorized samples and choose **比较后切换**. Changing the sample conversation changes only the experiment material. All conversations retain the active service during comparison. A confirmed switch, rollback or unbinding affects all current and future conversations of this LifeId. Review those actions under **主体模型切换记录**. [Compare and switch providers](providers.en.md#switch-model)
 
 For an intake study, record the file SHA-256, source namespace, destination LifeId, room mapping and review receipt. Count inherited entries separately from observed messages and distinguish transcripts, semantic summaries and profile claims. [Offline review and import](import.en.md)
 
@@ -179,7 +181,7 @@ For a raw instance import, report established receipt evidence, pending reviews,
 
 ## Compare catalog recommendations and original context
 
-For an experiment on jargon recommendations, record the LifeId, exact scope, settings version and actual model input. Inspect the entries in `chat.learned` separately from authorized text in `chat.history` or the referenced message. A model may still understand a recently used word directly from the conversation. To study removal of an experience, use an authorized checkpoint intervention and inspect the affected evidence. [Room learning settings](chat.en.md#catalog-settings)
+Jargon learning and recommendations apply to the entire LifeId. Two rooms of the same life share the same switches. For a comparison, hold the test input fixed and record the settings version, sample conversation and model input before and after the change. Inspect the entries in `chat.learned` separately from authorized text in `chat.history` or the referenced message. A model may still understand a recently used word directly from the conversation. To study removal of an experience, use an authorized checkpoint intervention and inspect the affected evidence. [Learning settings](chat.en.md#catalog-settings)
 
 For a longitudinal comparison of sealed backups, record the source registration key, LifeId, operator watermark, file digest and logical snapshot digest. Confirmed historical messages from the registered instance use the `continued` basis. External material retains inherited attribution. [Offline continuity](import.en.md#offline-continuity)
 

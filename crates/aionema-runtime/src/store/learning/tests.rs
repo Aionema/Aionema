@@ -78,7 +78,7 @@ fn update(
     db: &mut Ledger,
     scope: &Scope,
     change: impl FnOnce(&mut LearningSettings),
-) -> RoomLearningSettings {
+) -> LifeLearningSettings {
     let mut old = db.snapshot().unwrap().learning_settings(scope).unwrap();
     change(&mut old.settings);
     db.set_learning_settings(&operator(), scope, old.version, old.settings, &NOW)
@@ -132,7 +132,7 @@ fn hiding_catalogs_preserves_history_and_research_while_fencing_sticker_selectio
     let initial = db.checkpoint().unwrap();
     let serialized = serde_json::to_string(&initial).unwrap();
     assert!(
-        !["room_settings", "learning_version", "disabled_learning"]
+        !["life_settings", "learning_version", "disabled_learning"]
             .iter()
             .any(|key| serialized.contains(key))
     );
@@ -191,11 +191,10 @@ fn hiding_catalogs_preserves_history_and_research_while_fencing_sticker_selectio
     let state = db.snapshot().unwrap();
     assert_eq!(state.birth().life_id, initial.birth().life_id);
     assert_eq!(state.learning_settings(&sc).unwrap(), saved);
-    assert_eq!(
-        state.learning_settings(&private).unwrap().settings,
-        LearningSettings::default()
-    );
-    assert_eq!(state.learning_settings(&private).unwrap().version, 0);
+    assert_eq!(saved.life, state.birth().life_id);
+    assert_eq!(state.learning_settings(&private).unwrap(), saved);
+    assert!(state.catalog(&private).is_empty());
+    assert!(db.chat_media(&private, &sticker.digest).unwrap().is_none());
     assert_eq!(
         db.load_checkpoint(initial.revision())
             .unwrap()
@@ -265,7 +264,7 @@ fn hiding_catalogs_preserves_history_and_research_while_fencing_sticker_selectio
             .any(|v| v.id == jargon.id)
     );
     assert!(
-        db.set_learning_settings(&operator(), &sc, 1, LearningSettings::default(), &NOW)
+        db.set_learning_settings(&operator(), &private, 1, LearningSettings::default(), &NOW)
             .is_err()
     );
     db.disable_editor(&operator(), Some(&sc)).unwrap();
@@ -279,6 +278,27 @@ fn hiding_catalogs_preserves_history_and_research_while_fencing_sticker_selectio
             .consolidated(&sc, "Skyglass")
             .is_empty()
     );
+}
+
+#[test]
+fn a_native_archive_preserves_the_life_policy_and_rejects_another_lifes_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(&dir.path().join("source"));
+    let settings = update(&mut db, &room(Audience::Group), |p| p.jargon.learn = false);
+    db.checkpoint().unwrap();
+    let archive = db.export_life_archive().unwrap();
+    let copy = dir.path().join("copy");
+    Ledger::restore_life_archive(&copy, &archive).unwrap();
+    let restored = Ledger::open_read_only(&copy).unwrap().snapshot().unwrap();
+    assert_eq!(
+        restored.learning_settings(&room(Audience::Direct)).unwrap(),
+        settings
+    );
+    let mut forged = serde_json::to_value(&archive).unwrap();
+    forged["snapshot"]["subject"]["library"]["life_settings"]["life"] =
+        serde_json::json!(Uuid::new_v4());
+    let altered: life_archive::NativeArchive = serde_json::from_value(forged).unwrap();
+    assert!(matches!(altered.info(), Err(StoreError::Format)));
 }
 
 #[test]
@@ -383,7 +403,7 @@ fn capture_and_model_hints_honor_each_category_at_observation_and_commit() {
     let private = room(Audience::Direct);
     chat(&mut db, &private, "private", "Oldbell means morning.", None);
     assert!(
-        db.snapshot()
+        !db.snapshot()
             .unwrap()
             .catalog(&private)
             .iter()
@@ -432,7 +452,7 @@ fn meter() -> ModelCall {
 }
 
 #[test]
-fn a_settings_race_preserves_usage_and_only_fences_the_changed_room() {
+fn a_life_policy_change_fences_inflight_calls_from_any_room_and_retains_usage() {
     for budgeted in [false, true] {
         for same_room in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -461,27 +481,23 @@ fn a_settings_race_preserves_usage_and_only_fences_the_changed_room() {
             });
             let s = db.snapshot().unwrap();
             assert_eq!(s.learning_settings(&targeted).unwrap().version, 2);
-            assert_eq!(s.queued_action("race").is_some(), !same_room);
-            assert_eq!(
-                s.catalog(&sc).iter().any(|v| v.label == "CandidateWord"),
-                !same_room
-            );
+            assert_eq!(s.learning_settings(&sc).unwrap().version, 2);
+            assert!(s.queued_action("race").is_none());
+            assert!(!s.catalog(&sc).iter().any(|v| v.label == "CandidateWord"));
             if budgeted {
                 result.unwrap();
                 assert_eq!(s.budget().unwrap().unwrap().days[&0].tokens, 8);
-            } else if same_room {
+            } else {
                 assert!(matches!(result, Err(StoreError::Stale)));
                 assert!(s.trace().iter().any(|t| t.event == "race"
                     && matches!(&t.stage,Stage::DiscardedModelCall(m) if m.usage.total==Some(8))));
-            } else {
-                result.unwrap();
             }
         }
     }
 }
 
 #[test]
-fn changes_cancel_pending_sends_and_claimed_copies_in_the_exact_scope() {
+fn changes_cancel_pending_sends_and_claimed_copies_across_the_life() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = open(&dir.path().join("life"));
     let group = room(Audience::Group);
@@ -494,7 +510,7 @@ fn changes_cancel_pending_sends_and_claimed_copies_in_the_exact_scope() {
         .unwrap();
     }
     let old = db.snapshot().unwrap();
-    let claimed = old.subject.outbox["room-action"].clone();
+    let claimed = old.subject.outbox["dm-action"].clone();
     let json = serde_json::to_string(&old).unwrap();
     assert!(!json.contains("learning_version"));
     assert_eq!(Ledger::decode(&json).unwrap(), old);
@@ -502,7 +518,7 @@ fn changes_cancel_pending_sends_and_claimed_copies_in_the_exact_scope() {
     update(&mut db, &group, |p| p.expression.use_catalog = true);
     let live = db.snapshot().unwrap();
     assert!(live.queued_action("room-action").is_none());
-    assert!(live.queued_action("dm-action").is_some());
+    assert!(live.queued_action("dm-action").is_none());
     assert!(matches!(
         live.subject.block_delivery(&claimed, 10),
         Some((Stage::EvidenceChanged, _))

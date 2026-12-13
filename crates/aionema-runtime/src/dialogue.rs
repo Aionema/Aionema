@@ -85,7 +85,7 @@ impl Subject {
         allowed: impl Fn(&Learned) -> bool,
     ) -> Vec<Learned> {
         let query = query.to_lowercase();
-        let settings = self.library.settings(scope);
+        let settings = self.library.settings();
         let mut out = Vec::new();
         for row in self.extracts.iter().rev().filter(|v| v.scope == *scope) {
             if !row.sources.iter().all(|s| {
@@ -228,7 +228,10 @@ impl Subject {
             let EventKind::Message { display, media, .. } = &e.kind else {
                 continue;
             };
-            if before.is_some() && e.text.trim_start().starts_with("/knowledge") {
+            if before.is_some()
+                && (crate::social::is_knowledge_command(&e.text)
+                    || crate::store::plugins::command(&e.text).is_some())
+            {
                 continue;
             }
             match &row.stage {

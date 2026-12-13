@@ -64,6 +64,12 @@ impl Default for History {
 }
 
 impl History {
+    pub(in crate::ethos) fn shared_rows(&self) -> impl Iterator<Item = (u64, Arc<[f32]>)> + '_ {
+        self.rows
+            .iter()
+            .map(|row| (row.sequence, Arc::clone(&row.unit)))
+    }
+
     pub(in crate::ethos) fn rows(&self) -> impl ExactSizeIterator<Item = (u64, &[f32])> {
         self.rows
             .iter()

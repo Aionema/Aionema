@@ -1,0 +1,203 @@
+//! Owner-only local marketplace and synthetic commands. Never refresh the remote index.
+use super::*;
+
+const LIST: &str = "/api/plugins?source=aionema&q=starlight";
+const MANAGE: &str = "/api/plugins/manage";
+const INVOKE: &str = "/api/plugins/invoke";
+
+fn listing(host: &Host) -> Value {
+    let data: Value = host.get(LIST).error_for_status().unwrap().json().unwrap();
+    assert_eq!(data["total"], 1);
+    assert_eq!(data["items"][0]["id"], "aionema.starlight");
+    data
+}
+
+fn action(item: &Value, name: &str) -> Value {
+    json!({"key":item["key"],"version_token":item["version_token"],"action":name,"confirm":true})
+}
+
+fn change(host: &Host, item: &Value, name: &str) -> Value {
+    assert_eq!(
+        host.post(MANAGE, action(item, name)).status(),
+        204,
+        "{name}"
+    );
+    listing(host)["items"][0].clone()
+}
+
+fn count(item: &Value) -> Value {
+    json!({"key":item["key"],"version_token":item["version_token"],
+           "kind":"tool","name":"count","text":""})
+}
+
+fn requests(dir: &Path) -> usize {
+    let db =
+        aionema_runtime::store::Ledger::open_read_only(aionema_gateway::life_path(dir)).unwrap();
+    db.snapshot()
+        .unwrap()
+        .trace()
+        .iter()
+        .filter(|row| row.stage == aionema_runtime::Stage::PluginRequested)
+        .count()
+}
+
+#[test]
+fn owner_can_import_and_install_without_python_but_cannot_bypass_authorization() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-python");
+    let mut host = Host::with_env(
+        dir.path(),
+        &[("AIONEMA_PLUGIN_PYTHON", missing.display().to_string())],
+    );
+    assert_eq!(
+        host.client
+            .get(format!("{}{LIST}", host.url))
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    let data = listing(&host);
+    assert_eq!(data["python"], false);
+    let item = &data["items"][0];
+    let install = action(item, "install");
+    let owner = host.cookie.clone();
+    let issued = Command::new(env!("CARGO_BIN_EXE_aionema"))
+        .env("AIONEMA_DATA", dir.path())
+        .args(["admin", "add", "reviewer"])
+        .output()
+        .unwrap();
+    assert!(issued.status.success());
+    host.cookie = host.login(
+        std::str::from_utf8(&issued.stdout)
+            .unwrap()
+            .split_whitespace()
+            .last()
+            .unwrap(),
+    );
+    assert_eq!(host.get(LIST).status(), 403);
+    assert_eq!(host.post(MANAGE, install.clone()).status(), 403);
+    host.cookie = owner;
+
+    let info = host.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    host.send(room, "source", "Moonbell means the end of a shift.", None);
+    let lab = format!("/api/rooms/{room}/research");
+    host.post(
+        &format!("{lab}/start"),
+        json!({"experiment":"plugin-access"}),
+    )
+    .error_for_status()
+    .unwrap();
+    assert_eq!(host.get(LIST).status(), 409);
+    assert_eq!(host.post(MANAGE, install.clone()).status(), 409);
+    host.post(&format!("{lab}/close"), json!({}))
+        .error_for_status()
+        .unwrap();
+
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../sdk/python/examples/starlight/manifest.json"
+    ))
+    .unwrap();
+    let code = include_str!("../../../../sdk/python/examples/starlight/plugin.py");
+    assert_eq!(
+        host.post(
+            "/api/plugins/import",
+            json!({"manifest":manifest,"code":code})
+        )
+        .status(),
+        204
+    );
+    assert_eq!(listing(&host)["items"][0]["installed"], false);
+    let installed = change(&host, item, "install");
+    assert_eq!(installed["installed"], true);
+    assert_eq!(installed["enabled"], false);
+    assert_eq!(requests(dir.path()), 0);
+    assert_eq!(host.post(MANAGE, install).status(), 409);
+    assert_eq!(host.post(INVOKE, count(&installed)).status(), 403);
+    assert!(
+        host.post(MANAGE, action(&installed, "enable"))
+            .status()
+            .is_client_error()
+    );
+    assert!(host.send(room, "disabled", "/starlight Mira", None)["decision"].is_null());
+    assert_eq!(change(&host, &installed, "remove")["installed"], false);
+}
+
+#[test]
+fn one_grant_and_config_cover_all_rooms_while_counters_and_replays_stay_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let data = listing(&host);
+    if data["python"] != true {
+        return;
+    }
+    let info = host.info();
+    let group = info["rooms"][0]["id"].as_str().unwrap();
+    let create = |name: &str, direct: bool| {
+        host.post("/api/rooms", json!({"conversation":name,"direct":direct}))
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let private = create("Mira", true);
+    let installed = change(&host, &data["items"][0], "install");
+    let mut unconfirmed = action(&installed, "enable");
+    unconfirmed["confirm"] = json!(false);
+    assert!(host.post(MANAGE, unconfirmed).status().is_client_error());
+    let mut forged = action(&installed, "enable");
+    forged["version_token"] = json!("forged");
+    assert_eq!(host.post(MANAGE, forged).status(), 409);
+    let enabled = change(&host, &installed, "enable");
+    assert_eq!(host.post(INVOKE, count(&installed)).status(), 409);
+    let future = create("North slope", false);
+    let rooms = [group, private.as_str(), future.as_str()];
+    let send = |room: &str, id: &str, text: &str| {
+        let result = host.send(room, id, text, None);
+        if !result["decision"].is_null() {
+            assert!(result["delivery"]["delivered"].is_string(), "{result}");
+        }
+        result["decision"].clone()
+    };
+    for room in rooms {
+        assert_eq!(
+            send(room, "first", "/starlight Mira")["reply"],
+            "你好，Mira！ ✦ 1"
+        );
+    }
+    // The same event is acknowledged again. The next fresh command reveals any double increment.
+    send(group, "first", "/starlight Mira");
+    assert_eq!(requests(dir.path()), rooms.len());
+    let debug: Value = host
+        .post(INVOKE, count(&enabled))
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(debug["text"], "0");
+    let mut config = action(&enabled, "configure");
+    config["config"] = json!({"greeting":"晚安","step":2,"show_count":true});
+    assert_eq!(host.post(MANAGE, config).status(), 204);
+    let configured = &listing(&host)["items"][0];
+    for room in rooms {
+        assert_eq!(
+            send(room, "second", "/aionema.starlight:starlight Mira")["reply"],
+            "晚安，Mira！ ✦ 3"
+        );
+    }
+    let disabled = change(&host, configured, "disable");
+    assert!(send(&private, "off", "/starlight Mira").is_null());
+    let enabled = change(&host, &disabled, "enable");
+    assert_eq!(
+        send(group, "third", "/starlight Mira")["reply"],
+        "晚安，Mira！ ✦ 5"
+    );
+    assert_eq!(change(&host, &enabled, "remove")["installed"], false);
+    for room in rooms {
+        assert!(send(room, "removed", "/starlight Mira").is_null());
+    }
+}

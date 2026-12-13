@@ -149,7 +149,7 @@ class Console:
         room = (self.call("/api/rooms", {"conversation": name}) if seed else
                 next(r for r in state["rooms"] if r["scope"]["conversation"] == name))
         path = "/api/rooms/" + room["id"]
-        url = path + "/learning-settings"
+        url = "/api/learning-settings"
         route = self.call(url)
         default = {kind: {"learn": True, "use": True} for kind in ("expression", "jargon", "sticker")}
         if seed:
@@ -171,8 +171,10 @@ class Console:
             stored = self.call(url, {"version": 1, "settings": recommendation_off})
             assert stored["version"] == 2 and stored["settings"] == recommendation_off
             self.call(path+"/messages", {"id":"settings-use-off","text":"sunmark means the noon shift"})
-        current = self.call(url)
-        assert current["settings"]["jargon"] == {"learn": True, "use": False} and current["version"] == 2
+            current = self.call("/api/rooms/"+state["rooms"][0]["id"]+"/learning-settings")
+            assert current["settings"] == recommendation_off and current["version"] == 2
+            self.call(url, {"version": 2, "settings": default})
+        assert self.call(url)["version"] == 3
         assert any(i["kind"] == "jargon" and i["label"] == "sunmark" for i in self.call(path+"/catalog")["items"])
         assert self.call("/api/rooms/"+state["rooms"][0]["id"]+"/learning-settings")["settings"] == default
 
@@ -250,9 +252,8 @@ class Console:
         self.call("/api/login", {"token": token})
         state = self.call("/api/state")
         room = state["rooms"][0]["id"]
-        personality = self.call(f"/api/rooms/{room}/personality")
+        personality = self.call("/api/personality")
         assert personality["life"] == state["life"]
-        assert personality["scope"] == state["rooms"][0]["scope"]
         assert not personality["enabled"] and personality["observations"] == 0
         assert personality["model"] is None
         hub = personality["download"]
@@ -580,6 +581,7 @@ def native(package):
         folder = unpack(package, extracted)
         launchers = [f for f in folder.iterdir() if f.name.startswith("Start Aionema.")]
         assert len(launchers) == 1
+        assert (folder / "sdk" / "python" / "aionema_plugin" / "__main__.py").is_file()
         assert "GNU AFFERO GENERAL PUBLIC LICENSE" in (folder / "LICENSE").read_text()
         source_info = (folder / "SOURCE.txt").read_text().splitlines()
         source_revision = next(line.split(": ", 1)[1] for line in source_info if line.startswith("Revision: "))

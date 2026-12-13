@@ -32,6 +32,8 @@ pub enum HostError {
     Platform,
     #[error("{0}")]
     ModelDownload(String),
+    #[error("{0}")]
+    PluginDirectory(String),
     #[error("local database error")]
     Database(#[from] rusqlite::Error),
     #[error("invalid configuration data")]

@@ -199,10 +199,10 @@ fn incremental(
     Ok((out, snapshot.encode(events.len(), &sha.finalize())))
 }
 
-fn prefix_hash(binding: &str, scope: &Scope, events: &[PersonalityEvent]) -> Result<Sha256> {
+fn prefix_hash(binding: &str, _scope: &Scope, events: &[PersonalityEvent]) -> Result<Sha256> {
     let mut sha = Sha256::new();
-    sha.update(b"aionema-daily-ethos-v2\0");
-    serde_json::to_writer(&mut sha, &(binding, scope))?;
+    sha.update(b"aionema-daily-ethos-v3\0");
+    serde_json::to_writer(&mut sha, binding)?;
     for event in events {
         hash_event(&mut sha, event);
     }
@@ -210,6 +210,7 @@ fn prefix_hash(binding: &str, scope: &Scope, events: &[PersonalityEvent]) -> Res
 }
 
 fn hash_event(sha: &mut Sha256, event: &PersonalityEvent) {
+    serde_json::to_writer(&mut *sha, &event.scope).expect("serializable scope");
     for field in [&event.id, &event.text] {
         sha.update((field.len() as u64).to_le_bytes());
         sha.update(field.as_bytes());
@@ -437,6 +438,14 @@ fn walk<'a>(
     let mut seen = HashSet::new();
     let resumed = prior.is_some();
     let mut history = prior.unwrap_or_default();
+    // One recurrent state advances in host observation order. The retrieval
+    // context, including its centering mean, only sees this event's room.
+    let mut scoped = HashMap::<&Scope, History>::new();
+    let mut cached = history
+        .shared_rows()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .peekable();
     // Borrow text only for this invocation. Duplicate messages share an immutable
     // vector, while each distinct observation still contributes its own transition.
     let mut vectors = HashMap::<&str, Arc<[f32]>>::new();
@@ -451,11 +460,17 @@ fn walk<'a>(
             "personality event text exceeds 16 KiB",
         )?;
         require(event.at >= at, "personality clock moved backwards")?;
+        let sequence = index as u64 + 1;
+        let scope = &event.scope;
+        require(scope.is_complete(), "incomplete event scope")?;
+        let local = scoped.entry(scope).or_default();
         if resumed && events.peek().is_some() {
+            if let Some((seq, vector)) = cached.next_if(|(seq, _)| *seq == sequence) {
+                local.commit(seq, vector);
+            }
             at = event.at;
             continue;
         }
-        let sequence = index as u64 + 1;
         let mut frame = TextEvent {
             // External identifiers are opaque deduplication keys, not input
             // features. Their spelling must not poison later replay frames.
@@ -479,9 +494,10 @@ fn walk<'a>(
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(text::semantic(raw, &mut encode)?.into()),
         };
-        let trace = history.fill(&mut frame, scope, unit, projection)?;
+        let trace = local.fill(&mut frame, scope, unit, projection)?;
         advance(&frame)?;
         if frame.x[408] == 1. {
+            local.commit(sequence, Arc::clone(unit));
             history.commit(sequence, Arc::clone(unit));
         }
         recalled = if trace.memory_valid {
@@ -523,6 +539,7 @@ mod tests {
 
     fn event(index: usize, text: &str) -> PersonalityEvent {
         PersonalityEvent {
+            scope: room(),
             id: format!("observation-{index}"),
             text: text.into(),
             at: 1_800_000_000_000 + index as i64 * 1250,
@@ -679,6 +696,7 @@ mod tests {
             topic: None,
             ..room()
         };
+        events[1].scope = private.clone();
         let count = observe(
             &private,
             &events[1..2],
@@ -842,12 +860,21 @@ mod tests {
             (room(), "fixture", damaged.as_slice()),
             (room(), "fixture", &cache[..HEADER]),
             (room(), "different", &cache),
-            (other, "fixture", &cache),
         ] {
             let (calls, (out, _)) = step(&scope, binding, &events, Some(bytes));
             assert_eq!(calls, 2);
             assert_eq!(out, full.0);
         }
+        // The authorized event's provenance, not a selected UI room, binds the cache.
+        let mut mixed = events.clone();
+        mixed[0].scope = other.clone();
+        let (calls, changed) = step(&room(), "fixture", &mixed, Some(&cache));
+        assert_eq!(calls, 2);
+        assert_eq!(changed.0.recalled, 0);
+        let (_, (_, other_cache)) = step(&other, "fixture", &mixed[..1], None);
+        let (calls, continued) = step(&room(), "fixture", &mixed, Some(&other_cache));
+        assert_eq!(calls, 1);
+        assert_eq!(continued, changed);
         let mut corrected = events.clone();
         corrected[0].text = "basil".into();
         let (_, expected) = step(&room(), "fixture", &corrected, None);

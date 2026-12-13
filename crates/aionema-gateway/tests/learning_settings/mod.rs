@@ -2,6 +2,8 @@
 use super::bindings::{Endpoint, activate_initial};
 use super::*;
 
+const GLOBAL: &str = "/api/learning-settings";
+
 fn path(room: &str) -> String {
     format!("/api/rooms/{room}/learning-settings")
 }
@@ -27,7 +29,7 @@ fn defaults() -> Value {
 }
 
 #[test]
-fn exact_room_settings_survive_restart_and_require_current_admin_login_and_version() {
+fn one_life_policy_covers_present_and_future_rooms_and_requires_current_admin_authority() {
     let d = tempfile::tempdir().unwrap();
     let host = Host::start(d.path());
     let state = host.info();
@@ -44,9 +46,11 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
         .unwrap();
     let other = sibling["id"].as_str().unwrap();
     assert_ne!(room, other);
-    let initial = read(&host, room);
+    let initial: Value = host.get(GLOBAL).error_for_status().unwrap().json().unwrap();
     assert_eq!(initial["settings"], defaults());
-    assert_eq!(initial["scope"], group["scope"]);
+    assert_eq!(initial["life"], state["life"]);
+    assert!(initial.get("scope").is_none());
+    assert_eq!(read(&host, room), initial);
     assert_eq!(initial["version"], 0);
     assert!(initial["operator"].is_null());
     assert!(initial["updated_at"].is_null());
@@ -54,7 +58,15 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
     policy["jargon"]["use"] = json!(false);
     policy["expression"]["learn"] = json!(false);
     policy["sticker"]["use"] = json!(false);
-    let a = write(&host, room, &initial, &policy);
+    let a: Value = host
+        .post(
+            GLOBAL,
+            json!({"version":initial["version"],"settings":policy}),
+        )
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
     assert_eq!(a["version"], 1);
     assert_eq!(a["settings"], policy);
     assert_eq!(a["operator"], "deployer");
@@ -67,7 +79,7 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
     );
     assert_eq!(
         host.client
-            .get(format!("{}{}", host.url, path(room)))
+            .get(format!("{}{GLOBAL}", host.url))
             .send()
             .unwrap()
             .status(),
@@ -75,7 +87,7 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
     );
     assert_eq!(
         host.client
-            .post(format!("{}{}", host.url, path(room)))
+            .post(format!("{}{GLOBAL}", host.url))
             .header("cookie", &host.cookie)
             .json(&restore)
             .send()
@@ -83,8 +95,38 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
             .status(),
         403
     );
-    assert_eq!(read(&host, other)["version"], 0);
-    assert_eq!(read(&host, other)["settings"], defaults());
+    assert_eq!(read(&host, other), a);
+    let future: Value = host
+        .post(
+            "/api/rooms",
+            json!({"conversation":"new group","topic":"night"}),
+        )
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let future = future["id"].as_str().unwrap();
+    assert_eq!(read(&host, future), a);
+    for id in [other, future] {
+        host.send(id, "off", "My catchphrase is watch the stars", None);
+        assert!(
+            host.catalog(id)
+                .iter()
+                .all(|item| item["kind"] != "expression")
+        );
+    }
+    host.send(other, "private", "Moonrise means a private walk.", None);
+    assert!(
+        host.catalog(other)
+            .iter()
+            .any(|item| item["label"] == "Moonrise")
+    );
+    assert!(
+        !host
+            .catalog(room)
+            .iter()
+            .any(|item| item["label"] == "Moonrise")
+    );
     assert_eq!(host.get(&path("unknown-room")).status(), 404);
     assert!(
         host.post(
@@ -105,6 +147,8 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
     .error_for_status()
     .unwrap();
     assert_eq!(host.post(&path(room), restore.clone()).status(), 409);
+    assert_eq!(host.post(GLOBAL, restore.clone()).status(), 409);
+    assert_eq!(host.post(&path(other), restore.clone()).status(), 409);
     assert_eq!(read(&host, room), a);
     host.post(&format!("/api/rooms/{room}/research/close"), json!({}))
         .error_for_status()
@@ -132,7 +176,7 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
     assert!(revoke.status.success());
     assert_eq!(
         host.client
-            .post(format!("{}{}", host.url, path(room)))
+            .post(format!("{}{GLOBAL}", host.url))
             .header("cookie", cookie)
             .header("x-aionema-request", "console")
             .json(&restore)
@@ -141,9 +185,11 @@ fn exact_room_settings_survive_restart_and_require_current_admin_login_and_versi
             .status(),
         401
     );
-    let restored = write(&host, room, &a, &defaults());
+    let restored = write(&host, other, &a, &defaults());
     assert_eq!(restored["version"], 2);
     assert_eq!(restored["settings"], defaults());
+    assert_eq!(host.get(GLOBAL).json::<Value>().unwrap(), restored);
+    assert_eq!(read(&host, room), restored);
 }
 
 #[test]

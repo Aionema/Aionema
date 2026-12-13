@@ -20,7 +20,7 @@ impl std::fmt::Display for LifeId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Audience {
     Group,
@@ -29,7 +29,7 @@ pub enum Audience {
 
 /// An exact authorization boundary. A private conversation stays distinct even
 /// when its platform uses the same identifier for a group.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Scope {
     pub platform: String,
     pub account: String,

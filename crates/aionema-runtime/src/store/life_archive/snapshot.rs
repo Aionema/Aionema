@@ -18,22 +18,22 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
             && s.subject.grants.is_some()
             && s.subject.pending.is_empty()
             && s.subject.outbox.is_empty()
-            && s.subject.personalities.is_empty()
+            && s.subject.personality.is_none()
             && s.outstanding_topics() == 0
             && s.activity.lease_elapsed_ms == 0
             && s.activity.active_ms <= head.activity.active_ms
             && s.activity.active_ms < u64::MAX
             && !s.subject.social.legacy
             && s.subject
-                .bindings
-                .iter()
-                .all(|b| b.target.is_none() && b.version > 0)
+                .model_binding
+                .as_ref()
+                .is_none_or(|b| b.target.is_none() && b.version > 0)
             && s.subject.social.permissions.iter().all(|p| !p.allowed),
     )?;
     if s.shadow {
         require(
             s.subject.persona.is_none()
-                && s.subject.bindings.is_empty()
+                && s.subject.model_binding.is_none()
                 && s.attention.is_none()
                 && s.trace().iter().all(|t| t.stage == Stage::Imported),
         )?;
@@ -184,6 +184,15 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
 }
 
 fn memory(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
+    s.validate_learning_settings()?;
+    if let Some(policy) = s.subject.library.life_settings() {
+        let current = head
+            .subject
+            .library
+            .life_settings()
+            .ok_or(StoreError::Format)?;
+        require(policy.version < current.version || policy == current)?;
+    }
     let same = |scope: &Scope, id: &str| s.event(id).is_some_and(|e| e.scope == *scope);
     require(s.character().valid_history(same))?;
     if let Some((id, _)) = &s.subject.persona {

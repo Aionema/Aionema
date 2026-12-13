@@ -13,6 +13,7 @@ mod learning_settings;
 mod life_archive;
 mod personality;
 mod platforms;
+mod plugins;
 mod reflection;
 mod research;
 mod social;
@@ -44,6 +45,7 @@ pub struct App {
     bridge: Option<[u8; 32]>,
     local_simulation: bool,
     platforms: Arc<platforms::Platforms>,
+    plugins: Arc<plugins::Host>,
     #[cfg(feature = "ethos5m")]
     ethos: Arc<ethos::Backend>,
 }
@@ -63,6 +65,7 @@ impl App {
             data,
             shadow,
             instance_marker,
+            plugins: Arc::new(plugins::Host::default()),
             archive_slots: Arc::new(tokio::sync::Semaphore::new(1)),
             serial: Default::default(),
             platforms: Arc::new(if shadow {
@@ -104,7 +107,9 @@ impl IntoResponse for HostError {
                 "无法读取文件或完成隔离回放。".into(),
             ),
             Self::Platform => (StatusCode::BAD_GATEWAY, "平台服务暂时不可用。".into()),
-            Self::ModelDownload(message) => (StatusCode::BAD_GATEWAY, message),
+            Self::ModelDownload(message) | Self::PluginDirectory(message) => {
+                (StatusCode::BAD_GATEWAY, message)
+            }
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "请使用管理员访问令牌登录。".into(),
@@ -282,7 +287,7 @@ async fn state(
             continuity["latest"]["watermark"] = json!(number.to_string());
         }
         let profiles = if app.shadow {
-            json!({"items":[],"by_room":{},"versions":{}})
+            json!({"items":[],"global_model":null,"global_version":0})
         } else {
             app.settings()?.profiles()?
         };
@@ -540,6 +545,14 @@ fn plan_chat(
         } else {
             ledger.decide_with_binding(id, Some(version), &WallClock, &mut LocalChat)?;
         }
+    } else if let Some((plugin, name, _)) = state
+        .event(id)
+        .and_then(|event| aionema_runtime::store::plugins::command(&event.text))
+    {
+        if let Err(error) = plugins::plan(app, ledger, scope, id, plugin, name) {
+            ledger.skip_chat_decision(scope, id, &WallClock)?;
+            return Err(error);
+        }
     } else if let Err(error) = personality::plan(app, ledger, scope, id) {
         // A failed call must never be replaced with a canned answer or
         // silently submitted to another model on platform redelivery.
@@ -554,20 +567,23 @@ fn handoff(
     id: &str,
     sender: &mut impl Sender,
 ) -> Result<Option<DeliveryStatus>, HostError> {
-    app.settings()?.with_registry(ledger, None, |_, _, ledger| {
-        if ledger.suppress_unavailable_chat(
-            id,
-            app.local_simulation,
-            personality::binding(app),
-            &WallClock,
-        )? {
-            return Ok(Some(DeliveryStatus::Suppressed));
-        }
-        let lease = ledger.acquire(config::now() + 60_000, &WallClock)?;
-        let sent = ledger.dispatch(id, &lease, &WallClock, sender);
-        ledger.release(&lease, &WallClock)?;
-        Ok(sent?)
-    })
+    app.settings()?
+        .with_registry(ledger, None, |conn, _, ledger| {
+            if plugins::suppressed(conn, ledger, id)?
+                || ledger.suppress_unavailable_chat(
+                    id,
+                    app.local_simulation,
+                    personality::binding(app),
+                    &WallClock,
+                )?
+            {
+                return Ok(Some(DeliveryStatus::Suppressed));
+            }
+            let lease = ledger.acquire(config::now() + 60_000, &WallClock)?;
+            let sent = ledger.dispatch(id, &lease, &WallClock, sender);
+            ledger.release(&lease, &WallClock)?;
+            Ok(sent?)
+        })
 }
 fn respond(
     app: &App,
@@ -659,7 +675,7 @@ async fn save_profile(
 #[derive(Deserialize)]
 struct SelectProfile {
     version: Option<i64>,
-    room: String,
+    room: Option<String>,
     name: Option<String>,
 }
 async fn select_profile(
@@ -671,7 +687,17 @@ async fn select_profile(
     blocking(move || {
         let settings = app.settings()?;
         let mut ledger = app.ledger()?;
-        let scope = resolve(&ledger, &x.room)?;
+        let scope = if let Some(room) = x.room.as_deref() {
+            resolve(&ledger, room)?
+        } else {
+            ledger
+                .snapshot()?
+                .grants()
+                .first()
+                .ok_or(HostError::Forbidden)?
+                .scope
+                .clone()
+        };
         settings.with_registry(&mut ledger, Some(&who), |_, registry, ledger| {
             let old = ledger.snapshot()?.model_binding(&scope)?;
             let target = x
@@ -684,11 +710,11 @@ async fn select_profile(
                         .ok_or(HostError::Bad("unknown profile"))
                 })
                 .transpose()?;
-            ledger.select_room_model(
+            ledger.select_room_model_as(
                 &scope,
                 x.version.unwrap_or(old.version),
                 target,
-                &who.operator,
+                &who,
                 &WallClock,
             )?;
             Ok(())
@@ -849,6 +875,7 @@ pub fn router(app: App) -> Router {
             .merge(intake::routes())
             .merge(learning_settings::routes())
             .merge(personality::routes())
+            .merge(plugins::routes())
             .merge(reflection::routes())
             .merge(social::routes())
             .merge(research::routes());
@@ -884,6 +911,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/plugins.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/plugins.js"),
                 )
             }),
         )

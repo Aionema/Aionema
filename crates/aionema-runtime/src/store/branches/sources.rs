@@ -102,7 +102,7 @@ pub(super) fn candidates(
         if parent
             .subject
             .library
-            .settings(scope)
+            .settings()
             .category(item.kind)
             .use_catalog
             && allowed(db, parent, scope, owner, item)?
@@ -164,7 +164,7 @@ pub(super) fn preview(
         if !parent
             .subject
             .library
-            .settings(scope)
+            .settings()
             .category(item.kind)
             .use_catalog
             || !allowed(tx, parent, scope, &owner, item)?

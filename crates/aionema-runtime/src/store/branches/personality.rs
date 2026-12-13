@@ -56,7 +56,12 @@ fn prefix<'a>(parent: &'a Snapshot, scope: &Scope, binding: &str) -> Result<Vec<
         return Ok(Vec::new());
     }
     let eligible = continuation::eligible(&parent.subject);
-    let observations = parent.subject.personality_rows(scope, None);
+    let observations = parent.subject.life_rows(None);
+    // M5 only grants one room of the creator's direct evidence. Never
+    // reconstruct a partial proxy for a state that includes other rooms.
+    if observations.iter().any(|(event, _)| event.scope != *scope) {
+        return Ok(Vec::new());
+    }
     if observations
         .iter()
         .any(|(e, _)| !eligible.contains_key(e.id.as_str()))

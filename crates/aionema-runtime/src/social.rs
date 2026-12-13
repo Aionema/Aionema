@@ -10,6 +10,10 @@ use aionema_memory::knowledge::{self, Kind, Proposition, Purpose};
 use serde::Serializer;
 use sha2::{Digest, Sha256};
 
+pub(crate) fn is_knowledge_command(text: &str) -> bool {
+    text.split_whitespace().next() == Some("/knowledge")
+}
+
 pub fn room_key(scope: &Scope) -> String {
     format!(
         "{:x}",
@@ -162,7 +166,7 @@ impl Subject {
             })
         }) && self.social.controls.iter().all(|c| {
             self.event(&c.event).is_some_and(|e| {
-                e.text.trim_start().starts_with("/knowledge")
+                is_knowledge_command(&e.text)
                     && c.source.as_ref().is_none_or(|id| {
                         self.event(id)
                             .is_some_and(|v| v.scope == e.scope && v.speaker == e.speaker)

@@ -1,4 +1,4 @@
-//! Daily planning is always delegated to the room's selected language model.
+//! Daily planning is always delegated to the life's selected language model.
 //! Ethos supplies an optional, local personality readout, never a choice or reply.
 use super::*;
 use aionema_life::LifeId;
@@ -80,14 +80,30 @@ fn status(app: &App, state: &Snapshot, scope: &Scope) -> Result<Json<Value>, Hos
     Ok(Json(body))
 }
 
+fn context_scope(
+    db: &Ledger,
+    path: &std::collections::HashMap<String, String>,
+) -> Result<Scope, HostError> {
+    if let Some(room) = path.get("room") {
+        return resolve(db, room);
+    }
+    // The global API never takes a selected room. Legacy routes project the
+    // same state and supply a scope only for their access check.
+    db.snapshot()?
+        .grants()
+        .first()
+        .map(|g| g.scope.clone())
+        .ok_or(HostError::Forbidden)
+}
+
 async fn get_settings(
     State(app): State<App>,
-    Route(room): Route<String>,
+    Route(path): Route<std::collections::HashMap<String, String>>,
     Extension(who): Extension<EditorIdentity>,
 ) -> Result<Json<Value>, HostError> {
     blocking(move || {
         let mut db = app.ledger()?;
-        let scope = resolve(&db, &room)?;
+        let scope = context_scope(&db, &path)?;
         app.settings()?
             .with_registry(&mut db, Some(&who), |_, _, db| {
                 status(&app, &db.snapshot()?, &scope)
@@ -98,13 +114,13 @@ async fn get_settings(
 
 async fn set_settings(
     State(app): State<App>,
-    Route(room): Route<String>,
+    Route(path): Route<std::collections::HashMap<String, String>>,
     Extension(who): Extension<EditorIdentity>,
     Json(update): Json<Update>,
 ) -> Result<Json<Value>, HostError> {
     blocking(move || {
         let mut db = app.ledger()?;
-        let scope = resolve(&db, &room)?;
+        let scope = context_scope(&db, &path)?;
         let resume = update
             .continuation
             .as_ref()
@@ -137,7 +153,7 @@ async fn set_settings(
                         let profile = model
                             .target
                             .as_ref()
-                            .ok_or(HostError::Bad("请先为当前会话绑定外部模型。"))?;
+                            .ok_or(HostError::Bad("请先为当前人格绑定外部模型。"))?;
                         if state
                             .personality(&scope)?
                             .binding_sha256
@@ -145,7 +161,7 @@ async fn set_settings(
                             .is_some_and(|pin| pin != hub::BINDING)
                         {
                             return Err(HostError::Bad(
-                                "本会话授权的是其他模型版本，请恢复原有文件。",
+                                "当前人格授权的是其他模型版本，请恢复原有文件。",
                             ));
                         }
                         config::Settings::connect_pin(conn, profile, &scope, None)?;
@@ -174,7 +190,7 @@ async fn set_settings(
                     let profile = model
                         .target
                         .as_ref()
-                        .ok_or(HostError::Bad("请先为当前会话绑定外部模型。"))?;
+                        .ok_or(HostError::Bad("请先为当前人格绑定外部模型。"))?;
                     // Prove the selected profile can be opened, without sending a request.
                     config::Settings::connect_pin(conn, profile, &scope, None)?;
                     let digest = binding(&app)
@@ -236,12 +252,12 @@ async fn set_settings(
 #[cfg(feature = "ethos5m")]
 async fn get_readout(
     State(app): State<App>,
-    Route(room): Route<String>,
+    Route(path): Route<std::collections::HashMap<String, String>>,
     Extension(who): Extension<EditorIdentity>,
 ) -> Result<Json<aionema_runtime::store::personality_cache::PersonalityView>, HostError> {
     blocking(move || {
         let db = Ledger::open_read_only(life_path(&app.data))?;
-        let scope = resolve(&db, &room)?;
+        let scope = context_scope(&db, &path)?;
         let bundle = app.ethos.bundle().ok_or(HostError::Forbidden)?;
         app.settings()?.with_operator(&who, || {
             Ok(Json(db.personality_view(&who, &scope, bundle, &WallClock)?))
@@ -251,12 +267,16 @@ async fn get_readout(
 }
 
 pub(super) fn routes() -> Router<App> {
-    let routes = Router::new().route(
-        "/api/rooms/{room}/personality",
-        get(get_settings).post(set_settings),
-    );
+    let routes = Router::new()
+        .route("/api/personality", get(get_settings).post(set_settings))
+        .route(
+            "/api/rooms/{room}/personality",
+            get(get_settings).post(set_settings),
+        );
     #[cfg(feature = "ethos5m")]
-    let routes = routes.route("/api/rooms/{room}/personality/readout", get(get_readout));
+    let routes = routes
+        .route("/api/personality/readout", get(get_readout))
+        .route("/api/rooms/{room}/personality/readout", get(get_readout));
     routes
 }
 
@@ -270,7 +290,7 @@ pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Resul
     let Some(model) = model else {
         if settings.enabled {
             return Err(HostError::Bad(
-                "本会话的人格模式需要外部模型。未调用模拟回复，请重新绑定模型。",
+                "当前人格需要外部模型。未调用模拟回复，请重新绑定模型。",
             ));
         }
         if scope.platform == "console" || app.local_simulation {

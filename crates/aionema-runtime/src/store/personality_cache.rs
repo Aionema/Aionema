@@ -6,7 +6,7 @@ use aionema_life::Scope;
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS personality_cache(
-        room TEXT PRIMARY KEY, life TEXT NOT NULL, generation INTEGER NOT NULL,
+        life TEXT PRIMARY KEY, generation INTEGER NOT NULL,
         binding TEXT NOT NULL, last_event TEXT NOT NULL, frame_count INTEGER NOT NULL,
         payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 33554432)
     );",
@@ -27,42 +27,35 @@ pub(super) fn retire(
         return Ok(());
     }
     match operation {
+        // Adding a room never changes the life trajectory. Explicit grant
+        // withdrawal still invalidates derived data.
+        "grant_chat_scope"
+            if room.is_some_and(|scope| state.subject.grant(scope).is_some_and(|g| g.can_send)) => {
+        }
         "chat_observe" | "observe" => {
-            // A new observation can also contain a hold or correction. Verify
-            // that the previous entry still has every one of its sources.
-            let Some(scope) = room else {
-                tx.execute("DELETE FROM personality_cache", [])?;
-                return Ok(());
-            };
-            let key = serde_json::to_string(scope)?;
             let previous: Option<(String, i64)> = tx
                 .query_row(
-                    "SELECT last_event,frame_count FROM personality_cache WHERE room=?1",
-                    [&key],
+                    "SELECT last_event,frame_count FROM personality_cache WHERE life=?1",
+                    [state.birth().life_id.to_string()],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
             if let Some((id, count)) = previous {
-                let current = state.personality_events(scope, &id);
-                let admissible = current.is_ok_and(|rows| rows.len() as i64 == count)
-                    && !state.subject.social.holds.contains_key(&id);
-                if !admissible {
-                    tx.execute("DELETE FROM personality_cache WHERE room=?1", [&key])?;
+                let rows = state.subject.life_rows(None);
+                if count < 1
+                    || rows
+                        .get((count - 1) as usize)
+                        .is_none_or(|(e, _)| e.id != id)
+                {
+                    tx.execute("DELETE FROM personality_cache", [])?;
                 }
             }
         }
-        personality::OPERATION | "chat_recall" | "catalog_repair" | "grant_chat_scope" => {
-            if let Some(scope) = room {
-                tx.execute(
-                    "DELETE FROM personality_cache WHERE room=?1",
-                    [serde_json::to_string(scope)?],
-                )?;
-            } else {
-                tx.execute("DELETE FROM personality_cache", [])?;
-            }
-        }
-        // Multi-scope changes can invalidate derived state in more than one room.
-        "erase_evidence"
+        personality::OPERATION
+        | "chat_recall"
+        | "catalog_repair"
+        | "grant_chat_scope"
+        | "erase_evidence"
         | "review_archive_entry"
         | "import_archive"
         | "knowledge_revocation"
@@ -89,7 +82,6 @@ pub struct ObservationReadout {
 #[derive(Serialize)]
 pub struct PersonalityView {
     pub life: LifeId,
-    pub scope: Scope,
     pub version: i64,
     pub model_version: i64,
     pub observations: usize,
@@ -118,7 +110,7 @@ impl Ledger {
         }
         let events: Vec<_> = state
             .subject
-            .personality_rows(scope, None)
+            .life_rows(None)
             .into_iter()
             .map(personality::PersonalityEvent::from_observation)
             .collect();
@@ -160,18 +152,16 @@ impl Ledger {
         if at < floor {
             return Err(Error::Clock.into());
         }
-        editor::daily_operator(&tx, &state, who, scope, at)?;
+        editor::life_operator(&tx, &state, who, at)?;
         let settings = state.personality(scope)?;
         let binding = &bundle.descriptor.binding_sha256;
         if settings.binding_sha256.as_ref() != Some(binding)
-            || !state.subject.grant(scope).is_some_and(|g| g.can_send)
             || state.subject.external_profile(scope).is_none()
         {
             return Err(Error::Scope.into());
         }
         let mut view = PersonalityView {
             life: settings.life,
-            scope: scope.clone(),
             version: settings.version,
             model_version: state.subject.model_version(scope),
             observations: settings.observations,
@@ -183,11 +173,10 @@ impl Ledger {
         let cached: Option<(String, Vec<u8>)> = tx
             .query_row(
                 "SELECT last_event,payload FROM personality_cache
-             WHERE room=?1 AND life=?2 AND generation=?3 AND binding=?4 AND frame_count=?5
+             WHERE life=?1 AND generation=?2 AND binding=?3 AND frame_count=?4
              AND typeof(last_event)='text' AND typeof(payload)='blob'
              AND length(payload) BETWEEN 1 AND 33554432",
                 params![
-                    serde_json::to_string(scope)?,
                     settings.life.to_string(),
                     settings.version,
                     binding,
@@ -200,11 +189,15 @@ impl Ledger {
             if state.subject.social.holds.contains_key(&id) {
                 return Ok(view);
             }
-            let events = match state.personality_events(scope, &id) {
-                Ok(events) if events.len() == settings.observations => events,
-                Ok(_) | Err(StoreError::Stale) => return Ok(view),
-                Err(error) => return Err(error),
-            };
+            let events: Vec<_> = state
+                .subject
+                .life_rows(None)
+                .into_iter()
+                .map(personality::PersonalityEvent::from_observation)
+                .collect();
+            if events.last().is_none_or(|e| e.id != id) {
+                return Ok(view);
+            }
             if let Some((affect, change)) =
                 crate::ethos::daily::cached_signal(bundle, scope, &events, &bytes)
             {
@@ -238,17 +231,19 @@ impl Ledger {
             return Err(StoreError::Stale);
         }
         let events = state.personality_events(scope, id)?;
-        let room = serde_json::to_string(scope)?;
         let life = settings.life.to_string();
         let count = events.len() as i64;
         let old: Option<Vec<u8>> = if events.len() > 1 {
             let previous = &events[events.len() - 2].id;
-            self.connection.query_row(
-                "SELECT payload FROM personality_cache WHERE room=?1 AND life=?2 AND generation=?3
-                AND binding=?4 AND last_event=?5 AND frame_count=?6 AND typeof(payload)='blob'
+            self.connection
+                .query_row(
+                    "SELECT payload FROM personality_cache WHERE life=?1 AND generation=?2
+                AND binding=?3 AND last_event=?4 AND frame_count=?5 AND typeof(payload)='blob'
                 AND length(payload) BETWEEN 1 AND 33554432",
-                params![room,life,settings.version,binding,previous,count-1],|row| row.get(0),
-            ).optional()?
+                    params![life, settings.version, binding, previous, count - 1],
+                    |row| row.get(0),
+                )
+                .optional()?
         } else {
             None
         };
@@ -267,10 +262,14 @@ impl Ledger {
         {
             return Err(StoreError::Stale);
         }
-        if !checkpoint.is_empty() && !state.subject.social.holds.contains_key(id) {
-            save_checkpoint(&tx, &settings, id, events.len(), &checkpoint)?;
-        } else {
-            tx.execute("DELETE FROM personality_cache WHERE room=?1", [&room])?;
+        // A confidential turn cannot replace the last valid checkpoint.
+        // retire() already removed it if the hold affected an earlier source.
+        if !state.subject.social.holds.contains_key(id) {
+            if checkpoint.is_empty() {
+                tx.execute("DELETE FROM personality_cache WHERE life=?1", [&life])?;
+            } else {
+                save_checkpoint(&tx, &settings, id, events.len(), &checkpoint)?;
+            }
         }
         tx.commit()?;
         let basis = personality::PersonalityBasis {
@@ -294,11 +293,11 @@ fn save_checkpoint(
     payload: &[u8],
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO personality_cache(room,life,generation,binding,last_event,frame_count,payload)
-         VALUES(?1,?2,?3,?4,?5,?6,?7)
-         ON CONFLICT(room) DO UPDATE SET life=excluded.life,generation=excluded.generation,
+        "INSERT INTO personality_cache(life,generation,binding,last_event,frame_count,payload)
+         VALUES(?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(life) DO UPDATE SET generation=excluded.generation,
          binding=excluded.binding,last_event=excluded.last_event,frame_count=excluded.frame_count,payload=excluded.payload",
-        params![serde_json::to_string(&settings.scope)?,settings.life.to_string(),settings.version,
+        params![settings.life.to_string(),settings.version,
                 settings.binding_sha256,last,count as i64,payload],
     )?;
     Ok(())

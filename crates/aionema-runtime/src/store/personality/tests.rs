@@ -238,8 +238,10 @@ fn concurrent_redelivery_cannot_issue_a_second_external_request() {
             pause: Some((entered, release)),
             ..initial
         };
-        db.decide_with_binding("same", Some(1), &NOW, &mut planner)
-            .unwrap();
+        assert!(matches!(
+            db.decide_with_binding("same", Some(1), &NOW, &mut planner),
+            Err(StoreError::Stale)
+        ));
         planner.calls
     });
     wait.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -253,7 +255,7 @@ fn concurrent_redelivery_cannot_issue_a_second_external_request() {
     peer.decide_with_binding("same", Some(1), &NOW, &mut duplicate)
         .unwrap();
     assert_eq!(duplicate.calls, 0);
-    // An unrelated room can change its settings while the provider is running.
+    // Saving through another room changes this same life's policy.
     let mut settings = learning::LearningSettings::default();
     settings.expression.learn = false;
     peer.set_learning_settings(&operator(), &other(), 0, settings, &NOW)
@@ -261,7 +263,12 @@ fn concurrent_redelivery_cannot_issue_a_second_external_request() {
     resume.send(()).unwrap();
     assert_eq!(worker.join().unwrap(), 1);
     let snap = peer.snapshot().unwrap();
-    assert!(snap.queued_reply("same"));
+    assert!(!snap.queued_reply("same"));
+    assert!(
+        snap.trace()
+            .iter()
+            .any(|row| row.event == "same" && matches!(row.stage, Stage::DiscardedModelCall(_)))
+    );
     assert_eq!(
         snap.trace()
             .iter()
@@ -346,7 +353,9 @@ fn ordinary_external_messages_always_get_a_turn_and_host_controls_remain_local()
         assert_eq!(model.quotes.get(), if scheduled { 2 } else { 0 });
         db.observe(message(&other(), "other", "Dusk."), &NOW)
             .unwrap();
-        assert!(!db.snapshot().unwrap().needs_plan("other"));
+        assert!(db.snapshot().unwrap().needs_plan("other"));
+        db.decide_with_binding("other", Some(1), &NOW, &mut model)
+            .unwrap();
         observe(&mut db, "skip", "No service.");
         for _ in 0..2 {
             db.skip_chat_decision(&room(), "skip", &NOW).unwrap();
@@ -362,7 +371,7 @@ fn ordinary_external_messages_always_get_a_turn_and_host_controls_remain_local()
         );
         db.decide_with_binding("skip", Some(1), &NOW, &mut model)
             .unwrap();
-        assert_eq!(model.calls, 2);
+        assert_eq!(model.calls, 3);
         db.grant_chat_scope(
             Grant {
                 scope: room(),
@@ -380,7 +389,13 @@ fn ordinary_external_messages_always_get_a_turn_and_host_controls_remain_local()
                 .iter()
                 .any(|e| e.label == "Moonlight")
         );
-        assert!(configure(&mut db, 0, Some(HASH)).is_err());
+        // A receive-only conversation cannot veto a life-wide preference.
+        // Its own future observations still require an eligible grant.
+        assert_eq!(
+            configure(&mut db, 0, Some(HASH)).is_ok(),
+            cfg!(feature = "ethos5m")
+        );
+        assert!(!db.snapshot().unwrap().needs_plan("read"));
     }
 }
 
@@ -430,8 +445,7 @@ fn a_build_without_the_optional_backend_does_not_replace_an_enabled_personality(
     let mut db = start(&dir.path().join("life"), false);
     assert!(configure(&mut db, 0, Some(HASH)).is_err());
     db.change(&NOW, "synthetic_existing_binding", |_, s, at| {
-        s.subject.personalities.push(Control {
-            scope: room(),
+        s.subject.personality = Some(Control {
             version: 1,
             binding_sha256: Some(HASH.to_owned()),
             operator: "owner".into(),
@@ -528,7 +542,7 @@ mod enabled {
         assert_eq!(archive.version(), 2);
         assert_eq!(archive.info().unwrap().counts["personality_rooms"], 1);
         let mut forged = serde_json::to_value(&archive).unwrap();
-        forged["snapshot"]["subject"]["continuations"][0]["events"][0] = "before".into();
+        forged["snapshot"]["subject"]["continuation"]["events"][0] = "before".into();
         assert!(
             serde_json::from_value::<life_archive::NativeArchive>(forged)
                 .unwrap()
@@ -594,7 +608,7 @@ mod enabled {
     }
 
     #[test]
-    fn consent_is_room_bound_versioned_and_never_granted_by_a_portable_archive() {
+    fn consent_is_life_bound_versioned_and_never_granted_by_a_portable_archive() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("life");
         let mut db = start(&path, false);
@@ -649,22 +663,22 @@ mod enabled {
         drop(db);
         let mut db = Ledger::open(&path).unwrap();
         assert_eq!(ids(&db, "one"), ["one"]);
-        assert_eq!(ids(&db, "two"), ["one", "two"]);
+        assert_eq!(ids(&db, "two"), ["one", "unrelated", "two"]);
         assert_eq!(
             db.snapshot()
                 .unwrap()
                 .personality(&room())
                 .unwrap()
                 .observations,
-            2
+            3
         );
         assert!(checkpoint.personality_events(&room(), "unrelated").is_err());
         let archive = db.export_life_archive().unwrap();
         let bytes = serde_json::to_string(&archive).unwrap();
         assert!(!bytes.contains(HASH) && !bytes.contains("personality_version"));
         let mut forged = serde_json::to_value(&archive).unwrap();
-        forged["snapshot"]["subject"]["personalities"] =
-            serde_json::to_value(&checkpoint.subject.personalities).unwrap();
+        forged["snapshot"]["subject"]["personality"] =
+            serde_json::to_value(&checkpoint.subject.personality).unwrap();
         assert!(
             serde_json::from_value::<life_archive::NativeArchive>(forged)
                 .unwrap()
@@ -870,9 +884,9 @@ mod enabled {
         observe(&mut db, "two", "Second.");
         let insert = |db: &Ledger, last: &str, count: i64| {
             db.connection.execute(
-                "INSERT INTO personality_cache(room,life,generation,binding,last_event,frame_count,payload)
-                 VALUES(?1,?2,1,?3,?4,?5,?6)",
-                params![serde_json::to_string(&room()).unwrap(), life.to_string(), HASH, last, count, b"private-derivative"],
+                "INSERT INTO personality_cache(life,generation,binding,last_event,frame_count,payload)
+                 VALUES(?1,1,?2,?3,?4,?5)",
+                params![life.to_string(), HASH, last, count, b"private-derivative"],
             ).unwrap();
         };
         let cached = |db: &Ledger| -> i64 {
@@ -883,11 +897,14 @@ mod enabled {
                 .unwrap()
         };
         insert(&db, "two", 2);
-        db.select_room_model(&other(), 0, Some(pin()), "owner", &NOW)
-            .unwrap();
-        assert_eq!(cached(&db), 1);
-        db.select_room_model(&other(), 1, None, "owner", &NOW)
-            .unwrap();
+        assert_eq!(
+            db.snapshot()
+                .unwrap()
+                .model_binding(&other())
+                .unwrap()
+                .target,
+            Some(pin())
+        );
         assert_eq!(cached(&db), 1);
         observe(&mut db, "three", "Third.");
         assert_eq!(cached(&db), 1);

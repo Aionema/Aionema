@@ -2,12 +2,14 @@
 
 [简体中文](adapter.zh-CN.md) · [Operator guide](chat.en.md)
 
-**Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
+**Each LifeId has one configuration and one evolving personality state.** The first binding applies to all current and future conversations. Model switches and rollbacks, learning and recommendation settings, plugin permissions, and the Ethos5M switch apply to the whole life. [Model comparisons](providers.en.md#switch-model) use evidence only from the selected conversation.
+
+The external language model plans each authorized ordinary turn, decides whether to participate and writes any reply. Group messages can incur charges even when `addressed` is `false`. A failed call produces no canned reply. Without a binding, the bridge defaults to receiving ordinary messages and learning locally according to the settings. The host handles source-code requests, knowledge controls and [explicit plugin commands](plugins.en.md). [Personality and planning](ethos.en.md#live-personality)
 
 Group members keep chatting on their messaging platform. A deployer-controlled adapter authenticates platform events and forwards them to Aionema. The adapter has a different credential from the operator console.
 
 1. Set a random `AIONEMA_GATEWAY_TOKEN` of at least 24 characters in the host and adapter environments. Restart the host after changing it. The bridge is disabled when the variable is absent.
-2. As an administrator, choose **新建会话 → 群聊适配器**. Enter the platform account, conversation ID and audience. This grants access to the chosen scope. Get its native room ID from the authenticated `GET /api/state` response.
+2. As an administrator, choose **新建会话 → 群聊适配器**. Enter the platform account, conversation ID and audience. Registration authorizes messaging only for that source. The life’s existing settings apply immediately. Get its native room ID from the authenticated `GET /api/state` response.
 3. For each delivered message, the adapter posts JSON to `/gateway/messages` with `Authorization: Bearer <adapter-token>`. Use a stable platform message ID and speaker ID. Optional `attachment` contains base64 image bytes, and optional `platform_time` is Unix milliseconds.
 
 ```json
@@ -20,6 +22,6 @@ When `action` is present, deliver its text and optional attachment to that conve
 {"room":"ROOM_ID","id":"message-42","receipt":"platform-message-101"}
 ```
 
-Repeated ingress does not issue the same outbound action twice. Reconcile a lost acknowledgment using the platform's receipt. Member messages can contribute scoped observations. The adapter credential has no access to the learning catalog, model configuration or research controls. Use TLS when connecting across hosts.
+Repeated ingress does not issue the same outbound action twice. Reconcile a lost acknowledgment using the platform's receipt. Access to original messages, attachments, learning evidence and plugin data still depends on the account, group or private conversation, and source. The adapter credential has no access to the learning catalog, model configuration or research controls. Use TLS when connecting across hosts.
 
 [Native QQ and Telegram adapters](platforms.en.md)

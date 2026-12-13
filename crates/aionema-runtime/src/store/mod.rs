@@ -15,6 +15,7 @@ pub mod life_archive;
 pub mod personality;
 pub mod personality_cache;
 pub mod personality_study;
+pub mod plugins;
 pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
@@ -35,9 +36,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-// Version 16 guards the dormant personality index in snapshot JSON. Older
-// writers would otherwise silently discard it on their first ledger change.
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -211,8 +210,8 @@ impl Ledger {
         let application: i32 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if objects != 0 || application != 0 || version != 0 {
-            if let Some(registration) = registration
-                .filter(|_| application == APPLICATION && (11..=SCHEMA_VERSION).contains(&version))
+            if let Some(registration) =
+                registration.filter(|_| application == APPLICATION && version == SCHEMA_VERSION)
             {
                 let state = Self::read(&tx)?;
                 if state.is_shadow()
@@ -276,7 +275,7 @@ impl Ledger {
         let application: i32 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if application != APPLICATION || !(1..=SCHEMA_VERSION).contains(&version) {
+        if application != APPLICATION || version != SCHEMA_VERSION {
             return Err(StoreError::Format);
         }
         Self::configure(connection)
@@ -289,7 +288,7 @@ impl Ledger {
         let application: i32 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if application != APPLICATION || !(1..=SCHEMA_VERSION).contains(&version) {
+        if application != APPLICATION || version != SCHEMA_VERSION {
             return Err(StoreError::Format);
         }
         connection.pragma_update(None, "query_only", true)?;
@@ -471,11 +470,12 @@ impl Ledger {
         };
         tx.execute_batch("RELEASE state_change")?;
         if changed {
-            if !snapshot.subject.continuations.is_empty() {
+            if snapshot.subject.continuation.is_some() {
                 personality::continuation::prune(&mut snapshot.subject);
             }
             personality_cache::retire(&tx, &snapshot, operation, room)?;
             personality_study::retire(&tx, &snapshot, operation, room)?;
+            plugins::retire(&tx, &mut snapshot, operation, room)?;
             branches::reconcile(&tx, &snapshot, operation, room, at)?;
             life_archive::retain_previous_anchor(&tx, snapshot.revision)?;
             if snapshot.is_shadow() && at > floor {
@@ -622,8 +622,8 @@ impl Ledger {
         self.decide_with_binding(id, None, clock, model)
     }
 
-    // Both room setting versions are checked separately at settlement. A
-    // settings edit in a different room cannot change this planning context.
+    // Both settings versions are checked separately at settlement. A policy
+    // change invalidates every turn that used the earlier learning version.
     fn independent_settings_only(tx: &Transaction<'_>, revision: i64) -> Result<bool> {
         Ok(tx.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3))",
@@ -711,7 +711,7 @@ impl Ledger {
             if at < started {
                 return Err(Error::Clock.into());
             }
-            if state.subject.learning_version(&scope) != base.subject.learning_version(&scope)
+            if state.subject.learning_version() != base.subject.learning_version()
                 || state.subject.personality_version(&scope)
                     != base.subject.personality_version(&scope)
                 || model.personality_basis() != basis.as_ref()

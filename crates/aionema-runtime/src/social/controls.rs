@@ -75,7 +75,14 @@ impl Subject {
             Some(item)
         };
         let Some(old) = id.and_then(|id| self.event(id)).filter(|v| {
-            v.scope == e.scope && v.speaker == e.speaker && self.eligible_source(v, None)
+            // A participant can retire their own plugin input. This never
+            // makes a command eligible for a cross-room permission.
+            v.scope == e.scope
+                && v.speaker == e.speaker
+                && (self.eligible_source(v, None)
+                    || (destination.is_none()
+                        && matches!(v.kind, EventKind::Message { .. })
+                        && crate::store::plugins::command(&v.text).is_some()))
         }) else {
             return denial();
         };

@@ -2,7 +2,9 @@
 
 [简体中文](platforms.zh-CN.md) · [Deployment](deploy.en.md) · [Generic bridge](adapter.en.md)
 
-**Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
+**One LifeId shares a single configuration and evolving personality state across QQ and Telegram.** The first model binding covers all current and future conversations for that life. Switching or rolling back the model, changing learning or recommendation settings, granting plugin permissions, and enabling or disabling Ethos5M affect every conversation. [Model comparisons](providers.en.md#switch-model) use evidence only from the selected conversation.
+
+Register each platform account, group or private conversation and topic separately. New conversations immediately use the life’s settings. Source permissions still govern original messages, attachments and plugin data. The external language model plans each authorized ordinary turn, decides whether to participate and writes any reply. Group messages can incur charges even without a mention. A failed call produces no canned reply. Without a binding, the host defaults to receiving ordinary messages and learning locally according to the settings. It handles source-code requests, knowledge controls and [explicit plugin commands](plugins.en.md) directly. [Personality and planning](ethos.en.md#live-personality)
 
 The native host accepts OneBot v11 HTTP POST events and Telegram Bot API webhooks (10.5 reference). Operators see the learning catalog in the console. Members stay in their messaging clients. The contracts below were verified against local platform simulators, including process restart. A real-group pilot is a separate deployment step.
 

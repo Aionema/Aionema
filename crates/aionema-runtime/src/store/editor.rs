@@ -155,6 +155,22 @@ fn branch_item(
     Ok((item, version))
 }
 
+/// A global write cannot bypass a research or repair boundary by switching rooms.
+pub(super) fn life_operator(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    who: &EditorIdentity,
+    at: i64,
+) -> Result<()> {
+    if state.grants().is_empty() {
+        return Err(denied("a native life is required"));
+    }
+    for grant in state.grants() {
+        daily_operator(tx, state, who, &grant.scope, at)?;
+    }
+    Ok(())
+}
+
 pub(super) fn daily_operator(
     tx: &Transaction<'_>,
     state: &Snapshot,

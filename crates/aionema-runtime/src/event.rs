@@ -319,6 +319,8 @@ pub enum Stage {
     Cancelled,
     /// An external planning attempt was claimed. No response is implied.
     ModelRequested,
+    /// One explicitly addressed plugin component was claimed on the local host.
+    PluginRequested,
     /// An admitted message could not receive an authorized model decision.
     DecisionUnavailable,
     Dispatching,

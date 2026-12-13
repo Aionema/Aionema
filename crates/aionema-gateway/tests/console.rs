@@ -335,7 +335,7 @@ fn model_profiles_run_multi_turn_chat_and_submit_quoted_learning_candidates() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = server.local_addr().unwrap();
     let worker = std::thread::spawn(move || {
-        for index in 0..3 {
+        for index in 0..4 {
             let (mut socket, _) = server.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -381,6 +381,12 @@ fn model_profiles_run_multi_turn_chat_and_submit_quoted_learning_candidates() {
                         .any(|e| e["label"] == "moonstep")
                 );
                 json!({"choice":"reply","text":"A night walk."})
+            } else if index == 2 {
+                assert_eq!(context["question"]["scope"]["audience"], "direct");
+                assert_eq!(context["question"]["text"], "你好");
+                assert_eq!(context["chat"]["history"], json!([]));
+                assert!(!context.to_string().contains("under the green door"));
+                json!({"choice":"reply","text":"Private greeting."})
             } else {
                 let wire = context.to_string();
                 for private in ["We use", "under the green door", "operator/deployer"] {
@@ -436,10 +442,11 @@ fn model_profiles_run_multi_turn_chat_and_submit_quoted_learning_candidates() {
         .json::<Value>()
         .unwrap();
     let private_id = private["id"].as_str().unwrap();
-    assert!(host.info()["profiles"]["by_room"].get(private_id).is_none());
+    assert_eq!(host.info()["profiles"]["global_model"], "lab");
+    assert_eq!(host.info()["profiles"]["global_version"], 1);
     assert_eq!(
         host.send(private_id, "hello", "你好", None)["decision"]["reply"],
-        "你好，我是 Aster。"
+        "Private greeting."
     );
     let room_for_model = host
         .post(
@@ -449,9 +456,6 @@ fn model_profiles_run_multi_turn_chat_and_submit_quoted_learning_candidates() {
         .json::<Value>()
         .unwrap();
     let target = room_for_model["id"].as_str().unwrap();
-    host.post("/api/profiles/active", json!({"name":"lab","room":target}))
-        .error_for_status()
-        .unwrap();
     let answer=host.bridge("/gateway/messages",json!({"room":target,"id":"subject-choice","speaker":"external-listener","display":"Alex","text":"What does moonstep mean?","addressed":true}));
     assert_eq!(
         answer["action"]["text"],
@@ -1139,3 +1143,4 @@ fn social_predictions_require_observed_modalities_and_confirmed_receipts() {
 
 #[cfg(feature = "ethos5m")]
 mod ethos;
+mod plugins;
