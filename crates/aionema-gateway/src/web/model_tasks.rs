@@ -1,4 +1,4 @@
-//! Life-wide model assignments. Only a fixed synthetic probe crosses the network here.
+//! Life-wide model assignments. Network probes use fixed synthetic inputs.
 
 use super::*;
 use crate::config::{ModelTuning, Settings};
@@ -410,6 +410,7 @@ async fn bind(
                 pending.error = Some("本次测试已取消。".into());
             }
             tasks.persist(c, x.task)?;
+            visual_memory::synchronize(&app, c)?;
             Ok(tasks.view())
         })
     })

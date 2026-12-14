@@ -19,6 +19,7 @@ mod plugins;
 mod reflection;
 mod research;
 mod social;
+mod visual_memory;
 use aionema_runtime::store::chat::{ChatInput, MAX_MEDIA};
 use aionema_runtime::store::editor::EditorIdentity;
 use aionema_runtime::store::{DeliveryStatus, ReceiptLookup};
@@ -48,6 +49,8 @@ pub struct App {
     local_simulation: bool,
     platforms: Arc<platforms::Platforms>,
     plugins: Arc<plugins::Host>,
+    vision_slots: Arc<tokio::sync::Semaphore>,
+    vision_jobs: Arc<visual_memory::ImageJobs>,
     #[cfg(feature = "ethos5m")]
     ethos: Arc<ethos::Backend>,
 }
@@ -68,6 +71,8 @@ impl App {
             shadow,
             instance_marker,
             plugins: Arc::new(plugins::Host::default()),
+            vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+            vision_jobs: Default::default(),
             archive_slots: Arc::new(tokio::sync::Semaphore::new(1)),
             serial: Default::default(),
             platforms: Arc::new(if shadow {
@@ -677,6 +682,8 @@ async fn save_profile(
     blocking(move || {
         let settings = app.settings()?;
         settings.save_profile_as(&x.name, x.config, x.key, Some(&who))?;
+        app.settings()?
+            .with_plugin_host(|c| visual_memory::synchronize(&app, c))?;
         Ok(Json(settings.profiles()?))
     })
     .await
@@ -707,7 +714,7 @@ async fn select_profile(
                 .scope
                 .clone()
         };
-        settings.with_registry(&mut ledger, Some(&who), |_, registry, ledger| {
+        settings.with_registry(&mut ledger, Some(&who), |c, registry, ledger| {
             let old = ledger.snapshot()?.model_binding(&scope)?;
             let target = x
                 .name
@@ -726,7 +733,7 @@ async fn select_profile(
                 &who,
                 &WallClock,
             )?;
-            Ok(())
+            visual_memory::synchronize(&app, c)
         })?;
         Ok(Json(settings.profiles_for(&mut ledger)?))
     })
@@ -902,6 +909,7 @@ pub fn router(app: App) -> Router {
             .merge(learning_settings::routes())
             .merge(model_tasks::routes())
             .merge(model_tuning::routes())
+            .merge(visual_memory::routes())
             .merge(personality::routes())
             .merge(plugins::routes())
             .merge(reflection::routes())
@@ -975,6 +983,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/model-tuning.js"),
+                )
+            }),
+        )
+        .route(
+            "/visual-memory.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/visual-memory.css"),
+                )
+            }),
+        )
+        .route(
+            "/visual-memory.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/visual-memory.js"),
                 )
             }),
         )

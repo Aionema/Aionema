@@ -83,6 +83,7 @@ async fn save(
             let before = model_tasks::TaskBindings::read(c, life)?;
             tuning.save(c, life)?;
             before.invalidate_changed(c)?;
+            visual_memory::synchronize(&app, c)?;
             // A comparison applies only to the generation parameters actually
             // tested. Keep unrelated reviews and the current chat binding.
             let mut changed = Vec::new();

@@ -14,7 +14,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: symbols
   AIONEMA_BUILD_REVISION: ${{ github.sha }}
-  AIONEMA_BUILD_SOURCE_URL: https://github.com/KohakuKirisame/Aionema/releases/download/v0.1.0-alpha.21/aionema-0.1.0-alpha.21-source.tar.gz
+  AIONEMA_BUILD_SOURCE_URL: https://github.com/KohakuKirisame/Aionema/releases/download/v0.1.0-alpha.22/aionema-0.1.0-alpha.22-source.tar.gz
 
 jobs:
   native:
@@ -48,7 +48,7 @@ jobs:
         run: |
           cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --test console --target ${{ matrix.target }}
           cargo +1.85.0 test --release --locked -p aionema-migration --test file_import --test instance_backup --test continuity_cli --test lifebundle_cli --target ${{ matrix.target }}
-          cargo +1.85.0 test --release --locked -p aionema-life -p aionema-runtime --features ethos5m --lib --target ${{ matrix.target }} -- ethos personality store::branches
+          cargo +1.85.0 test --release --locked -p aionema-life -p aionema-runtime --features ethos5m --lib --target ${{ matrix.target }} -- ethos personality store::branches store::visual provider::tasks
           cargo +1.85.0 test --release --locked -p aionema-research --bin aionema-ethos --features ethos5m --target ${{ matrix.target }}
       - name: Assemble archive with corresponding-source link and license notices
         env:

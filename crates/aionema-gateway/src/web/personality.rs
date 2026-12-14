@@ -319,7 +319,7 @@ pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Resul
     } else {
         model
     };
-    plugins::decide(app, db, id, version, planner, true)
+    visual_memory::plan(app, db, scope, id, version, planner)
 }
 
 #[cfg(feature = "ethos5m")]

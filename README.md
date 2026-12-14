@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.21"><strong>下载预览版 · Download 0.1.0-alpha.21</strong></a>
+  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.22"><strong>下载预览版 · Download 0.1.0-alpha.22</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -35,6 +35,10 @@ Aster 和弦月都记得你答应周六带上星图。后来，你只告诉 Aste
 Aster and Crescent both remember your promise to bring a star chart on Saturday. Only Aster knows where to watch the sky tonight. Only Crescent knows where to meet in the morning. Open their catalogs side by side to see where their histories diverged.
 
 ![弦月和 Aster 的学习目录 · The two lives side by side](assets/screens/life-branches.png)
+
+**「上次那张海报写的是几点？」** 启用图文记忆后，Aster 可以读出新图里的文字。聊过别的话题，再问起集合时间，它能在同一会话里找回海报。管理员可以对照原图、配文和识别结果。[试试图文记忆](docs/guides/chat.zh-CN.md#visual-memory)
+
+**“What time did that poster say?”** With visual memory enabled, Aster can read a new poster and find it again in the same conversation after the topic has changed. Administrators can check the original image, caption and recognized text side by side. [Try visual memory](docs/guides/chat.en.md#visual-memory)
 
 **聊天与学习。** 表达、黑话、表情包、人物画像和记忆都有出处。部署者与授权管理员可按会话查看和检索，群成员通过聊天平台互动。QQ 和 Telegram 已通过本地协议验收，实群试点待指定。[聊天指南](docs/guides/chat.zh-CN.md) · [平台接入](docs/guides/platforms.zh-CN.md)
 
@@ -62,9 +66,9 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ## 插件市场 · Plugin marketplace
 
-**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。用 SDK 0.1.0-alpha.21 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。在管理台预览，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
+**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。用 SDK 0.1.0-alpha.22 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。在管理台预览，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
 
-**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.21 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.22 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
 
 ![恒宇插件市场 · Aionema marketplace](assets/screens/plugins.png)
 

@@ -288,6 +288,24 @@ async fn qq(
     d.authenticate(&headers, &body)?;
     let event: Value =
         serde_json::from_slice(&body).map_err(|_| HostError::Bad("invalid OneBot event"))?;
+    // Let an authenticated withdrawal invalidate an in-flight model request.
+    // A recall racing the initial media download still needs to wait for the
+    // original observation to commit, so retry that case in normal turn order.
+    if onebot::Onebot::is_recall(&event) {
+        let host = app.clone();
+        let recall = event.clone();
+        let result = blocking(move || {
+            host.platforms
+                .onebot
+                .as_ref()
+                .expect("configured driver")
+                .handle(&host, recall)
+        })
+        .await?;
+        if result.0["reason"] != "unobserved_message" {
+            return Ok(result);
+        }
+    }
     let turn = app.serial.clone().lock_owned().await;
     blocking(move || {
         let _turn = turn;

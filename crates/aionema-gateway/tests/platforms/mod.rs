@@ -156,7 +156,7 @@ impl Drop for PlatformServer {
         self.thread.take().unwrap().join().unwrap();
     }
 }
-fn signed_qq(h: &Host, body: Value) -> Response {
+pub(super) fn signed_qq(h: &Host, body: Value) -> Response {
     let raw = serde_json::to_vec(&body).unwrap();
     let mut mac = Hmac::<sha1::Sha1>::new_from_slice(QQ_SECRET.as_bytes()).unwrap();
     mac.update(&raw);
@@ -170,7 +170,7 @@ fn signed_qq(h: &Host, body: Value) -> Response {
         .send()
         .unwrap()
 }
-fn qq(id: i64, message: Value) -> Value {
+pub(super) fn qq(id: i64, message: Value) -> Value {
     json!({"post_type":"message","message_type":"group","self_id":42,"group_id":77,"user_id":9,
     "sender":{"nickname":"Mira"},"message_id":id,"time":100,"message":message})
 }
@@ -190,16 +190,20 @@ fn telegram_message(id: i64) -> Value {
     "from":{"id":9,"is_bot":false,"first_name":"Mira"}})
 }
 
-#[test]
-fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts() {
-    let dir = tempfile::tempdir().unwrap();
-    let shared = dir.path().join("shared");
+pub(super) fn with_onebot(dir: &Path, test: impl FnOnce(&Host)) -> usize {
+    let (h, server) = onebot_host(dir);
+    test(&h);
+    server.count("/send_group_msg")
+}
+
+fn onebot_host(dir: &Path) -> (Host, PlatformServer) {
+    let shared = dir.join("shared");
     std::fs::create_dir(&shared).unwrap();
     let file = shared.join("fixture.png");
     std::fs::write(&file, STANDARD.decode(PNG).unwrap()).unwrap();
     let server = PlatformServer::start(&file);
     let h = Host::with_env(
-        dir.path(),
+        dir,
         &[
             ("AIONEMA_ONEBOT_API_BASE", server.url.clone()),
             ("AIONEMA_ONEBOT_SELF_ID", "42".into()),
@@ -211,6 +215,13 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
             ("AIONEMA_ONEBOT_MEDIA_DIR", shared.to_string_lossy().into()),
         ],
     );
+    (h, server)
+}
+
+#[test]
+fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, server) = onebot_host(dir.path());
     let room = h
         .post(
             "/api/rooms",

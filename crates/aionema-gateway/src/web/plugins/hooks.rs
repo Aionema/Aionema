@@ -190,6 +190,9 @@ impl<M: Model> Planner<'_, M> {
 }
 
 impl<M: Model> Model for Planner<'_, M> {
+    fn visual_basis(&self) -> Option<&aionema_runtime::VisualBasis> {
+        self.model.visual_basis()
+    }
     fn planning_revision(&mut self, revision: i64) {
         self.revision = Some(revision);
         self.model.planning_revision(revision);

@@ -873,6 +873,7 @@ impl Ledger {
         });
         let failed = generated.as_ref().err().cloned();
         self.change_in_room(clock, "settle_model", &topic.scope, |tx, state, at| {
+            let visual_current = state.visual_current(tx, &topic.scope, model.visual_basis())?;
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
             let usage = meter.as_ref();
             let actual = usage.and_then(|m| m.total);
@@ -907,7 +908,8 @@ impl Ledger {
             else {
                 return Ok(((), true));
             };
-            if state.subject.learning_version() != learning
+            if !visual_current
+                || state.subject.learning_version() != learning
                 || state.subject.model_version(&ctx.question.scope) != binding
                 || state.subject.personality_version(&ctx.question.scope) != personality
                 || state.subject.admission_failure(&ctx.question).is_some()
@@ -980,6 +982,7 @@ impl Ledger {
             if rest {
                 Self::move_life(tx, state, Lifecycle::Resting, at)?;
             }
+            state.attach_images(id, model.visual_basis());
             Ok(((), true))
         })?;
         if let Some(error) = failed {

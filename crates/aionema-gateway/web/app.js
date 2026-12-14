@@ -90,6 +90,7 @@ function status(text) {
 function loginView() {
   resumeView = null;
   window.modelTasks.reset();
+  window.visualMemory.reset();
   store.owner = store.dailyReady = false;
   $("plugins-nav").hidden = $("plugins").hidden = true;
   if (store.view === "plugins") store.view = "chat";
@@ -270,6 +271,7 @@ async function initialize() {
         ? !shadow
         : shadow && (b.dataset.view !== "library" || !store.room);
   $("plugins-nav").hidden = shadow || !store.owner;
+  $("visual-library-open").hidden = shadow || !store.room;
   $("toolbar").hidden = shadow && !store.room;
   $("finder-open").hidden = shadow && !store.room;
   $("life-control").hidden = $("add-room").hidden = shadow;
@@ -366,6 +368,7 @@ function navigate(view) {
   if (view === "models") renderModels();
   else {
     window.modelTasks.reset();
+    window.visualMemory.reset();
     window.modelTuning.reset();
   }
   if (view === "platforms") renderPlatforms();
@@ -387,6 +390,7 @@ function media(m, alt, branch = false) {
 }
 async function reload() {
   window.modelTasks.reset();
+  window.visualMemory.reset();
   window.modelTuning.reset();
   $("chat-tuning").disabled = true;
   store.dailyReady = false;
@@ -477,6 +481,12 @@ async function reload() {
   if (store.view === "models") renderModels();
   else personality.load();
 }
+$("visual-library-open").onclick = () => window.visualMemory.open();
+function pictureButton(id) {
+  const b = button(uiText("查看图文记忆", "View visual memory"), () => window.visualMemory.open(id), "source-link");
+  b.setAttribute("aria-haspopup", "dialog");
+  return b;
+}
 function renderTimeline() {
   const nodes = store.messages.map((line) => {
     const row = el(
@@ -493,7 +503,10 @@ function renderTimeline() {
     const bubble = el("div", undefined, "bubble");
     bubble.append(el("div", line.display + " · " + date(line.at), "meta"));
     if (line.text) bubble.append(el("div", line.text, "bodytext"));
-    if (line.media) bubble.append(media(line.media, line.text));
+    if (line.media) {
+      bubble.append(media(line.media, line.text));
+      if (!line.from_subject && !store.continuity) bubble.append(pictureButton(line.event));
+    }
     row.dataset.event = line.event;
     row.dataset.side = line.from_subject ? "reply" : "message";
     row.tabIndex = -1;
@@ -1641,6 +1654,7 @@ function renderModelRows(room, version) {
 }
 function renderModels() {
   window.modelTasks.render();
+  window.visualMemory.render();
   $("chat-tuning").disabled = !canManageLife();
   const room = store.room;
   const generation = ++bindingFetch;
@@ -3808,6 +3822,10 @@ async function showSources(line) {
         el("p", s.text, "detail-text"),
       );
       if (s.message) {
+        const image = store.messages.find((m) =>
+          !m.from_subject && m.event === s.event && m.media,
+        );
+        if (image && !store.continuity) row.append(pictureButton(s.event));
         row.append(
           button(
             uiText("定位原消息", "Go to original message"),

@@ -2,7 +2,7 @@
   "format": "aionema.plugin.v1",
   "id": "demo.hooks",
   "name": "Reply editor 回复编辑",
-  "version": "0.1.0-alpha.21",
+  "version": "0.1.0-alpha.22",
   "author": "Aionema",
   "license": "AGPL-3.0-only",
   "description": "Trim older assistant turns, offer a planning hint, clean reply labels and hold drafts.",

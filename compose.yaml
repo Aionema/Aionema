@@ -1,4 +1,4 @@
-name: aionema-alpha21
+name: aionema-alpha22
 services:
   aionema:
     build:
@@ -6,7 +6,7 @@ services:
       args:
         REVISION: ${AIONEMA_BUILD_REVISION:-unversioned}
         SOURCE_URL: ${AIONEMA_BUILD_SOURCE_URL:-}
-    image: aionema:0.1.0-alpha.21
+    image: aionema:0.1.0-alpha.22
     ports:
       - "127.0.0.1:${AIONEMA_PORT:-8787}:8787"
     environment:

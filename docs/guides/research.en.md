@@ -19,6 +19,26 @@ A research branch keeps the same LifeId and grants temporary access to compare m
 
 To continue from the parent checkpoint, the parent’s entire eligible personality history must come from the selected local conversation. The creator’s own selected entries must cover every observation. An observation from another conversation or another participant prevents continuation from that checkpoint. **Ethos5M 初态** lets the child start from the model’s initial state without those inheritance requirements. [Choose a starting state](chat.en.md#branch-personality)
 
+<a id="visual-memory"></a>
+
+## Check visual recall and source permissions
+
+Run these tests from the repository root. The console tests use temporary Lives, synthetic images and a loopback server with separate profiles for vision, text embeddings and planning. They require no provider credentials or messaging accounts.
+
+```sh
+cargo test -p aionema-gateway --locked --test console visual::
+cargo test -p aionema-runtime --locked --lib store::visual::
+```
+
+| Question | What to inspect |
+| --- | --- |
+| Can a paraphrase retrieve the original image? | The vision fixture returns `NORTH-417`. Once the source leaves the planner’s 12-message history, a local search for `rendezvous` finds nothing. Asking `Which rendezvous venue?` in chat retrieves the source through a predefined vector match. Compare the event ID and caption in the planner’s `chat.pictures` with the reply sources. |
+| Does the same image stay separate across chats? | Two rooms receive identical bytes. The digests match, while observations, captions and events remain separate. Looking up the first event ID in the second room returns no record. |
+| What happens when access or the budget changes? | Revoking access during a vision request prevents a late result from entering the index. Lowering the daily limit below the calls already used preserves the index, its keyword matches and the day’s usage. |
+| What happens when a source is withdrawn? | A OneBot v11 recall cancels a turn waiting for its image. Runtime tests check confidentiality holds, corrections and withdrawals, including validation of the evidence behind queued replies. |
+
+The fixtures supply fixed text and vectors to test how evidence reaches the planner. For a live model study, record service versions, task fingerprints, vector dimensions, calls, recognition errors and retrieval hits separately. Distinguish evidence available during planning from records indexed later. Visual permissions and derived indexes stay on the daily host. Research branches, model comparisons and Life archives do not automatically include them. [Console tests](../../crates/aionema-gateway/tests/visual/mod.rs) · [Ledger tests](../../crates/aionema-runtime/src/store/visual/tests.rs) · [Service scope and waiting times](providers.en.md#visual-memory)
+
 <a id="personality-study"></a>
 
 ## Compare two personality states on the same invitation

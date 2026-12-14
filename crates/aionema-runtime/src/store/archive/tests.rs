@@ -300,8 +300,14 @@ fn raw_archive_stays_out_of_subject_until_verified_and_revocation_purges_derived
         }],
         prompts: ["a", "b", "c", "d"].map(String::from),
     };
+    // The branch login cannot run a life-wide comparison. Keep both the
+    // branch and the daily operator's independent preview open at revocation.
+    assert!(matches!(
+        db.prepare_model_review(&editor, &first, request.clone(), 300, &at),
+        Err(StoreError::Research(_))
+    ));
     let preview = db
-        .prepare_model_review(&editor, &first, request, 300, &at)
+        .prepare_model_review(&operator, &first, request, 300, &at)
         .unwrap();
     assert!(
         preview
@@ -338,7 +344,7 @@ fn raw_archive_stays_out_of_subject_until_verified_and_revocation_purges_derived
     );
     assert!(db.reflection_status(&first, &job.job).is_err());
     assert!(db.editor_status(&editor, &first, &at).unwrap().is_none());
-    assert!(db.model_review(&editor, &first, id, &at).is_err());
+    assert!(db.model_review(&operator, &first, id, &at).is_err());
     db.dispatch("after", &lease, &at, &mut NoSend).unwrap();
     ask(&mut db, "first", "after-revoke");
     db.decide("after-revoke", &at, &mut Recall(false)).unwrap();

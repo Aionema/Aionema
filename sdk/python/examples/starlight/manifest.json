@@ -2,7 +2,7 @@
   "format": "aionema.plugin.v1",
   "id": "aionema.starlight",
   "name": "Starlight 星光",
-  "version": "0.1.0-alpha.21",
+  "version": "0.1.0-alpha.22",
   "author": "Aionema",
   "license": "AGPL-3.0-only",
   "description": "Collect a star with a greeting, check the count, and observe a chat event.",

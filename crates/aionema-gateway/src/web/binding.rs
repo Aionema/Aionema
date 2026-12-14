@@ -152,7 +152,8 @@ impl StudyModel for Backend {
             related: vec![],
             knowledge: vec![],
             chat: Some(ChatView {
-                plugin_hints: vec![],
+                pictures: Vec::new(),
+                plugin_hints: Vec::new(),
                 recall_target: None,
                 history: vec![],
                 learned,
@@ -231,10 +232,10 @@ async fn activate(
         let mut ledger = app.ledger()?;
         let scope = resolve(&ledger, &room)?;
         app.settings()?
-            .with_registry(&mut ledger, Some(&who), |_, _, ledger| {
-                Ok(Json(json!(
-                    ledger.activate_model_review(&who, &scope, id, &WallClock)?
-                )))
+            .with_registry(&mut ledger, Some(&who), |c, _, ledger| {
+                let result = ledger.activate_model_review(&who, &scope, id, &WallClock)?;
+                visual_memory::synchronize(&app, c)?;
+                Ok(Json(json!(result)))
             })
     })
     .await
@@ -268,15 +269,17 @@ async fn rollback(
         let mut ledger = app.ledger()?;
         let scope = resolve(&ledger, &room)?;
         app.settings()?
-            .with_registry(&mut ledger, Some(&who), |_, registry, ledger| {
-                Ok(Json(json!(ledger.rollback_room_model_as(
+            .with_registry(&mut ledger, Some(&who), |c, registry, ledger| {
+                let result = ledger.rollback_room_model_as(
                     &scope,
                     x.version,
                     x.restore_version,
                     registry,
                     &who,
-                    &WallClock
-                )?)))
+                    &WallClock,
+                )?;
+                visual_memory::synchronize(&app, c)?;
+                Ok(Json(json!(result)))
             })
     })
     .await

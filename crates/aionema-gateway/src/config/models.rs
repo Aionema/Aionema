@@ -361,7 +361,7 @@ impl Settings {
     ) -> Result<ApiModel, HostError> {
         Self::connect_scopes(conn, life, profile, vec![], Some(task), None)
     }
-    fn connect_scopes(
+    pub(crate) fn connect_scopes(
         conn: &Connection,
         life: LifeId,
         profile: &ModelRef,

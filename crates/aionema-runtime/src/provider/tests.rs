@@ -401,7 +401,8 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
             },
         },
         chat: Some(ChatView {
-            plugin_hints: vec![],
+            pictures: Vec::new(),
+            plugin_hints: Vec::new(),
             history: vec![],
             learned: vec![],
             referenced: None,

@@ -11,6 +11,7 @@
   window.uiText = (zh, en) => locale === "en" ? en : zh;
   window.uiLocale = () => locale;
   const labels = {
+    "图文记忆": "Visual memory",
     "任务参数": "Task parameters",
     "自定义模型参数": "Customize model parameters",
     "留空时继承任务设置，保存后可在模型列表中调整。": "Blank fields inherit task settings. You can edit these values later in the model list.",

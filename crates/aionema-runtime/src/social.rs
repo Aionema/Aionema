@@ -249,7 +249,11 @@ impl Subject {
             .unwrap_or_default()
     }
 
-    fn eligible_source(&self, e: &Event, destination: Option<(&Scope, Purpose, i64)>) -> bool {
+    pub(crate) fn eligible_source(
+        &self,
+        e: &Event,
+        destination: Option<(&Scope, Purpose, i64)>,
+    ) -> bool {
         // Only a first-hand inbound observation can be proposed. A quote of a
         // reply that used another conversation does not acquire a new origin.
         if e.text.trim_start().starts_with('/') {

@@ -240,8 +240,8 @@ window.modelTasks = (() => {
       rows.push(taskRow(s, item, profiles));
     }
     const hint = uiText(
-      "各项服务试测通过后可单独应用。当前只保存配置，暂不处理真实对话。",
-      "You can apply each service after a successful test. Aionema saves your choices. Live chats do not use them yet.",
+      "各项服务试测通过后可单独应用。图文记忆由部署者另行授权。",
+      "Apply each service after testing it. The deployer authorizes visual memory separately.",
     );
     s.content.replaceChildren(
       el(
@@ -283,6 +283,7 @@ window.modelTasks = (() => {
       if (data.life !== s.life) return reset();
       panel.inert = false;
       display(s, data, body);
+      if (suffix === "/bind") window.visualMemory.render();
     } catch (error) {
       if (!active(s)) return;
       const message =

@@ -1,0 +1,449 @@
+"use strict";
+
+window.visualMemory = (() => {
+  const path = "/api/visual-memory";
+  const title = uiText("图文记忆", "Visual memory");
+  const categories = {
+    photo: uiText("照片", "Photo"),
+    screenshot: uiText("截图", "Screenshot"),
+    sticker: uiText("表情包", "Sticker"),
+    document: uiText("文档", "Document"),
+    illustration: uiText("插画", "Illustration"),
+    other: uiText("其他", "Other"),
+    unknown: uiText("未分类", "Unclassified"),
+  };
+  const dialog = document.createElement("dialog");
+  dialog.id = "visual-dialog";
+  dialog.setAttribute("aria-labelledby", "visual-title");
+  document.body.append(dialog);
+  let settings = null, library = null;
+
+  function canConfigure() {
+    return store.view === "models" && store.owner && canManageLife();
+  }
+  function active(s) {
+    return s === settings && canConfigure() && s.life === $("life-id").textContent;
+  }
+  function clearSettings() {
+    settings?.controller.abort();
+    settings = null;
+    const panel = $("visual-settings");
+    panel.hidden = true;
+    panel.inert = false;
+    panel.removeAttribute("aria-busy");
+    panel.replaceChildren();
+  }
+  function clearLibrary() {
+    library?.controller?.abort();
+    library = null;
+    if (dialog.open) dialog.close();
+    dialog.replaceChildren();
+  }
+  function reset() {
+    clearSettings();
+    clearLibrary();
+  }
+  dialog.onclose = () => {
+    if (!dialog.open) clearLibrary();
+  };
+  document.addEventListener("aionema-session-ended", reset);
+  window.addEventListener("pagehide", reset);
+
+  function totals(stats) {
+    const list = el("dl", undefined, "visual-totals");
+    const format = new Intl.NumberFormat(uiLocale());
+    for (const [label, value] of [
+      [uiText("图片", "Pictures"), stats.pictures],
+      [uiText("已建向量", "Embedded"), stats.indexed],
+      [uiText("今日调用", "Calls today"), stats.today],
+      [uiText("失败次数", "Failed calls"), stats.failed],
+    ]) {
+      const cell = el("div");
+      cell.append(el("dt", label), el("dd", format.format(value)));
+      list.append(cell);
+    }
+    return list;
+  }
+  function check(id, text, checked = false) {
+    const input = el("input");
+    input.id = "visual-" + id;
+    input.type = "checkbox";
+    input.checked = checked;
+    const label = el("label", undefined, "visual-check");
+    label.append(input, el("span", text));
+    return { label, input };
+  }
+  function services(data, semantic) {
+    const list = el("dl", undefined, "visual-services");
+    const add = (name, value, purpose) => {
+      const description = el("dd");
+      description.append(
+        el("strong", value || uiText("尚未配置", "Not configured"), value ? "" : "feedback"),
+        el("span", purpose, "small"),
+      );
+      list.append(el("dt", name), description);
+    };
+    add(uiText("视觉理解", "Vision"), data.vision, uiText(
+      "接收原图，描述画面并识别图中文字。",
+      "Receives the original image to describe it and read visible text.",
+    ));
+    add(uiText("规划与回答", "Planning and replies"), data.planner, uiText(
+      "结合图片描述、图中文字、分类、标签、不确定内容、配文和来源信息生成回复。",
+      "Uses descriptions, visible text, categories, tags, uncertain details, captions and source information to compose replies.",
+    ));
+    if (semantic) add(uiText("文字向量", "Text embeddings"), data.embedding, uiText(
+      "接收图片描述、图中文字、分类、标签和配文，用同一会话的消息文本查询相关图片。",
+      "Receives descriptions, visible text, categories, tags and captions. Message text from the same chat is sent as a search query.",
+    ));
+    return list;
+  }
+  function edit(s, data, saved) {
+    const form = el("form");
+    form.id = "visual-form";
+    form.autocomplete = "off";
+    const enabled = check("enabled", uiText("启用图文记忆", "Enable visual memory"), data.enabled);
+    const direct = check("allow-direct", uiText("包含私聊", "Include direct messages"), data.enabled && data.allow_direct);
+    const semantic = check("semantic", uiText("语义检索", "Semantic search"), data.enabled && data.semantic);
+    const options = el("div", undefined, "visual-options");
+    const controls = el("div", undefined, "visual-controls");
+    const limitLabel = el("label", uiText("每日总调用上限", "Daily call limit"));
+    const limit = el("input");
+    limit.id = "visual-daily-limit";
+    limit.type = "number";
+    limit.min = 1;
+    limit.max = 10000;
+    limit.required = true;
+    limit.inputMode = "numeric";
+    limit.value = data.daily_limit ?? 100;
+    limitLabel.append(limit, el("span", "1–10,000", "small"));
+    controls.append(direct.label, semantic.label, limitLabel);
+    const recipients = el("div");
+    const missing = el("p", undefined, "feedback");
+    options.append(
+      controls,
+      el("p", uiText(
+        "此上限仅统计图文记忆的视觉与向量调用。",
+        "This limit counts only vision and embedding calls for visual memory.",
+      ), "small"),
+      recipients,
+      el("p", uiText(
+        "更换规划模型，或让已授权的视觉、向量服务失效，会终止授权并清除索引。",
+        "Switching the planner or invalidating an authorized vision or embedding service revokes access and clears the index.",
+      ), "small"),
+      missing,
+    );
+    const consequences = el("p", uiText(
+      "停用、改变私聊范围或切换语义检索会清除现有索引，原图保留。",
+      "Disabling visual memory, changing direct message access or toggling semantic search clears the index. Original images remain.",
+    ));
+    const confirm = check("confirm", "");
+    const save = el("button", undefined, "primary");
+    save.id = "visual-save";
+    save.type = "submit";
+    const cancel = button(uiText("取消修改", "Discard changes"), () => edit(s, data, false));
+    const actions = el("div", undefined, "rowhead");
+    actions.append(save, cancel);
+    const approval = el("div", undefined, "visual-approval");
+    approval.append(consequences, confirm.label, actions);
+    const feedback = el("p", saved ? uiText("设置已保存。", "Settings saved.") : "", "small");
+    feedback.setAttribute("role", "status");
+    form.append(
+      enabled.label,
+      el("p", uiText(
+        "仅处理授权后该主体新收到的普通图片消息，默认限群聊。历史图片不补录。",
+        "Applies only to new image messages this Life receives after authorization. Group chats only by default.",
+      ), "small"),
+      options, approval, feedback,
+    );
+    function sync() {
+      const on = enabled.input.checked;
+      const useVectors = on && semantic.input.checked;
+      const privateChats = on && direct.input.checked;
+      limit.disabled = !on;
+      options.hidden = !on;
+      const daily = on ? limit.valueAsNumber : data.daily_limit;
+      const dirty = on !== data.enabled || (on && (
+        useVectors !== data.semantic || privateChats !== data.allow_direct ||
+        daily !== data.daily_limit
+      ));
+      const ready = !on || (data.vision && data.planner && (!useVectors || data.embedding));
+      missing.textContent = ready ? "" : uiText(
+        "请先为缺少的任务应用模型服务。",
+        "Assign the missing model services first.",
+      );
+      approval.hidden = !dirty;
+      consequences.hidden = !data.enabled ||
+        (on && privateChats === data.allow_direct && useVectors === data.semantic);
+      confirm.label.lastChild.textContent = on
+        ? uiText(
+          "我授权向上述服务发送所列内容。调用可能产生费用。",
+          "I authorize sending the listed content to these services. Charges may apply.",
+        )
+        : uiText("确认停用并清除图文索引", "Confirm disabling and clearing the visual index");
+      save.textContent = on
+        ? uiText("授权并保存", "Authorize and save")
+        : uiText("停用并清除索引", "Disable and clear index");
+      save.disabled = !dirty || !ready || (on && !limit.validity.valid) || !confirm.input.checked;
+      return {
+        life: data.life, version: data.version, token: data.token,
+        enabled: on, semantic: useVectors, allow_direct: privateChats,
+        daily_limit: daily, confirm: confirm.input.checked,
+      };
+    }
+    form.oninput = (event) => {
+      feedback.textContent = "";
+      if (event.target !== confirm.input) confirm.input.checked = false;
+      if (event.target === semantic.input)
+        recipients.replaceChildren(services(data, semantic.input.checked));
+      sync();
+    };
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (!active(s) || s.busy || !form.isConnected) return;
+      const body = sync();
+      if (!save.disabled && form.reportValidity()) update(s, body);
+    };
+    recipients.append(services(data, semantic.input.checked));
+    sync();
+    s.content.replaceChildren(totals(data.stats), form);
+  }
+  async function update(s, body) {
+    if (!active(s) || s.busy) return;
+    s.busy = true;
+    const panel = $("visual-settings");
+    panel.inert = true;
+    panel.setAttribute("aria-busy", "true");
+    try {
+      const response = await request(path, body ? "POST" : "GET", body, s.controller.signal);
+      const data = await response.json();
+      if (!active(s)) return;
+      if (data.life !== s.life) return clearSettings();
+      edit(s, data, !!body);
+    } catch (error) {
+      if (!active(s)) return;
+      if (error.status === 401 || error.status === 403) return clearSettings();
+      const message = error.status === 409
+        ? uiText("模型或授权已变化，请重新读取。", "Models or permissions changed. Refresh to review them.")
+        : uiError(error.message);
+      const note = el("p", message, "feedback");
+      note.setAttribute("role", "alert");
+      s.content.replaceChildren(note);
+    } finally {
+      if (s === settings && !active(s)) clearSettings();
+      else if (active(s)) {
+        panel.inert = false;
+        panel.removeAttribute("aria-busy");
+        s.busy = false;
+      }
+    }
+  }
+  function render() {
+    clearSettings();
+    if (!canConfigure()) return;
+    const panel = $("visual-settings");
+    const heading = el("div", undefined, "rowhead");
+    const name = el("h2", title);
+    name.id = "visual-settings-title";
+    panel.setAttribute("aria-labelledby", name.id);
+    const refresh = button(uiText("重新读取", "Refresh"), render);
+    refresh.id = "visual-refresh";
+    heading.append(name, refresh);
+    const content = el("div");
+    content.append(el("p", uiText("正在读取授权…", "Loading permissions…"), "small"));
+    panel.replaceChildren(heading, content);
+    panel.hidden = false;
+    settings = { life: $("life-id").textContent, content, controller: new AbortController() };
+    return update(settings);
+  }
+
+  // Browsing is scoped to the signed-in chat, independently of deployer access.
+  function viewing(s) {
+    return s === library && dialog.open && !$("workspace").hidden &&
+      s.life === $("life-id").textContent && s.room.id === store.room &&
+      s.revision === store.request && s.branch === store.research?.branch;
+  }
+  function sameScope(a, b) {
+    return a && b && a.platform === b.platform && a.account === b.account &&
+      a.conversation === b.conversation && a.audience === b.audience &&
+      (a.topic ?? null) === (b.topic ?? null);
+  }
+  function original(event) {
+    return Array.from($("timeline").children).find((row) =>
+      row.dataset.event === event && row.dataset.side === "message",
+    );
+  }
+  function picture(s, item) {
+    const data = item.picture;
+    const card = el("article", undefined, "visual-picture");
+    const image = el("img");
+    image.alt = data.description;
+    image.loading = "lazy";
+    const expand = button("", () => {
+      const expanded = card.classList.toggle("expanded");
+      expand.setAttribute("aria-expanded", String(expanded));
+      expand.setAttribute("aria-label", expanded
+        ? uiText("缩小图片", "Reduce image")
+        : uiText("放大原图", "Enlarge original image"));
+    }, "visual-preview");
+    expand.setAttribute("aria-label", uiText("放大原图", "Enlarge original image"));
+    expand.setAttribute("aria-expanded", "false");
+    expand.append(image);
+    image.onerror = () => {
+      expand.replaceWith(el("p", uiText("原图不可用", "Image unavailable"), "small"));
+    };
+    image.src = mediaUrl({ digest: item.digest });
+    const info = el("div", undefined, "visual-info");
+    const category = Object.hasOwn(categories, data.category)
+      ? categories[data.category]
+      : categories.unknown;
+    const time = new Date(item.at).toLocaleString(uiLocale(), {
+      dateStyle: "medium", timeStyle: "short",
+    });
+    const heading = el("div", undefined, "rowhead");
+    heading.append(el("strong", category), el("span", time, "small"));
+    const details = el("dl");
+    const field = (label, text) => {
+      if (text) details.append(el("dt", label), el("dd", text, "detail-text"));
+    };
+    field(uiText("图片描述", "Description"), data.description);
+    field(uiText("原消息配文", "Original caption"), item.caption);
+    field(uiText("图中文字", "Visible text (OCR)"), data.ocr);
+    field(uiText("标签", "Tags"), data.tags.join(uiText("、", ", ")));
+    field(uiText("不确定内容", "Uncertain details"), data.uncertain.join("\n"));
+    const actions = el("div", undefined, "rowhead");
+    if (!s.event)
+      actions.append(button(uiText("只看这条消息", "Filter by message"), () => {
+        if (!viewing(s)) return;
+        s.query.value = "";
+        s.query.setCustomValidity("");
+        s.event = item.event;
+        search(s);
+      }, "source-link"));
+    if (original(item.event))
+      actions.append(button(uiText("定位原消息", "Go to original message"), () => {
+        if (!viewing(s)) return;
+        const row = original(item.event);
+        if (!row) return;
+        clearLibrary();
+        if ($("sources-dialog").open) $("sources-dialog").close();
+        navigate("chat");
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "center", behavior: "instant" });
+      }, "source-link"));
+    info.append(heading, details, actions);
+    card.append(expand, info);
+    return card;
+  }
+  async function search(s) {
+    if (!viewing(s)) return;
+    s.controller?.abort();
+    const controller = new AbortController();
+    s.controller = controller;
+    const valid = () => viewing(s) && !controller.signal.aborted;
+    const params = new URLSearchParams();
+    const q = s.query.value.trim();
+    if (q) {
+      s.event = null;
+      params.set("q", q);
+    } else if (s.event) params.set("event", s.event);
+    s.all.hidden = !q && !s.event;
+    s.filter.hidden = !s.event;
+    s.filter.textContent = s.event
+      ? uiText("来源消息 · ", "Source message · ") + s.event
+      : "";
+    s.results.replaceChildren();
+    s.results.setAttribute("aria-busy", "true");
+    s.note.className = "small";
+    s.note.textContent = uiText("正在本机查找…", "Searching locally…");
+    dialog.scrollTop = 0;
+    try {
+      const url = "/api/rooms/" + encodeURIComponent(s.room.id) + "/pictures";
+      const response = await request(
+        params.size ? url + "?" + params : url, "GET", undefined, controller.signal,
+      );
+      const data = await response.json();
+      if (!valid()) return;
+      if (data.life !== s.life) return clearLibrary();
+      const items = data.items.filter((item) =>
+        sameScope(item.scope, s.room.scope) && (!s.event || item.event === s.event),
+      );
+      s.results.replaceChildren(...items.map((item) => picture(s, item)));
+      if (items.length === 50)
+        s.note.textContent = uiText("显示最近匹配的 50 张图片", "Showing the 50 most recent matches");
+      else if (items.length)
+        s.note.textContent = uiText(items.length + " 张图片", items.length === 1 ? "1 picture" : items.length + " pictures");
+      else
+        s.note.textContent = q
+          ? uiText("没有匹配的图片。", "No matching pictures.")
+          : s.event
+            ? uiText("这条消息暂无图文记录。", "No visual record for this message.")
+            : uiText("本会话暂无图文记录。", "No visual records in this chat.");
+    } catch (error) {
+      if (!valid()) return;
+      s.note.className = "feedback";
+      s.note.textContent = uiError(error.message);
+    } finally {
+      if (valid()) s.results.removeAttribute("aria-busy");
+      else if (library === s && !viewing(s)) clearLibrary();
+    }
+  }
+  function open(eventId = null) {
+    const room = store.rooms.find((entry) => entry.id === store.room);
+    if (!room || $("workspace").hidden) return;
+    clearLibrary();
+    const heading = el("header");
+    const name = el("h2", title);
+    name.id = "visual-title";
+    const close = button("×", clearLibrary);
+    close.setAttribute("aria-label", uiText("关闭", "Close"));
+    heading.append(name, close);
+    const form = el("form");
+    form.setAttribute("role", "search");
+    const query = el("input");
+    query.type = "search";
+    query.id = "visual-query";
+    query.autocomplete = "off";
+    query.spellcheck = false;
+    query.placeholder = uiText("搜索本会话的图文记录", "Search pictures in this chat");
+    query.setAttribute("aria-label", query.placeholder);
+    query.oninput = () => {
+      query.setCustomValidity(new TextEncoder().encode(query.value.trim()).length > 512
+        ? uiText("搜索词最多 512 个 UTF-8 字节。", "Search text can contain up to 512 UTF-8 bytes.")
+        : "");
+    };
+    const submit = el("button", uiText("本地搜索", "Search locally"), "primary");
+    submit.type = "submit";
+    submit.id = "visual-search";
+    const all = button(uiText("清除筛选", "Clear filters"), () => {
+      if (!viewing(s)) return;
+      s.query.value = "";
+      s.query.setCustomValidity("");
+      s.event = null;
+      search(s);
+    });
+    all.id = "visual-all";
+    form.append(query, submit, all);
+    const note = el("p", undefined, "small");
+    note.id = "visual-count";
+    note.setAttribute("role", "status");
+    const filter = el("p", undefined, "small");
+    filter.id = "visual-filter";
+    const results = el("div");
+    results.id = "visual-results";
+    dialog.append(heading, el("p", roomLabel(room), "small"), form, filter, note, results);
+    const s = {
+      life: $("life-id").textContent, room, revision: store.request,
+      branch: store.research?.branch, event: eventId || null,
+      query, all, note, filter, results,
+    };
+    library = s;
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      search(s);
+    };
+    dialog.showModal();
+    query.focus({ preventScroll: true });
+    return search(s);
+  }
+  return { render, reset, open };
+})();

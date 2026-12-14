@@ -77,16 +77,19 @@ impl Onebot {
             topic: None,
         })
     }
-    pub fn handle(&self, app: &App, e: Value) -> Result<Json<Value>, HostError> {
-        if number(&e["self_id"])? != self.account {
-            return Err(HostError::Forbidden);
-        }
-        if e["post_type"] == "notice"
+    pub(super) fn is_recall(e: &Value) -> bool {
+        e["post_type"] == "notice"
             && matches!(
                 e["notice_type"].as_str(),
                 Some("group_recall" | "friend_recall")
             )
-        {
+    }
+
+    pub fn handle(&self, app: &App, e: Value) -> Result<Json<Value>, HostError> {
+        if number(&e["self_id"])? != self.account {
+            return Err(HostError::Forbidden);
+        }
+        if Self::is_recall(&e) {
             let scope = self.scope(&e, e["notice_type"] == "group_recall")?;
             let mut ledger = app.ledger()?;
             let remote = number(&e["message_id"])?;

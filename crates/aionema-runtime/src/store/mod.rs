@@ -20,6 +20,7 @@ pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
 pub mod study;
+pub mod visual;
 
 use super::{Birth, BirthProfile, Clock, Error, Event, Gate, Memory, Model, Subject, Trace};
 use aionema_life::LifeId;
@@ -36,7 +37,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -99,6 +100,39 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    fn visual_current(
+        &self,
+        db: &Connection,
+        scope: &aionema_life::Scope,
+        basis: Option<&crate::VisualBasis>,
+    ) -> Result<bool> {
+        let Some(basis) = basis else { return Ok(true) };
+        visual::basis_valid(db, self, &basis.generation, scope, &basis.sources)
+    }
+
+    fn attach_images(&mut self, id: &str, basis: Option<&crate::VisualBasis>) {
+        let Some(basis) = basis else { return };
+        let add = |list: &mut Vec<String>| {
+            for source in &basis.sources {
+                if !list.contains(source) {
+                    list.push(source.clone());
+                }
+            }
+        };
+        if let Some(queued) = self.subject.outbox.get_mut(id) {
+            add(&mut queued.evidence);
+            queued.visual_basis = Some(basis.clone());
+        }
+        if let Some(row) = self
+            .subject
+            .trace
+            .iter_mut()
+            .rev()
+            .find(|r| r.event == id && matches!(r.stage, crate::Stage::Decision { .. }))
+        {
+            add(&mut row.evidence);
+        }
+    }
     /// A registered continuation awaits a separate live handover. This ledger cannot send.
     pub fn is_shadow(&self) -> bool {
         self.shadow
@@ -476,6 +510,7 @@ impl Ledger {
             personality_cache::retire(&tx, &snapshot, operation, room)?;
             personality_study::retire(&tx, &snapshot, operation, room)?;
             plugins::retire(&tx, &mut snapshot, operation, room)?;
+            visual::retire(&tx, &snapshot, operation, room)?;
             branches::reconcile(&tx, &snapshot, operation, room, at)?;
             life_archive::retain_previous_anchor(&tx, snapshot.revision)?;
             if snapshot.is_shadow() && at > floor {
@@ -717,6 +752,7 @@ impl Ledger {
                 return Err(Error::Clock.into());
             }
             if state.subject.learning_version() != base.subject.learning_version()
+                || !state.visual_current(tx, &scope, model.visual_basis())?
                 || state.subject.personality_version(&scope)
                     != base.subject.personality_version(&scope)
                 || model.personality_basis() != basis.as_ref()
@@ -749,6 +785,7 @@ impl Ledger {
             }
             state.subject.check_time(at)?;
             state.subject.finish_turn(id, at, turn)?;
+            state.attach_images(id, model.visual_basis());
             if let Some(queued) = state.subject.outbox.get_mut(id) {
                 queued.hook_generation = model.hook_generation().map(str::to_owned);
             }

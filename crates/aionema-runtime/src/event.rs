@@ -107,6 +107,9 @@ pub struct DialogueLine {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatView {
+    /// Authorized image observations assembled for this request only.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<crate::store::visual::VisualItem>,
     /// Ephemeral advice for the current model request. Never a source of evidence.
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub plugin_hints: Vec<String>,
@@ -168,6 +171,11 @@ impl Context {
             }
         }
         if let Some(chat) = &self.chat {
+            for picture in &chat.pictures {
+                if !ids.contains(&picture.event) {
+                    ids.push(picture.event.clone());
+                }
+            }
             if let Some(line) = &chat.referenced {
                 if !ids.contains(&line.event) {
                     ids.push(line.event.clone());
@@ -245,7 +253,18 @@ pub struct TokenQuote {
     pub max_output: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualBasis {
+    pub generation: String,
+    pub sources: Vec<String>,
+}
+
 pub trait Model {
+    /// Identifiers of image observations sent to the external planner.
+    fn visual_basis(&self) -> Option<&VisualBasis> {
+        None
+    }
+
     /// Pin the exact ledger view before a quote or a reserved planning call.
     fn planning_revision(&mut self, _revision: i64) {}
 

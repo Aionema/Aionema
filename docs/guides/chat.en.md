@@ -41,6 +41,24 @@ The first command prints a new administrator token. Revocation also invalidates 
 
 Administrators can open an isolated editing branch from the catalog. [Research editing and mainline repairs](research.en.md)
 
+<a id="visual-memory"></a>
+
+## Ask Aster about a picture and find the original caption
+
+**Visual memory starts off.** The deployer authorizes it for the entire LifeId. Administrators can inspect pictures in chats they can access. Processing starts with new ordinary image messages after authorization. Earlier images and imported archives stay out of the index. Direct messages require a separate opt-in.
+
+1. In **Models → Planning & replies**, assign an external model. Under **Model tasks → Vision**, choose a service, select **Test**, review the result and select **Apply**. To find images using different wording, also test and apply **Text embeddings**.
+2. As the deployer, open **Models → Visual memory** and select **Enable visual memory**. Group chats are included by default. Choose **Include direct messages** or **Semantic search** as needed and set a daily call limit. Check which services will receive images, observations and queries. Tick the authorization box and select **Authorize and save**. Tests and live calls can incur charges. [Data sent to each service and how calls are counted](providers.en.md#visual-memory)
+3. In an authorized console conversation, choose **Chat → ＋ Image** and attach a synthetic screenshot that says “North gate, 7:30 pm.” Send it with the caption “Saturday stargazing,” then ask “What time does the notice say to meet?” Try “Where are we meeting for Saturday stargazing?” later in the same chat. For QQ or Telegram, send the image and questions on the platform. Each record stays within its platform, account, chat type, conversation and topic.
+
+**Supported images.** Use a static PNG, JPEG or static WebP up to 2 MiB and 4096 pixels per side. Aionema converts static WebP to PNG locally. The converted file must also fit within 2 MiB. Chat attachments can include GIFs, animated PNGs and animated WebP files. Vision skips those files, including their first frame.
+
+**Check the original.** Choose **View visual memory** beside the image message or on an image source under **View reply sources**. Enlarge the thumbnail to compare the original caption, description, visible text (OCR), category, tags and uncertain details. **Go to original message** jumps back when the message is still in the timeline.
+
+**Find a picture manually.** Open **Learning → Visual memory** in the current chat, enter “North gate” and choose **Search locally**. It finds exact phrases regardless of case in captions, descriptions, visible text, category terms such as `screenshot`, and tags. Search text can contain up to 512 UTF-8 bytes. The host shows up to 50 recent matches and makes zero model calls. **Filter by message** narrows the view to one source. **Clear filters** restores the recent pictures in this chat.
+
+**Withdraw a source or disable the feature.** When Aionema receives a withdrawal, correction, confidentiality hold or erasure, it retires the affected descriptions and vectors. Disabling visual memory, changing direct message access or toggling semantic search clears this Life’s index and keeps the original chat images. Changing only the daily limit preserves the index. Re-enabling starts with new messages. Provider retention policies still apply to content already sent.
+
 <a id="speaker-recall"></a>
 
 ## Two members with the same name

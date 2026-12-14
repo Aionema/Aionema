@@ -80,6 +80,9 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 17 {
         super::plugins::migrate(tx)?;
     }
+    if version <= 18 {
+        super::visual::migrate(tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

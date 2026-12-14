@@ -1,0 +1,677 @@
+//! Local, rebuildable image observations. The ledger admits only new native
+//! messages while a host grant is live. Neither grants nor derivatives are
+//! copied into subject snapshots, portable archives or research branches.
+use super::*;
+use crate::{EventKind, Receipt, Stage, provider::tasks::Picture};
+use aionema_life::{Audience, Scope};
+use std::collections::BTreeSet;
+
+mod search;
+#[cfg(test)]
+mod tests;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct VisualItem {
+    pub event: String,
+    pub scope: Scope,
+    pub digest: String,
+    pub at: i64,
+    pub caption: String,
+    pub picture: Picture,
+}
+
+#[derive(Serialize)]
+pub struct VisualStats {
+    pub pictures: usize,
+    pub indexed: usize,
+    pub today: u32,
+    pub failed: usize,
+}
+
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS visual_access(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), life TEXT NOT NULL,
+            generation TEXT UNIQUE NOT NULL, start_revision INTEGER NOT NULL,
+            dimensions INTEGER CHECK(dimensions BETWEEN 1 AND 16384));
+         CREATE TABLE IF NOT EXISTS visual_sources(
+            event TEXT PRIMARY KEY, scope TEXT NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL,
+            generation TEXT NOT NULL REFERENCES visual_access(generation) ON DELETE CASCADE,
+            digest TEXT, picture TEXT, embedding BLOB,
+            waiting_for TEXT REFERENCES visual_sources(event) ON DELETE SET NULL,
+            CHECK(picture IS NULL OR digest IS NOT NULL),
+            CHECK(embedding IS NULL OR picture IS NOT NULL),
+            FOREIGN KEY(scope,digest) REFERENCES chat_media(scope,digest) ON DELETE CASCADE);
+         CREATE INDEX IF NOT EXISTS visual_by_media ON visual_sources(scope,digest,revision);
+         CREATE INDEX IF NOT EXISTS visual_waiters ON visual_sources(waiting_for) WHERE waiting_for IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS visual_by_room ON visual_sources(scope,revision) WHERE picture IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS visual_calls(
+            event TEXT NOT NULL REFERENCES visual_sources(event) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK(kind IN ('describe','embed','query')),
+            status TEXT NOT NULL CHECK(status IN ('pending','done','failed','cancelled')),
+            PRIMARY KEY(event,kind));
+         CREATE TABLE IF NOT EXISTS visual_usage(day INTEGER PRIMARY KEY, used INTEGER NOT NULL);",
+    )?;
+    Ok(())
+}
+
+// A room-wide scan should not walk all receipts and withdrawals per image.
+// Build the reply lineage lazily only if an observation quotes the subject.
+struct Sources<'a> {
+    subject: &'a Subject,
+    withdrawn: BTreeSet<&'a str>,
+    replies: std::cell::OnceCell<BTreeSet<&'a str>>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(subject: &'a Subject) -> Self {
+        Self {
+            subject,
+            withdrawn: subject
+                .events
+                .values()
+                .filter_map(|e| match &e.kind {
+                    EventKind::Withdraw { question } => Some(question.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            replies: Default::default(),
+        }
+    }
+
+    fn local_reply(&self, id: &str) -> bool {
+        self.replies
+            .get_or_init(|| {
+                let s = self.subject;
+                let mut invalid = BTreeSet::new();
+                let mut delivered = BTreeSet::new();
+                // Trace order preserves transitive dependencies between answers.
+                // A suppressed answer does not taint its independent inbound text.
+                for row in s.trace() {
+                    match &row.stage {
+                        Stage::Decision { .. } => {
+                            let scope = s.event(&row.event).map(|e| &e.scope);
+                            if row.evidence.iter().any(|id| {
+                                invalid.contains(id.as_str())
+                                    || self.withdrawn.contains(id.as_str())
+                                    || s.social.holds.contains_key(id)
+                                    || s.social.superseded.contains_key(id)
+                                    || s.event(id).is_none_or(|e| {
+                                        Some(&e.scope) != scope
+                                            || aionema_memory::knowledge::confidential(&e.text)
+                                    })
+                            }) {
+                                invalid.insert(row.event.as_str());
+                            }
+                        }
+                        Stage::Receipt(Receipt::Delivered(_))
+                            if !invalid.contains(row.event.as_str()) =>
+                        {
+                            delivered.insert(row.event.as_str());
+                        }
+                        _ => {}
+                    }
+                }
+                delivered
+            })
+            .contains(id)
+    }
+
+    // Also used during suspended platform recalls, when an active-life check
+    // would incorrectly discard every other source.
+    fn valid(&self, e: &Event) -> bool {
+        let s = self.subject;
+        if !personality::ordinary_message(e)
+            || !s.grant(&e.scope).is_some_and(|g| g.can_send)
+            || self.withdrawn.contains(e.id.as_str())
+            || s.social.holds.contains_key(&e.id)
+            || s.social.superseded.contains_key(&e.id)
+            || aionema_memory::knowledge::confidential(&e.text)
+            || !s.eligible_source(e, None)
+        {
+            return false;
+        }
+        // eligible_source has already checked ancestry, scope and cycles. A
+        // correction can replace its own parent, unlike an unrelated stale quote.
+        let mut cursor = e;
+        while let EventKind::Message {
+            reply_to: Some(link),
+            ..
+        } = &cursor.kind
+        {
+            let Some(parent) = link.event.as_deref().and_then(|id| s.event(id)) else {
+                return false;
+            };
+            if !personality::ordinary_message(parent)
+                || s.social
+                    .superseded
+                    .get(&parent.id)
+                    .is_some_and(|id| id != &cursor.id)
+                || (link.to_subject && !self.local_reply(&parent.id))
+            {
+                return false;
+            }
+            cursor = parent;
+        }
+        true
+    }
+}
+
+/// Run in the source transaction, before the next revision becomes visible.
+pub(super) fn retire(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    operation: &str,
+    room: Option<&Scope>,
+) -> Result<()> {
+    if state.lifecycle == Lifecycle::Terminated {
+        tx.execute("DELETE FROM visual_access", [])?;
+        return Ok(());
+    }
+    let Some(generation) = tx
+        .query_row("SELECT generation FROM visual_access", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    else {
+        return Ok(());
+    };
+    if state.lifecycle != Lifecycle::Active {
+        tx.execute_batch(
+            "UPDATE visual_calls SET status='cancelled' WHERE status='pending';
+             UPDATE visual_sources SET waiting_for=NULL WHERE waiting_for IS NOT NULL;",
+        )?;
+    }
+    let subject = &state.subject;
+    match operation {
+        "chat_observe" | "observe" => {
+            // Ingestion adds one observation, followed by zero or more scheduling
+            // rows. Replay of a duplicate never reaches this commit hook.
+            let row = state
+                .trace()
+                .iter()
+                .rev()
+                .find(|t| t.stage == Stage::Observed)
+                .ok_or(StoreError::Format)?;
+            let e = state.event(&row.event).ok_or(StoreError::Format)?;
+            if let EventKind::Message { media, .. } = &e.kind {
+                if scope_permitted(&generation, &e.scope)
+                    && state.allows_chat_hooks(&e.id)
+                    && Sources::new(subject).valid(e)
+                {
+                    tx.execute(
+                        "INSERT INTO visual_sources(event,scope,revision,at,generation,digest)
+                         SELECT ?1,?2,?3,?4,generation,?5 FROM visual_access
+                         WHERE life=?6 AND start_revision<?3",
+                        params![
+                            e.id,
+                            serde_json::to_string(&e.scope)?,
+                            state.revision + 1,
+                            row.at,
+                            media.as_ref().map(|m| &m.digest),
+                            state.birth().life_id.to_string()
+                        ],
+                    )?;
+                }
+                if !subject.social.holds.values().any(|id| id == &e.id)
+                    && !subject.social.superseded.values().any(|id| id == &e.id)
+                {
+                    return Ok(());
+                }
+            } else if !matches!(
+                e.kind,
+                EventKind::Withdraw { .. }
+                    | EventKind::Statement {
+                        replaces: Some(_),
+                        ..
+                    }
+            ) {
+                return Ok(());
+            }
+        }
+        "chat_recall"
+        | "grant_chat_scope"
+        | "erase_evidence"
+        | "catalog_repair"
+        | "knowledge_revocation"
+        | "review_archive_entry"
+        | "import_archive" => {}
+        _ => return Ok(()),
+    }
+    let key = room.map(serde_json::to_string).transpose()?;
+    let mut stmt = tx.prepare("SELECT event FROM visual_sources WHERE ?1 IS NULL OR scope=?1")?;
+    let ids = stmt
+        .query_map([key], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    let sources = Sources::new(subject);
+    for id in ids {
+        if state.event(&id).is_none_or(|e| !sources.valid(e)) {
+            tx.execute("DELETE FROM visual_sources WHERE event=?1", [id])?;
+        }
+    }
+    Ok(())
+}
+
+fn day(at: i64) -> i64 {
+    at.div_euclid(86_400_000)
+}
+
+fn scope_permitted(generation: &str, scope: &Scope) -> bool {
+    scope.is_complete() && (scope.audience == Audience::Group || !generation.starts_with("groups:"))
+}
+
+fn current(db: &Connection, s: &Snapshot, generation: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM visual_access
+         WHERE generation=?1 AND life=?2 AND start_revision<=?3)",
+        params![generation, s.birth().life_id.to_string(), s.revision],
+        |r| r.get(0),
+    )?)
+}
+
+fn room_allowed(
+    db: &Connection,
+    s: &Snapshot,
+    generation: &str,
+    scope: &Scope,
+    at: i64,
+) -> Result<bool> {
+    Ok(!s.is_shadow()
+        && s.lifecycle == Lifecycle::Active
+        && scope_permitted(generation, scope)
+        && s.subject.grant(scope).is_some_and(|g| g.can_send)
+        && current(db, s, generation)?
+        && !editor::locked(db, scope, at)?)
+}
+
+fn eligible(
+    db: &Connection,
+    s: &Snapshot,
+    generation: &str,
+    scope: &Scope,
+    id: &str,
+    at: i64,
+) -> Result<bool> {
+    if !room_allowed(db, s, generation, scope, at)?
+        || !s.allows_chat_hooks(id)
+        || !s
+            .event(id)
+            .is_some_and(|e| e.scope == *scope && Sources::new(&s.subject).valid(e))
+    {
+        return Ok(false);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM visual_sources WHERE generation=?1 AND scope=?2 AND event=?3)",
+        params![generation, serde_json::to_string(scope)?, id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Verify the original evidence again when accepting a decision or handing it off.
+pub(super) fn basis_valid(
+    db: &Connection,
+    s: &Snapshot,
+    generation: &str,
+    scope: &Scope,
+    ids: &[String],
+) -> Result<bool> {
+    if ids.len() > 3 || !room_allowed(db, s, generation, scope, s.committed_at)? {
+        return Ok(false);
+    }
+    let sources = Sources::new(&s.subject);
+    let room = serde_json::to_string(scope)?;
+    for id in ids {
+        let Some(event) = s
+            .event(id)
+            .filter(|e| e.scope == *scope && sources.valid(e))
+        else {
+            return Ok(false);
+        };
+        let EventKind::Message {
+            media: Some(media), ..
+        } = &event.kind
+        else {
+            return Ok(false);
+        };
+        let available: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM visual_sources WHERE event=?1 AND generation=?2
+             AND scope=?3 AND digest=?4 AND picture IS NOT NULL)",
+            params![id, generation, room, media.digest],
+            |r| r.get(0),
+        )?;
+        if !available {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+impl Ledger {
+    /// A generation is unique to one host grant and its verified task bindings.
+    /// Rotation retires all prior claims and observations, including in-flight work.
+    pub fn reset_visual(&mut self, generation: Option<&str>, clock: &impl Clock) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(key) = generation {
+            if key.trim().is_empty() || key.len() > 128 {
+                return Err(Error::Scope.into());
+            }
+            let s = Self::read(&tx)?;
+            s.active()?;
+            s.check_time(clock.now())?;
+            if !current(&tx, &s, key)? {
+                tx.execute("DELETE FROM visual_access", [])?;
+                tx.execute(
+                    "INSERT INTO visual_access(singleton,life,generation,start_revision)
+                     VALUES(1,?1,?2,?3)",
+                    params![s.birth().life_id.to_string(), key, s.revision],
+                )?;
+            }
+        } else {
+            tx.execute("DELETE FROM visual_access", [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn visual_stats(&self, generation: &str, clock: &impl Clock) -> Result<VisualStats> {
+        Ok(self.connection.query_row(
+            "SELECT count(picture),count(embedding),
+             COALESCE((SELECT used FROM visual_usage WHERE day=?2),0),
+             (SELECT count(*) FROM visual_calls c JOIN visual_sources s USING(event)
+                 WHERE s.generation=?1 AND c.status='failed')
+             FROM visual_sources WHERE generation=?1",
+            params![generation, day(clock.now())],
+            |r| {
+                Ok(VisualStats {
+                    pictures: r.get::<_, isize>(0)? as usize,
+                    indexed: r.get::<_, isize>(1)? as usize,
+                    today: r.get(2)?,
+                    failed: r.get::<_, isize>(3)? as usize,
+                })
+            },
+        )?)
+    }
+
+    pub fn eligible_visual(
+        &self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        eligible(&tx, &state, generation, scope, id, clock.now())
+    }
+
+    /// Atomically consume one request before any network access. The anonymous
+    /// daily meter survives withdrawal, deletion and changes of service.
+    pub fn claim_visual(
+        &mut self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        kind: &str,
+        limit: u32,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let s = Self::read(&tx)?;
+        let at = clock.now();
+        if limit == 0 || !eligible(&tx, &s, generation, scope, id, at)? {
+            return Ok(false);
+        }
+        let event = s.event(id).ok_or(StoreError::Stale)?;
+        let (media, picture, indexed): (bool, bool, bool) = tx.query_row(
+            "SELECT digest IS NOT NULL,picture IS NOT NULL,embedding IS NOT NULL
+             FROM visual_sources WHERE event=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let permitted = match kind {
+            "describe" => media && !picture,
+            "embed" => picture && !indexed,
+            "query" => !event.text.trim().is_empty()
+                && search::can_recall(&s.subject, event)
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM visual_sources WHERE generation=?1 AND scope=?2
+                         AND embedding IS NOT NULL AND revision<(
+                             SELECT revision FROM visual_sources WHERE event=?3))",
+                    params![generation, serde_json::to_string(scope)?, id],
+                    |r| r.get::<_, bool>(0),
+                )?,
+            _ => false,
+        };
+        if !permitted
+            || at < s.committed_at
+            || tx.execute("UPDATE life SET wall_floor=?1 WHERE wall_floor<=?1", [at])? != 1
+        {
+            return Ok(false);
+        }
+        // A second worker may have claimed or completed the same image
+        // between the caller's cache check and this transaction.
+        if kind == "describe" && Self::reuse_in(&tx, &s, generation, scope, id, at)? {
+            tx.commit()?;
+            return Ok(false);
+        }
+        let claimed = tx.execute(
+            "INSERT OR IGNORE INTO visual_calls VALUES(?1,?2,'pending')",
+            params![id, kind],
+        )?;
+        if claimed != 1 {
+            return Ok(false);
+        }
+        let charged = tx.execute(
+            "INSERT INTO visual_usage VALUES(?1,1)
+             ON CONFLICT(day) DO UPDATE SET used=used+1 WHERE used<?2",
+            params![day(at), limit],
+        )?;
+        if charged != 1 {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn visual_failure(
+        &mut self,
+        generation: &str,
+        id: &str,
+        kind: &str,
+        _clock: &impl Clock,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let failed = tx.execute(
+            "UPDATE visual_calls SET status='failed' WHERE event=?1 AND kind=?2 AND status='pending'
+             AND EXISTS(SELECT 1 FROM visual_sources WHERE generation=?3 AND event=?1)",
+            params![id, kind, generation],
+        )?;
+        if kind == "describe" && failed == 1 {
+            tx.execute(
+                "UPDATE visual_sources SET waiting_for=NULL WHERE waiting_for=?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Only completion of the query is retained. Its embedding is ephemeral.
+    pub fn finish_visual_query(
+        &mut self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        clock: &impl Clock,
+    ) -> Result<()> {
+        self.settle_visual(generation, scope, id, "query", clock)?
+            .commit()?;
+        Ok(())
+    }
+
+    pub fn record_picture(
+        &mut self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        picture: Picture,
+        clock: &impl Clock,
+    ) -> Result<()> {
+        picture.validate().map_err(|_| Error::InvalidEvent)?;
+        let tx = self.settle_visual(generation, scope, id, "describe", clock)?;
+        tx.execute(
+            "UPDATE visual_sources SET picture=?1,waiting_for=NULL
+             WHERE (event=?2 OR waiting_for=?2) AND scope=?3 AND generation=?4 AND picture IS NULL
+             AND digest=(SELECT digest FROM visual_sources WHERE event=?2)",
+            params![
+                serde_json::to_string(&picture)?,
+                id,
+                serde_json::to_string(scope)?,
+                generation
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The provider verifies the probe. Independently pin the vector length for
+    /// this generation so even a same-scope query cannot mix dimensions.
+    pub fn record_embedding(
+        &mut self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        vector: &[f32],
+        clock: &impl Clock,
+    ) -> Result<()> {
+        let bytes = search::encode(vector)?;
+        let tx = self.settle_visual(generation, scope, id, "embed", clock)?;
+        let pinned = tx.execute(
+            "UPDATE visual_access SET dimensions=?1
+             WHERE generation=?2 AND (dimensions IS NULL OR dimensions=?1)",
+            params![vector.len() as i64, generation],
+        )?;
+        if pinned != 1 {
+            return Err(StoreError::Stale);
+        }
+        tx.execute(
+            "UPDATE visual_sources SET embedding=?1 WHERE event=?2",
+            params![bytes, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn settle_visual(
+        &mut self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        kind: &str,
+        clock: &impl Clock,
+    ) -> Result<Transaction<'_>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = Self::read(&tx)?;
+        let at = clock.now();
+        state.check_time(at)?;
+        if !eligible(&tx, &state, generation, scope, id, at)? {
+            return Err(StoreError::Stale);
+        }
+        let settled = tx.execute(
+            "UPDATE visual_calls SET status='done'
+             WHERE event=?1 AND kind=?2 AND status='pending'",
+            params![id, kind],
+        )?;
+        if settled != 1 {
+            return Err(StoreError::Stale);
+        }
+        Ok(tx)
+    }
+
+    /// Reuse a completed observation or follow an already pending description.
+    /// Only the image observation is independent of the sender and caption.
+    /// A cached vector also covers the original caption, which must match exactly.
+    pub fn reuse_picture(
+        &mut self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let s = Self::read(&tx)?;
+        let at = clock.now();
+        if !eligible(&tx, &s, generation, scope, id, at)? {
+            return Ok(false);
+        }
+        let reused = Self::reuse_in(&tx, &s, generation, scope, id, at)?;
+        tx.commit()?;
+        Ok(reused)
+    }
+
+    fn reuse_in(
+        tx: &Transaction<'_>,
+        s: &Snapshot,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        at: i64,
+    ) -> Result<bool> {
+        let Some(Event {
+            kind: EventKind::Message {
+                media: Some(media), ..
+            },
+            text,
+            ..
+        }) = s.event(id)
+        else {
+            return Ok(false);
+        };
+        let row: Option<(String, Option<String>, Option<Vec<u8>>)> = tx
+            .query_row(
+                "SELECT event,picture,embedding FROM visual_sources s
+                 WHERE scope=?1 AND generation=?2 AND digest=?3
+                 AND (picture IS NOT NULL OR EXISTS(
+                     SELECT 1 FROM visual_calls c WHERE c.event=s.event
+                     AND kind='describe' AND status='pending'))
+                 ORDER BY picture IS NOT NULL DESC,event=?4 DESC,revision DESC LIMIT 1",
+                params![serde_json::to_string(scope)?, generation, media.digest, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((source, picture, embedding)) = row else {
+            return Ok(false);
+        };
+        let other = s.event(&source).ok_or(StoreError::Stale)?;
+        if other.scope != *scope || !Sources::new(&s.subject).valid(other) {
+            return Ok(false);
+        }
+        if source == id {
+            return Ok(true);
+        }
+        // A crashed worker cannot indefinitely delay a new observation.
+        if picture.is_none() && !matches!(other.kind,EventKind::Message{deadline,..} if at<deadline)
+        {
+            return Ok(false);
+        }
+        let same_text = other.text == *text;
+        let waiting = picture.is_none().then_some(&source);
+        let copied = tx.execute(
+            "UPDATE visual_sources SET picture=?1,embedding=?2,waiting_for=?4 WHERE event=?3 AND picture IS NULL
+             AND NOT EXISTS(SELECT 1 FROM visual_calls WHERE event=?3 AND kind='describe')",
+            params![picture, embedding.filter(|_| same_text), id, waiting],
+        )?;
+        Ok(copied == 1)
+    }
+}

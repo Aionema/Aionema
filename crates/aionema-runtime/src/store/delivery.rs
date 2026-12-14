@@ -146,6 +146,13 @@ impl Ledger {
             if let Some(a) = &mut state.attention {
                 a.claimed_for_delivery(id);
             }
+            if !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())? {
+                state
+                    .subject
+                    .log(at, id, Stage::EvidenceChanged, queued.evidence);
+                Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
+                return Ok((None, true));
+            }
             if let Some((stage, evidence)) = state.subject.block_delivery(&queued, at) {
                 state.subject.log(at, id, stage, evidence);
                 Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
@@ -178,7 +185,9 @@ impl Ledger {
                 }
                 Err(error) => return Err(error),
             }
-            if super::editor::locked(tx, &queued.action.scope, at)? {
+            if super::editor::locked(tx, &queued.action.scope, at)?
+                || !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())?
+            {
                 state
                     .subject
                     .log(at, id, Stage::SendDenied, queued.evidence);

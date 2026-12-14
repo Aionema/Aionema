@@ -1,0 +1,226 @@
+#visual-settings {
+  margin-top: 20px;
+  overflow-wrap: anywhere;
+}
+#visual-settings p {
+  margin: 4px 0 10px;
+}
+#visual-settings p:empty {
+  display: none;
+}
+#visual-settings > .rowhead {
+  justify-content: space-between;
+}
+#visual-settings button,
+#visual-settings input[type="number"],
+#visual-dialog button,
+#visual-query {
+  min-height: 44px;
+}
+.visual-totals {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+  padding-block: 14px;
+  border-block: 1px solid var(--line);
+}
+.visual-totals dt,
+.visual-services dt,
+.visual-info dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.visual-totals dd {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.visual-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+}
+.visual-check,
+.visual-controls label:last-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 14px;
+}
+#visual-form > .visual-check {
+  font-weight: 600;
+  font-size: 16px;
+}
+.visual-check input {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.visual-controls label:last-child {
+  flex-wrap: wrap;
+  cursor: auto;
+}
+#visual-daily-limit {
+  width: 100px;
+  font-variant-numeric: tabular-nums;
+}
+.visual-services {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: minmax(92px, 20%) minmax(0, 1fr);
+  padding: 14px 16px;
+  gap: 12px;
+  background: var(--paper);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.visual-services dd {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+}
+.visual-approval {
+  margin-top: 12px;
+}
+.visual-approval .rowhead {
+  margin-top: 10px;
+}
+#visual-dialog {
+  width: min(840px, calc(100vw - 24px));
+  max-height: 92dvh;
+  padding: 0 clamp(16px, 4vw, 26px) 18px;
+  overscroll-behavior: contain;
+  scroll-padding-top: 80px;
+}
+#visual-dialog header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 12px;
+  background: var(--surface);
+}
+#visual-dialog header button {
+  min-width: 44px;
+  padding: 0;
+  font-size: 22px;
+}
+#visual-dialog p {
+  margin: 4px 0 12px;
+}
+#visual-dialog form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+#visual-query {
+  flex: 1;
+  min-width: 0;
+}
+.visual-picture {
+  display: grid;
+  grid-template-columns: minmax(164px, 32%) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.visual-picture + .visual-picture {
+  margin-top: 16px;
+}
+.visual-preview {
+  border-radius: 10px;
+  background: var(--paper);
+  padding: 0;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+.visual-preview img {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+}
+.visual-picture.expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+.visual-picture.expanded .visual-preview {
+  cursor: zoom-out;
+}
+.visual-picture.expanded img {
+  max-height: 70dvh;
+}
+.visual-info .rowhead {
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.visual-info dl {
+  margin: 10px 0 0;
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: minmax(82px, 24%) minmax(0, 1fr);
+  gap: 8px 12px;
+}
+.visual-info dd {
+  margin: 0;
+  font-size: 14px;
+}
+@media (max-width: 600px) {
+  #visual-settings {
+    padding: 16px;
+  }
+  .visual-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .visual-approval .rowhead button {
+    flex: 1 1 128px;
+    padding-inline: 8px;
+  }
+  .visual-picture {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .visual-picture.expanded .visual-preview {
+    max-height: 70dvh;
+    overflow: auto;
+  }
+  .visual-picture.expanded img {
+    width: auto;
+    min-width: 100%;
+    max-height: none;
+  }
+  #visual-query,
+  #visual-daily-limit {
+    font-size: 16px;
+  }
+  #visual-dialog form {
+    flex-wrap: wrap;
+  }
+  #visual-query {
+    flex-basis: 100%;
+  }
+  #visual-dialog form button {
+    flex: 1;
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 440px) {
+  .visual-services,
+  .visual-info dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .visual-services dd,
+  .visual-info dd {
+    margin-bottom: 6px;
+  }
+}

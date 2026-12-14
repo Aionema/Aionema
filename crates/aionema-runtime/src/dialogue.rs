@@ -215,11 +215,29 @@ impl Subject {
                 _ => None,
             })
             .collect();
+        // A later reply may quote OCR long after its source has fallen out
+        // of the history window. Follow decision evidence in trace order, but
+        // leave delivered messages intact in the operator's transcript.
+        let mut restricted = std::collections::BTreeSet::new();
+        if before.is_some() {
+            for id in hidden
+                .iter()
+                .copied()
+                .chain(self.social.holds.keys().map(String::as_str))
+                .chain(self.social.superseded.keys().map(String::as_str))
+            {
+                if self.event(id).is_some_and(|e| {
+                    e.scope == *scope && matches!(e.kind, EventKind::Message { media: Some(_), .. })
+                }) {
+                    restricted.insert(id);
+                }
+            }
+        }
         for row in &self.trace {
             if before == Some(&row.event) && row.stage == Stage::Observed {
                 break;
             }
-            if hidden.contains(row.event.as_str()) {
+            if hidden.contains(row.event.as_str()) || restricted.contains(row.event.as_str()) {
                 continue;
             }
             let Some(e) = self.event(&row.event).filter(|e| e.scope == *scope) else {
@@ -246,6 +264,15 @@ impl Subject {
                     media: media.clone(),
                 }),
                 Stage::Decision { choice, .. } => {
+                    if !restricted.is_empty()
+                        && row
+                            .evidence
+                            .iter()
+                            .any(|id| restricted.contains(id.as_str()))
+                    {
+                        restricted.insert(&row.event);
+                        continue;
+                    }
                     replies.insert(&e.id, choice);
                 }
                 Stage::Receipt(Receipt::Delivered(_)) => {
