@@ -117,6 +117,18 @@ In the `alpha.25` source build, open **Chat → Chat pacing → Consecutive mess
 
 In a local chat, you can send text while a reply is pending. To keep quoting the same line, select **Quote** again before sending the next message. Wait for pending sends to finish before sending attachments or slash commands. A language switch carries over unconfirmed messages. **Check result** and **Retry** reuse the original ID. Reloading or closing the tab clears local failure notices.
 
+<a id="topic-clues"></a>
+
+## Which message did Aster pick up on?
+
+In the `alpha.25` source build, someone suggests taking Pine Trail, then the group starts discussing a concert. Ask “Does Pine Trail get icy?” and Aster can return to the route. Ask “What about that one?” and Aster may ask which subject you meant.
+
+1. As an administrator, open **Topic clues** beside the follow-up in the chat. The note distinguishes a suggestion, a planner selection and an unresolved question. A selection can still be wrong.
+2. Check the reason for each match, such as **Shared wording**, **Same account continued** or **Recent topic**. Check account IDs when names match. Select **Find in chat** to read the original.
+3. In a writable local chat, select **Quote this message** to attach the original above the composer. Your draft stays intact until you select **Send**. In QQ or Telegram, use the reply action in the app.
+
+The button appears only while clues are available. They come from the current authorized group or forum topic and use the existing planning call. Turning off slang suggestions still lets the model read authorized chat text. To specify a particular message, [quote it directly](#reply-threads). [See the synthetic cases](research.en.md#topic-clues)
+
 <a id="reply-threads"></a>
 
 ## Quote a message and view its reply thread

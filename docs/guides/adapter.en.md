@@ -34,6 +34,12 @@ In the `alpha.25` source build, administrators manage access under [Sources & us
 
 Administrators can read `GET /api/sources` with their console session. Send the current `life`, the target source’s own `version` and `mode` (`active`, `receive_only` or `disabled`) to `POST /api/sources/{room}` with the console’s `X-Aionema-Request: console` header. On HTTP 409, refresh and review the conflict. A bridge token cannot read or change source permissions.
 
+<a id="topic-clues"></a>
+
+## Group messages without a reply target
+
+In the `alpha.25` source build, omit `reply_to` when the platform supplies no quote. Preserve the sender account, chat, forum topic and actual mention status. Omit the field even if a recent message shares a name or phrase. The host supplies [topic clues](chat.en.md#topic-clues) during the existing planning call. They leave the delivery target and mention status unchanged.
+
 <a id="reply-threads"></a>
 
 ## Send an explicit reply through the bridge

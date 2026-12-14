@@ -34,6 +34,12 @@
 
 管理员可用现有管理台会话读取 `GET /api/sources`。向 `POST /api/sources/{room}` 提交当前 `life`、目标来源自己的 `version` 和 `mode`（`active`、`receive_only` 或 `disabled`）。沿用管理台的 `X-Aionema-Request: console` 请求头。若返回 409，重新读取后核对冲突。桥接令牌不能读取或更改这些授权。
 
+<a id="topic-clues"></a>
+
+## 没有明确引用的群消息
+
+在 `alpha.25` 源码版，平台没有提供引用时省略 `reply_to`。保留原始账号、会话、群内话题和实际点名状态。不要用同名成员、相同词语或最近的消息补填引用。宿主在原有规划请求中提供[话题线索](chat.zh-CN.md#topic-clues)，不会据此更改桥接投递目标或点名状态。
+
 <a id="reply-threads"></a>
 
 ## 通过桥接提交显式引用

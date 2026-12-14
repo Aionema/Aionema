@@ -280,9 +280,9 @@ impl Ledger {
             return Ok(vec![]);
         }
         // A lexical match, shared image digest or cosine hit must not bring
-        // an unrelated conversation back into a deliberately quoted thread.
+        // an unrelated conversation back into a focused text exchange.
         // The operator's independent picture search keeps its room-wide scope.
-        let thread = if !similar && reply_to.is_some() {
+        let thread = if !similar {
             s.reply_context_ids(id)
         } else {
             None

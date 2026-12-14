@@ -138,6 +138,7 @@ python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Re
 注册时直接写出阶段和名称，例如 `@plugin.hook("before_send", "guard_send", order=10)`。在清单中填入相同的 `kind`、`name`、`order` 和一段 `description`，并在 `capabilities` 中声明 `before_send`。同一阶段先按整数 `order` 从小到大执行（−100 至 100，默认 0），相同则依次按插件 ID 和组件名排序。历史筛选读取上一轮筛选留下的角色，文本处理读取上一个组件修改后的草稿。命令行可用 `--name` 指定同一阶段中的某个组件。
 
 - 返回 `HookResult(omit=(0, 2))`，可在本轮模型看到的历史中隐藏下标 0 和 2 的助手消息。下标从 0 开始，须严格递增。用户消息和原始账本保持不变。
+- 在 `alpha.25` 源码版，`filter_history` 一旦隐藏任一条历史，宿主就会移除这轮规划的整组[话题线索](chat.zh-CN.md#topic-clues)。模型返回的候选序号随之失效。
 - 规划提示返回字符串或 `None`。宿主按顺序追加非空白提示，每条最多 4096 个 UTF-8 字节，合计最多 8 KiB。提示只用于当前请求，不成为记忆证据。
 - 两个文本处理阶段都可以返回 `None` 保留原文、返回字符串改写，或返回 `HookResult.block()` 终止后续处理并拦截整条回复。非空草稿不能改为空白。钩子的输入文本以及这两个阶段的输出文本分别最多 16 KiB。
 

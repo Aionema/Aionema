@@ -19,7 +19,15 @@ impl Subject {
             platform_message: String::new(),
             to_subject: false,
         });
-        let (history, referenced, thread) = view.context(link.as_ref());
+        let (mut history, referenced, mut thread) = view.context(link.as_ref());
+        if let Some((focused, truncated)) =
+            link.as_ref().and_then(|_| view.selected_follow_up(anchor))
+        {
+            history = focused;
+            if let Some(thread) = &mut thread {
+                thread.truncated = truncated;
+            }
+        }
         Context {
             question: event.clone(),
             persona: self
@@ -27,6 +35,7 @@ impl Subject {
                 .as_ref()
                 .map(|(id, p)| p.view(&event.scope.audience, id)),
             chat: Some(ChatView {
+                topic: None,
                 follow_up_seconds: None,
                 history,
                 referenced,
@@ -194,6 +203,14 @@ impl Subject {
     }
 
     pub(super) fn validate_plan(&self, p: &DecisionPlan, c: &Context) -> Result<(), Error> {
+        if let Some(topic) = &p.topic {
+            let offered = c.chat.as_ref().and_then(|chat| chat.topic.as_ref());
+            if !offered.is_some_and(|candidates| topic.permitted_by(candidates))
+                || (topic.resolution == TopicResolution::Selected && p.model.is_none())
+            {
+                return Err(Error::Model("unknown or unverified topic selection".into()));
+            }
+        }
         if matches!(c.question.kind, EventKind::Initiative { .. })
             && (!p.learning.is_empty()
                 || p.knowledge.is_some()

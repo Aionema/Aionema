@@ -834,3 +834,69 @@ fn a_timer_releases_expired_topics_without_waiting_for_more_input() {
             .any(|t| t.event == "expired-elsewhere" && t.stage == Stage::Expired)
     );
 }
+
+#[test]
+fn a_deferred_topic_carries_only_the_selected_exchange_and_requires_all_original_permissions() {
+    struct Choose;
+    impl Model for Choose {
+        fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+            unreachable!()
+        }
+        fn plan(&mut self, input: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+            let topic = input.chat.as_ref().unwrap().topic.as_ref().unwrap();
+            assert_eq!(topic.resolution, crate::TopicResolution::Ambiguous);
+            let chosen = topic
+                .candidates
+                .iter()
+                .find(|c| c.anchor.event == "cat")
+                .unwrap();
+            let mut decision = Planner(Some(Choice::Wait)).plan(input)?;
+            decision.topic = Some(crate::TopicView {
+                resolution: crate::TopicResolution::Selected,
+                candidates: vec![chosen.clone()],
+            });
+            Ok(decision)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, life, _) = open(&dir.path().join("life"), false);
+    let sc = room("first");
+    enable(&mut db, life);
+    let now = Timestamp(2);
+    for (id, speaker, text) in [
+        ("cat", "a", "我家的猫叫小雨。"),
+        ("band", "b", "乐队排练改到礼堂。"),
+        ("later", "a", "它今天不吃饭了。"),
+    ] {
+        let mut item = input(&sc, id);
+        item.text = text.into();
+        item.speaker = speaker.into();
+        db.receive_chat(item, &now).unwrap();
+    }
+    db.decide("later", &now, &mut Choose).unwrap();
+    let wake = claim(&mut db, &sc, 1002).unwrap();
+    let snap = db.snapshot().unwrap();
+    let chat = snap.subject.context(&wake, 1002).chat.unwrap();
+    let history = chat
+        .history
+        .iter()
+        .map(|line| line.event.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(history, ["cat", "later"]);
+    assert!(chat.topic.is_none() && chat.history.iter().all(|l| l.reply_to.is_none()));
+    assert_eq!(chat.referenced.unwrap().event, "later");
+    let mut withdrawn = snap.event("band").unwrap().clone();
+    withdrawn.id = "withdraw".into();
+    withdrawn.kind = EventKind::Withdraw {
+        question: "band".into(),
+    };
+    db.recall_chat(withdrawn, &Timestamp(1003)).unwrap();
+    let state = db.snapshot().unwrap();
+    assert!(!state.initiative_valid(&wake, 1003));
+    let later = state
+        .dialogue(&sc)
+        .into_iter()
+        .find(|line| line.event == "later")
+        .unwrap();
+    assert!(later.topic.is_none() && later.reply_to.is_none());
+}

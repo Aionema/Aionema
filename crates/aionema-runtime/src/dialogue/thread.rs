@@ -1,6 +1,7 @@
 //! Resolve quotes in ledger order. Use the current source boundaries even
 //! when the observation cut-off is in the past.
 use super::*;
+mod topics;
 
 const CONTEXT_LINES: usize = 12;
 const REVIEW_LINES: usize = 50;
@@ -11,6 +12,9 @@ struct Line<'a> {
     answer: Option<&'a Choice>,
     usable: bool,
     parent: Option<usize>,
+    // A planning hint never joins the platform's explicit reply tree.
+    inferred_parent: Option<usize>,
+    topic: Option<&'a TopicView>,
     root: usize,
     partial: bool,
 }
@@ -106,7 +110,9 @@ impl<'a> Transcript<'a> {
                         view.sources.insert(id);
                     }
                 }
-                Stage::Decision { choice, .. } if choice.message().is_some() => {
+                Stage::Decision { choice, .. }
+                    if choice.message().is_some() || row.topic.is_some() =>
+                {
                     // A revoked parent can make a later participant's words
                     // unquotable without revoking that separate experience.
                     // Only the state-only suffix can use this exception.
@@ -132,7 +138,12 @@ impl<'a> Transcript<'a> {
                             .reply_evidence
                             .iter()
                             .all(|id| view.find(id, true).is_some());
-                    replies.insert(id, (choice, usable));
+                    if usable && row.topic.is_some() {
+                        view.restore_topic(row);
+                    }
+                    if choice.message().is_some() {
+                        replies.insert(id, (choice, usable));
+                    }
                 }
                 Stage::Receipt(Receipt::Delivered(_)) => {
                     if let Some((choice, usable)) = replies.remove(id) {
@@ -172,6 +183,8 @@ impl<'a> Transcript<'a> {
             answer,
             usable,
             parent,
+            inferred_parent: None,
+            topic: None,
             root: parent.map_or(index, |i| self.lines[i].root),
             partial: parent.map_or(quoted, |i| self.lines[i].partial),
         });
@@ -182,6 +195,35 @@ impl<'a> Transcript<'a> {
             .get(&(id, from_subject))
             .copied()
             .filter(|i| self.lines[*i].usable)
+    }
+
+    // Revalidate the actual side of every candidate, not just its event id.
+    // Losing an alternative must not turn an ambiguous choice into a match.
+    fn restore_topic(&mut self, row: &'a Trace) {
+        let Some(index) = self.find(&row.event, false) else {
+            return;
+        };
+        let Some((topic, offered)) = row.topic.as_ref().zip(row.offered_topics.as_ref()) else {
+            return;
+        };
+        if row.outdated_picture
+            || self.lines[index].parent.is_some()
+            || self.lines[index].partial
+            || !offered.well_formed()
+            || !topic.permitted_by(offered)
+            || !offered.candidates.iter().all(|candidate| {
+                let anchor = &candidate.anchor;
+                self.find(&anchor.event, anchor.from_subject)
+                    .is_some_and(|i| i < index)
+            })
+        {
+            return;
+        }
+        if topic.resolution == TopicResolution::Selected {
+            let anchor = &topic.candidates[0].anchor;
+            self.lines[index].inferred_parent = self.find(&anchor.event, anchor.from_subject);
+        }
+        self.lines[index].topic = Some(topic);
     }
 
     pub(crate) fn contains(&self, anchor: &LineRef) -> bool {
@@ -286,6 +328,8 @@ impl<'a> Transcript<'a> {
             });
         DialogueLine {
             event: event.id.clone(),
+            // Context and thread windows have their own bounded evidence.
+            topic: None,
             initiative: match event.kind {
                 EventKind::Initiative { reason, .. } => Some(reason),
                 _ => None,
@@ -307,7 +351,13 @@ impl<'a> Transcript<'a> {
             .iter()
             .enumerate()
             .filter(|(_, row)| operator || row.usable)
-            .map(|(i, _)| self.line(i, None))
+            .map(|(i, row)| {
+                let mut line = self.line(i, None);
+                if operator {
+                    line.topic = row.topic.cloned();
+                }
+                line
+            })
             .collect()
     }
 
@@ -395,5 +445,32 @@ impl<'a> Transcript<'a> {
                 truncated,
             }),
         )
+    }
+
+    pub(crate) fn turn_context(
+        &self,
+        question: &Event,
+        reply_to: Option<&ReplyRef>,
+        personal: bool,
+    ) -> (
+        Vec<DialogueLine>,
+        Option<DialogueLine>,
+        Option<ThreadView>,
+        Option<TopicView>,
+    ) {
+        if reply_to.is_none()
+            && !personal
+            && question.scope.audience == aionema_life::Audience::Group
+            && store::personality::ordinary_message(question)
+            && !self.subject.social.holds.contains_key(&question.id)
+            && !self.subject.social.superseded.contains_key(&question.id)
+            && !aionema_memory::knowledge::confidential(&question.text)
+        {
+            if let Some((history, topic)) = self.inferred_context(question) {
+                return (history, None, None, Some(topic));
+            }
+        }
+        let (history, referenced, thread) = self.context(reply_to);
+        (history, referenced, thread, None)
     }
 }

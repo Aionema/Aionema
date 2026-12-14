@@ -70,6 +70,11 @@ impl Signal {
                 reason: InitiativeKind::Opening,
                 ..
             } => "initiative-opening-ethos-v1",
+            _ if self.has_observations
+                && context.chat.as_ref().is_some_and(|c| c.topic.is_some()) =>
+            {
+                "conversation-topic-ethos-v1"
+            }
             _ if self.has_observations => "conversation-ethos-v1",
             _ => return Err(ProviderError::Scope),
         };

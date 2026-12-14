@@ -141,19 +141,28 @@ impl Snapshot {
         Transcript::new(&self.subject, scope, None).review(anchor)
     }
 
-    /// Only inbound image observations in the planner's window may be recalled
-    /// through a quote. An unresolved quote has an empty allowlist.
+    /// Keep focused text turns on their selected conversation. An unresolved
+    /// quote has no historical pictures. An unquoted new image can still be
+    /// matched against earlier pictures under its independent authorization.
     pub(in crate::store) fn reply_context_ids(&self, id: &str) -> Option<BTreeSet<String>> {
         let e = self.event(id)?;
         let EventKind::Message {
-            reply_to: Some(link),
-            ..
+            reply_to, media, ..
         } = &e.kind
         else {
             return None;
         };
+        if reply_to.is_none()
+            && (media.is_some() || e.scope.audience != aionema_life::Audience::Group)
+        {
+            return None;
+        }
         let view = Transcript::new(&self.subject, &e.scope, Some(id));
-        let (history, _, _) = view.context(Some(link));
+        let personal = aionema_memory::learning::PersonalQuery::parse(&e.text).is_some();
+        let (history, _, _, topic) = view.turn_context(e, reply_to.as_ref(), personal);
+        if reply_to.is_none() && topic.is_none() {
+            return None;
+        }
         Some(
             history
                 .into_iter()

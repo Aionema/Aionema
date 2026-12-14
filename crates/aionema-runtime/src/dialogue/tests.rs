@@ -677,3 +677,156 @@ fn withdrawn_quote_descendants_do_not_consume_catalog_or_reflection_slots() {
     assert_eq!(catalog.consolidated[0].evidence, ["old-definition"]);
     assert_eq!(catalog.chat.unwrap().learned, catalog.consolidated);
 }
+
+#[test]
+fn same_display_names_cannot_steer_a_speakers_own_follow_up() {
+    let mut s = subject();
+    say(
+        &mut s,
+        "gate",
+        "101",
+        "Mira",
+        "北坡观测站的入口在哪里？",
+        None,
+    );
+    answer(&mut s, "gate");
+    say(&mut s, "music", "202", "Mira", "乐队排练改到礼堂。", None);
+    answer(&mut s, "music");
+    say(
+        &mut s,
+        "back",
+        "101",
+        "New name",
+        "我刚才说的那个呢？",
+        None,
+    );
+    let chat = s.context("back", now(&s).0).chat.unwrap();
+    let topic = chat.topic.unwrap();
+    assert_eq!(topic.resolution, TopicResolution::Suggested);
+    assert_eq!(
+        topic.candidates[0],
+        TopicCandidate {
+            anchor: anchor("gate", false),
+            basis: TopicBasis::Speaker
+        }
+    );
+    assert_eq!(identities(&chat.history), [("gate", false), ("gate", true)]);
+    assert!(chat.thread.is_none() && chat.referenced.is_none());
+    s.decide("back", &now(&s), &mut Fixed).unwrap();
+    let request = s.trace.last().unwrap();
+    assert_eq!(request.evidence, ["back", "gate"]);
+    assert_eq!(request.reply_evidence, ["gate"]);
+    let mut old = message("recall", "101", "Mira", "recalled", None);
+    old.kind = EventKind::Withdraw {
+        question: "gate".into(),
+    };
+    s.observe(old, &now(&s)).unwrap();
+    s.dispatch("back", &now(&s), &mut Fixed).unwrap();
+    assert_eq!(s.trace.last().unwrap().stage, Stage::EvidenceChanged);
+    assert!(
+        s.dialogue_history(&scope(), None)
+            .iter()
+            .find(|line| line.event == "back")
+            .unwrap()
+            .topic
+            .is_none()
+    );
+}
+
+#[test]
+fn corrections_commands_and_direct_chats_never_create_inferred_quotes() {
+    let mut s = subject();
+    say(
+        &mut s,
+        "old",
+        "a",
+        "Sam",
+        "The northern telescope opens Tuesday.",
+        None,
+    );
+    say(
+        &mut s,
+        "new",
+        "a",
+        "Sam",
+        "Correction: The northern telescope opens Friday.",
+        Some("old"),
+    );
+    say(
+        &mut s,
+        "music",
+        "b",
+        "Sam",
+        "Rehearsal moved to the auditorium.",
+        None,
+    );
+    say(
+        &mut s,
+        "return",
+        "a",
+        "Sam",
+        "Which northern telescope?",
+        None,
+    );
+    let c = s.context("return", now(&s).0);
+    let chat = c.chat.as_ref().unwrap();
+    assert_eq!(
+        chat.topic.as_ref().unwrap().candidates[0].anchor,
+        anchor("new", false)
+    );
+    assert!(!serde_json::to_string(&c).unwrap().contains("Tuesday"));
+    say(
+        &mut s,
+        "command",
+        "a",
+        "Sam",
+        "/test northern telescope",
+        None,
+    );
+    assert!(
+        s.context("command", now(&s).0)
+            .chat
+            .unwrap()
+            .topic
+            .is_none()
+    );
+    let mut dm = scope();
+    dm.audience = Audience::Direct;
+    s.grants = Some(vec![
+        Grant {
+            scope: scope(),
+            can_send: true,
+        },
+        Grant {
+            scope: dm.clone(),
+            can_send: true,
+        },
+    ]);
+    for (id, text) in [
+        ("d1", "The northern telescope is locked."),
+        ("d2", "The tickets are on the table."),
+        ("d3", "Which northern telescope?"),
+    ] {
+        let mut e = message(id, "a", "Sam", text, None);
+        e.scope = dm.clone();
+        s.observe(e, &now(&s)).unwrap();
+    }
+    let private = s.context("d3", now(&s).0).chat.unwrap();
+    assert!(private.topic.is_none());
+    assert_eq!(identities(&private.history), [("d1", false), ("d2", false)]);
+    let mut proposed = chat.topic.clone().unwrap();
+    proposed.candidates[0].anchor = anchor("d1", false);
+    assert!(
+        s.validate_plan(
+            &DecisionPlan {
+                choice: Choice::Silence,
+                knowledge: None,
+                model: None,
+                learning: vec![],
+                topic: Some(proposed),
+            },
+            &c
+        )
+        .is_err()
+    );
+}

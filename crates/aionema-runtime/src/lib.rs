@@ -68,6 +68,8 @@ struct Queued {
     visual_basis: Option<VisualBasis>,
     #[serde(default)]
     expected_chat: Option<Vec<(String, u64)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_topic: Option<TopicView>,
     #[serde(default)]
     expected_evidence: Option<Vec<String>>,
     #[serde(default)]
@@ -218,6 +220,8 @@ impl Subject {
             Vec::new()
         };
         self.trace.push(Trace {
+            offered_topics: None,
+            topic: None,
             disabled_learning,
             participation_revision: 0,
             initiative_revision: 0,
@@ -439,7 +443,8 @@ impl Subject {
             let EventKind::Message { reply_to, .. } = &question.kind else {
                 unreachable!()
             };
-            let (history, referenced, thread) = view.context(reply_to.as_ref());
+            let (history, referenced, thread, topic) =
+                view.turn_context(question, reply_to.as_ref(), personal.is_some());
             let learned = if !lookup {
                 Vec::new()
             } else if let Some((query, target)) = personal.as_ref().zip(recall_target.as_ref()) {
@@ -462,6 +467,7 @@ impl Subject {
                 )
             };
             ChatView {
+                topic,
                 follow_up_seconds: self
                     .trace
                     .iter()
@@ -588,6 +594,7 @@ impl Subject {
         let input_bytes = serde_json::to_vec(&context)?.len();
         let decision = if let Some(reply) = self.control_feedback(id) {
             DecisionPlan {
+                topic: None,
                 choice: Choice::Reply(reply.into()),
                 model: None,
                 learning: vec![],
@@ -631,6 +638,7 @@ impl Subject {
         deadline: Option<i64>,
     ) {
         let DecisionPlan {
+            topic,
             choice,
             model: model_call,
             learning,
@@ -709,6 +717,7 @@ impl Subject {
                     visual_basis: None,
                     knowledge: context.knowledge.iter().map(|s| s.permit.clone()).collect(),
                     expected_chat,
+                    expected_topic: context.chat.as_ref().and_then(|chat| chat.topic.clone()),
                     expected_evidence,
                     decision_cursor: self.trace.len(),
                     action: Action {
@@ -736,6 +745,10 @@ impl Subject {
             evidence,
         );
         if let Some(row) = self.trace.last_mut() {
+            if topic.is_some() {
+                row.offered_topics = context.chat.and_then(|chat| chat.topic);
+            }
+            row.topic = topic;
             row.context_evidence_count = context_evidence_count;
             row.reply_evidence = reply_evidence;
         }
@@ -812,6 +825,8 @@ impl Subject {
                 .as_deref()
                 .unwrap_or(&queued.evidence)
             || decision.is_some_and(|row| row.reply_evidence != context.reply_evidence())
+            || queued.expected_topic.as_ref()
+                != context.chat.as_ref().and_then(|c| c.topic.as_ref())
             || context
                 .knowledge
                 .iter()

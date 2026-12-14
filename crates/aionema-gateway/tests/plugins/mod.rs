@@ -210,7 +210,14 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
         return;
     }
     let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
-    let model = super::bindings::Endpoint::with_learning("Assistant: Sky", vec![]);
+    let model = super::bindings::Endpoint::scripted(
+        "Assistant: Sky",
+        vec![],
+        vec![
+            json!({"choice":"reply","text":"Assistant: Sky live"}),
+            json!({"choice":"reply","text":"Assistant: Sky live","topic":1}),
+        ],
+    );
     model.install(&host, "sky");
 
     let demo = json!({
@@ -240,16 +247,31 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
     assert_eq!(requests(dir.path()), 1);
     command("disable");
     super::bindings::activate_initial(&host, &room, "sky");
-    assert_eq!(send("first", "First?")["reply"], "Assistant: Sky live");
+    assert_eq!(send("first", "Campsite?")["reply"], "Assistant: Sky live");
     command("enable");
     let mut cfg = action(&list(), "configure");
     cfg["config"] = list()["config"].clone();
     cfg["config"]["keep_ratio"] = json!(0);
     assert_eq!(host.post(MANAGE, cfg.clone()).status(), 204);
-    let long = format!("{}?", "a".repeat(16383));
+    let long = format!("campsite {}?", "a".repeat(16374));
     assert_eq!(send("next", &long)["reply"], "Sky live");
     let ctx = model.last_chat_context();
     assert_eq!(ctx["question"]["text"], long);
+    // The matching member line survives. Dropping its answer still invalidates
+    // the proposal, even when the planner returns the formerly valid position.
+    assert_eq!(ctx["chat"]["history"][0]["text"], "Campsite?");
+    assert!(ctx["chat"].get("topic").is_none());
+    let transcript = host
+        .get(&format!("/api/rooms/{room}/messages"))
+        .json::<Value>()
+        .unwrap();
+    let next = transcript["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["text"] == long)
+        .unwrap();
+    assert!(next.get("topic").is_none());
     assert_eq!(
         ctx["chat"]["plugin_hints"],
         json!(["Answer the question first."])
@@ -301,9 +323,15 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
     assert!(filtered["question"]["kind"]["reply_to"].is_null());
     assert!(!filtered.to_string().contains("Assistant: Sky live"));
     let member = quote("member-quote", false);
-    assert_eq!(member["chat"]["referenced"]["text"], "First?");
+    assert_eq!(member["chat"]["referenced"]["text"], "Campsite?");
     assert_eq!(member["chat"]["referenced"]["from_subject"], false);
     assert!(!member.to_string().contains("Assistant: Sky live"));
+    let mut keep = action(&list(), "configure");
+    keep["config"] = list()["config"].clone();
+    keep["config"]["keep_ratio"] = json!(1);
+    assert_eq!(host.post(MANAGE, keep).status(), 204);
+    assert_eq!(send("intact", "Which campsite?"), "silence");
+    assert!(model.last_chat_context()["chat"]["topic"]["candidates"].is_array());
 }
 
 fn observer(host: &Host) -> Value {

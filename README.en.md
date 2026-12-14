@@ -16,6 +16,8 @@
 
 In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.md#initiative), [give people time to finish](docs/guides/chat.en.md#message-bursts) or [pick up an earlier thread](docs/guides/chat.en.md#reply-threads). The [reply log](docs/guides/chat.en.md#participation) distinguishes a choice to stay silent from quiet hours or an unconfirmed delivery.
 
+**“Does Pine Trail get icy?”** The group has moved on to concert tickets. Even without a quote, “Pine Trail” can lead Aster back to the directions you asked for earlier. Open [Topic clues](docs/guides/chat.en.md#topic-clues) in the `alpha.25` source build to see the connection.
+
 **“Just listen in this one.”** Aster can chat with the astronomy club while learning new expressions locally in the observatory group. Both chats share one personality. In the `alpha.25` source build, [Sources & usage](docs/guides/chat.en.md#source-access) shows what came in, how often the planner ran and what reached each chat.
 
 **Changed models and want to find old pictures?** Choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)

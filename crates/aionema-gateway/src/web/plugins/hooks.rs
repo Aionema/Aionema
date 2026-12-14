@@ -104,6 +104,10 @@ impl Chain<'_> {
                 })
                 .collect::<Vec<_>>();
             let result = self.invoke(revision, owner, c, "", &roles, None)?;
+            // Removing even a non-anchor can change the meaning of a thread.
+            if !result.omit.is_empty() {
+                chat.topic = None;
+            }
             for index in result.omit.into_iter().rev() {
                 let omitted = chat.history.remove(index);
                 let points_to_omitted = |link: &aionema_runtime::LineRef| {
@@ -227,13 +231,22 @@ impl<M: Model> Model for Planner<'_, M> {
     }
     fn plan(&mut self, input: &Context) -> Result<DecisionPlan, String> {
         let revision = self.prepare(input)?;
-        let mut plan = self.model.plan(self.prepared.get().expect("prepared"))?;
+        let prepared = self.prepared.get().expect("prepared");
+        let mut plan = self.model.plan(prepared)?;
+        if prepared
+            .chat
+            .as_ref()
+            .is_none_or(|chat| chat.topic.is_none())
+        {
+            plan.topic = None;
+        }
         if self.chain.edit(input, &mut plan, revision).is_err() {
             // Keep the provider's meter. Never send the raw draft as fallback
             // when an authorized filter could not finish or was revoked.
             plan.choice = Choice::Silence;
             plan.learning.clear();
             plan.knowledge = None;
+            plan.topic = None;
         }
         Ok(plan)
     }

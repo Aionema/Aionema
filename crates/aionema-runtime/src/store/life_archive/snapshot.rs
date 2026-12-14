@@ -108,13 +108,53 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
 fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
     let mut observed = BTreeSet::new();
     let mut attempts = BTreeSet::new();
+    let mut positions = BTreeMap::new();
     let mut awakened = BTreeSet::new();
     let mut inputs = BTreeMap::new();
     let mut last = s.birth().at;
-    for row in s.trace() {
+    for (index, row) in s.trace().iter().enumerate() {
         let e = s.event(&row.event).ok_or(StoreError::Format)?;
         let ordinary = personality::ordinary_message(e);
         let initiative = matches!(e.kind, EventKind::Initiative { .. });
+        require(row.topic.is_some() == row.offered_topics.is_some())?;
+        if let (Some(topic), Some(offered)) = (&row.topic, &row.offered_topics) {
+            // Only observations and confirmed deliveries preceding the input
+            // can be offered as topic candidates, even at identical times.
+            let Some(turn) = positions.get(&(e.id.as_str(), false)) else {
+                return Err(StoreError::Format);
+            };
+            let count = row.context_evidence_count.unwrap_or(row.evidence.len());
+            let selected = topic.resolution == crate::TopicResolution::Selected;
+            require(
+                ordinary
+                    && matches!(e.kind, EventKind::Message { reply_to: None, .. })
+                    && e.scope.audience == aionema_life::Audience::Group
+                    && aionema_memory::learning::PersonalQuery::parse(&e.text).is_none()
+                    && !aionema_memory::knowledge::confidential(&e.text)
+                    && matches!(&row.stage, Stage::Decision {model_call,..} if !selected || model_call.is_some())
+                    && offered.resolution != crate::TopicResolution::Selected
+                    && offered.well_formed()
+                    && topic.permitted_by(offered)
+                    && offered.candidates.iter().all(|candidate| {
+                        let a = &candidate.anchor;
+                        positions
+                            .get(&(a.event.as_str(), a.from_subject))
+                            .is_some_and(|position| position < turn)
+                            && s.event(&a.event)
+                                .is_some_and(|prior| prior.scope == e.scope)
+                            && row.evidence.iter().take(count).any(|id| id == &a.event)
+                            && (!a.from_subject || row.reply_evidence.contains(&a.event))
+                    }),
+            )?;
+        }
+        if ordinary && row.stage == Stage::Observed {
+            positions.insert((e.id.as_str(), false), index);
+        }
+        if (ordinary || initiative)
+            && matches!(row.stage, Stage::Receipt(crate::Receipt::Delivered(_)))
+        {
+            positions.insert((e.id.as_str(), true), index);
+        }
         require(
             row.personality_version.is_none()
                 && row.follow_up_seconds.is_none_or(|seconds| {

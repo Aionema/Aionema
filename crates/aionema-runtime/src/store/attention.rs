@@ -805,6 +805,16 @@ impl Ledger {
             base.revision
         };
         model.planning_revision(quote_revision);
+        // A provider can receive the entire prompt to count tokens. Honor
+        // withdrawals even when they race acquisition of the planning slot.
+        if self.head_revision()? != quote_revision
+            && !Self::participation_only(&self.connection, quote_revision)?
+        {
+            if hooks {
+                self.abandon_hook_claim(id, &nonce, clock)?;
+            }
+            return Err(StoreError::Stale);
+        }
         let quote = if host_operation {
             TokenQuote {
                 input: 0,
@@ -890,22 +900,44 @@ impl Ledger {
         // A quote can perform network I/O. Check once more after the committed
         // reservation before sending any context to the generation endpoint.
         model.planning_revision(reserved_revision);
-        let allowed = if basis.is_some() || initiative {
+        let now = clock.now();
+        let allowed = if now >= topic.deadline
+            || model.personality_basis() != basis.as_ref()
+            || super::editor::locked(&self.connection, &topic.scope, now)?
+        {
+            false
+        } else if basis.is_some() || initiative {
             let snapshot = self.snapshot()?;
             (snapshot.revision == reserved_revision
                 || Self::participation_only(&self.connection, reserved_revision)?)
-                && model.personality_basis() == basis.as_ref()
                 && snapshot.lifecycle == Lifecycle::Active
-                && (!initiative || snapshot.initiative_valid(id, clock.now()))
-                && clock.now() < topic.deadline
-                && !super::editor::locked(&self.connection, &topic.scope, clock.now())?
+                && (!initiative || snapshot.initiative_valid(id, now))
+        } else if self.head_revision()? == reserved_revision {
+            true
         } else {
-            self.head_revision()? == reserved_revision || sources.current(&self.snapshot()?)
+            // A recall or correction can change an inferred topic without
+            // changing any source grant. Verify the actual reserved context.
+            let snapshot = self.snapshot()?;
+            snapshot.lifecycle == Lifecycle::Active
+                && sources.current(&snapshot)
+                && snapshot.subject.model_version(&topic.scope) == binding
+                && snapshot.subject.learning_version() == learning
+                && snapshot.subject.personality_version(&topic.scope) == personality
+                && snapshot.visual_current(&self.connection, &topic.scope, model.visual_basis())?
+                && snapshot.attention.as_ref().is_some_and(|a| {
+                    a.topics.iter().any(|t| {
+                        t.root == id
+                            && t.claim.as_deref() == Some(&nonce)
+                            && t.version == topic.version
+                            && Attention::context(&snapshot.subject, t, now) == ctx
+                    })
+                })
         };
         let generated = if !allowed {
             Err("planning authorization changed during reservation".to_owned())
         } else if let Some(reply) = control {
             Ok(crate::DecisionPlan {
+                topic: None,
                 choice: Choice::Reply(reply.into()),
                 model: None,
                 learning: vec![],

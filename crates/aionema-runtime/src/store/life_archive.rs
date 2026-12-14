@@ -114,6 +114,8 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
             && matches!(&row.stage,crate::Stage::Decision{choice,..} if choice.message().is_some())
         {
             row.stage = crate::Stage::Cancelled;
+            row.offered_topics = None;
+            row.topic = None;
         }
     }
     s.subject.pending.clear();

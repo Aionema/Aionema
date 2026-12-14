@@ -868,7 +868,7 @@
       <p id="sources-scope" class="meta"></p>
       <div id="sources-list"></div>
     </dialog>
-    <dialog id="thread-dialog" aria-labelledby="thread-title">
+    <dialog id="thread-dialog" class="thread-dialog" aria-labelledby="thread-title">
       <header class="thread-dialog-head">
         <h2 id="thread-title" tabindex="-1">相关话题</h2>
         <form method="dialog" class="dialog-close">
@@ -879,6 +879,16 @@
       <p class="meta" id="thread-feedback" role="status" tabindex="-1"></p>
       <p class="meta" id="thread-truncated" hidden>为便于查看，此处显示所选消息和最近的相关消息。</p>
       <ol id="thread-lines" class="thread-lines"></ol>
+    </dialog>
+    <dialog id="thread-topic-dialog" class="thread-dialog" aria-labelledby="thread-topic-title">
+      <header class="thread-dialog-head">
+        <h2 id="thread-topic-title" tabindex="-1">话题线索</h2>
+        <form method="dialog" class="dialog-close">
+          <button aria-label="关闭话题线索">×</button>
+        </form>
+      </header>
+      <p class="meta" id="thread-topic-note" role="status"></p>
+      <ul id="thread-topic-lines" class="thread-lines"></ul>
     </dialog>
     <dialog
       id="learning-settings-dialog"

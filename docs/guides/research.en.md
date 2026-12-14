@@ -75,6 +75,21 @@ cargo test --locked -p aionema-gateway --test console burst_wait
 
 [Chat settings](chat.en.md#message-bursts)
 
+<a id="topic-clues"></a>
+
+## Compare unquoted follow-ups with explicit replies
+
+Run the synthetic cases in the `alpha.25` source build. A scripted loopback model lets you inspect the planner input and the host’s handling of its choice. Measure live model accuracy separately.
+
+```sh
+cargo test --locked -p aionema-runtime --features ethos5m --lib -- dialogue:: topic
+cargo test --locked -p aionema-gateway --features ethos5m --test console threads::topics
+```
+
+- Insert 13 unrelated messages in one group. Compare a repeated phrase, a pronoun alone and an explicit reply. Include matching display names on different accounts, a separate forum topic, duplicate delivery and a signed recall. Record planning calls, history and [Topic clues](chat.en.md#topic-clues).
+- Without a quote, the host matches the first 512 characters of each of the 120 most recent eligible lines in that source. Adjacent Chinese characters, English words, account continuity and recency can suggest up to three candidates sharing a 12-line history budget. Paraphrases can slip through. When no clue emerges, the host uses recent history.
+- The existing planning call carries candidates in `chat.topic`. The top-level response field `topic` can select a one-based integer position, start a new discussion with `"new"` or leave the question open with `"unclear"`. A selection creates no platform quote. Recall a candidate and restart to check that the old choice no longer affects planning.
+
 <a id="reply-threads"></a>
 
 ## Verify explicit replies and thread context

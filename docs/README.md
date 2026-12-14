@@ -8,6 +8,7 @@
 | 收发权限和每日额度 · Permissions and daily allowances | [来源与用量](guides/chat.zh-CN.md#source-access) | [Sources & usage](guides/chat.en.md#source-access) |
 | 到期跟进与自主开场 · Follow-ups and openings | [主动发言规则与授权](guides/chat.zh-CN.md#initiative) | [Proactive messages and permissions](guides/chat.en.md#initiative) |
 | 连续消息 · Consecutive messages | [等一句再回](guides/chat.zh-CN.md#message-bursts) | [Wait for follow-ups](guides/chat.en.md#message-bursts) |
+| 多人插话 · Interleaved discussions | [查看话题线索](guides/chat.zh-CN.md#topic-clues) | [Inspect topic clues](guides/chat.en.md#topic-clues) |
 | 引用与话题 · Replies and threads | [接着聊与定位原话](guides/chat.zh-CN.md#reply-threads) | [Follow a thread and find the original](guides/chat.en.md#reply-threads) |
 | 免打扰与发言记录 · Quiet hours and delivery outcomes | [聊天节奏与记录](guides/chat.zh-CN.md#participation) | [Chat pacing and reply log](guides/chat.en.md#participation) |
 | 图片描述与以图搜图 · Read and match pictures | [图文记忆](guides/chat.zh-CN.md#visual-memory) | [Visual memory](guides/chat.en.md#visual-memory) |

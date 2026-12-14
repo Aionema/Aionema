@@ -115,9 +115,79 @@ pub struct LineRef {
     pub from_subject: bool,
 }
 
+/// A clue about conversational continuity. It never grants access or acts as
+/// a platform reply, a mention, a fact, or a claim about a member's identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopicBasis {
+    Terms,
+    Speaker,
+    Recent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopicResolution {
+    Suggested,
+    Ambiguous,
+    Selected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicCandidate {
+    pub anchor: LineRef,
+    pub basis: TopicBasis,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicView {
+    pub resolution: TopicResolution,
+    pub candidates: Vec<TopicCandidate>,
+}
+
+impl TopicView {
+    pub(crate) fn well_formed(&self) -> bool {
+        let count = self.candidates.len();
+        (1..=3).contains(&count)
+            && (self.resolution == TopicResolution::Ambiguous || count == 1)
+            && self.candidates.iter().enumerate().all(|(i, item)| {
+                !item.anchor.event.is_empty()
+                    && self.candidates[..i]
+                        .iter()
+                        .all(|earlier| earlier.anchor != item.anchor)
+            })
+    }
+
+    pub(crate) fn valid_for_history(&self, history: &[DialogueLine]) -> bool {
+        self.well_formed()
+            && self.candidates.iter().all(|candidate| {
+                history.iter().any(|line| {
+                    !line.quote_unavailable
+                        && line.event == candidate.anchor.event
+                        && line.from_subject == candidate.anchor.from_subject
+                })
+            })
+    }
+
+    /// Only a choice among the original anchors may affect a later turn.
+    pub(crate) fn permitted_by(&self, offered: &Self) -> bool {
+        self.well_formed()
+            && match self.resolution {
+                TopicResolution::Selected => offered.candidates.contains(&self.candidates[0]),
+                TopicResolution::Ambiguous => self.candidates == offered.candidates,
+                TopicResolution::Suggested => self == offered,
+            }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DialogueLine {
     pub event: String,
+    /// Operator-only view of the original decision, filtered at read time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<TopicView>,
     /// Only confirmed self-initiated lines have an opportunity type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiative: Option<InitiativeKind>,
@@ -152,6 +222,9 @@ pub struct ThreadView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatView {
+    /// Optional topic candidates drawn exclusively from the supplied history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<TopicView>,
     /// The delay offered for a wait decision on this incoming message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_seconds: Option<u32>,
@@ -283,6 +356,7 @@ impl Choice {
 }
 
 pub struct DecisionPlan {
+    pub topic: Option<TopicView>,
     pub knowledge: Option<aionema_memory::knowledge::Candidate>,
     pub choice: Choice,
     pub model: Option<ModelCall>,
@@ -364,6 +438,7 @@ pub trait Model {
     fn plan(&mut self, input: &Context) -> Result<DecisionPlan, String> {
         let (choice, model) = self.decide_with_metadata(input)?;
         Ok(DecisionPlan {
+            topic: input.chat.as_ref().and_then(|chat| chat.topic.clone()),
             choice,
             model,
             learning: vec![],
@@ -456,6 +531,13 @@ pub struct Trace {
     pub event: String,
     #[serde(flatten)]
     pub stage: Stage,
+    /// Ordered references the planner could choose from, retained only
+    /// with a topic outcome. No copy of the conversation text is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered_topics: Option<TopicView>,
+    /// The outcome can only refer to the original shortlist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<TopicView>,
     /// Categories excluded from automatic learning at the original message observation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_learning: Vec<crate::LearnedKind>,

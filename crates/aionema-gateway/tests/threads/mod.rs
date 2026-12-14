@@ -2,6 +2,7 @@
 use super::bindings::{Endpoint, activate_initial};
 use super::platforms::{qq, signed_qq, with_onebot};
 use super::*;
+mod topics;
 
 const MODEL: &str = "reply-thread-fixture";
 

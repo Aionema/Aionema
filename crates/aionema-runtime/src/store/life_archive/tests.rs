@@ -676,3 +676,61 @@ fn scoped_erasure_removes_reply_derivatives_and_cannot_be_undone_by_an_incomplet
     );
     assert!(copy.snapshot().unwrap().event("latest").is_none());
 }
+
+#[test]
+fn topic_clues_round_trip_without_turning_guesses_into_quotes_or_surviving_erasure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life"));
+    let at = Timestamp(20);
+    let group = room(Audience::Group);
+    let lease = db.acquire(200, &at).unwrap();
+    for (id, text) in [
+        ("start", "The meridian telescope is in the dome."),
+        ("other", "Rehearsal moved to the auditorium."),
+        ("back", "Is the meridian telescope available?"),
+    ] {
+        db.observe(msg(&group, id, text), &at).unwrap();
+        db.decide(id, &at, &mut Reply).unwrap();
+        db.dispatch(
+            id,
+            &lease,
+            &at,
+            &mut Delivery(Receipt::Delivered(id.into())),
+        )
+        .unwrap();
+    }
+    db.checkpoint().unwrap();
+    let mut restored = roundtrip(&db, &dir.path().join("copy"));
+    let source = restored.snapshot().unwrap();
+    let line = |s: &Snapshot| {
+        s.dialogue(&group)
+            .into_iter()
+            .find(|l| l.event == "back" && !l.from_subject)
+            .unwrap()
+    };
+    let revived = line(&source);
+    assert!(revived.reply_to.is_none());
+    let topic = revived.topic.unwrap();
+    assert_eq!(topic.resolution, crate::TopicResolution::Suggested);
+    assert_eq!(topic.candidates[0].anchor.event, "start");
+    let mut forged = db.export_life_archive().unwrap();
+    let hint = forged
+        .snapshot
+        .subject
+        .trace
+        .iter_mut()
+        .find_map(|r| r.topic.as_mut())
+        .unwrap();
+    hint.candidates[0].anchor.from_subject = true;
+    // Both sides of the original event were visible. Only the member
+    // line was offered, so changing the side alone must fail.
+    assert_eq!(hint.candidates[0].anchor.event, "start");
+    assert!(forged.validated().is_err());
+    restored
+        .erase_evidence(source.birth().life_id, &group, "start", &at)
+        .unwrap();
+    let scrubbed = restored.snapshot().unwrap();
+    assert!(line(&scrubbed).topic.is_none());
+    assert!(scrubbed.event("back").is_some());
+    assert!(scrubbed.event("start").is_none());
+}

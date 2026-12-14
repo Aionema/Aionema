@@ -13,6 +13,7 @@ const store = {
   profiles: { items: [], global_model: null, global_version: 0 },
   items: [],
   messages: [],
+  dialogueVersion: null,
   view: "chat",
   busy: false,
   burstWaitMs: 0,
@@ -127,6 +128,7 @@ function resetComposer(keepDialogue = false) {
   composerEpoch++;
   if (!keepDialogue) {
     dialogueCursor = null;
+    store.dialogueVersion = null;
     store.burstWaitMs = 0;
   }
   pending = null;
@@ -680,6 +682,7 @@ function renderTimeline() {
   replace("timeline", ...nodes);
   $("timeline").scrollTop = $("timeline").scrollHeight;
   window.chatThreads.drawComposer();
+  window.chatThreads.refreshTopic();
   renderSendResults();
 }
 function renderCounts() {
@@ -2409,6 +2412,7 @@ function acceptDialogue(dialogue) {
   if (updateRoomAccess(room, dialogue)) renderRoomOptions();
   dialogueRead++;
   dialogueCursor = dialogue.cursor;
+  store.dialogueVersion = dialogue.version;
   store.messages = dialogue.messages;
   updateBurstWait(dialogue.burst_wait_ms);
   return true;
@@ -2422,6 +2426,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
   submittedChats.delete(sendScope(room.id));
   if (room.id === store.room) {
     dialogueRead++;
+    store.dialogueVersion = null;
     resetComposer(true);
     if (store.dailyReady && !store.continuity) {
       renderChatAccess(room);
@@ -2436,7 +2441,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
 function watchingChat() {
   return store.view === "chat" && store.dailyReady && !store.continuity &&
     !store.research && !document.hidden &&
-    !$("workspace").hidden && !document.querySelector("dialog[open]");
+    !$("workspace").hidden && !document.querySelector("dialog[open]:not(#thread-topic-dialog)");
 }
 
 async function checkChatUpdates() {
@@ -2454,7 +2459,8 @@ async function checkChatUpdates() {
     const top = timeline.scrollTop;
     const reading = timeline.scrollHeight - timeline.clientHeight - top > 40;
     const room = store.rooms.find((value) => value.id === store.room);
-    const changedAccess = room?.version !== fresh.version || room?.can_send !== fresh.can_send;
+    const changedAccess = room?.version !== fresh.version || room?.mode !== fresh.mode ||
+      room?.can_send !== fresh.can_send || store.dialogueVersion !== fresh.version;
     // A revocation still takes effect while the previous reply is in flight.
     if (!changedAccess && (store.busy || sendsInProgress()) &&
         fresh.life === $("life-id").textContent && fresh.operator === $("operator").textContent) return;
@@ -2464,8 +2470,13 @@ async function checkChatUpdates() {
       renderTimeline();
       if (reading) timeline.scrollTop = top;
     } else updateComposerSend();
-  } catch {
-    // Keep an unsent draft through a transient connection failure.
+  } catch (error) {
+    if (store.dialogueVersion !== null && (error.status === 403 || error.status === 404) &&
+        generation === store.request &&
+        revision === dialogueRead && scope === sendScope()) {
+      store.dialogueVersion = null;
+      renderTimeline();
+    }
   } finally {
     refreshingChat = false;
   }

@@ -70,6 +70,14 @@ Check the destination account and chat under [Proactive messages](chat.en.md#ini
 
 With the [follow-up wait](chat.en.md#message-bursts) enabled, QQ and Telegram callbacks can arrive while a draft is waiting. The host uses its own observation and planning times. Platform timestamps stay in the record. An adapter that sends requests strictly one at a time will usually submit the next message after the first reply has gone out. Allow time for planning, waiting and delivery in the callback timeout. Keep the original message ID on retries. [Bridge responses](adapter.en.md#message-bursts)
 
+<a id="topic-clues"></a>
+
+## When several conversations overlap
+
+In the `alpha.25` source build, Aster can look for context within the same QQ group, Telegram group or forum topic when nobody tapped Reply. Picking up on Aster’s own words does not count as addressing Aster. If the group requires a direct invitation, mention Aster or reply to a delivered Aster message.
+
+Administrators can use [Topic clues](chat.en.md#topic-clues) to locate a message and distinguish accounts with the same display name. Use the app’s reply action to specify the exact message.
+
 <a id="reply-threads"></a>
 
 ## Quote a message in QQ or Telegram

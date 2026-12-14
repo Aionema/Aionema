@@ -98,6 +98,7 @@
 !/crates/aionema-gateway/tests/participation/mod.rs
 !/crates/aionema-gateway/tests/threads/
 !/crates/aionema-gateway/tests/threads/mod.rs
+!/crates/aionema-gateway/tests/threads/topics.rs
 !/crates/aionema-gateway/tests/visual/
 !/crates/aionema-gateway/tests/visual/mod.rs
 !/crates/aionema-gateway/tests/visual/rebuild.rs

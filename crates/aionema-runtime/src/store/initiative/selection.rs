@@ -92,6 +92,7 @@ impl Snapshot {
             return None;
         };
         if decision.outdated_picture
+            || (decision.topic.is_some() && !transcript.has_topic(anchor))
             || call.profile != profile.name
             || call.provider != profile.provider
             || call.requested_model != profile.model

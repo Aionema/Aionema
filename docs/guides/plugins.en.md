@@ -138,6 +138,7 @@ Import `hooks.aionema-plugin`, find `demo.hooks` and install it. Review **聊天
 Register each hook with a literal stage and name, for example `@plugin.hook("before_send", "guard_send", order=10)`. Declare the same `kind`, `name` and `order` plus a `description` in the manifest and add `before_send` to `capabilities`. Within a stage the host sorts by ascending integer `order` (−100 to 100, default 0), then plugin ID and component name. Every history filter sees the roles left by the preceding filter. Each text editor receives the latest draft. In the CLI, `--name` selects one component when several share a stage.
 
 - Return `HookResult(omit=(0, 2))` to hide assistant positions 0 and 2 in the current history view. Positions must be strictly increasing and zero-based. User turns and the original ledger stay intact.
+- In the `alpha.25` source build, if `filter_history` hides any history line, the host drops all [topic clues](chat.en.md#topic-clues) for that planning call and ignores any candidate number in the response.
 - A planning hook returns a hint string or `None`. The host appends nonblank hints in order, up to 4096 UTF-8 bytes each and 8 KiB combined. They apply to the current request and do not become evidence.
 - Either text hook can return `None` to preserve the draft, a replacement string to edit it or `HookResult.block()` to stop processing and withhold the whole reply. For a nonempty draft, a blank replacement is invalid. Hook text inputs and the outputs of these two editing stages are each limited to 16 KiB.
 

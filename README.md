@@ -44,6 +44,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.md#initiative), [give people time to finish](docs/guides/chat.en.md#message-bursts) or [pick up an earlier thread](docs/guides/chat.en.md#reply-threads). The [reply log](docs/guides/chat.en.md#participation) distinguishes a choice to stay silent from quiet hours or an unconfirmed delivery.
 
+**「松林小径会结冰吗？」** 群里已经聊起了音乐会。你没点引用，Aster 也能从「松林小径」找回之前那段问路的对话。在 `alpha.25` 源码版里，点开[话题线索](docs/guides/chat.zh-CN.md#topic-clues)就能看到它参考了哪句话。
+
+**“Does Pine Trail get icy?”** The group has moved on to concert tickets. Even without a quote, “Pine Trail” can lead Aster back to the directions you asked for earlier. Open [Topic clues](docs/guides/chat.en.md#topic-clues) in the `alpha.25` source build to see the connection.
+
 **「这个群，先听听就好。」** 一边在星图社和大家聊天，一边在观测站群里只收消息、在本机学新词。用 `alpha.25` 源码版的[来源与用量](docs/guides/chat.zh-CN.md#source-access)查看各处的收件、模型调用和投递。两个群里的 Aster 共享同一个人格。
 
 **“Just listen in this one.”** Aster can chat with the astronomy club while learning new expressions locally in the observatory group. Both chats share one personality. In the `alpha.25` source build, [Sources & usage](docs/guides/chat.en.md#source-access) shows what came in, how often the planner ran and what reached each chat.

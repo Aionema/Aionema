@@ -116,7 +116,8 @@ impl Snapshot {
         // Apply exactly the planner's window. An unresolved link produces
         // no history, and truncation cannot implicate an unseen message.
         let view = Transcript::new(&self.subject, &current.scope, Some(&current.id));
-        let (history, _, _) = view.context(link);
+        let personal = aionema_memory::learning::PersonalQuery::parse(&current.text).is_some();
+        let (history, _, _, _) = view.turn_context(current, link, personal);
         let mut continued = Vec::new();
         for line in history {
             if line.from_subject

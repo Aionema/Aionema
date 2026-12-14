@@ -76,12 +76,12 @@
   font-size: 13px;
 }
 
-#thread-dialog {
+.thread-dialog {
   width: min(660px, calc(100vw - 24px));
   max-height: 86svh;
 }
 
-#thread-dialog[open] {
+.thread-dialog[open] {
   display: flex;
   flex-direction: column;
 }
@@ -103,7 +103,7 @@
   min-height: 44px;
 }
 
-#thread-title:focus-visible,
+.thread-dialog h2:focus-visible,
 #thread-feedback:focus-visible {
   outline: 2px solid var(--action);
   outline-offset: 3px;
@@ -150,13 +150,24 @@
   font-weight: 650;
 }
 
+.thread-topic-reason {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.thread-topic-summary {
+  margin: 0;
+}
+
 @media (max-width: 570px) {
-  #thread-dialog {
+  .thread-dialog {
     padding: 16px;
   }
 
   .thread-line .source-link,
-  .thread-reference .source-link {
+  .thread-reference .source-link,
+  .thread-topic-action {
     min-height: 44px;
   }
 }

@@ -890,3 +890,32 @@ fn correction_rejects_stale_delivery_and_historical_embedding_work() {
     assert_eq!(db.visual_stats(KEY, &NOW).unwrap().indexed, 1);
     assert_eq!(observed(&db, &sc, "source").version, 2);
 }
+
+#[test]
+fn a_focused_follow_up_does_not_import_another_posters_matching_ocr() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = start(&tmp.path().join("life.db"));
+    let scope = room("alpha");
+    color_picture(&mut db, &scope, "first", "天文台登山路线", 25, None);
+    color_picture(&mut db, &scope, "second", "礼堂排练日程", 85, None);
+    db.receive_chat(
+        input(
+            &scope,
+            "question",
+            "天文台登山路线周六北坡集合吗？",
+            false,
+            None,
+        ),
+        &NOW,
+    )
+    .unwrap();
+    let recalled = db.recall_pictures(KEY, &scope, "question", None).unwrap();
+    assert_eq!(
+        recalled
+            .iter()
+            .map(|p| p.event.as_str())
+            .collect::<Vec<_>>(),
+        ["first"]
+    );
+    assert!(db.lookup_picture(KEY, &scope, "second").unwrap().is_some());
+}

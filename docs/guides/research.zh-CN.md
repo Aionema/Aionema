@@ -75,6 +75,21 @@ cargo test --locked -p aionema-gateway --test console burst_wait
 
 [查看聊天设置](chat.zh-CN.md#message-bursts)
 
+<a id="topic-clues"></a>
+
+## 对照无引用续接与明确引用
+
+在 `alpha.25` 源码版运行合成用例。回环模型按脚本选择候选，适合核验模型看到了什么、系统怎样处理选择。真实模型的判断准确率需要单独测量。
+
+```sh
+cargo test --locked -p aionema-runtime --features ethos5m --lib -- dialogue:: topic
+cargo test --locked -p aionema-gateway --features ethos5m --test console threads::topics
+```
+
+- 在同一群插入 13 条无关消息，比较复用关键词、仅用代词和直接引用三种追问。核对同名不同账号、另一个话题、平台重投和签名撤回。记录规划次数、历史内容和[话题线索](chat.zh-CN.md#topic-clues)。
+- 无引用时，宿主在同一来源最近 120 条可用发言中，每条取前 512 个字符做匹配。相邻汉字、英文词、账号续说和近期话题可提供最多 3 个候选，共用 12 条历史的上限。纯同义改写可能漏检。缺少线索时沿用近期上下文。
+- 在同一次外部规划中，`chat.topic` 提供候选。响应顶层的 `topic` 可以用从 1 起的整数选择，用 `"new"` 表示换题或用 `"unclear"` 保留歧义。选择不会写成平台引用。另测撤回候选后重启，确认旧选择不再影响后续规划。
+
 <a id="reply-threads"></a>
 
 ## 核验显式引用与话题上下文

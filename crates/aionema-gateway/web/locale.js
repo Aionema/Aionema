@@ -137,6 +137,8 @@
     "取消引用": "Remove quote",
     "相关话题": "Related conversation",
     "关闭话题": "Close related conversation",
+    "话题线索": "Topic clues",
+    "关闭话题线索": "Close topic clues",
     "为便于查看，此处显示所选消息和最近的相关消息。": "This view shows the selected message and recent related messages.",
     "聊天消息": "Message",
     "给 Aster 发消息…": "Message Aster…",

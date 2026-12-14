@@ -332,3 +332,106 @@ fn an_existing_pause_never_turns_into_a_wait_for_more_text() {
         held(&mut db, &lease, id, &Timestamp(2), Reason::Paused);
     }
 }
+
+#[test]
+fn a_recall_between_reservation_and_planning_cannot_forward_a_topic_clue() {
+    struct Interleave {
+        peer: Ledger,
+        at_phase: u8,
+        phase: u8,
+        quoted: std::cell::Cell<bool>,
+    }
+    impl Model for Interleave {
+        fn planning_revision(&mut self, _: i64) {
+            self.phase += 1;
+            if self.phase != self.at_phase {
+                return;
+            }
+            self.peer
+                .recall_chat(
+                    Event {
+                        version: crate::EVENT_VERSION,
+                        id: "notice".into(),
+                        scope: room(),
+                        speaker: "visitor".into(),
+                        platform_time: None,
+                        text: "recalled".into(),
+                        kind: EventKind::Withdraw {
+                            question: "earlier".into(),
+                        },
+                    },
+                    &Timestamp(10),
+                )
+                .unwrap();
+        }
+        fn token_quote(&self, ctx: &Context) -> std::result::Result<TokenQuote, String> {
+            assert_eq!(self.at_phase, 2, "counter received withdrawn evidence");
+            assert!(ctx.chat.as_ref().unwrap().topic.is_some());
+            self.quoted.set(true);
+            Ok(TokenQuote {
+                input: 4,
+                max_output: 4,
+            })
+        }
+        fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+            panic!("a withdrawn conversation reached the model")
+        }
+    }
+
+    for at_phase in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("life");
+        let (mut db, _, _) = open(&path, true);
+        for (id, text) in [
+            ("earlier", "The violet telescope is ready."),
+            ("other", "Let's rehearse tomorrow."),
+            ("later", "Where is the violet telescope?"),
+        ] {
+            db.receive_chat(input(&room(), id, text, true), &Timestamp(10))
+                .unwrap();
+        }
+        let mut model = Interleave {
+            peer: Ledger::open(path).unwrap(),
+            at_phase,
+            phase: 0,
+            quoted: std::cell::Cell::new(false),
+        };
+        assert!(db.decide("later", &Timestamp(10), &mut model).is_err());
+        assert_eq!(model.quoted.get(), at_phase == 2);
+        let state = db.snapshot().unwrap();
+        assert!(state.queued_action("later").is_none());
+        assert!(
+            state
+                .budget()
+                .unwrap()
+                .unwrap()
+                .days
+                .values()
+                .all(|day| day.tokens == 0 && day.calls == 0)
+        );
+    }
+}
+
+#[test]
+fn changing_discussions_during_a_burst_keeps_the_unrelated_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, _, lease) = open(&dir.path().join("life"), false);
+    configure(&mut db, 100, 1);
+    let at = Timestamp(2);
+    let mut reference = input(&room(), "reference", "The polar telescope is blue.", false);
+    reference.speaker = "interlocutor".into();
+    db.receive_chat(reference, &at).unwrap();
+    db.receive_chat(
+        input(&room(), "pending", "I found the lost music score.", false),
+        &at,
+    )
+    .unwrap();
+    db.decide("pending", &at, &mut Fixed::default()).unwrap();
+    db.receive_chat(
+        input(&room(), "return", "Where is the polar telescope?", false),
+        &at,
+    )
+    .unwrap();
+    assert_eq!(wait(&db, "pending", 2), 100);
+    send(&mut db, &lease, "pending", 102);
+}

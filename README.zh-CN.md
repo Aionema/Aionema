@@ -16,6 +16,8 @@
 
 `alpha.25` 源码版支持[主动发言](docs/guides/chat.zh-CN.md#initiative)、[等你说完再回](docs/guides/chat.zh-CN.md#message-bursts)和[引用旧消息接着聊](docs/guides/chat.zh-CN.md#reply-threads)。打开[发言记录](docs/guides/chat.zh-CN.md#participation)，可以看出 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。
 
+**「松林小径会结冰吗？」** 群里已经聊起了音乐会。你没点引用，Aster 也能从「松林小径」找回之前那段问路的对话。在 `alpha.25` 源码版里，点开[话题线索](docs/guides/chat.zh-CN.md#topic-clues)就能看到它参考了哪句话。
+
 **「这个群，先听听就好。」** 一边在星图社和大家聊天，一边在观测站群里只收消息、在本机学新词。用 `alpha.25` 源码版的[来源与用量](docs/guides/chat.zh-CN.md#source-access)查看各处的收件、模型调用和投递。两个群里的 Aster 共享同一个人格。
 
 **换了模型，还能找到以前的图吗？** 部署者可以选择一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
