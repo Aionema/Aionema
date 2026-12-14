@@ -70,7 +70,7 @@
 
 `alpha.25` 源码版的自建桥接可在[管理员授权](chat.zh-CN.md#initiative)后，用已有适配器的 Bearer 凭据向 `POST /gateway/initiative` 提交 `{"room":"ROOM_ID"}`。每次只检查这一个桥接来源，选择短于机会有效期的轮询间隔。没有机会时 `event`、`action` 和 `status` 均为空；选择沉默也不会返回行动。
 
-只有 `action` 非空时才投递一次。`reason` 为 `follow_up` 时按 `anchor` 找到原平台消息并回复，`opening` 时在原会话和话题中直接发文字。保存响应中的完整 `event`。平台确认后，向 `POST /gateway/receipts` 提交以下结构，用 `initiative` 代替普通入站的 `id`。
+只有 `action` 非空时才投递一次。`reason` 为 `follow_up` 或 `commitment` 时按 `anchor` 找原平台消息并回复，`opening` 时在原会话和话题中直接发文字。[约定](chat.zh-CN.md#commitments)改期后，`anchor` 指向改期消息。同一句话中的多项约定可能共用 `anchor`，请按 `event` 去重。保存响应中的完整 `event`。平台确认后，向 `POST /gateway/receipts` 提交以下结构，用 `initiative` 代替普通入站的 `id`。
 
 ```json
 {"room":"ROOM_ID","initiative":"initiative/00000000-0000-4000-8000-000000000001","receipt":"platform-message-102"}

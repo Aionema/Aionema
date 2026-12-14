@@ -7,6 +7,11 @@ const types = {
   person: uiText("人物画像", "People"),
   memory: uiText("记忆", "Memories"),
 };
+const initiativeKinds = {
+  follow_up: uiText("到期跟进", "Scheduled follow-up"),
+  opening: uiText("自主开场", "Proactive opening"),
+  commitment: uiText("约定跟进", "Commitment follow-up"),
+};
 const store = {
   room: null,
   rooms: [],
@@ -643,9 +648,7 @@ function renderTimeline() {
     );
     avatar.setAttribute("aria-hidden", "true");
     const bubble = el("div", undefined, "bubble");
-    const wake = line.initiative === "follow_up"
-      ? uiText("到期跟进", "Scheduled follow-up")
-      : line.initiative === "opening" ? uiText("自主开场", "Proactive opening") : null;
+    const wake = initiativeKinds[line.initiative];
     bubble.append(el("div", [line.display, wake, date(line.at)].filter(Boolean).join(" · "), "meta"));
     const [reference, actions] = decorate(line);
     if (reference) bubble.append(reference);

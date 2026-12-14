@@ -80,6 +80,7 @@ impl Ledger {
                 updated_at: Some(at),
             };
             state.subject.library.set_life_settings(row.clone());
+            state.clear_commitment_menus(None);
             // Cancel drafts in every room. An already claimed copy is checked
             // against the same global version at the delivery boundary.
             for grant in state.grants().to_vec() {

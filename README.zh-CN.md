@@ -12,6 +12,8 @@
 
 **0.1.0-alpha.24 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [部署指南](docs/guides/deploy.zh-CN.md)
 
+**「星图改到后天上午九点寄，望远镜已经借到了。」** 两件约定，一件改期，一件完成。群里聊起别的事，Aster 依然能在约好的时间问起星图。在 `alpha.25` 源码版中，[让 Aster 分别跟进](docs/guides/chat.zh-CN.md#commitments)。
+
 **「北坡的云散了吗？」** 你说要去看看天气，Aster 决定再等等。如果你一直没回来，它可以过一会儿再问一句。聊天安静下来后，它也可以自己开个话题，或继续保持沉默。
 
 `alpha.25` 源码版支持[主动发言](docs/guides/chat.zh-CN.md#initiative)、[等你说完再回](docs/guides/chat.zh-CN.md#message-bursts)和[引用旧消息接着聊](docs/guides/chat.zh-CN.md#reply-threads)。打开[发言记录](docs/guides/chat.zh-CN.md#participation)，可以看出 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。

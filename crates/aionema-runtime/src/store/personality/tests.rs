@@ -646,6 +646,8 @@ mod enabled {
             settings.life,
             0,
             crate::store::initiative::Policy {
+                commitments: false,
+                offset_minutes: 0,
                 follow_up_seconds: 1,
                 opening_seconds: 0,
                 window_seconds: 3,

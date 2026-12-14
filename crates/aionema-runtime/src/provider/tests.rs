@@ -392,6 +392,7 @@ fn chat_context(scope: &Scope) -> Context {
             },
         },
         chat: Some(crate::ChatView {
+            commitments: None,
             pictures: Vec::new(),
             plugin_hints: Vec::new(),
             history: vec![],
@@ -543,7 +544,7 @@ fn only_integer_positions_can_confirm_a_host_topic() {
             "learn":[{"kind":"jargon","label":"HQ","detail":"campsite","quote":"HQ means campsite"}]
         })
         .to_string();
-        let (choice, learning, knowledge, topic) =
+        let (choice, learning, knowledge, topic, _) =
             wire::chat_candidate(&answer, Some(&offered)).unwrap();
         assert_eq!(choice, Choice::Reply("Hello".into()));
         assert_eq!(learning[0].label, "HQ");
@@ -554,7 +555,7 @@ fn only_integer_positions_can_confirm_a_host_topic() {
     offered.resolution = TopicResolution::Suggested;
     assert_eq!(selection(missing, Some(&offered)).as_ref(), Some(&offered));
     let unclear = r#"{"choice":"sticker","digest":"sample","topic":"unclear"}"#;
-    let (choice, _, _, topic) = wire::chat_candidate(unclear, Some(&offered)).unwrap();
+    let (choice, _, _, topic, _) = wire::chat_candidate(unclear, Some(&offered)).unwrap();
     assert!(matches!(choice, Choice::Sticker { .. }));
     offered.resolution = TopicResolution::Ambiguous;
     assert_eq!(topic, Some(offered));

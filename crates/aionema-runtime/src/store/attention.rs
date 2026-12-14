@@ -787,7 +787,8 @@ impl Ledger {
                 state.active()?;
                 state.check_planning_basis(tx, id, expected, model.personality_basis())?;
                 if (state.revision != base.revision
-                    && !Self::participation_only(tx, base.revision)?)
+                    && (!Self::participation_only(tx, base.revision)?
+                        || !state.same_initiative_input(&base, id, at)))
                     || model.personality_basis() != basis.as_ref()
                 {
                     return Err(StoreError::Stale);
@@ -808,7 +809,10 @@ impl Ledger {
         // A provider can receive the entire prompt to count tokens. Honor
         // withdrawals even when they race acquisition of the planning slot.
         if self.head_revision()? != quote_revision
-            && !Self::participation_only(&self.connection, quote_revision)?
+            && (!Self::participation_only(&self.connection, quote_revision)?
+                || !self
+                    .snapshot()?
+                    .same_initiative_input(&base, id, clock.now()))
         {
             if hooks {
                 self.abandon_hook_claim(id, &nonce, clock)?;
@@ -937,6 +941,7 @@ impl Ledger {
             Err("planning authorization changed during reservation".to_owned())
         } else if let Some(reply) = control {
             Ok(crate::DecisionPlan {
+                commitments: vec![],
                 topic: None,
                 choice: Choice::Reply(reply.into()),
                 model: None,
@@ -1049,7 +1054,7 @@ impl Ledger {
             let rest = plan.choice == Choice::Rest;
             let reply = plan.choice.message().is_some();
             let bytes = serde_json::to_vec(&ctx)?.len();
-            state
+            let changes = state
                 .subject
                 .record_choice(id, at, ctx, plan, bytes, Some(deadline));
             if let Some(queued) = state.subject.outbox.get_mut(id) {
@@ -1071,6 +1076,7 @@ impl Ledger {
             } else if !reply {
                 a.topics.remove(i);
             }
+            state.apply_commitments(id, changes, at);
             if rest {
                 Self::move_life(tx, state, Lifecycle::Resting, at)?;
             }

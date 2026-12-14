@@ -399,20 +399,55 @@ impl ApiModel {
             || context.dispositions.iter().any(|t| t.scope != *scope)
             || context.related.iter().any(|e| e.scope != *scope)
             || context.chat.as_ref().is_some_and(|c| {
-                c.history.iter().chain(&c.referenced).any(|line| {
-                    line.scope != *scope || line.quote_unavailable || line.topic.is_some()
-                }) || c.topic.as_ref().is_some_and(|topic| {
-                    scope.audience != Audience::Group
-                        || !matches!(
-                            context.question.kind,
-                            EventKind::Message { reply_to: None, .. }
-                        )
-                        || c.thread.is_some()
-                        || c.referenced.is_some()
-                        || c.recall_target.is_some()
-                        || topic.resolution == TopicResolution::Selected
-                        || !topic.valid_for_history(&c.history)
-                }) || c.pictures.len() > 3
+                let commitment_anchor = match &context.question.kind {
+                    EventKind::Initiative {
+                        reason: crate::InitiativeKind::Commitment,
+                        anchor,
+                        ..
+                    } => Some(anchor),
+                    _ => None,
+                };
+                (commitment_anchor.is_some() && c.commitments.is_none())
+                    || c.commitments.as_ref().is_some_and(|items| {
+                        let wake = commitment_anchor.is_some();
+                        c.recall_target.is_some()
+                            || items.len() > 12
+                            || (!wake
+                                && !crate::store::personality::ordinary_message(&context.question))
+                            || (wake && items.len() != 1)
+                            || items.iter().any(|i| {
+                                i.scope != *scope
+                                    || i.item.is_empty()
+                                    || i.item.len() > 512
+                                    || if wake {
+                                        commitment_anchor != Some(&i.anchor)
+                                            || i.due_at.is_none()
+                                            || c.referenced.as_ref().is_none_or(|r| {
+                                                r.from_subject
+                                                    || r.speaker != i.speaker
+                                                    || r.event != i.anchor
+                                            })
+                                    } else {
+                                        i.speaker != context.question.speaker
+                                    }
+                            })
+                    })
+                    || c.history.iter().chain(&c.referenced).any(|line| {
+                        line.scope != *scope || line.quote_unavailable || line.topic.is_some()
+                    })
+                    || c.topic.as_ref().is_some_and(|topic| {
+                        scope.audience != Audience::Group
+                            || !matches!(
+                                context.question.kind,
+                                EventKind::Message { reply_to: None, .. }
+                            )
+                            || c.thread.is_some()
+                            || c.referenced.is_some()
+                            || c.recall_target.is_some()
+                            || topic.resolution == TopicResolution::Selected
+                            || !topic.valid_for_history(&c.history)
+                    })
+                    || c.pictures.len() > 3
                     || c.pictures
                         .iter()
                         .any(|e| e.scope != *scope || e.picture.validate().is_err())
@@ -462,6 +497,21 @@ impl ApiModel {
         {
             threaded = format!("{instructions}\n\n{}", wire::TOPIC_RULES);
             ("conversation-topic-v1", threaded.as_str())
+        } else {
+            (template, instructions)
+        };
+        let commitment_instructions;
+        let (template, instructions) = if !initiative
+            && context
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.commitments.is_some())
+        {
+            commitment_instructions = format!("{instructions}\n\n{}", wire::COMMITMENT_RULES);
+            (
+                "conversation-commitment-v1",
+                commitment_instructions.as_str(),
+            )
         } else {
             (template, instructions)
         };
@@ -521,16 +571,24 @@ impl ApiModel {
         let (template, instructions, data) = self.chat_payload(context)?;
         let (answer, call) =
             self.generate(&context.question.scope, template, &instructions, &data)?;
-        let (choice, learning, knowledge, topic) = if let Some(chat) = context
+        let (choice, learning, knowledge, topic, mut commitments) = if let Some(chat) = context
             .chat
             .as_ref()
             .filter(|_| !matches!(context.question.kind, EventKind::Initiative { .. }))
         {
             wire::chat_candidate(&answer, chat.topic.as_ref())?
         } else {
-            (wire::candidate(&answer)?, vec![], None, None)
+            (wire::candidate(&answer)?, vec![], None, None, vec![])
         };
+        if context
+            .chat
+            .as_ref()
+            .is_none_or(|c| c.commitments.is_none())
+        {
+            commitments.clear();
+        }
         Ok(DecisionPlan {
+            commitments,
             choice,
             model: Some(call),
             learning,

@@ -157,6 +157,17 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
         }
         require(
             row.personality_version.is_none()
+                && row.commitments.is_none()
+                && (row.commitment_slot.is_some()
+                    == (row.stage == Stage::Observed
+                        && matches!(
+                            e.kind,
+                            EventKind::Initiative {
+                                reason: crate::InitiativeKind::Commitment,
+                                ..
+                            }
+                        )))
+                && row.commitment_slot.is_none_or(|slot| slot < 4)
                 && row.follow_up_seconds.is_none_or(|seconds| {
                     ordinary && row.stage == Stage::Observed && (1..=604_800).contains(&seconds)
                 })
@@ -200,7 +211,7 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
             } = &e.kind
             {
                 require(
-                    awakened.insert(anchor)
+                    awakened.insert((anchor, row.commitment_slot))
                         && inputs.get(&row.initiative_revision) == Some(&anchor)
                         && row.evidence == [e.id.clone(), anchor.clone()]
                         && s.event(anchor)

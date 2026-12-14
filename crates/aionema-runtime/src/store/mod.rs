@@ -719,8 +719,8 @@ impl Ledger {
     // material actually shared into the turn. An unrelated source may change.
     fn independent_settings_only(tx: &Transaction<'_>, revision: i64) -> Result<bool> {
         Ok(tx.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8,?9))",
-            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, access::JOURNAL, access::REVOKE],
+            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8,?9,?10))",
+            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, access::JOURNAL, access::REVOKE, initiative::DISMISS],
             |r| r.get(0),
         )?)
     }
@@ -764,7 +764,9 @@ impl Ledger {
                 }
                 state.active()?;
                 editor::writable(tx, &scope, at)?;
-                if initiative && !state.initiative_valid(id, at) {
+                if (initiative || state.revision != base.revision)
+                    && !state.same_initiative_input(&base, id, at)
+                {
                     return Err(StoreError::Stale);
                 }
                 if (state.revision != base.revision
@@ -794,7 +796,10 @@ impl Ledger {
         };
         model.planning_revision(revision);
         if self.head_revision()? != revision
-            && !Self::participation_only(&self.connection, revision)?
+            && (!Self::participation_only(&self.connection, revision)?
+                || !self
+                    .snapshot()?
+                    .same_initiative_input(&base, id, clock.now()))
         {
             return Err(StoreError::Stale);
         }
@@ -857,7 +862,8 @@ impl Ledger {
             editor::writable(tx, &scope, at)?;
             state.active()?;
             state.subject.check_time(at)?;
-            state.subject.finish_turn(id, at, turn)?;
+            let changes = state.subject.finish_turn(id, at, turn)?;
+            state.apply_commitments(id, changes, at);
             state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
             if let Some(queued) = state.subject.outbox.get_mut(id) {

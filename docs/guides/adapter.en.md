@@ -70,7 +70,7 @@ The authorized external planner can use the current message and its quote. The d
 
 With [administrator authorization](chat.en.md#initiative) in the `alpha.25` source build, send `{"room":"ROOM_ID"}` to `POST /gateway/initiative` using the adapter’s existing Bearer credential. Poll each authorized bridge room separately, at an interval shorter than the opportunity window. With no opportunity, `event`, `action` and `status` are null. Silence also produces no action.
 
-Deliver only a non-null `action`, once. For `reason: "follow_up"`, map `anchor` to the original platform message and reply to it. For `opening`, send plain text in the original conversation and topic. Retain the full returned `event`. After platform confirmation, post to `/gateway/receipts` using `initiative` in place of the ordinary inbound `id`.
+Deliver only a non-null `action`, once. For `reason` values `follow_up` and `commitment`, use `anchor` as the reply target. After a [reschedule](chat.en.md#commitments), the target is the update. Several commitments can share one anchor, so deduplicate by `event`. For `opening`, send plain text in the original conversation and topic. Retain the full returned `event`. After platform confirmation, post to `/gateway/receipts` using `initiative` in place of the ordinary inbound `id`.
 
 ```json
 {"room":"ROOM_ID","initiative":"initiative/00000000-0000-4000-8000-000000000001","receipt":"platform-message-102"}

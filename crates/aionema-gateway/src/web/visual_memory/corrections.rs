@@ -147,6 +147,7 @@ async fn context(
                     },
                 },
                 chat: Some(ChatView {
+                    commitments: None,
                     topic: None,
                     follow_up_seconds: None,
                     thread: None,

@@ -109,6 +109,7 @@ impl<F: FnMut(&Context) -> DecisionPlan> Model for Planner<F> {
 }
 fn decision(choice: Choice, learning: Vec<Hint>) -> DecisionPlan {
     DecisionPlan {
+        commitments: vec![],
         topic: None,
         choice,
         learning,

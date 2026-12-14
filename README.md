@@ -36,6 +36,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ![弦月和 Aster 的学习目录 · The two lives side by side](assets/screens/life-branches.png)
 
+**「星图改到后天上午九点寄，望远镜已经借到了。」** 两件约定，一件改期，一件完成。群里聊起别的事，Aster 依然能在约好的时间问起星图。在 `alpha.25` 源码版中，[让 Aster 分别跟进](docs/guides/chat.zh-CN.md#commitments)。
+
+**“I’ll mail the chart on Friday at 9 am. I’ve already borrowed the telescope.”** One plan moves, the other is done. Aster can [follow up on each commitment](docs/guides/chat.en.md#commitments) even after the chat moves on. Available in the `alpha.25` source build.
+
 **「北坡的云散了吗？」** 你说要去看看天气，Aster 决定再等等。如果你一直没回来，它可以过一会儿再问一句。聊天安静下来后，它也可以自己开个话题，或继续保持沉默。
 
 `alpha.25` 源码版支持[主动发言](docs/guides/chat.zh-CN.md#initiative)、[等你说完再回](docs/guides/chat.zh-CN.md#message-bursts)和[引用旧消息接着聊](docs/guides/chat.zh-CN.md#reply-threads)。打开[发言记录](docs/guides/chat.zh-CN.md#participation)，可以看出 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。

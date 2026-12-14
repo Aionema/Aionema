@@ -221,6 +221,8 @@ impl Subject {
         };
         self.trace.push(Trace {
             offered_topics: None,
+            commitments: None,
+            commitment_slot: None,
             topic: None,
             disabled_learning,
             participation_revision: 0,
@@ -467,6 +469,7 @@ impl Subject {
                 )
             };
             ChatView {
+                commitments: self.commitment_context(question, view),
                 topic,
                 follow_up_seconds: self
                     .trace
@@ -578,7 +581,7 @@ impl Subject {
         if finished < started {
             return Err(Error::Clock);
         }
-        self.finish_turn(id, finished, turn)
+        self.finish_turn(id, finished, turn).map(|_| ())
     }
 
     fn prepare_turn(
@@ -594,6 +597,7 @@ impl Subject {
         let input_bytes = serde_json::to_vec(&context)?.len();
         let decision = if let Some(reply) = self.control_feedback(id) {
             DecisionPlan {
+                commitments: vec![],
                 topic: None,
                 choice: Choice::Reply(reply.into()),
                 model: None,
@@ -612,20 +616,24 @@ impl Subject {
         }))
     }
 
-    fn finish_turn(&mut self, id: &str, at: i64, turn: Option<PlannedTurn>) -> Result<(), Error> {
+    fn finish_turn(
+        &mut self,
+        id: &str,
+        at: i64,
+        turn: Option<PlannedTurn>,
+    ) -> Result<Vec<CommitmentChange>, Error> {
         self.pending.remove(id);
         if let Some((stage, evidence)) = self.closed(id, at) {
             self.log(at, id, stage, evidence);
-            return Ok(());
+            return Ok(vec![]);
         }
         let turn = turn.ok_or(Error::InvalidEvent)?;
         let evidence = turn.context.evidence();
         if self.context(id, at) != turn.context {
             self.log(at, id, Stage::EvidenceChanged, evidence);
-            return Ok(());
+            return Ok(vec![]);
         }
-        self.record_choice(id, at, turn.context, turn.decision, turn.input_bytes, None);
-        Ok(())
+        Ok(self.record_choice(id, at, turn.context, turn.decision, turn.input_bytes, None))
     }
 
     fn record_choice(
@@ -636,8 +644,9 @@ impl Subject {
         decision: DecisionPlan,
         input_bytes: usize,
         deadline: Option<i64>,
-    ) {
+    ) -> Vec<CommitmentChange> {
         let DecisionPlan {
+            commitments,
             topic,
             choice,
             model: model_call,
@@ -752,6 +761,7 @@ impl Subject {
             row.context_evidence_count = context_evidence_count;
             row.reply_evidence = reply_evidence;
         }
+        commitments
     }
 
     fn block_delivery(&self, queued: &Queued, at: i64) -> Option<(Stage, Vec<String>)> {

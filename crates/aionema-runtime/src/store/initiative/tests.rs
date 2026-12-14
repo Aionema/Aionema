@@ -33,6 +33,8 @@ fn profile() -> binding::ModelRef {
 }
 fn policy() -> Policy {
     Policy {
+        commitments: false,
+        offset_minutes: 0,
         follow_up_seconds: 1,
         opening_seconds: 2,
         window_seconds: 3,
@@ -203,6 +205,7 @@ fn wait_is_bound_to_a_fresh_input_and_consumed_once_on_both_planning_paths() {
         assert_eq!(
             hint.candidate,
             Some(Candidate {
+                key: None,
                 anchor: "watch".into(),
                 reason: InitiativeKind::FollowUp,
                 due_at: 1001,
@@ -899,4 +902,364 @@ fn a_deferred_topic_carries_only_the_selected_exchange_and_requires_all_original
         .find(|line| line.event == "later")
         .unwrap();
     assert!(later.topic.is_none() && later.reply_to.is_none());
+}
+
+mod commitments {
+    use super::*;
+    use crate::CommitmentChange::{self, *};
+
+    struct Change(Vec<CommitmentChange>);
+    impl Model for Change {
+        fn token_quote(&self, ctx: &Context) -> std::result::Result<TokenQuote, String> {
+            Planner(None).token_quote(ctx)
+        }
+        fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+            unreachable!()
+        }
+        fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+            let mut decision = Planner(Some(Choice::Wait)).plan(c)?;
+            if c.chat.as_ref().unwrap().commitments.is_some() {
+                decision.commitments = std::mem::take(&mut self.0);
+            }
+            Ok(decision)
+        }
+    }
+
+    fn start(dir: &Path, strict: bool) -> (Ledger, LifeId, Lease) {
+        let (mut db, life, lease) = open(&dir.join("life"), strict);
+        db.set_initiative(
+            &owner(),
+            life,
+            0,
+            Policy {
+                commitments: true,
+                offset_minutes: 60,
+                ..policy()
+            },
+            &Timestamp(1),
+        )
+        .unwrap();
+        db.authorize_initiative(&owner(), life, 1, &room("first"), true, &Timestamp(1))
+            .unwrap();
+        (db, life, lease)
+    }
+
+    fn record(db: &mut Ledger, id: &str, text: &str, at: i64, changes: Vec<CommitmentChange>) {
+        let mut msg = input(&room("first"), id);
+        msg.text = text.into();
+        let now = Timestamp(at);
+        db.receive_chat(msg, &now).unwrap();
+        db.decide(id, &now, &mut Change(changes)).unwrap();
+    }
+
+    fn add(item: &str, when: &str) -> CommitmentChange {
+        Add {
+            item: item.into(),
+            when: Some(when.into()),
+        }
+    }
+
+    #[test]
+    fn two_items_from_one_turn_are_distinct_even_after_restart_and_archive_restore() {
+        for strict in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut db, _, _) = start(dir.path(), strict);
+            let scope = room("first");
+            record(
+                &mut db,
+                "source",
+                "我会2秒后买票，2秒后寄星图。",
+                1,
+                vec![add("买票", "2秒后"), add("寄星图", "2秒后")],
+            );
+            assert_eq!(view(&db, &scope, 2).commitments.len(), 2);
+            assert!(claim(&mut db, &scope, 1001).is_none(), "no generic wait");
+            for (index, label) in ["买票", "寄星图"].into_iter().enumerate() {
+                drop(db);
+                db = Ledger::open(dir.path().join("life")).unwrap();
+                let id = claim(&mut db, &scope, 2001).unwrap();
+                let snap = db.snapshot().unwrap();
+                assert!(snap.initiative_valid(&id, 2001));
+                let chat = snap.subject.context(&id, 2001).chat.unwrap();
+                let items = chat.commitments.unwrap();
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].item, label);
+                assert_eq!(chat.referenced.unwrap().event, "source");
+                db.decide(&id, &Timestamp(2001), &mut Planner(Some(Choice::Silence)))
+                    .unwrap();
+                assert_eq!(view(&db, &scope, 2001).used_today, 1 + index as u32);
+            }
+            assert!(claim(&mut db, &scope, 2001).is_none());
+            let path = dir.path().join("restored");
+            let archive = db.export_life_archive().unwrap();
+            Ledger::restore_life_archive(&path, &archive).unwrap();
+            let mut restored = Ledger::open(path).unwrap();
+            assert!(claim(&mut restored, &scope, 2001).is_none());
+            let shown = view(&restored, &scope, 2001);
+            assert!(!shown.authorized && shown.commitments.is_empty());
+        }
+    }
+
+    #[test]
+    fn exact_source_times_only_and_old_operator_links_cannot_cancel_a_new_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, life, _) = start(dir.path(), false);
+        let scope = room("first");
+        record(
+            &mut db,
+            "first",
+            "I will pack the tent tomorrow at 9am and bring tea later.",
+            1,
+            vec![
+                add("pack the tent", "tomorrow at 9am"),
+                add("bring tea", "in 1 second"),
+                add("buy ice", "tomorrow at 9am"),
+                Cancel { target: 999 },
+            ],
+        );
+        let items = view(&db, &scope, 2).commitments;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].commitment.due_at, Some(DAY + 8 * 3_600_000));
+        assert_eq!(items[1].status, CommitmentStatus::Unscheduled);
+        record(
+            &mut db,
+            "move",
+            "I will pack the tent in 2 seconds.",
+            3,
+            vec![Reschedule {
+                target: 1,
+                when: Some("in 2 seconds".into()),
+            }],
+        );
+        assert!(matches!(
+            db.dismiss_commitment(&owner(), life, 2, &scope, &items[0].key, &Timestamp(4)),
+            Err(StoreError::Stale)
+        ));
+        assert_eq!(view(&db, &scope, 4).candidate.unwrap().due_at, 2003);
+        record(
+            &mut db,
+            "later",
+            "I will pack the tent some other day.",
+            5,
+            vec![Reschedule {
+                target: 1,
+                when: None,
+            }],
+        );
+        assert!(
+            view(&db, &scope, 5)
+                .commitments
+                .iter()
+                .all(|i| i.status == CommitmentStatus::Unscheduled)
+        );
+        assert!(claim(&mut db, &scope, 2003).is_none());
+    }
+
+    #[test]
+    fn a_changed_or_retracted_commitment_cannot_reach_delivery() {
+        for case in ["withdraw", "erase", "cancel", "complete", "move", "revoke"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut db, life, lease) = start(dir.path(), false);
+            let scope = room("first");
+            record(
+                &mut db,
+                "original",
+                "我会3秒后买票",
+                1,
+                vec![add("买票", "3秒后")],
+            );
+            record(
+                &mut db,
+                "move",
+                "买票改为1秒后",
+                2,
+                vec![Reschedule {
+                    target: 1,
+                    when: Some("1秒后".into()),
+                }],
+            );
+            let id = claim(&mut db, &scope, 1002).unwrap();
+            let now = Timestamp(1003);
+            db.decide(
+                &id,
+                &now,
+                &mut Planner(Some(Choice::Reply("买票顺利吗？".into()))),
+            )
+            .unwrap();
+            assert!(db.snapshot().unwrap().queued_reply(&id));
+            match case {
+                "withdraw" => {
+                    let mut e = db.snapshot().unwrap().event("original").unwrap().clone();
+                    e.id = "withdraw".into();
+                    e.kind = EventKind::Withdraw {
+                        question: "original".into(),
+                    };
+                    db.recall_chat(e, &now).unwrap();
+                }
+                "erase" => {
+                    db.erase_evidence(life, &scope, "original", &now).unwrap();
+                }
+                "revoke" => db
+                    .authorize_initiative(&owner(), life, 2, &scope, false, &now)
+                    .unwrap(),
+                "cancel" => record(
+                    &mut db,
+                    "cancel",
+                    "取消买票",
+                    1003,
+                    vec![Cancel { target: 1 }],
+                ),
+                "complete" => record(
+                    &mut db,
+                    "done",
+                    "票买好了",
+                    1003,
+                    vec![Complete { target: 1 }],
+                ),
+                _ => record(
+                    &mut db,
+                    "postpone",
+                    "改到2秒后买票",
+                    1003,
+                    vec![Reschedule {
+                        target: 1,
+                        when: Some("2秒后".into()),
+                    }],
+                ),
+            }
+            assert!(
+                !db.snapshot().unwrap().initiative_valid(&id, 1003),
+                "{case}"
+            );
+            if case != "erase" {
+                assert_eq!(
+                    db.dispatch(&id, &lease, &now, &mut Never).unwrap(),
+                    Some(DeliveryStatus::Suppressed),
+                    "{case}"
+                );
+            } else {
+                assert!(db.snapshot().unwrap().event(&id).is_none());
+                db.export_life_archive().unwrap().info().unwrap();
+            }
+            assert_eq!(
+                claim(&mut db, &scope, 3003).is_some(),
+                case == "move",
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn revocation_after_claim_stops_both_the_counter_and_generation() {
+        struct Revoke(Ledger, LifeId);
+        impl Model for Revoke {
+            fn planning_revision(&mut self, _: i64) {
+                self.0
+                    .authorize_initiative(
+                        &owner(),
+                        self.1,
+                        2,
+                        &room("first"),
+                        false,
+                        &Timestamp(1001),
+                    )
+                    .unwrap();
+            }
+            fn token_quote(&self, _: &Context) -> std::result::Result<TokenQuote, String> {
+                panic!("the counter received a revoked item")
+            }
+            fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+                panic!("the model received a revoked item")
+            }
+        }
+        for strict in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut db, life, _) = start(dir.path(), strict);
+            record(
+                &mut db,
+                "source",
+                "我会1秒后买票。",
+                1,
+                vec![add("买票", "1秒后")],
+            );
+            let id = claim(&mut db, &room("first"), 1001).unwrap();
+            let mut model = Revoke(Ledger::open(dir.path().join("life")).unwrap(), life);
+            assert!(matches!(
+                db.decide(&id, &Timestamp(1001), &mut model),
+                Err(StoreError::Stale)
+            ));
+            assert!(!db.snapshot().unwrap().initiative_valid(&id, 1001));
+        }
+    }
+
+    #[test]
+    fn cancelling_an_unrelated_item_during_generation_preserves_the_other_chat() {
+        struct Dismiss(Ledger, LifeId, String);
+        impl Model for Dismiss {
+            fn token_quote(&self, c: &Context) -> std::result::Result<TokenQuote, String> {
+                Planner(None).token_quote(c)
+            }
+            fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+                unreachable!()
+            }
+            fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+                assert!(c.chat.as_ref().unwrap().commitments.is_none());
+                self.0
+                    .dismiss_commitment(&owner(), self.1, 2, &room("first"), &self.2, &Timestamp(2))
+                    .unwrap();
+                Planner(Some(Choice::Reply("All set.".into()))).plan(c)
+            }
+        }
+        for strict in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut db, life, _) = start(dir.path(), strict);
+            record(
+                &mut db,
+                "source",
+                "我会1秒后买票。",
+                1,
+                vec![add("买票", "1秒后")],
+            );
+            let key = view(&db, &room("first"), 2).commitments.remove(0).key;
+            let mut model = Dismiss(Ledger::open(dir.path().join("life")).unwrap(), life, key);
+            db.receive_chat(input(&room("second"), "another"), &Timestamp(2))
+                .unwrap();
+            db.decide("another", &Timestamp(2), &mut model).unwrap();
+            assert!(db.snapshot().unwrap().queued_reply("another"));
+            assert!(claim(&mut db, &room("first"), 1001).is_none());
+        }
+    }
+
+    #[test]
+    fn no_rearming_on_permission_cycle_or_scope_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, life, _) = start(dir.path(), false);
+        let scope = room("first");
+        let now = Timestamp(2);
+        db.receive_chat(input(&scope, "我会2秒后买票"), &now)
+            .unwrap();
+        db.authorize_initiative(&owner(), life, 2, &scope, false, &now)
+            .unwrap();
+        db.authorize_initiative(&owner(), life, 3, &scope, true, &now)
+            .unwrap();
+        db.decide(
+            "我会2秒后买票",
+            &now,
+            &mut Change(vec![add("买票", "2秒后")]),
+        )
+        .unwrap();
+        assert!(view(&db, &scope, 2).commitments.is_empty());
+        record(
+            &mut db,
+            "live",
+            "我会2秒后寄星图。",
+            3,
+            vec![add("寄星图", "2秒后")],
+        );
+        assert!(view(&db, &room("second"), 4).commitments.is_empty());
+        db.pause_replies(&owner(), life, &scope, 0, 1, &Timestamp(5))
+            .unwrap();
+        assert!(view(&db, &scope, 6).commitments.is_empty());
+        assert!(claim(&mut db, &scope, 60_010).is_none());
+    }
 }

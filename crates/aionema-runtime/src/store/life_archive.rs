@@ -110,6 +110,7 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
     // and its evidence without moving an unsent draft in the decision trace.
     for row in &mut s.subject.trace {
         row.personality_version = None;
+        row.commitments = None;
         if s.subject.outbox.contains_key(&row.event)
             && matches!(&row.stage,crate::Stage::Decision{choice,..} if choice.message().is_some())
         {

@@ -112,8 +112,33 @@
   margin-block: 10px 22px;
 }
 
+#participation-commitments,
 .participation-initiative-form {
   margin-block-start: 20px;
+}
+
+#participation-commitments summary {
+  font-weight: 620;
+  cursor: pointer;
+  padding-block: 8px;
+}
+
+#participation-initiative-status,
+#participation-commitment-list {
+  overflow-wrap: anywhere;
+}
+
+#participation-commitment-list .participation-actions {
+  gap: 4px;
+}
+
+#participation-commitment-list button {
+  padding-inline: 8px;
+  font-size: 14px;
+}
+
+#participation-commitment-note {
+  margin-block: 4px 12px;
 }
 
 .participation-initiative-form .participation-fieldset {

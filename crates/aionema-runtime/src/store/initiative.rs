@@ -5,18 +5,28 @@ use super::*;
 use crate::{Choice, EventKind, InitiativeKind, LineRef, Receipt, Stage};
 use aionema_life::Scope;
 
+mod commitments;
 mod selection;
+mod when;
+use commitments::Entry;
+pub(crate) use commitments::Pointer;
+pub use commitments::{CommitmentStatus, ScheduledItem};
 #[cfg(test)]
 mod tests;
 
 pub(super) const SETTINGS: &str = "initiative_settings";
 pub(super) const AUTHORIZE: &str = "initiative_authorization";
+pub(super) const DISMISS: &str = "dismiss_commitment";
 const CLAIM: &str = "claim_initiative";
 const DAY: i64 = 86_400_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default)]
+    pub commitments: bool,
+    #[serde(default)]
+    pub offset_minutes: i16,
     pub follow_up_seconds: u32,
     pub opening_seconds: u32,
     pub window_seconds: u32,
@@ -26,6 +36,8 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            commitments: false,
+            offset_minutes: 0,
             follow_up_seconds: 0,
             opening_seconds: 0,
             window_seconds: 300,
@@ -36,18 +48,21 @@ impl Default for Policy {
 
 impl Policy {
     fn valid(self) -> bool {
-        self.follow_up_seconds <= 604_800
+        (-720..=840).contains(&self.offset_minutes)
+            && self.follow_up_seconds <= 604_800
             && self.opening_seconds <= 604_800
             && (1..=3600).contains(&self.window_seconds)
             && (1..=100).contains(&self.daily_limit)
     }
     fn enabled(self) -> bool {
-        self.follow_up_seconds != 0 || self.opening_seconds != 0
+        self.commitments || self.follow_up_seconds != 0 || self.opening_seconds != 0
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Candidate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub anchor: String,
     pub reason: InitiativeKind,
     pub due_at: i64,
@@ -62,6 +77,7 @@ pub struct View {
     pub authorized: bool,
     pub used_today: u32,
     pub candidate: Option<Candidate>,
+    pub commitments: Vec<ScheduledItem>,
     pub blocked: Option<String>,
 }
 
@@ -84,6 +100,8 @@ struct Input {
 struct Permission {
     scope: Scope,
     input: Option<Input>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    items: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +162,7 @@ impl Snapshot {
         if self.initiative.permission(scope).is_none() {
             return Ok(false);
         }
+        self.invalidate_initiatives(Some(scope));
         let c = &mut self.initiative;
         c.permissions.retain(|p| p.scope != *scope);
         c.version = c.version.checked_add(1).ok_or(StoreError::Stale)?;
@@ -158,9 +177,11 @@ impl Snapshot {
     }
 
     pub(super) fn invalidate_initiatives(&mut self, scope: Option<&Scope>) {
+        self.clear_commitment_menus(scope);
         for p in &mut self.initiative.permissions {
             if scope.is_none_or(|s| p.scope == *s) {
                 p.input = None;
+                p.items.clear();
             }
         }
     }
@@ -182,6 +203,7 @@ impl Snapshot {
                     .source_access(&p.scope)
                     .is_ok_and(|a| a.mode == access::Mode::Active || a.version == 0)
                     || !scopes.insert(&p.scope)
+                    || !p.valid_items(self.revision, c.policy)
                     || p.input
                         .is_some_and(|i| !(2..=self.revision).contains(&i.revision) || i.model < 1)
             })
@@ -223,6 +245,25 @@ impl Snapshot {
             }
         }
         Ok(())
+    }
+
+    /// A settings-only write may still have withdrawn this exact timer
+    /// grant while a model was acquiring its slot or preparing hooks.
+    pub(super) fn same_initiative_input(&self, base: &Snapshot, id: &str, at: i64) -> bool {
+        if matches!(
+            base.event(id).map(|e| &e.kind),
+            Some(EventKind::Initiative { .. })
+        ) {
+            return self.initiative_valid(id, at);
+        }
+        let menu = |s: &Snapshot| {
+            s.trace()
+                .iter()
+                .rev()
+                .find(|row| row.event == id && row.stage == Stage::Observed)
+                .is_some_and(|row| row.commitments.is_some())
+        };
+        !menu(base) || menu(self)
     }
 
     fn check_initiative_edit(&self, life: LifeId, version: i64) -> Result<()> {
@@ -281,15 +322,19 @@ impl Ledger {
                 return Err(Error::Scope.into());
             }
             editor::daily_operator(tx, state, who, scope, at)?;
-            let c = &mut state.initiative;
-            if c.permission(scope).is_some() == enabled {
+            if state.initiative.permission(scope).is_some() == enabled {
                 return Ok(((), false));
             }
+            if !enabled {
+                state.invalidate_initiatives(Some(scope));
+            }
+            let c = &mut state.initiative;
             c.version = version.checked_add(1).ok_or(StoreError::Stale)?;
             if enabled {
                 c.permissions.push(Permission {
                     scope: scope.clone(),
                     input: None,
+                    items: vec![],
                 });
             } else {
                 c.permissions.retain(|p| p.scope != *scope);
@@ -320,7 +365,7 @@ impl Ledger {
             .initiative
             .permissions
             .iter()
-            .filter(|p| p.input.is_some_and(|i| !i.claimed))
+            .filter(|p| !p.items.is_empty() || p.input.is_some_and(|i| !i.claimed))
         {
             let view = state.initiative_status(&tx, &p.scope, at)?;
             if view.candidate.is_some() {
@@ -350,10 +395,20 @@ impl Ledger {
                 .permissions
                 .iter_mut()
                 .find(|p| p.scope == *scope)
-                .and_then(|p| p.input.as_mut())
                 .ok_or(StoreError::Stale)?;
-            source.claimed = true;
-            let revision = source.revision;
+            let (revision, pointer) = if let Some(key) = &candidate.key {
+                let item = source
+                    .items
+                    .iter_mut()
+                    .find(|i| i.pointer.key() == *key)
+                    .ok_or(StoreError::Stale)?;
+                item.input.claimed = true;
+                (item.input.revision, Some(item.pointer.clone()))
+            } else {
+                let input = source.input.as_mut().ok_or(StoreError::Stale)?;
+                input.claimed = true;
+                (input.revision, None)
+            };
             c.day = Some(at.div_euclid(DAY));
             c.used = view.used_today + 1;
             let id = format!("initiative/{}", Uuid::new_v4());
@@ -380,6 +435,10 @@ impl Ledger {
                 .log(at, &id, Stage::Observed, evidence.clone());
             let row = state.subject.trace.last_mut().ok_or(StoreError::Format)?;
             row.initiative_revision = revision;
+            if let Some(pointer) = pointer {
+                row.commitment_slot = Some(pointer.slot);
+                row.commitments = Some(vec![pointer]);
+            }
             row.participation_revision = participation;
             state.subject.log(at, &id, Stage::Nominated, evidence);
             state.schedule_initiative(&id, at)?;

@@ -84,16 +84,33 @@ Sign in as an authorized administrator. Select a group, direct chat or topic in 
 
 Authorized ordinary messages can still reach learning and external planning while replies are held or paused, so they can incur charges. Planning attempts include failures. **Known tokens** totals usage available from provider reports, and calls without complete usage are counted separately. After a source is withdrawn, the reply log and its usage totals exclude that message. Requests already sent and any charges follow the provider’s terms. [Platform receipts](platforms.en.md#participation) · [Synthetic verification](research.en.md#participation)
 
+<a id="commitments"></a>
+
+## Follow up on several commitments
+
+In the `alpha.25` source build, try “I’ll mail the chart tomorrow at 3 pm and borrow the telescope later.” Aster can track both plans. The chart has a time, while the telescope stays **Unscheduled**. “I’ll mail the chart on Friday at 9 am” moves one plan. “I already borrowed the telescope” closes the other. An unrelated conversation can continue between updates.
+
+1. Bind the daily planner and open **Chat → Chat pacing → Proactive messages**. Turn on **Follow up on commitments**, which starts off. Enter a fixed UTC offset in minutes for this Life. The default is `0`. Use `480` for UTC+08:00. The range is −720 to 840. This offset is independent of quiet hours and stays fixed through daylight saving changes.
+2. Save, check the destination and select **Allow proactive messages in this chat**. Leave both delays at `0` to follow up only on commitments. Authorization applies to new messages.
+3. Under **Commitments in this chat**, review the account, task and time. **Go to original** and **Go to update** take you back to the chat. The model may pick the wrong item. An administrator can select **Cancel follow-up** on a pending or unscheduled item.
+4. When a commitment is due, the external planner decides whether to speak about that item. **Counted toward planning limit** means the opportunity was claimed. Check **Reply log** for decisions, silence and delivery.
+
+**How does time work?** “In half an hour” starts when Aionema receives the message. “Friday at 6 pm” uses the Life’s offset. An explicit offset in an ISO timestamp takes precedence. Unclear or elapsed times stay unscheduled. Postponing a plan to “some other day” retires its previous time.
+
+**What changes the list?** Each account can update its commitments in the original conversation. Each scheduled time gives one opportunity under the existing [limits, window and chat rules](#initiative). Pending items survive a restart.
+
+Revoking permission clears that source’s list. Changing the Life’s proactive rules clears all lists. Pausing replies, changing the relevant pacing or learning settings, or switching the daily model or personality backend also invalidates affected follow-ups. Restoring an archive requires fresh permission and leaves old timers behind.
+
 <a id="initiative"></a>
 
 ## Let Aster speak without a new message
 
-Available in the `0.1.0-alpha.25` source build. Both timers start off and no destination is authorized by default. Once enabled, the external planner can receive eligible chat context and incur charges even when nobody has sent a new message.
+Available in the `0.1.0-alpha.25` source build. All proactive options start off and no destination is authorized by default. Once enabled, the external planner can receive eligible chat context and incur charges even when nobody has sent a new message.
 
 1. Bind the daily planning model. In daily mode, open **Chat → Chat pacing → Proactive messages**. Authorized administrators can set timing and limits for the whole Life.
 2. For example, set **Follow-up delay** to `600` seconds, leave **Idle time before opening** at `0` and save. When the model chooses to wait on a new message, it can reconsider once after ten minutes. To allow new conversation starters instead, set the idle time. That timer starts when a text reply is confirmed delivered or the model chooses silence.
 3. Check the account, chat and topic at the top. Select **Allow proactive messages in this chat**. The destination needs both sending permission and this separate authorization. To stop, select **Revoke permission for this chat**. New rules and grants apply only to subsequent incoming messages.
-4. The panel shows when the opportunity becomes available and when it expires. Select **Go to original message** to check its source. **Reply log** separates scheduled follow-ups and proactive openings from incoming messages. Confirmed replies appear automatically in the chat without clearing your draft.
+4. The panel shows when the opportunity becomes available and when it expires. Select **Go to original message** to check its source. **Reply log** distinguishes commitment follow-ups, scheduled follow-ups, proactive openings and incoming messages. Confirmed replies appear automatically in the chat without clearing your draft.
 
 | Setting | Default | Range and behavior |
 | --- | --- | --- |
@@ -101,7 +118,7 @@ Available in the `0.1.0-alpha.25` source build. Both timers start off and no des
 | Opportunity window | 300 seconds | 1–3600 seconds from the scheduled time. An expired opportunity is discarded |
 | Daily planning limit | 3 attempts | 1–100 across all authorized chats. Resets at midnight UTC. A claim consumes one attempt, including failures and silence |
 
-Only the latest ordinary message in a source can start a timer. New input, an answer, recall, correction or loss of permission can cancel the earlier opportunity. Group initiatives follow the unaddressed rules. Direct chats use their own interval. Pauses and quiet hours apply to both. A restart can pick up an unclaimed opportunity within its window. A proactive decision cannot start another timer. Restored archives require fresh authorization.
+A new message replaces the previous wait or idle timer in that source. [Commitments](#commitments) have separate timers. An answer, recall, correction or loss of permission can cancel the affected opportunity. Group initiatives follow the unaddressed rules. Direct chats use their own interval. Pauses and quiet hours apply to both. A restart can pick up an unclaimed opportunity within its window. A proactive decision cannot start another timer. Restored archives require fresh authorization.
 
 [QQ and Telegram](platforms.en.md#initiative) · [Generic bridge](adapter.en.md#initiative) · [Research checks](research.en.md#initiative)
 

@@ -150,7 +150,7 @@ impl<'a> Transcript<'a> {
                         let parent = match &e.kind {
                             EventKind::Initiative {
                                 anchor,
-                                reason: InitiativeKind::FollowUp,
+                                reason: InitiativeKind::FollowUp | InitiativeKind::Commitment,
                                 ..
                             } => view.positions.get(&(anchor.as_str(), false)).copied(),
                             EventKind::Initiative { .. } => None,

@@ -70,6 +70,18 @@ impl Signal {
                 reason: InitiativeKind::Opening,
                 ..
             } => "initiative-opening-ethos-v1",
+            EventKind::Initiative {
+                reason: InitiativeKind::Commitment,
+                ..
+            } => "initiative-commitment-ethos-v1",
+            _ if self.has_observations
+                && context
+                    .chat
+                    .as_ref()
+                    .is_some_and(|c| c.commitments.is_some()) =>
+            {
+                "conversation-commitment-ethos-v1"
+            }
             _ if self.has_observations
                 && context.chat.as_ref().is_some_and(|c| c.topic.is_some()) =>
             {

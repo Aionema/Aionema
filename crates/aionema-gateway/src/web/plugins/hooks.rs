@@ -246,6 +246,7 @@ impl<M: Model> Model for Planner<'_, M> {
             plan.choice = Choice::Silence;
             plan.learning.clear();
             plan.knowledge = None;
+            plan.commitments.clear();
             plan.topic = None;
         }
         Ok(plan)

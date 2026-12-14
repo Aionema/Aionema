@@ -14,6 +14,7 @@ pub const EVENT_VERSION: u16 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum InitiativeKind {
     FollowUp,
+    Commitment,
     Opening,
 }
 
@@ -222,6 +223,9 @@ pub struct ThreadView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatView {
+    /// Current speaker's open commitments. A timer carries just its selected item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commitments: Option<Vec<Commitment>>,
     /// Optional topic candidates drawn exclusively from the supplied history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<TopicView>,
@@ -310,6 +314,13 @@ impl Context {
             }
         }
         if let Some(chat) = &self.chat {
+            for item in chat.commitments.iter().flatten() {
+                for id in [&item.origin, &item.anchor] {
+                    if !ids.contains(id) {
+                        ids.push(id.clone());
+                    }
+                }
+            }
             for picture in &chat.pictures {
                 if !ids.contains(&picture.event) {
                     ids.push(picture.event.clone());
@@ -355,7 +366,29 @@ impl Choice {
     }
 }
 
+/// A scoped projection of a member's exact words, never a provider-supplied ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commitment {
+    pub scope: Scope,
+    pub speaker: String,
+    pub origin: String,
+    pub anchor: String,
+    pub item: String,
+    pub due_at: Option<i64>,
+}
+
+/// Proposals address the current account's offered items by one-based position.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CommitmentChange {
+    Add { item: String, when: Option<String> },
+    Reschedule { target: usize, when: Option<String> },
+    Complete { target: usize },
+    Cancel { target: usize },
+}
+
 pub struct DecisionPlan {
+    pub commitments: Vec<CommitmentChange>,
     pub topic: Option<TopicView>,
     pub knowledge: Option<aionema_memory::knowledge::Candidate>,
     pub choice: Choice,
@@ -438,6 +471,7 @@ pub trait Model {
     fn plan(&mut self, input: &Context) -> Result<DecisionPlan, String> {
         let (choice, model) = self.decide_with_metadata(input)?;
         Ok(DecisionPlan {
+            commitments: vec![],
             topic: input.chat.as_ref().and_then(|chat| chat.topic.clone()),
             choice,
             model,
@@ -547,6 +581,12 @@ pub struct Trace {
     /// Last relevant participation change at message observation. Zero is the original policy.
     #[serde(default, skip_serializing_if = "crate::is_zero_version")]
     pub participation_revision: i64,
+    /// Local, text-free source pointers offered to a planner, stripped on export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) commitments: Option<Vec<crate::store::initiative::Pointer>>,
+    /// Multiple items from one observation may have separate timer attempts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) commitment_slot: Option<u8>,
     /// Revision binding a timer to one authorized observation.
     #[serde(default, skip_serializing_if = "crate::is_zero_version")]
     pub initiative_revision: i64,

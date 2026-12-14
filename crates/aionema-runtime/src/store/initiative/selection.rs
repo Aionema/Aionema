@@ -46,7 +46,9 @@ impl Snapshot {
             learning: self.subject.learning_version(),
             claimed: false,
         });
+        let menu = self.offered_commitments(event, row.at, input.is_some());
         self.initiative.permissions[index].input = input;
+        self.subject.trace[cursor].commitments = menu;
         if let Some(input) = input {
             self.subject.trace[cursor].initiative_revision = input.revision;
         } else {
@@ -54,7 +56,7 @@ impl Snapshot {
         }
     }
 
-    fn source_current(&self, scope: &Scope, input: Input) -> bool {
+    pub(super) fn source_current(&self, scope: &Scope, input: Input) -> bool {
         input.participation == self.participation.initiative_revision(scope)
             && input.model == self.subject.model_version(scope)
             && input.personality == self.subject.personality_version(scope)
@@ -125,6 +127,7 @@ impl Snapshot {
         let due_at = base.checked_add(i64::from(seconds) * 1000)?;
         let expires_at = due_at.checked_add(i64::from(policy.window_seconds) * 1000)?;
         Some(Candidate {
+            key: None,
             anchor: anchor.clone(),
             reason,
             due_at,
@@ -167,6 +170,7 @@ impl Snapshot {
             authorized: self.initiative_authorized(scope),
             used_today: control.used_today(at),
             candidate: None,
+            commitments: Vec::new(),
             blocked: None,
         };
         let unavailable = if self.shadow || self.lifecycle != Lifecycle::Active {
@@ -191,21 +195,27 @@ impl Snapshot {
             .filter(|i| !i.claimed && self.source_current(scope, *i))
             .and_then(|i| self.candidate(scope, i));
         let expired = candidate.as_ref().is_some_and(|c| at >= c.expires_at);
-        view.candidate = candidate.filter(|_| !expired);
+        view.commitments = self.scheduled_items(scope, at);
+        view.candidate = view
+            .commitments
+            .iter()
+            .filter_map(ScheduledItem::candidate)
+            .chain(candidate.filter(|_| !expired))
+            .min_by_key(|c| c.due_at);
         let blocked = if editor::locked(db, scope, at)? {
             Some("research_locked")
         } else if let Some(reason) = self.pace_block(scope, at, None)? {
             Some(reason)
         } else if view.used_today >= control.policy.daily_limit {
             Some("daily_limit")
+        } else if let Some(c) = &view.candidate {
+            (at < c.due_at).then_some("not_due")
         } else if input.is_some_and(|i| i.claimed) {
             Some("claimed")
         } else if input.is_some_and(|i| !self.source_current(scope, i)) {
             Some("settings_changed")
         } else if expired {
             Some("expired")
-        } else if let Some(c) = &view.candidate {
-            (at < c.due_at).then_some("not_due")
         } else {
             Some("no_candidate")
         };
@@ -234,6 +244,10 @@ impl Snapshot {
             || !self.subject.grant(scope).is_some_and(|g| g.can_send)
         {
             return false;
+        }
+        if *reason == InitiativeKind::Commitment {
+            return self.commitment_valid(event, anchor, *deadline, at)
+                && matches!(self.pace_block(scope, at, Some(id)), Ok(None));
         }
         let Some(input) = self.initiative.permission(scope).and_then(|p| p.input) else {
             return false;

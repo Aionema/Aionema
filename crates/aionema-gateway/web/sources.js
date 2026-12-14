@@ -160,8 +160,8 @@ window.sourceAccess = (() => {
     field("description").textContent = sourceModeNote(mode, source.scope.platform);
     const impact = [];
     if (changed && source.mode === "active") impact.push(uiText(
-      "保存会撤销本来源的主动发言授权，取消待发回复。恢复收发后需重新授权，跳过的回复不会补发。",
-      "Saving revokes proactive messaging here and cancels pending replies. Reauthorize it after restoring access. Skipped replies are never sent later.",
+      "保存会撤销本来源的主动发言授权，清空约定并取消待发回复。恢复收发后需重新授权，跳过的回复不会补发。",
+      "Saving revokes proactive messaging here, clears commitments and cancels pending replies. Reauthorize it after restoring access. Skipped replies are never sent later.",
     ));
     else if (changed && mode === "active") impact.push(uiText(
       "只处理恢复后的新消息。主动发言需另行授权。",

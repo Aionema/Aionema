@@ -14,13 +14,28 @@ impl Subject {
         reason: InitiativeKind,
     ) -> Context {
         let view = Transcript::new(self, &event.scope, Some(&event.id));
-        let link = (reason == InitiativeKind::FollowUp).then(|| ReplyRef {
+        let link = (reason != InitiativeKind::Opening).then(|| ReplyRef {
             event: Some(anchor.to_owned()),
             platform_message: String::new(),
             to_subject: false,
         });
         let (mut history, referenced, mut thread) = view.context(link.as_ref());
-        if let Some((focused, truncated)) =
+        let commitments = self.commitment_context(event, &view);
+        if reason == InitiativeKind::Commitment {
+            // A timer addresses one commitment. A shared thread root does
+            // not make later side conversations part of this check-in.
+            let previous = history.len();
+            history.retain(|line| {
+                !line.from_subject
+                    && commitments
+                        .iter()
+                        .flatten()
+                        .any(|item| line.event == item.origin || line.event == item.anchor)
+            });
+            if let Some(thread) = &mut thread {
+                thread.truncated |= history.len() < previous;
+            }
+        } else if let Some((focused, truncated)) =
             link.as_ref().and_then(|_| view.selected_follow_up(anchor))
         {
             history = focused;
@@ -35,6 +50,7 @@ impl Subject {
                 .as_ref()
                 .map(|(id, p)| p.view(&event.scope.audience, id)),
             chat: Some(ChatView {
+                commitments,
                 topic: None,
                 follow_up_seconds: None,
                 history,
@@ -203,6 +219,16 @@ impl Subject {
     }
 
     pub(super) fn validate_plan(&self, p: &DecisionPlan, c: &Context) -> Result<(), Error> {
+        if !p.commitments.is_empty()
+            && (p.model.is_none()
+                || c.chat
+                    .as_ref()
+                    .is_none_or(|chat| chat.commitments.is_none() || chat.recall_target.is_some()))
+        {
+            return Err(Error::Model(
+                "commitment changes require an authorized planning call".into(),
+            ));
+        }
         if let Some(topic) = &p.topic {
             let offered = c.chat.as_ref().and_then(|chat| chat.topic.as_ref());
             if !offered.is_some_and(|candidates| topic.permitted_by(candidates))
@@ -212,7 +238,8 @@ impl Subject {
             }
         }
         if matches!(c.question.kind, EventKind::Initiative { .. })
-            && (!p.learning.is_empty()
+            && (!p.commitments.is_empty()
+                || !p.learning.is_empty()
                 || p.knowledge.is_some()
                 || matches!(p.choice, Choice::Sticker { .. }))
         {

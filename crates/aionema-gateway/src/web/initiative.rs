@@ -18,6 +18,11 @@ enum Update {
         version: i64,
         enabled: bool,
     },
+    Dismiss {
+        life: LifeId,
+        version: i64,
+        key: String,
+    },
 }
 
 pub(super) fn available(app: &App, scope: &Scope) -> bool {
@@ -76,6 +81,9 @@ async fn change(
                     enabled,
                 } => {
                     db.authorize_initiative(&who, life, version, &scope, enabled, &WallClock)?;
+                }
+                Update::Dismiss { life, version, key } => {
+                    db.dismiss_commitment(&who, life, version, &scope, &key, &WallClock)?;
                 }
             }
             app.initiative_ready.notify_one();
@@ -172,7 +180,7 @@ async fn run(app: &App, scope: Scope) -> Result<Json<Value>, HostError> {
                 _ => {
                     let original = match reason {
                         InitiativeKind::Opening => None,
-                        InitiativeKind::FollowUp => Some(
+                        InitiativeKind::FollowUp | InitiativeKind::Commitment => Some(
                             anchor
                                 .strip_prefix(&format!("chat/{}/", room_id(&scope)))
                                 .ok_or(HostError::Forbidden)?,

@@ -200,6 +200,7 @@ pub(super) fn erase_native(
         attention::unsigned_count,
     )?;
     let (roots, tainted) = dependencies(&mut s.subject, id);
+    s.forget_commitments(&tainted);
     let mut affected_scopes = vec![scope.clone()];
     for event in tainted.iter().filter_map(|id| s.event(id)) {
         if !affected_scopes.contains(&event.scope) {

@@ -234,6 +234,7 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             {
                 let kind = match reason {
                     aionema_runtime::InitiativeKind::FollowUp => "follow_up",
+                    aionema_runtime::InitiativeKind::Commitment => "commitment",
                     aionema_runtime::InitiativeKind::Opening => "opening",
                 };
                 (kind, false, Some(anchor.as_str()))

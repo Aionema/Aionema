@@ -12,6 +12,8 @@
 
 **Preview 0.1.0-alpha.24** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [Deployment guide](docs/guides/deploy.en.md)
 
+**“I’ll mail the chart on Friday at 9 am. I’ve already borrowed the telescope.”** One plan moves, the other is done. Aster can [follow up on each commitment](docs/guides/chat.en.md#commitments) even after the chat moves on. Available in the `alpha.25` source build.
+
 **“Did the clouds clear over North Ridge?”** You stepped out to check the sky. Aster chose to wait. If you haven’t come back, Aster can check in later. When the chat goes quiet, Aster can start a new conversation or leave the moment undisturbed.
 
 In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.md#initiative), [give people time to finish](docs/guides/chat.en.md#message-bursts) or [pick up an earlier thread](docs/guides/chat.en.md#reply-threads). The [reply log](docs/guides/chat.en.md#participation) distinguishes a choice to stay silent from quiet hours or an unconfirmed delivery.

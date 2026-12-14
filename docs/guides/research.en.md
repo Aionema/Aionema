@@ -49,6 +49,15 @@ Distinguish a planner’s decline, a platform rejection and an uncertain receipt
 
 Check write authorization against the LifeId, policy version, revoked logins, and active research session. Also test a policy change while a model request is in flight. Moving to a different chat while the research grant is active still blocks writes to the daily Life-wide policy. Close research mode and refresh before changing it. [Console controls](chat.en.md#participation) · [Synthetic HTTP tests](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="commitments"></a>
+
+## Check timing and ownership of commitments
+
+Run the [proactive tests](#initiative) below on the `alpha.25` source build. Compare two items due together, rescheduling one, matching display names on different accounts, source recall and administrator cancellation. Observation time comes from the host clock. Ordinary planning requests offer the current account’s editable items in this source under `chat.commitments`. A timer offers only the selected item.
+
+- The planner can propose up to four changes in the ordinary call. A new task’s `item` and its time phrase `when` must come from the incoming message. An update addresses a one-based position in the offered list. Compare mismatched labels and times, truncated dates, invented tasks and ambiguity. A source retains up to 64 records, with up to 12 editable items per account.
+- Exercise ordinary and strict scheduling. Revoke permission after claim and before generation and verify that neither counting nor generation receives the context. Compare cancellation after generation and before delivery. Record the proactive allowance, provider calls and confirmed deliveries separately. The scripted model checks the flow. Measure extraction accuracy separately with a live model.
+
 <a id="initiative"></a>
 
 ## Check proactive timing and evidence

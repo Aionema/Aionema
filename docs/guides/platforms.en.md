@@ -62,7 +62,7 @@ A signed OneBot recall withdraws the source message and its derived evidence and
 
 ## Follow-ups and openings on a platform
 
-Check the destination account and chat under [Proactive messages](chat.en.md#initiative). The host checks connected QQ OneBot and Telegram chats without waiting for a second webhook. A follow-up quotes the original message. An opening sends plain text and stays in the same Telegram forum topic. A missing adapter or a different configured account prevents delivery. Proactive group messages count against the unaddressed reply allowance. An uncertain handoff is never resent automatically.
+Check the destination account and chat under [Proactive messages](chat.en.md#initiative). The host checks connected QQ OneBot and Telegram chats without waiting for a second webhook. A follow-up quotes the original message or the latest update to a [rescheduled commitment](chat.en.md#commitments). An opening sends plain text and stays in the same Telegram forum topic. A missing adapter or a different configured account prevents delivery. Proactive group messages count against the unaddressed reply allowance. An uncertain handoff is never resent automatically.
 
 <a id="message-bursts"></a>
 

@@ -498,8 +498,8 @@ impl Ledger {
     pub(super) fn participation_only(db: &Connection, revision: i64) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM journal WHERE revision=?1) AND
-             NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5))",
-            params![revision, OPERATION, PAUSE, initiative::SETTINGS, initiative::AUTHORIZE],
+             NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6))",
+            params![revision, OPERATION, PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, initiative::DISMISS],
             |r| r.get(0),
         )?)
     }
@@ -538,6 +538,9 @@ impl Ledger {
             };
             for kind in [Kind::Direct, Kind::Group, Kind::Mention] {
                 if old.policy.rules(kind) != policy.rules(kind) {
+                    if kind != Kind::Mention {
+                        state.clear_commitment_menus_for(kind);
+                    }
                     state.participation.changed[kind as usize] = state.revision + 1;
                 }
             }
@@ -587,12 +590,25 @@ impl Ledger {
             };
             state.participation.pauses.retain(|p| p.scope != *scope);
             state.participation.pauses.push(pause);
+            state.clear_commitment_menus(Some(scope));
             Ok((state.source_status(scope, at)?, true))
         })
     }
 }
 
 impl Snapshot {
+    fn clear_commitment_menus_for(&mut self, kind: Kind) {
+        let scopes = self
+            .grants()
+            .iter()
+            .filter(|g| Kind::unsolicited(&g.scope) == kind && self.initiative_authorized(&g.scope))
+            .map(|g| g.scope.clone())
+            .collect::<Vec<_>>();
+        for scope in scopes {
+            self.clear_commitment_menus(Some(&scope));
+        }
+    }
+
     pub(super) fn validate_participation(&self) -> Result<()> {
         let c = &self.participation;
         if c.empty() {
