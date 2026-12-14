@@ -15,9 +15,9 @@ import tempfile
 import unicodedata
 
 from . import (
-    PluginError, Storage, _AUDIENCES, _CONFIG_LIMIT, _EVENTS, _HOOKS, _INPUT_LIMIT, _KINDS,
-    _OUTPUT_LIMIT, _STATUSES, _check_hook_output, _decode, _encode, _event_input, _event_kind,
-    _hook_input, _input_text, _key, _order, _require, _setting, _text, __release__,
+    PluginError, Storage, _ARGUMENT_KINDS, _AUDIENCES, _CONFIG_LIMIT, _EVENTS, _HOOKS, _INPUT_LIMIT, _KINDS,
+    _MAX_PARAMETERS, _OUTPUT_LIMIT, _STATUSES, _check_hook_output, _decode, _encode, _event_input, _event_kind,
+    _hook_input, _input_text, _key, _order, _require, _setting, _text, _tool_input, __release__,
 )
 
 FORMAT = "aionema.plugin.v1"
@@ -70,6 +70,19 @@ def _label(value: object, name: str, limit: int) -> None:
              f"{name} must contain 1–{limit} characters")
 
 
+def _parameters(items: object) -> None:
+    names = set()
+    for param in _list(items, "parameters", _MAX_PARAMETERS):
+        _fields(param, "name kind description required", "parameter")
+        name = _key(param["name"])
+        _require(name not in names, "repeated parameter name")
+        names.add(name)
+        _require(param["kind"] in _ARGUMENT_KINDS.values(), "invalid parameter kind")
+        _require(type(param["required"]) is bool, "parameter required flag must be boolean")
+        _label(param["description"], "parameter description", 200)
+        _text(param["description"], 200, "parameter description")
+
+
 def _manifest(m: dict) -> dict[tuple[str, str], int]:
     _fields(m, "format id name version author license description tags components settings capabilities",
             "manifest")
@@ -84,22 +97,27 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
     for tag in tags:
         _label(tag, "tag", 40)
     stages = (*_HOOKS, *_EVENTS)
-    allowed = ("reply", "storage", "log", *stages)
+    allowed = ("reply", "storage", "log", "planner_tool", *stages)
     caps = _list(m["capabilities"], "capabilities", len(allowed))
     _require(all(cap in allowed for cap in caps)
              and len(set(caps)) == len(caps), "invalid or repeated capability")
     components = {}
     for entry in _list(m["components"], "components", 16):
-        _fields(entry, "kind name description", "component", optional="order")
+        _fields(entry, "kind name description", "component", optional="order parameters")
         kind, name = entry["kind"], _key(entry["name"])
         _require(kind in _KINDS and (kind, name) not in components,
                  "invalid or repeated component")
         order = _order(entry.get("order", 0))
         _require(kind not in _EVENTS or "order" not in entry, "subscriptions do not accept order")
         _require(kind in _HOOKS or order == 0, "only hooks accept a nonzero order")
+        if "parameters" in entry:
+            _require(kind == "tool", "only tools accept parameters")
+            _parameters(entry["parameters"])
         _label(entry["description"], "component description", 200)
         components[kind, name] = order
     _require(components, "declare at least one component")
+    _require(("planner_tool" in caps) == any("parameters" in entry for entry in m["components"]),
+             "declare planner_tool exactly when a tool has parameters")
     _require(set(caps).intersection(stages) == {kind for kind, _ in components if kind in stages},
              "each hook or subscription must have a matching capability and component")
     keys = set()
@@ -218,8 +236,9 @@ with os.fdopen(os.dup(1), 'wb') as pipe, open(os.devnull, 'wb') as sink:
 def _run(package: dict, args: argparse.Namespace) -> bytes:
     manifest = package["manifest"]
     ordered = sorted(manifest["components"], key=lambda c: c.get("order", 0))
-    options = [c["name"] for c in ordered if c["kind"] == args.kind]
-    _require(options and (args.name is None or args.name in options), "component not declared")
+    component = next((c for c in ordered if c["kind"] == args.kind
+                      and (args.name is None or args.name == c["name"])), None)
+    _require(component is not None, "component not declared")
     supplied = _decode(args.config)
     config = {}
     for setting in manifest["settings"]:
@@ -232,11 +251,16 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
     _require(not storage or "storage" in caps, "storage capability not declared")
     request = {
         "protocol": 1, "request_id": "local-simulation", "action": "invoke",
-        "kind": args.kind, "name": args.name or options[0],
+        "kind": args.kind, "name": component["name"],
         "text": _input_text(args.kind, args.text), "config": config, "storage": storage,
     }
     is_hook = args.kind in _HOOKS
     is_event = args.kind in _EVENTS
+    is_planner = "parameters" in component
+    _require(is_planner or args.arguments is None, "only planner tools accept --arguments")
+    if is_planner:
+        request["arguments"] = {} if args.arguments is None else _decode(args.arguments)
+        _tool_input(request, component["parameters"])
     _require(args.kind == "filter_history" or args.roles is None,
              "only filter_history accepts --roles")
     _require(args.kind == "before_send" or args.group_id is None,
@@ -287,6 +311,8 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
         _check_hook_output(args.kind, request["text"], roles, result)
     elif is_event:
         _require(not result["text"] and not result["storage"], "subscriptions are read-only")
+    elif is_planner:
+        _require(not result["storage"] and not result["logs"], "planner tools cannot write storage or logs")
     else:
         _require(not result["text"] or "reply" in caps, "reply capability not declared")
     _require(not result["storage"] or "storage" in caps, "storage capability not declared")
@@ -315,6 +341,7 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--kind", choices=_KINDS, default="command")
             cmd.add_argument("--name", help="default to the first component by order for this kind")
             cmd.add_argument("--text", default="", help="synthetic input text")
+            cmd.add_argument("--arguments", help="JSON object for a planner tool (default {})")
             cmd.add_argument("--roles", help='filter_history only, e.g. ["user","assistant"]')
             cmd.add_argument("--group-id", help="before_send only, omit for private chat")
             cmd.add_argument("--platform", help="subscription platform (default local)")

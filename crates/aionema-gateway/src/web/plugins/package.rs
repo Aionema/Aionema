@@ -1,5 +1,6 @@
 //! Declarative native packages. Parsing or installing never imports Python.
 use super::*;
+use aionema_runtime::ToolParameter;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const EXAMPLE: &str = "aionema.starlight";
@@ -15,6 +16,19 @@ pub(super) struct Component {
     pub order: Option<i32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delivered_only: bool,
+    #[serde(
+        default,
+        deserialize_with = "parameters",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parameters: Option<Vec<ToolParameter>>,
+}
+
+// Omission keeps a tool manual. An explicit array (even empty) opts in.
+fn parameters<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<ToolParameter>>, D::Error> {
+    Vec::deserialize(input).map(Some)
 }
 
 pub(super) fn subscription(kind: &str) -> bool {
@@ -171,9 +185,12 @@ impl Manifest {
         self.capabilities.iter().any(|v| v == cap)
     }
     pub fn component(&self, kind: &str, name: &str) -> bool {
+        self.find_component(kind, name).is_some()
+    }
+    pub fn find_component(&self, kind: &str, name: &str) -> Option<&Component> {
         self.components
             .iter()
-            .any(|c| c.kind == kind && c.name == name)
+            .find(|c| c.kind == kind && c.name == name)
     }
 }
 
@@ -222,6 +239,12 @@ impl Package {
             && (1..=16).contains(&m.components.len())
             && m.components.iter().all(|c| {
                 (!c.delivered_only || (self.upstream.is_some() && c.kind == "delivery_recorded"))
+                    && c.parameters.as_deref().is_none_or(|schema| {
+                        self.upstream.is_none()
+                            && c.kind == "tool"
+                            && m.allows("planner_tool")
+                            && ToolParameter::valid_schema(schema)
+                    })
                     && (if hook(&c.kind) {
                         (-100..=100).contains(&c.order.unwrap_or_default()) && m.allows(&c.kind)
                     } else if subscription(&c.kind) {
@@ -243,6 +266,8 @@ impl Package {
             })
             && m.capabilities.iter().all(|c| {
                 (matches!(c.as_str(), "reply" | "storage" | "log")
+                    || (c == "planner_tool"
+                        && m.components.iter().any(|entry| entry.parameters.is_some()))
                     || ((hook(c) || subscription(c))
                         && m.components.iter().any(|entry| &entry.kind == c)))
                     && capabilities.insert(c)
@@ -257,4 +282,50 @@ impl Package {
         }
         m.validate_config(&m.defaults())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn planner_tools_require_a_native_schema_and_matching_grant() {
+    let mut package = Package::example().unwrap();
+    let mut tool = json!({"kind":"tool", "name":"lookup", "description":"Look up a value."});
+    package.manifest.components = vec![serde_json::from_value(tool.clone()).unwrap()];
+    package.manifest.capabilities.clear();
+    package.validate().unwrap();
+    assert_eq!(
+        serde_json::to_value(&package.manifest.components[0]).unwrap(),
+        tool
+    );
+    tool["parameters"] = Value::Null;
+    assert!(serde_json::from_value::<Component>(tool).is_err());
+
+    package.manifest.capabilities.push("planner_tool".into());
+    assert!(package.validate().is_err());
+    package.manifest.components[0].parameters = Some(vec![]);
+    package.validate().unwrap();
+    package.manifest.capabilities.clear();
+    assert!(package.validate().is_err());
+    package.manifest.capabilities.push("planner_tool".into());
+    package.manifest.components[0].kind = "command".into();
+    assert!(package.validate().is_err());
+    package.manifest.components[0].kind = "tool".into();
+    let param = json!({"name":"key", "kind":"text", "description":"Key", "required":true});
+    package.manifest.components[0].parameters =
+        Some(serde_json::from_value(json!([param, param])).unwrap());
+    assert!(package.validate().is_err());
+    package.manifest.components[0].parameters =
+        Some(serde_json::from_value(json!([param])).unwrap());
+    package.validate().unwrap();
+
+    package.manifest.format = "maibot.plugin.v2".into();
+    package.upstream = Some(super::compat::Proof {
+        repository: String::new(),
+        original_sha256: String::new(),
+        modules: Default::default(),
+        commit: String::new(),
+        code_sha256: String::new(),
+        manifest_sha256: String::new(),
+        limitations: vec![],
+    });
+    assert!(package.validate().is_err());
 }

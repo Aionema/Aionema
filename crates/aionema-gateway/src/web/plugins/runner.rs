@@ -1,6 +1,7 @@
 //! Single-use worker for explicitly trusted code. Process separation and a
 //! clean environment limit accidental leakage. They do not sandbox Python.
 use super::{package::*, *};
+use aionema_runtime::ToolParameter;
 use serde::Serialize;
 use std::{
     io::{Read, Write},
@@ -28,6 +29,8 @@ with os.fdopen(os.dup(1),'wb') as pipe,open(os.devnull,'wb') as sink:
 const FAILURE: HostError =
     HostError::Bad("插件运行失败。请检查 Python 版本、插件入口、声明的能力与配置。");
 const INVALID: HostError = HostError::Bad("插件返回的内容超出授权或格式不正确，已拒绝结果。");
+pub(super) const INVALID_ARGUMENTS: HostError =
+    HostError::Bad("工具参数必须是符合清单的 JSON 对象。");
 pub(super) type Storage = std::collections::BTreeMap<String, String>;
 
 #[derive(Deserialize, Serialize)]
@@ -87,6 +90,7 @@ pub(super) struct Invocation<'a> {
     pub kind: &'a str,
     pub name: &'a str,
     pub text: &'a str,
+    pub arguments: Option<&'a Value>,
     pub roles: &'a [&'a str],
     pub group_id: Option<&'a str>,
     pub event: Option<&'a events::Notice>,
@@ -108,14 +112,32 @@ pub(super) fn run(
     } else {
         4096
     };
-    if !manifest.component(call.kind, call.name) || call.text.len() > limit {
+    let Some(component) = manifest
+        .find_component(call.kind, call.name)
+        .filter(|_| call.text.len() <= limit)
+    else {
         return Err(HostError::Bad(
             "请选择已注册的组件。消息和钩子输入上限为 16 KiB，其他组件为 4 KiB。",
         ));
+    };
+    // Package validation limits schemas to native tools with the planner grant.
+    let planner_tool = component.parameters.is_some();
+    match (component.parameters.as_deref(), call.arguments) {
+        (None, None) => {}
+        (Some(schema), Some(arguments))
+            if call.text.is_empty()
+                && call.roles.is_empty()
+                && call.group_id.is_none()
+                && (storage.is_empty() || manifest.allows("storage"))
+                && ToolParameter::valid_arguments(schema, arguments) => {}
+        _ => return Err(INVALID_ARGUMENTS),
     }
     let id = uuid::Uuid::new_v4().to_string();
     let mut request = json!({"protocol":1,"request_id":id,"action":"invoke",
         "kind":call.kind,"name":call.name,"text":call.text,"config":config,"storage":storage});
+    if let Some(arguments) = call.arguments {
+        request["arguments"] = arguments.clone();
+    }
     if observing != call.event.is_some() {
         return Err(INVALID);
     }
@@ -192,7 +214,11 @@ pub(super) fn run(
         || serde_json::to_vec(&result.storage)?.len() > 16384
         || result.logs.len() > 8
         || result.logs.iter().any(|s| s.len() > 512)
-        || (!hook(call.kind) && !result.text.is_empty() && !manifest.allows("reply"))
+        || (!hook(call.kind)
+            && !planner_tool
+            && !result.text.is_empty()
+            && !manifest.allows("reply"))
+        || (planner_tool && (!result.storage.is_empty() || !result.logs.is_empty()))
         || (!result.logs.is_empty() && !manifest.allows("log"))
         || (!result.storage.is_empty() && !manifest.allows("storage"))
         || ((hook(call.kind) || observing) && !result.storage.is_empty())

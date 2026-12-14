@@ -7,6 +7,9 @@ use aionema_memory::learning::{Hint, Learned, MediaRef};
 use aionema_memory::{Fact, SourceKind};
 use serde::{Deserialize, Serialize};
 
+mod tool;
+pub use tool::*;
+
 pub const EVENT_VERSION: u16 = 1;
 
 /// A host wake can revisit a deferred turn or open a quiet conversation.
@@ -223,6 +226,10 @@ pub struct ThreadView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatView {
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<PlannerTool>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub tool_result: Option<ToolResult>,
     /// Current speaker's open commitments. A timer carries just its selected item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commitments: Option<Vec<Commitment>>,
@@ -273,6 +280,17 @@ pub struct Context {
 }
 
 impl Context {
+    /// Only an ordinary, non-confidential message in this source may delegate.
+    pub fn allows_planner_tools(&self) -> bool {
+        crate::store::personality::ordinary_message(&self.question)
+            && self
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.recall_target.is_none())
+            && self.knowledge.is_empty()
+            && !aionema_memory::knowledge::confidential(&self.question.text)
+    }
+
     /// Keep direction separate from event-level erasure dependencies.
     pub(crate) fn reply_evidence(&self) -> Vec<String> {
         let mut ids = Vec::new();
@@ -388,6 +406,8 @@ pub enum CommitmentChange {
 }
 
 pub struct DecisionPlan {
+    /// An intermediate choice. Only a live ledger may continue the call.
+    pub tool: Option<ToolRequest>,
     pub commitments: Vec<CommitmentChange>,
     pub topic: Option<TopicView>,
     pub knowledge: Option<aionema_memory::knowledge::Candidate>,
@@ -447,6 +467,26 @@ pub trait Model {
         None
     }
 
+    /// Exact list offered to this call, in provider-visible order.
+    fn tool_menu(&self) -> &[PlannerTool] {
+        &[]
+    }
+
+    /// Verify that the exact plugin grant still holds outside the ledger lock.
+    fn tool_current(&self) -> bool {
+        false
+    }
+
+    /// Read one explicitly authorized tool and prepare its result for the
+    /// next quote and generation. No handler has implicit tool access.
+    fn read_tool(
+        &mut self,
+        _input: &Context,
+        _request: &ToolRequest,
+    ) -> Result<ToolEvidence, ToolStatus> {
+        Err(ToolStatus::Invalid)
+    }
+
     /// Pin the exact ledger view before a quote or a reserved planning call.
     fn planning_revision(&mut self, _revision: i64) {}
 
@@ -471,6 +511,7 @@ pub trait Model {
     fn plan(&mut self, input: &Context) -> Result<DecisionPlan, String> {
         let (choice, model) = self.decide_with_metadata(input)?;
         Ok(DecisionPlan {
+            tool: None,
             commitments: vec![],
             topic: input.chat.as_ref().and_then(|chat| chat.topic.clone()),
             choice,
@@ -533,6 +574,14 @@ pub enum Stage {
     Cancelled,
     /// An external planning attempt was claimed. No response is implied.
     ModelRequested,
+    /// First generation of a tool turn. No arguments or result text are stored.
+    ToolCall {
+        plugin: Option<String>,
+        name: Option<String>,
+        status: ToolStatus,
+        model_call: Box<ModelCall>,
+    },
+    ToolStopped(ToolStatus),
     /// One explicitly addressed plugin component was claimed on the local host.
     PluginRequested,
     /// An admitted message could not receive an authorized model decision.

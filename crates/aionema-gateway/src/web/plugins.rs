@@ -190,6 +190,20 @@ async fn invoke(
         };
         let install = prepare()?;
         let storage = runner::Storage::new();
+        let arguments = if install
+            .package()
+            .manifest
+            .find_component(&data.kind, &data.name)
+            .is_some_and(|c| c.parameters.is_some())
+        {
+            Some(if data.text.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&data.text).map_err(|_| runner::INVALID_ARGUMENTS)?
+            })
+        } else {
+            None
+        };
         let event = events::Notice::synthetic(&data.kind, &data.text)?;
         let history = data.kind == "filter_history";
         let roles = if history && !data.text.trim().is_empty() {
@@ -213,11 +227,12 @@ async fn invoke(
             runner::Invocation {
                 kind: &data.kind,
                 name: &data.name,
-                text: if history || data.kind == "delivery_recorded" {
+                text: if history || data.kind == "delivery_recorded" || arguments.is_some() {
                     ""
                 } else {
                     &data.text
                 },
+                arguments: arguments.as_ref(),
                 roles: &roles,
                 group_id: None,
                 event: event.as_ref(),
@@ -279,6 +294,7 @@ pub(super) fn plan(
             kind: "command",
             name: &claim.name,
             text: &claim.text,
+            arguments: None,
             roles: &[],
             group_id: None,
             event: None,

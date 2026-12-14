@@ -1,5 +1,5 @@
 //! Only the room-authorized affect summary crosses the model boundary.
-//! The provider chooses the action and authors any reply in one structured call.
+//! The external planner decides and writes the reply, optionally after one tool read.
 use super::{ApiModel, Context, ProviderError};
 use crate::{
     EventKind, InitiativeKind, ethos::daily::Readout, store::personality::PersonalityBasis,
@@ -62,6 +62,19 @@ impl Signal {
         instructions: &str,
     ) -> Result<(&'static str, String, String), ProviderError> {
         let template = match &context.question.kind {
+            _ if self.has_observations
+                && context
+                    .chat
+                    .as_ref()
+                    .is_some_and(|c| c.tool_result.is_some()) =>
+            {
+                "conversation-tool-answer-ethos-v1"
+            }
+            _ if self.has_observations
+                && context.chat.as_ref().is_some_and(|c| !c.tools.is_empty()) =>
+            {
+                "conversation-tools-ethos-v1"
+            }
             EventKind::Initiative {
                 reason: InitiativeKind::FollowUp,
                 ..

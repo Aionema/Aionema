@@ -98,6 +98,10 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 ## 插件市场 · Plugin marketplace
 
+**「我们攒了多少颗星？」** 启用星光插件后，Aster 可以自己查这个群的计数，再用自己的话回答。换个群，星星分开数，插件只装一次。[在 `alpha.25` 源码版试用规划工具](docs/guides/plugins.zh-CN.md#planner-tools)
+
+**“How many stars have we collected?”** With Starlight enabled, Aster can check the count for this chat and answer in its own words. Install once and each chat keeps its own stars. [Try planner tools in the `alpha.25` source build](docs/guides/plugins.en.md#planner-tools)
+
 **从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。用 SDK 0.1.0-alpha.25 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。在管理台预览，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
 
 **From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.25 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)

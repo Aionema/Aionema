@@ -1,4 +1,6 @@
 //! Owner-only local marketplace and synthetic commands. Never refresh the remote index.
+mod tools;
+
 use super::*;
 
 const LIST: &str = "/api/plugins?source=aionema&q=starlight";

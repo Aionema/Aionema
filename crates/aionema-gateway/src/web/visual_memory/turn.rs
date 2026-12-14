@@ -359,6 +359,7 @@ impl Model for VisualPlanner {
         plan.learning.clear();
         plan.knowledge = None;
         if self.request(ctx).is_err() {
+            plan.tool = None;
             plan.choice = Choice::Silence
         }
         Ok(plan)

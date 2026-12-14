@@ -50,7 +50,8 @@ impl Endpoint {
                 reader.read_line(&mut line).unwrap();
                 let gemini =
                     line.starts_with("POST /v1/models/") && line.contains(":generateContent ");
-                assert!(gemini || line.starts_with("POST /v1/chat/completions "));
+                let responses = line.starts_with("POST /v1/responses ");
+                assert!(gemini || responses || line.starts_with("POST /v1/chat/completions "));
                 let mut n = 0;
                 loop {
                     line.clear();
@@ -69,6 +70,8 @@ impl Endpoint {
                 let body: Value = serde_json::from_slice(&bytes).unwrap();
                 let system = if gemini {
                     &body["systemInstruction"]["parts"][0]["text"]
+                } else if responses {
+                    &body["instructions"]
                 } else {
                     &body["messages"][0]["content"]
                 };
@@ -98,6 +101,10 @@ impl Endpoint {
                 let reply=if reject.load(Ordering::Acquire) {json!({})}else if gemini{
                     json!({"modelVersion":format!("{name}-revision"),"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":choice.to_string()}]}}],
                         "usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":4,"totalTokenCount":16}})
+                }else if responses{
+                    json!({"model":format!("{name}-revision"),"status":"completed",
+                        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":choice.to_string()}]}],
+                        "usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}})
                 }else{json!({"model":format!("{name}-revision"),"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":choice.to_string()}}],
                     "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}})}.to_string();
                 let _ = write!(
@@ -122,6 +129,9 @@ impl Endpoint {
     pub(super) fn set_hold(&self, hold: bool) {
         self.hold.store(hold, Ordering::Release);
     }
+    pub(super) fn request(&self, index: usize) -> Value {
+        self.calls.lock().unwrap()[index].clone()
+    }
     pub(super) fn last_chat_context(&self) -> Value {
         let calls = self.calls.lock().unwrap();
         let body = calls.last().expect("an ordinary chat request");
@@ -130,7 +140,7 @@ impl Endpoint {
     pub(super) fn install(&self, h: &Host, name: &str) {
         self.install_protocol(h, name, "openai_compatible")
     }
-    fn install_protocol(&self, h: &Host, name: &str, protocol: &str) {
+    pub(super) fn install_protocol(&self, h: &Host, name: &str, protocol: &str) {
         let mut config =
             json!({"provider":protocol,"model":name,"base_url":self.url,"max_output_tokens":768});
         if protocol == "openai_compatible" {

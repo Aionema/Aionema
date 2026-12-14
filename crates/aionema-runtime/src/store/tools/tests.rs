@@ -1,0 +1,252 @@
+//! Strict scheduling against a synthetic planner and a second ledger connection.
+use super::*;
+use crate::{Choice, EventKind, PlannerTool, TokenQuote, TokenUsage};
+use aionema_life::{Audience, Grant, Scope};
+use std::cell::Cell;
+use std::result::Result as ModelResult;
+
+const NOW: Timestamp = Timestamp(1);
+const ID: &str = "question";
+
+fn input() -> chat::ChatInput {
+    chat::ChatInput {
+        scope: Scope {
+            platform: "console".into(),
+            account: "local".into(),
+            audience: Audience::Group,
+            conversation: "observatory".into(),
+            topic: None,
+        },
+        id: ID.into(),
+        speaker: "visitor".into(),
+        display: "Mira".into(),
+        text: "How many stars?".into(),
+        addressed: true,
+        platform_time: None,
+        attachment: None,
+        reply_to: None,
+        platform_fingerprint: None,
+        platform_media: None,
+    }
+}
+
+fn check_usage(state: &Snapshot, calls: u64, tokens: u64) {
+    let budget = state.budget().unwrap().unwrap();
+    let day = &budget.days[&0];
+    assert_eq!((day.calls, day.tokens), (calls, tokens));
+    assert_eq!(day.groups[0].scope, input().scope);
+    assert_eq!(day.groups[0].calls, calls);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Reply,
+    Repeat,
+    Recall,
+}
+
+struct Planner {
+    observer: Ledger,
+    menu: [PlannerTool; 1],
+    answer: Answer,
+    quotes: Cell<u64>,
+    calls: u64,
+    reads: u64,
+}
+
+impl Model for Planner {
+    fn hook_generation(&self) -> Option<&str> {
+        Some("fixture")
+    }
+
+    fn tool_menu(&self) -> &[PlannerTool] {
+        &self.menu
+    }
+
+    fn tool_current(&self) -> bool {
+        self.observer.snapshot().unwrap().allows_chat_hooks(ID)
+    }
+
+    fn read_tool(
+        &mut self,
+        _: &Context,
+        request: &ToolRequest,
+    ) -> ModelResult<ToolEvidence, ToolStatus> {
+        self.reads += 1;
+        assert_eq!((self.calls, self.reads), (1, 1));
+        let state = self.observer.snapshot().unwrap();
+        check_usage(&state, 1, 6);
+        assert!(!state.queued_reply(ID));
+        let tool = request.resolve(&self.menu).unwrap();
+        Ok(ToolEvidence {
+            plugin: tool.plugin.clone(),
+            name: tool.name.clone(),
+            sources: vec![],
+        })
+    }
+
+    fn token_quote(&self, _: &Context) -> ModelResult<TokenQuote, String> {
+        self.quotes.set(self.quotes.get() + 1);
+        assert_eq!(self.calls, self.reads);
+        Ok(TokenQuote {
+            input: if self.reads == 0 { 4 } else { 11 },
+            max_output: 6,
+        })
+    }
+
+    fn decide(&mut self, _: &Context) -> ModelResult<Choice, String> {
+        unreachable!()
+    }
+
+    fn plan(&mut self, ctx: &Context) -> ModelResult<DecisionPlan, String> {
+        self.calls += 1;
+        assert_eq!(self.quotes.get(), self.calls);
+        let first = self.calls == 1;
+        let (input, output, reserved) = if first { (4, 2, 10) } else { (11, 3, 23) };
+        check_usage(&self.observer.snapshot().unwrap(), self.calls, reserved);
+        if !first && self.answer == Answer::Recall {
+            let mut recall = ctx.question.clone();
+            recall.id = "recall".into();
+            recall.kind = EventKind::Withdraw {
+                question: ID.into(),
+            };
+            assert!(self.observer.recall_chat(recall, &NOW).unwrap());
+        }
+        let tool = (first || self.answer == Answer::Repeat).then(|| ToolRequest {
+            tool: 1,
+            arguments: serde_json::json!({}),
+        });
+        Ok(DecisionPlan {
+            choice: if tool.is_some() {
+                Choice::Silence
+            } else {
+                Choice::Reply("Seven.".into())
+            },
+            tool,
+            model: Some(ModelCall {
+                profile: "fixture".into(),
+                provider: "synthetic".into(),
+                requested_model: "fixed".into(),
+                returned_model: None,
+                template: "fixture".into(),
+                max_output_tokens: 6,
+                temperature: None,
+                reasoning_effort: None,
+                usage: TokenUsage {
+                    cached_input: None,
+                    input: Some(input),
+                    output: Some(output),
+                    total: Some(input + output),
+                },
+            }),
+            topic: None,
+            knowledge: None,
+            commitments: vec![],
+            learning: vec![],
+        })
+    }
+}
+
+fn run(answer: Answer, calls: u64, daily: u64, turn: u64) -> Snapshot {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life");
+    let birth = BirthProfile {
+        name: "Synthetic".into(),
+        source: "synthetic/tools".into(),
+        grants: vec![Grant {
+            scope: input().scope,
+            can_send: true,
+        }],
+    };
+    let mut db = Ledger::create(&path, birth, &NOW, Gate::MentionsOnly).unwrap();
+    db.transition(Lifecycle::Active, &NOW).unwrap();
+    let limits = attention::Limits {
+        retained_bytes: 100_000,
+        conversation_bytes: 80_000,
+        checkpoint_bytes: 200_000,
+        hot_bytes: 8192,
+        turn_tokens: turn,
+        online_tokens_per_day: daily,
+        calls_per_group_per_day: calls,
+        unaddressed_replies_per_group_per_day: 1,
+        background_jobs_per_day: 0,
+        background_tokens_per_day: 0,
+        batch_ms: 0,
+        window_ms: 1000,
+    };
+    db.configure_attention(attention::Policy::MentionsOnly, limits, &NOW)
+        .unwrap();
+    let profile = binding::ModelRef {
+        name: "fixture".into(),
+        generation: "one".into(),
+        provider: "synthetic".into(),
+        model: "fixed".into(),
+    };
+    db.select_room_model(&input().scope, 0, Some(profile), "owner", &NOW)
+        .unwrap();
+    let mut planner = Planner {
+        observer: Ledger::open(&path).unwrap(),
+        menu: [PlannerTool {
+            plugin: "demo.stars".into(),
+            name: "count".into(),
+            description: "Count stars.".into(),
+            parameters: vec![],
+        }],
+        answer,
+        quotes: Cell::new(0),
+        calls: 0,
+        reads: 0,
+    };
+    assert!(db.receive_chat(input(), &NOW).unwrap());
+    db.decide(ID, &NOW, &mut planner).unwrap();
+    let state = db.snapshot().unwrap();
+    assert!(!state.needs_plan(ID));
+    assert_eq!(planner.reads, 1);
+    assert!(!db.receive_chat(input(), &NOW).unwrap());
+    db.decide(ID, &NOW, &mut planner).unwrap();
+    assert_eq!(db.snapshot().unwrap().revision(), state.revision());
+    assert_eq!(planner.quotes.get(), 2);
+    state
+}
+
+#[test]
+fn each_generation_settles_before_reusing_the_turn_budget() {
+    // The second reservation fits exactly after releasing four unused tokens.
+    let state = run(Answer::Reply, 2, 23, 23);
+    check_usage(&state, 2, 20);
+    assert_eq!(state.queued_action(ID).unwrap().text, "Seven.");
+    assert!(state.trace().iter().any(|r| matches!(&r.stage,
+        Stage::ToolCall { status: ToolStatus::Requested, model_call, .. }
+            if model_call.usage.total == Some(6))));
+    assert!(state.trace().iter().any(|r| matches!(&r.stage,
+        Stage::Decision { model_call: Some(call), .. } if call.usage.total == Some(14))));
+}
+
+#[test]
+fn the_second_quote_must_fit_the_group_day_and_combined_turn_limits() {
+    for (calls, day, turn) in [(1, 23, 23), (2, 22, 23), (2, 23, 22)] {
+        let state = run(Answer::Reply, calls, day, turn);
+        check_usage(&state, 1, 6);
+        assert!(!state.queued_reply(ID));
+        assert_eq!(
+            state.trace().last().unwrap().stage,
+            Stage::ToolStopped(ToolStatus::Budget)
+        );
+    }
+}
+
+#[test]
+fn repeated_selection_and_inflight_recall_charge_both_calls_without_a_reply() {
+    for (answer, status) in [
+        (Answer::Repeat, ToolStatus::Repeated),
+        (Answer::Recall, ToolStatus::Stale),
+    ] {
+        let state = run(answer, 2, 23, 23);
+        check_usage(&state, 2, 20);
+        assert!(!state.queued_reply(ID));
+        assert_eq!(
+            state.trace().last().unwrap().stage,
+            Stage::ToolStopped(status)
+        );
+    }
+}

@@ -77,6 +77,9 @@
 !/sdk/python/tests/
 !/sdk/python/tests/test_sdk.py
 !/sdk/python/examples/
+!/sdk/python/examples/units/
+!/sdk/python/examples/units/manifest.json
+!/sdk/python/examples/units/plugin.py
 !/sdk/python/examples/observer/
 !/sdk/python/examples/observer/manifest.json
 !/sdk/python/examples/observer/plugin.py
@@ -105,6 +108,7 @@
 !/crates/aionema-gateway/tests/visual/corrections.rs
 !/crates/aionema-gateway/tests/plugins/
 !/crates/aionema-gateway/tests/plugins/mod.rs
+!/crates/aionema-gateway/tests/plugins/tools.rs
 !/assets/screens/plugins.png
 !/docs/guides/adapter.en.md
 !/docs/guides/adapter.zh-CN.md

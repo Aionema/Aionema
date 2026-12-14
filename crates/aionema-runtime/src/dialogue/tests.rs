@@ -819,6 +819,7 @@ fn corrections_commands_and_direct_chats_never_create_inferred_quotes() {
     assert!(
         s.validate_plan(
             &DecisionPlan {
+                tool: None,
                 commitments: vec![],
                 choice: Choice::Silence,
                 knowledge: None,

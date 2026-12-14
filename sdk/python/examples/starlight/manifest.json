@@ -9,7 +9,7 @@
   "tags": ["greeting", "计数", "example"],
   "components": [
     {"kind": "command", "name": "starlight", "description": "Greet someone and add stars."},
-    {"kind": "tool", "name": "count", "description": "Read the number of stars collected here."},
+    {"kind": "tool", "name": "count", "description": "Read the number of stars collected here.", "parameters": []},
     {"kind": "event", "name": "observe", "description": "Log receipt without retaining message text."}
   ],
   "settings": [
@@ -17,5 +17,5 @@
     {"key": "step", "label": "Stars per greeting 每次增加", "kind": "integer", "default": 1},
     {"key": "show_count", "label": "Show count 显示数量", "kind": "boolean", "default": true}
   ],
-  "capabilities": ["reply", "storage", "log"]
+  "capabilities": ["reply", "storage", "log", "planner_tool"]
 }

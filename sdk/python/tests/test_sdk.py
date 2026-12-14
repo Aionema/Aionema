@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "examples" / "starlight"
 HOOKS = ROOT / "examples" / "hooks"
 OBSERVER = ROOT / "examples" / "observer"
+UNITS = ROOT / "examples" / "units"
 
 
 def hook_request(kind):
@@ -31,7 +32,7 @@ class PluginTests(unittest.TestCase):
         self.assertRegex(__release__, r"^0\.\d+\.\d+-alpha\.\d+$")
         self.assertEqual(self.cli("--version").decode().strip(), __release__)
         self.assertEqual(__version__, __release__.replace("-alpha.", "a"))
-        for sample in (SAMPLE, HOOKS, OBSERVER):
+        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS):
             self.assertEqual(json.loads((sample / "manifest.json").read_bytes())["version"], __release__)
         with tempfile.TemporaryDirectory() as temp:
             wheel = build_wheel(temp)
@@ -97,13 +98,139 @@ class PluginTests(unittest.TestCase):
             self.assertEqual(result["text"], "晚安，Mira！")
             self.assertEqual(result["storage"], {"count": "3"})
             self.assertEqual(result["logs"], ["Star count updated."])
-            count = self.cli("run", target, "--kind", "tool", "--name", "count",
-                             "--storage", json.dumps(result["storage"]))
-            self.assertEqual(json.loads(count)["text"], "3")
+            count = json.loads(self.cli("run", target, "--kind", "tool", "--name", "count",
+                                        "--storage", json.dumps(result["storage"])))
+            self.assertEqual((count["text"], count["storage"], count["logs"]), ("3", {}, []))
+            self.cli("run", target, "--kind", "tool", "--arguments", '{"extra":1}', success=False)
+            self.cli("run", target, "--arguments", '{}', success=False)
             event = json.loads(self.cli("run", target, "--kind", "event", "--name", "observe"))
             self.assertEqual(event["text"], "")
             self.assertEqual(event["logs"], ["Chat observation received."])
             self.cli("run", target, "--config", '{"step":true}', success=False)
+
+    def test_planner_tool_parameters_are_explicit_and_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "units.aionema-plugin"
+            self.cli("pack", UNITS, "-o", path)
+            package = json.loads(path.read_bytes())
+            manifest = package["manifest"]
+            component = manifest["components"][0]
+            param = component["parameters"][0]
+
+            def check(success=False):
+                path.write_text(json.dumps(package), encoding="utf-8")
+                self.cli("check", path, success=success)
+
+            del component["parameters"]
+            check()
+            component["parameters"] = []
+            check(True)
+            manifest["capabilities"] = []
+            check()
+            manifest["capabilities"] = ["planner_tool"]
+            twelve = [dict(param, name=f"x{i}", description="星" * 66 + "!!") for i in range(12)]
+            component["parameters"] = twelve
+            check(True)
+            without_required = {k: v for k, v in param.items() if k != "required"}
+            for invalid in (None, {}, [param, param], [*twelve, param], [without_required]):
+                component["parameters"] = invalid
+                check()
+            for change in ({"kind": "strings"}, {"name": "Bad"}, {"required": 1},
+                           {"description": " "}, {"description": "星" * 67}, {"extra": True}):
+                component["parameters"] = [{**param, **change}]
+                check()
+            component.update(kind="command", parameters=[])
+            package["code"] = package["code"].replace("@plugin.tool", "@plugin.command")
+            check()
+
+    def test_packed_planner_tool_checks_arguments_before_execution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "units.aionema-plugin"
+            self.cli("pack", UNITS, "-o", path)
+            command = ("run", path, "--kind", "tool")
+            data = {"value": 5, "unit": "km"}
+            result = json.loads(self.cli(*command, "--arguments", json.dumps(data)))
+            self.assertEqual((result["text"], result["storage"], result["logs"]), ("3.11 mi", {}, []))
+            values = {"value": 1.5, "unit": "mi", "precision": 6, "show_unit": False}
+            result = json.loads(self.cli(*command, "--arguments", json.dumps(values)))
+            self.assertEqual(result["text"], "2.414016")
+            package = json.loads(path.read_bytes())
+            marker = Path(temp) / "unexpected-execution"
+            package["code"] = f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + package["code"]
+            path.write_text(json.dumps(package), encoding="utf-8")
+            self.cli(*command, success=False)
+            self.cli(*command, "--arguments", json.dumps(data), "--text", "hidden", success=False)
+            self.cli(*command, "--arguments", json.dumps(data), "--storage", '{"key":"v"}', success=False)
+            for invalid in ('[]', '{"value":1}', '{"value":1,"value":2,"unit":"mi"}',
+                            '{"value":1e999,"unit":"mi"}'):
+                self.cli(*command, "--arguments", invalid, success=False)
+            for change in ({"value": True}, {"value": 2**63}, {"precision": 1.0},
+                           {"precision": False}, {"show_unit": 1}, {"unit": None}, {"other": 1}):
+                self.cli(*command, "--arguments", json.dumps({**data, **change}), success=False)
+            self.assertFalse(marker.exists())
+
+    def test_planner_invocations_are_read_only_and_limit_encoded_argument_bytes(self):
+        plugin = Plugin()
+        request = {"protocol": 1, "request_id": "test", "action": "invoke", "kind": "tool",
+                   "name": "sample", "text": "", "config": {}, "storage": {"count": "7"}}
+
+        @plugin.tool("sample")
+        def count(ctx):
+            self.assertEqual(ctx.arguments, values)
+            with self.assertRaises(TypeError):
+                ctx.arguments["key"] = True
+            with self.assertRaises(PluginError):
+                ctx.storage["count"] = "8"
+            with self.assertRaises(PluginError):
+                del ctx.storage["count"]
+            with self.assertRaises(PluginError):
+                ctx.log("forbidden")
+            return ctx.storage["count"]
+
+        limit = {f"x{i}": "星" * 341 + "!" for i in range(3)}
+        limit["last"] = ""
+        length = len(json.dumps(limit, ensure_ascii=False, separators=(",", ":")).encode())
+        limit["last"] = "x" * (4096 - length)
+        for values in ({}, limit, {"min": -(2**63), "max": 2**63 - 1, "flag": True, "value": 0.125}):
+            result = plugin.invoke({**request, "arguments": values})
+            self.assertEqual((result["text"], result["storage"], result["logs"]), ("7", {}, []))
+        for bad in (None, [], {"x": []}, {"x": None}, {"x": float("inf")}, {"Bad": 0},
+                    {"x": -(2**63) - 1}, {"x": 2**63}, {"x": "星" * 342},
+                    {f"x{i}": i for i in range(13)}, {**limit, "last": limit["last"] + "!"}):
+            with self.assertRaises(PluginError):
+                plugin.invoke({**request, "arguments": bad})
+        with self.assertRaises(PluginError):
+            plugin.invoke({**request, "arguments": {}, "text": "unexpected"})
+
+    def test_manual_tools_keep_text_and_simulator_rejects_planner_side_effects(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "mixed.aionema-plugin"
+            self.cli("pack", SAMPLE, "-o", path)
+            package = json.loads(path.read_bytes())
+            package["manifest"]["components"].append(
+                {"kind": "tool", "name": "legacy", "description": "Manual only."})
+            code = package["code"] + '''
+@plugin.tool("legacy")
+def legacy(ctx):
+    assert not hasattr(ctx, "arguments")
+    ctx.storage["saved"] = ctx.text
+    ctx.log("saved")
+    return ctx.text
+'''
+            package["code"] = code
+            path.write_text(json.dumps(package), encoding="utf-8")
+            command = ("run", path, "--kind", "tool", "--name")
+            result = json.loads(self.cli(*command, "legacy", "--text", "hello"))
+            self.assertEqual((result["text"], result["storage"], result["logs"]),
+                             ("hello", {"saved": "hello"}, ["saved"]))
+            self.cli(*command, "legacy", "--arguments", "{}", success=False)
+            response = {"protocol": 1, "request_id": "local-simulation",
+                        "text": "7", "logs": [], "storage": {}}
+            for change in ({"logs": ["extra"]}, {"storage": {"count": "8"}}, {"blocked": True}):
+                frame = json.dumps({**response, **change}).encode() + b"\n"
+                package["code"] = code + f"\nplugin.serve = lambda pipe: pipe.write({frame!r})\n"
+                path.write_text(json.dumps(package), encoding="utf-8")
+                self.cli(*command, "count", "--arguments", "{}", success=False)
 
     def test_packed_observer_and_subscription_scaffolds(self):
         with tempfile.TemporaryDirectory() as temp:

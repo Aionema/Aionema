@@ -23,7 +23,7 @@ pub struct Limits {
     pub checkpoint_bytes: u64,
     /// Serialized hot topic entries; full observations remain in the native ledger.
     pub hot_bytes: u64,
-    /// Complete input plus reserved output tokens.
+    /// Entire turn: settled generations plus the next complete input and output reservation.
     pub turn_tokens: u64,
     pub online_tokens_per_day: u64,
     pub calls_per_group_per_day: u64,
@@ -117,6 +117,59 @@ fn day(at: i64) -> i64 {
 }
 fn size<T: Serialize>(v: &T) -> Result<u64> {
     Ok(serde_json::to_vec(v)?.len() as u64)
+}
+
+/// A reservation belongs to the UTC day the particular request was authorized.
+#[derive(Clone, Copy)]
+pub(super) struct Booking {
+    charged_day: i64,
+    reserved: u64,
+    quote: TokenQuote,
+}
+
+impl Booking {
+    pub(super) fn settle(
+        self,
+        attention: &mut Attention,
+        scope: &Scope,
+        usage: Option<&crate::TokenUsage>,
+        allowed: bool,
+    ) -> Result<(bool, u64)> {
+        let Self {
+            charged_day,
+            reserved,
+            quote,
+        } = self;
+        let actual = usage.and_then(|m| m.total);
+        let components = usage.and_then(|m| m.input?.checked_add(m.output?));
+        let mismatch = usage.is_some_and(|m| {
+            m.input.is_some_and(|n| n != quote.input)
+                || m.output.is_some_and(|n| n > quote.max_output)
+        }) || actual
+            .is_some_and(|n| n > reserved || components.is_some_and(|parts| n < parts));
+        let settlement = match (actual, components) {
+            (Some(total), Some(parts)) if mismatch => reserved.max(total).max(parts),
+            (Some(total), Some(_)) => total,
+            _ => reserved
+                .max(actual.unwrap_or(0))
+                .max(components.unwrap_or(0)),
+        };
+        {
+            let daily = attention
+                .days
+                .get_mut(&charged_day)
+                .ok_or(StoreError::Stale)?;
+            daily.tokens = daily.tokens.saturating_sub(reserved);
+            if allowed {
+                daily.tokens = daily.tokens.saturating_add(settlement);
+            } else {
+                daily.calls = daily.calls.saturating_sub(1);
+                let group = daily.group(scope);
+                group.calls = group.calls.saturating_sub(1);
+            }
+        }
+        Ok((mismatch, settlement))
+    }
 }
 
 impl Attention {
@@ -457,6 +510,28 @@ impl Attention {
             .filter_map(|m| subject.event(m).cloned())
             .collect();
         ctx
+    }
+
+    pub(super) fn book_tool_answer(
+        &mut self,
+        scope: &Scope,
+        at: i64,
+        quote: TokenQuote,
+        used: u64,
+    ) -> Option<Booking> {
+        if used
+            .checked_add(quote.input)?
+            .checked_add(quote.max_output)?
+            > self.limits.turn_tokens
+        {
+            return None;
+        }
+        let reserved = self.reserve(scope, at, quote)?;
+        Some(Booking {
+            charged_day: day(at),
+            reserved,
+            quote,
+        })
     }
 
     fn reserve(&mut self, scope: &Scope, at: i64, quote: TokenQuote) -> Option<u64> {
@@ -888,7 +963,7 @@ impl Ledger {
             };
             let current = a.topics.iter_mut().find(|t| t.root == id).unwrap();
             current.claim = Some(nonce.clone());
-            if initiative {
+            if initiative || hooks && personality::ordinary_message(&ctx.question) {
                 state
                     .subject
                     .log(at, id, Stage::ModelRequested, ctx.evidence());
@@ -898,7 +973,7 @@ impl Ledger {
         if hooks && reservation.is_err() {
             self.abandon_hook_claim(id, &nonce, clock)?;
         }
-        let Some((charged_day, reserved, reserved_revision)) = reservation? else {
+        let Some((charged_day, reserved, mut reserved_revision)) = reservation? else {
             return Ok(());
         };
         // A quote can perform network I/O. Check once more after the committed
@@ -937,10 +1012,11 @@ impl Ledger {
                     })
                 })
         };
-        let generated = if !allowed {
+        let mut generated = if !allowed {
             Err("planning authorization changed during reservation".to_owned())
         } else if let Some(reply) = control {
             Ok(crate::DecisionPlan {
+                tool: None,
                 commitments: vec![],
                 topic: None,
                 choice: Choice::Reply(reply.into()),
@@ -951,6 +1027,33 @@ impl Ledger {
         } else {
             model.plan(&ctx)
         };
+        let mut booking = (!host_operation).then_some(Booking {
+            charged_day,
+            reserved,
+            quote,
+        });
+        let mut tool_sources = None;
+        if let Ok(plan) = &generated {
+            if let Some(request) = &plan.tool {
+                let Some(step) = self.continue_tool(
+                    &ctx,
+                    plan,
+                    request,
+                    model,
+                    clock,
+                    reserved_revision,
+                    booking,
+                    topic.deadline,
+                )?
+                else {
+                    return Ok(());
+                };
+                generated = Ok(step.plan);
+                reserved_revision = step.revision;
+                booking = step.booking;
+                tool_sources = Some(step.evidence);
+            }
+        }
         let meter = generated
             .as_ref()
             .ok()
@@ -971,32 +1074,11 @@ impl Ledger {
             let authorized =
                 sources.current(state) && (!initiative || state.initiative_valid(id, at));
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
-            let usage = meter.as_ref();
-            let actual = usage.and_then(|m| m.total);
-            let components = usage.and_then(|m| m.input?.checked_add(m.output?));
-            let mismatch = usage.is_some_and(|m| {
-                m.input.is_some_and(|n| n != quote.input)
-                    || m.output.is_some_and(|n| n > quote.max_output)
-            }) || actual
-                .is_some_and(|n| n > reserved || components.is_some_and(|parts| n < parts));
-            let settlement = match (actual, components) {
-                (Some(total), Some(parts)) if mismatch => reserved.max(total).max(parts),
-                (Some(total), Some(_)) => total,
-                _ => reserved
-                    .max(actual.unwrap_or(0))
-                    .max(components.unwrap_or(0)),
+            let mismatch = if let Some(b) = booking {
+                b.settle(a, &topic.scope, meter.as_ref(), allowed)?.0
+            } else {
+                false
             };
-            if !host_operation {
-                let daily = a.days.get_mut(&charged_day).ok_or(StoreError::Stale)?;
-                daily.tokens = daily.tokens.saturating_sub(reserved);
-                if allowed {
-                    daily.tokens = daily.tokens.saturating_add(settlement);
-                } else {
-                    daily.calls = daily.calls.saturating_sub(1);
-                    let group = daily.group(&topic.scope);
-                    group.calls = group.calls.saturating_sub(1);
-                }
-            }
             let Some(i) = a
                 .topics
                 .iter()
@@ -1019,6 +1101,18 @@ impl Ledger {
                 || at >= a.topics[i].deadline
                 || Attention::context(&state.subject, &a.topics[i], at) != ctx
             {
+                if tool_sources.is_some() {
+                    if let Ok(ref p) = generated {
+                        if let Some(call) = &p.model {
+                            state.subject.log(
+                                at,
+                                id,
+                                Stage::DiscardedModelCall(Box::new(call.clone())),
+                                vec![id.into()],
+                            );
+                        }
+                    }
+                }
                 let reason = if at >= a.topics[i].deadline {
                     Stage::Expired
                 } else {
@@ -1038,6 +1132,22 @@ impl Ledger {
                 return Ok(((), true));
             };
             if mismatch {
+                if tool_sources.is_some() {
+                    if let Some(call) = plan.model {
+                        state.subject.log(
+                            at,
+                            id,
+                            Stage::DiscardedModelCall(Box::new(call)),
+                            vec![id.into()],
+                        );
+                    }
+                    state.subject.log(
+                        at,
+                        id,
+                        Stage::ToolStopped(crate::ToolStatus::Budget),
+                        vec![id.into()],
+                    );
+                }
                 a.remove(
                     &mut state.subject,
                     i,
@@ -1076,6 +1186,7 @@ impl Ledger {
             } else if !reply {
                 a.topics.remove(i);
             }
+            state.attach_tool(id, tool_sources);
             state.apply_commitments(id, changes, at);
             if rest {
                 Self::move_life(tx, state, Lifecycle::Resting, at)?;

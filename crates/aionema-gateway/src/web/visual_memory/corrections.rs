@@ -147,6 +147,8 @@ async fn context(
                     },
                 },
                 chat: Some(ChatView {
+                    tools: vec![],
+                    tool_result: None,
                     commitments: None,
                     topic: None,
                     follow_up_seconds: None,

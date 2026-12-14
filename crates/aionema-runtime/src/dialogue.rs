@@ -50,6 +50,8 @@ impl Subject {
                 .as_ref()
                 .map(|(id, p)| p.view(&event.scope.audience, id)),
             chat: Some(ChatView {
+                tools: vec![],
+                tool_result: None,
                 commitments,
                 topic: None,
                 follow_up_seconds: None,
@@ -219,6 +221,19 @@ impl Subject {
     }
 
     pub(super) fn validate_plan(&self, p: &DecisionPlan, c: &Context) -> Result<(), Error> {
+        if p.tool.is_some()
+            && (p.model.is_none()
+                || !store::personality::ordinary_message(&c.question)
+                || p.choice != Choice::Silence
+                || !p.commitments.is_empty()
+                || p.topic.is_some()
+                || !p.learning.is_empty()
+                || p.knowledge.is_some())
+        {
+            return Err(Error::Model(
+                "tool requests must be exclusive metered actions".into(),
+            ));
+        }
         if !p.commitments.is_empty()
             && (p.model.is_none()
                 || c.chat

@@ -37,6 +37,31 @@
 
 聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名或命令名为宿主保留的 `source`、`knowledge` 时请用完整命令。明确的插件命令由宿主直接分派，跳过普通聊天钩子。工具和未指定订阅类型的事件可在调试面板手工运行。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。[平台接入](platforms.zh-CN.md)
 
+<a id="planner-tools"></a>
+
+## 让模型自己查一次工具
+
+`alpha.25` 源码版支持原生规划工具。部署者在「插件」里确认该版本的权限后，同一个人格的所有会话都能使用插件，各来源的业务数据独立保存。
+
+1. 绑定[日常规划模型](providers.zh-CN.md)，安装并启用上面的星光插件。先发 `/starlight Mira`，再用普通消息问「我们这里攒了多少颗星？请查一下星光计数」。模型可以选择 `count`，用当前会话的计数回答，也可以不调用工具。
+2. 打开「会话 → 发言记录」，查找工具名、处理状态、模型调用次数及已知 tokens。调用成功时，第一次请求决定查什么，第二次把结果交给同一模型决定怎样回复或保持沉默。两次请求可能分别计费。插件返回的文字不会直接发到群里。
+3. 在另一个会话询问，检查计数是否独立。调试面板始终使用临时空存储，因此预览 `count` 仍返回 `0`。需要停止自动使用时，停用插件即可。
+
+**用参数写一个工具。** 打开 `sdk/python`，对照[距离换算清单](../../sdk/python/examples/units/manifest.json)和[处理函数](../../sdk/python/examples/units/plugin.py)，在本机运行下列命令。
+
+```sh
+python3 -m aionema_plugin check examples/units
+python3 -m aionema_plugin run examples/units --kind tool --name convert_distance --arguments '{"value":5,"unit":"km"}'
+python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
+```
+
+第二条命令输出的 `text` 应为 `3.11 mi`。导入生成的包，搜索 `demo.units`。安装并授权后，在「调试组件」里选 `convert_distance`，用 `{"value":5,"unit":"km"}` 试算。调试只在本机执行工具。要试用模型续答，在聊天里问「请用距离换算工具查一下，5 公里是多少英里？」
+
+- 在清单中声明 `planner_tool`，给 `kind: "tool"` 组件填写 `parameters`。零参数写 `[]`。省略参数声明的旧工具和目前兼容层的工具仍只供手动调试。
+- 每个工具最多 12 个参数。每项填写唯一的 `name`、`kind`、`description` 和布尔值 `required`。名称以小写字母开头，最多 48 个小写字母、数字或下划线。说明最多 200 个 UTF-8 字节。支持 `text`（最多 1024 字节）、`integer`（64 位有符号）、`number`（有限数值）和 `boolean`。参数对象最多 4096 字节，不能有额外字段。
+- `@plugin.tool("convert_distance")` 从 `ctx.arguments` 读参。工具获得插件配置和已授权的本插件、本来源存储快照，`ctx.text` 为空。返回非空文本，最多 4096 个 UTF-8 字节。工具调用不能提交存储变更或日志。只读约束适用于宿主接口，Python 进程仍具有运行账号的文件和网络权限。
+- 普通聊天按插件 ID 和组件名排序，最多提供 32 个工具，描述和参数清单合计上限 32 KiB。个人回忆、保密消息、使用跨会话共享资料的回合、平台控制命令和定时发言不提供工具。参数不合法、执行失败、授权变更、预算不足或重复请求工具时，本轮停止。[规划与计量验收](research.zh-CN.md#planner-tools)
+
 ## 在市场直装 MaiBot 插件
 
 1. 点击「同步 MaiBot 目录」。恒宇从 [Mai-with-u/plugin-repo](https://github.com/Mai-with-u/plugin-repo) 同步公开元数据。可以在本机按名称、ID、作者、描述或标签搜索。
@@ -104,11 +129,12 @@ python3 -m aionema_plugin run examples/starlight --kind tool --name count --stor
 python3 -m aionema_plugin run examples/starlight --kind event --name observe --text "A synthetic observation"
 ```
 
-每条命令独立运行。工具 `count` 返回的 `3` 来自显式传入的 `--storage`。处理函数从 `ctx.text` 获取输入。配置支持 `text`（最多 1024 个 UTF-8 字节）、`integer`（32 位有符号整数）、`boolean`、`number`（有限数值）和 `strings`。用同名方法读取，例如 `ctx.config.number("keep_ratio")` 和 `ctx.config.strings("blocked_terms")`。字符串数组在处理函数中为只读元组。管理台中用 JSON 字符串数组填写，如 `["[draft]","[internal]"]`，填 `[]` 清空。每个数组最多 64 项，每项最多 256 个 UTF-8 字节。完整配置最多 16 个字段，JSON 合计最多 128 KiB。
+每条命令独立运行。工具 `count` 返回的 `3` 来自显式传入的 `--storage`。命令从 `ctx.text` 获取输入，规划工具从 `ctx.arguments` 读取参数。配置支持 `text`（最多 1024 个 UTF-8 字节）、`integer`（32 位有符号整数）、`boolean`、`number`（有限数值）和 `strings`。用同名方法读取，例如 `ctx.config.number("keep_ratio")` 和 `ctx.config.strings("blocked_terms")`。字符串数组在处理函数中为只读元组。管理台中用 JSON 字符串数组填写，如 `["[draft]","[internal]"]`，填 `[]` 清空。每个数组最多 64 项，每项最多 256 个 UTF-8 字节。完整配置最多 16 个字段，JSON 合计最多 128 KiB。
 
 | 能力 | 用法和限制 |
 | --- | --- |
-| `reply` | 命令、工具或事件返回文本候选。输入和返回文本分别最多 4096 个 UTF-8 字节。 |
+| `planner_tool` | 允许带 `parameters` 的原生工具返回只读结果给外部模型。此结果无需 `reply` 权限。 |
+| `reply` | 命令、手动工具或事件返回文本候选。输入和返回文本分别最多 4096 个 UTF-8 字节。 |
 | `storage` | 通过 `ctx.storage` 提交字符串键值，最多 32 项，每个值最多 1024 字节，合计最多 16 KiB。 |
 | `log` | 通过 `ctx.log(...)` 记录调试信息，每次最多 8 条，每条最多 512 字节。 |
 

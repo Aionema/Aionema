@@ -118,6 +118,16 @@
     external: uiText("外部规划", "External planning"),
     local: uiText("本地规划", "Local planning"),
   };
+  const toolStatuses = {
+    invalid: uiText("请求无效", "Invalid request"),
+    failed: uiText("工具运行失败", "Tool failed"),
+    budget: uiText("预算不足", "Insufficient budget"),
+    stale: uiText("请求已失效", "Request expired"),
+    requested: uiText("已请求工具", "Tool requested"),
+    repeated: uiText("已拦截重复调用", "Repeat call blocked"),
+    completed: uiText("模型已完成规划", "Planning complete"),
+    unavailable: uiText("后续规划不可用", "Follow-up planning unavailable"),
+  };
   const totals = {
     messages: uiText("收件", "Messages"),
     planning: uiText("外部规划次数", "External planning attempts"),
@@ -454,6 +464,15 @@
         record.tokens != null ? count.format(record.tokens) + " tokens" : "",
       ].filter(Boolean);
       if (metadata.length) summary.append(el("p", metadata.join(" · "), "meta"));
+      if (record.tool) {
+        const { plugin, name, status, calls } = record.tool;
+        const details = [
+          uiText("工具", "Tool"), [plugin, name].filter(Boolean).join(" / "),
+          toolStatuses[status],
+          uiText(`模型调用 ${calls} 次`, calls === 1 ? "1 model call" : `${calls} model calls`),
+        ];
+        summary.append(el("p", details.filter(Boolean).join(" · "), "meta"));
+      }
       row.append(summary);
       const original = record.anchor || (record.kind === "chat" || store.messages.some((item) =>
         !item.from_subject && item.event === record.event) ? record.event : null);

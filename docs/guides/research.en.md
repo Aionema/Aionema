@@ -49,6 +49,21 @@ Distinguish a planner’s decline, a platform rejection and an uncertain receipt
 
 Check write authorization against the LifeId, policy version, revoked logins, and active research session. Also test a policy change while a model request is in flight. Moving to a different chat while the research grant is active still blocks writes to the daily Life-wide policy. Close research mode and refresh before changing it. [Console controls](chat.en.md#participation) · [Synthetic HTTP tests](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="planner-tools"></a>
+
+## Separate tool selection from the final answer
+
+Run these offline cases from the `alpha.25` source tree. The gateway cases need Python 3.10 or later on the host to exercise the worker. They use temporary Lives, real Python processes and loopback providers.
+
+```sh
+cargo test --locked --offline -p aionema-runtime --features ethos5m --lib store::tools::tests
+cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::tools
+```
+
+1. Compare OpenAI Responses, compatible Chat Completions and Gemini. All three carry Aionema’s JSON planning contract. The first request offers `chat.tools`. A choice of `{"choice":"tool","tool":1,"arguments":{}}` selects the first zero-argument tool. The next request retains the original question and includes the selected `chat.tool_result` without another menu.
+2. Inspect the first call, read-only execution, second call and final choice, including silence. Arguments and output travel in memory for this turn. The host records call metadata and source dependencies. The final choice cannot propose learning, knowledge or commitment updates. Compare a regular single-call turn.
+3. Strict scheduling settles the first generation, then quotes the second request with its actual result. The sample spends 6 tokens and reserves another 17. A turn limit of 23 allows the continuation. A limit of 22 stops it. Each call consumes a separate daily and group allowance. Compare **Reply log** and **Sources & usage** across duplicate delivery, worker failure, a grant change and recall. These checks cover protocol behavior. Measure selection quality separately on a live model. [Usage guide](plugins.en.md#planner-tools)
+
 <a id="commitments"></a>
 
 ## Check timing and ownership of commitments

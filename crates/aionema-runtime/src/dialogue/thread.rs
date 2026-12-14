@@ -52,6 +52,7 @@ impl<'a> Transcript<'a> {
             sources: BTreeSet::new(),
         };
         let mut replies = BTreeMap::new();
+        let mut tools = BTreeMap::new();
         let mut personality = BTreeMap::new();
         for row in &subject.trace {
             if before == Some(&row.event) && row.stage == Stage::Observed {
@@ -110,6 +111,13 @@ impl<'a> Transcript<'a> {
                         view.sources.insert(id);
                     }
                 }
+                Stage::ToolCall {
+                    plugin: Some(plugin),
+                    status: crate::ToolStatus::Requested,
+                    ..
+                } => {
+                    tools.insert(id, plugin.as_str());
+                }
                 Stage::Decision { choice, .. }
                     if choice.message().is_some() || row.topic.is_some() =>
                 {
@@ -125,6 +133,9 @@ impl<'a> Transcript<'a> {
                             .all(|p| view.has_source(&p.event))
                         && row.evidence.iter().enumerate().all(|(index, source)| {
                             view.has_source(source)
+                                || tools.get(id).is_some_and(|plugin| {
+                                    store::plugins::tool_source(subject, scope, source, plugin)
+                                })
                                 || subject
                                     .persona
                                     .as_ref()

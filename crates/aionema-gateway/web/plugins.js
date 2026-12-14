@@ -193,6 +193,7 @@
     uiText("其他", "Other");
   const permissions = {
     reply: uiText("在触发命令的会话回复", "Reply in the chat that triggered the command"),
+    planner_tool: uiText("允许规划模型调用只读工具", "Let the planner use read-only tools"),
     log: uiText("返回运行日志", "Return runtime logs"),
     storage: uiText("按来源读写插件数据", "Read and write plugin data by source"),
     "config.get": uiText("读取插件配置", "Read plugin settings"),
@@ -707,6 +708,59 @@
     section.append(el("h3", uiText("聊天钩子", "Chat hooks")), effects);
     body.append(section);
   }
+  // An empty schema declares a zero-argument tool. Omission keeps it manual.
+  const isPlannerTool = (item, c) =>
+    item.source === "aionema" &&
+    item.capabilities.includes("planner_tool") &&
+    c.kind === "tool" &&
+    Array.isArray(c.parameters);
+  const parameterTypes = {
+    text: { label: uiText("文本", "Text"), example: uiText("示例", "example") },
+    integer: { label: uiText("整数", "Integer"), example: 1 },
+    boolean: { label: uiText("布尔值", "Boolean"), example: true },
+    number: { label: uiText("数值", "Number"), example: 1.5 },
+  };
+  function toolAccess(item) {
+    const section = el("section");
+    section.id = "plugin-planner-tools";
+    section.append(
+      el("h3", uiText("日常聊天 · 只读工具", "Read-only chat tools")),
+      el(
+        "p",
+        item.capabilities.includes("storage")
+          ? uiText(
+              "工具可读取模型传入的参数、插件配置和本插件在当前来源的数据。",
+              "Tools can read the arguments chosen by the planner, plugin settings and this plugin’s data for the current source.",
+            )
+          : uiText(
+              "工具可读取模型传入的参数和插件配置。",
+              "Tools can read the arguments chosen by the planner and the plugin settings.",
+            ),
+        "small",
+      ),
+      el(
+        "p",
+        uiText(
+          "在 QQ、Telegram 和管理台中，外部规划模型每轮最多调用一次工具。恒宇将结果发回模型，由它决定是否回复。第二次模型请求可能产生费用。",
+          "In QQ, Telegram and console chats, the external planner can use one tool per turn. It receives the result in a second request to decide whether to reply. This request may incur a charge.",
+        ),
+        "small",
+      ),
+    );
+    return section;
+  }
+  function toolParameters(parameters) {
+    if (!parameters.length) return el("p", uiText("无参数", "No parameters"), "small");
+    const fields = el("dl", undefined, "plugin-meta");
+    for (const { name, kind, description, required } of parameters) {
+      const requirement = required ? uiText("必填", "Required") : uiText("选填", "Optional");
+      fields.append(
+        el("dt", name),
+        el("dd", [parameterTypes[kind].label, requirement, description].join(" · ")),
+      );
+    }
+    return fields;
+  }
   function observerStats(c, records) {
     const record = records?.find((r) => r.kind === c.kind && r.name === c.name);
     if (!record || !(record.completed || record.failed || record.dropped))
@@ -832,12 +886,16 @@
       );
     for (const c of components) {
       const row = el("div", undefined, "plugin-component");
+      const plannerTool = isPlannerTool(item, c);
       row.append(el("strong", componentName(c)));
       if (isHook(c.kind))
         row.append(el("span", uiText("顺序 ", "Order ") + (c.order ?? 0), "plugin-badge"));
-      if (c.kind === "tool" || c.kind === "event")
+      if (plannerTool)
+        row.append(el("span", uiText("规划工具 · 只读", "Planner tool · Read-only"), "plugin-badge"));
+      else if (c.kind === "tool" || c.kind === "event")
         row.append(el("span", uiText("仅调试", "Debug only"), "plugin-badge"));
       row.append(el("p", c.description, "small"));
+      if (plannerTool) row.append(toolParameters(c.parameters));
       if (c.kind === "command") {
         row.append(el("code", "/" + item.id + ":" + c.name));
         if (!["source", "knowledge"].includes(c.name))
@@ -1086,7 +1144,6 @@
       output = el("div");
     select.id = "plugin-component";
     text.id = "plugin-input";
-    text.rows = 3;
     text.autocomplete = "off";
     text.spellcheck = false;
     delivery.id = "plugin-delivery-status";
@@ -1170,6 +1227,7 @@
       erase();
       const component = d.item.components[select.selectedIndex];
       const { kind } = component;
+      const plannerTool = isPlannerTool(d.item, component);
       const receipt = kind === "delivery_recorded";
       delivery.hidden = !receipt;
       text.hidden = receipt;
@@ -1181,7 +1239,9 @@
         delivery.selectedIndex = 0;
       }
       inputLabel.htmlFor = receipt ? delivery.id : text.id;
-      inputLabel.textContent = trigger(kind)?.input ?? uiText("模拟输入", "Simulated input");
+      inputLabel.textContent = plannerTool
+        ? uiText("工具参数（JSON 对象，留空视为 {}）", "Arguments (JSON object, blank for {})")
+        : trigger(kind)?.input ?? uiText("模拟输入", "Simulated input");
       hint.textContent = isObserver(kind)
         ? uiText(
             "用合成事件和已保存的配置调试订阅。",
@@ -1191,17 +1251,20 @@
             "用已保存的配置和临时空存储试运行。结果仅在这里预览。",
             "Test with saved settings and empty temporary storage. Only this preview shows the result.",
           );
-      text.value = "";
+      if (plannerTool) {
+        const values = component.parameters.map((p) => [p.name, parameterTypes[p.kind].example]);
+        text.value = JSON.stringify(Object.fromEntries(values), null, 2);
+        text.rows = Math.min(10, Math.max(3, values.length + 2));
+      } else {
+        text.value = "";
+        text.rows = 3;
+      }
       text.placeholder = kind === "filter_history" ? "user,assistant,user" : "";
-      text.autocapitalize = kind === "filter_history" ? "none" : "sentences";
+      text.autocapitalize = plannerTool || kind === "filter_history" ? "none" : "sentences";
     };
     select.onchange();
     box.ontoggle = () => {
-      if (!box.open) {
-        erase();
-        text.value = "";
-        delivery.selectedIndex = 0;
-      }
+      if (!box.open) select.onchange();
     };
     fields.append(hint, componentLabel, select, inputLabel, text, delivery, run, output);
     box.append(el("summary", uiText("调试组件", "Test a component")), fields);
@@ -1263,6 +1326,8 @@
       );
       body.append(fields);
     }
+    const access = item.components.some((c) => isPlannerTool(item, c)) ? toolAccess(item) : null;
+    if (access) body.append(access);
     const actions = el("div", undefined, "rowhead plugin-actions");
     if (!item.installed && allowed && (s.python || item.source === "aionema"))
       actions.append(action(d, "install", uiText("安装", "Install"), "primary"));
@@ -1278,6 +1343,7 @@
         consent.type = "checkbox";
         consent.id = "plugin-consent";
         consent.autocomplete = "off";
+        if (access) consent.setAttribute("aria-describedby", access.id);
         d.consent = consent;
         const grant = el(
           "span",

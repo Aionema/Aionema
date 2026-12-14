@@ -37,6 +37,31 @@ Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → D
 
 In chat, use `/plugin-id:command arguments`. A unique enabled command also accepts `/starlight Mira` or `/birthday`. Use the qualified form for duplicate names and for commands named `source` or `knowledge`, which the host reserves. Explicit commands go directly to their handler and bypass ordinary chat hooks. Tools and events without an explicit subscription run in the debugger. For live platforms, bind an external model to the life and grant the originating conversation permission to send. [Platform setup](platforms.en.md)
 
+<a id="planner-tools"></a>
+
+## Let the planner look something up
+
+Native planner tools are available in the `alpha.25` source build. The deployer approves a version for the whole Life. Each source keeps its own plugin data.
+
+1. Bind a [daily planner](providers.en.md) and enable Starlight as described above. Send `/starlight Mira`, then ask “How many stars have we collected here? Check the Starlight counter.” The planner may choose `count` or answer without a tool.
+2. Open **Chat → Reply log** to see the tool, outcome, model request count and known tokens. The first request decides what to look up. A successful read sends the result to the same model in a second request. That model can answer in its own words or stay silent. Both calls can incur charges. The host never posts raw tool output directly.
+3. Ask in another chat to check that counters stay separate. The debugger uses temporary empty storage, so its `count` preview still returns `0`. Disable the plugin to stop automatic use.
+
+**Build a tool with parameters.** From `sdk/python`, compare the [distance manifest](../../sdk/python/examples/units/manifest.json) and [handler](../../sdk/python/examples/units/plugin.py), then run these commands locally.
+
+```sh
+python3 -m aionema_plugin check examples/units
+python3 -m aionema_plugin run examples/units --kind tool --name convert_distance --arguments '{"value":5,"unit":"km"}'
+python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
+```
+
+The second command should return `3.11 mi` in `text`. Import the package, search for `demo.units`, install it and review the grant. After enabling it, select `convert_distance` in the component debugger and try `{"value":5,"unit":"km"}`. Debugging runs the tool locally. To try the full model flow, ask “Use the distance converter to find out how many miles are in 5 km.”
+
+- Declare `planner_tool` in the manifest and add `parameters` to a `kind: "tool"` component. Use `[]` for zero arguments. Legacy tools without this field and current MaiBot bridge tools remain manual.
+- Each tool accepts up to 12 parameters. Provide a unique `name`, a `kind`, a `description` of up to 200 UTF-8 bytes and a boolean `required` for each one. Names start with a lowercase ASCII letter and contain up to 48 lowercase letters, digits or underscores. Types are `text` (up to 1024 bytes), `integer` (signed 64-bit), `number` (finite) and `boolean`. The argument object allows up to 4096 bytes and no extra fields.
+- A handler such as `@plugin.tool("convert_distance")` reads `ctx.arguments`. It receives its own settings and, if authorized, a read-only snapshot of its storage for this source. `ctx.text` is empty. Return nonblank text of up to 4096 UTF-8 bytes. Tool reads cannot submit storage updates or logs. These limits apply to the host interface. The Python process retains the operating account’s file and network access.
+- Ordinary planning offers up to 32 tools in plugin ID and component name order, with up to 32 KiB of descriptions and schemas. Personal recall, confidential messages, turns using shared material from other chats, control commands and scheduled messages omit tools. Invalid arguments, tool failures, grant changes, exhausted budgets and repeated tool requests stop the turn. [Check planning and usage](research.en.md#planner-tools)
+
 ## Install a MaiBot plugin
 
 1. Select **同步 MaiBot 目录** (Sync MaiBot catalog). Aionema fetches public metadata from [Mai-with-u/plugin-repo](https://github.com/Mai-with-u/plugin-repo). Search the local snapshot by name, ID, author, description or tag.
@@ -104,11 +129,12 @@ python3 -m aionema_plugin run examples/starlight --kind tool --name count --stor
 python3 -m aionema_plugin run examples/starlight --kind event --name observe --text "A synthetic observation"
 ```
 
-Each invocation runs independently. The tool returns 3 because you supplied it through `--storage`. Handlers receive input through `ctx.text`. Settings support `text` (1024 UTF-8 bytes), `integer` (signed 32-bit), `boolean`, `number` (finite) and `strings`. Use matching accessors such as `ctx.config.number("keep_ratio")` and `ctx.config.strings("blocked_terms")`. String lists arrive as immutable tuples. In the console, enter a JSON array such as `["[draft]","[internal]"]` or `[]` to clear it. Up to 64 strings of 256 UTF-8 bytes each are allowed. The complete configuration can contain up to 16 settings and 128 KiB of JSON.
+Each invocation runs independently. The tool returns 3 because you supplied it through `--storage`. Commands receive text in `ctx.text`. Planner tools receive typed values in `ctx.arguments`. Settings support `text` (1024 UTF-8 bytes), `integer` (signed 32-bit), `boolean`, `number` (finite) and `strings`. Use matching accessors such as `ctx.config.number("keep_ratio")` and `ctx.config.strings("blocked_terms")`. String lists arrive as immutable tuples. In the console, enter a JSON array such as `["[draft]","[internal]"]` or `[]` to clear it. Up to 64 strings of 256 UTF-8 bytes each are allowed. The complete configuration can contain up to 16 settings and 128 KiB of JSON.
 
 | Capability | Usage and limits |
 | --- | --- |
-| `reply` | Return a text candidate from a command, tool or event. Input and output each allow up to 4096 UTF-8 bytes. |
+| `planner_tool` | Allow native tools with `parameters` to return a read-only result to the planner. This result needs no `reply` permission. |
+| `reply` | Return a text candidate from a command, manual tool or event. Input and output each allow up to 4096 UTF-8 bytes. |
 | `storage` | Propose string values through `ctx.storage`. The limit is 32 keys, 1024 bytes per value and 16 KiB in total. |
 | `log` | Call `ctx.log(...)` up to eight times per invocation, with up to 512 bytes per entry. |
 

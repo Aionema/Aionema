@@ -1,0 +1,25 @@
+{
+  "format": "aionema.plugin.v1",
+  "id": "demo.units",
+  "name": "Distance converter 距离换算",
+  "version": "0.1.0-alpha.25",
+  "author": "Aionema",
+  "license": "AGPL-3.0-only",
+  "description": "Convert kilometres and miles locally with a read-only planner tool.",
+  "tags": ["units", "换算", "example"],
+  "components": [
+    {
+      "kind": "tool",
+      "name": "convert_distance",
+      "description": "Convert kilometres to miles or miles to kilometres.",
+      "parameters": [
+        {"name": "value", "kind": "number", "description": "Distance in the input unit.", "required": true},
+        {"name": "unit", "kind": "text", "description": "Input unit, km or mi.", "required": true},
+        {"name": "precision", "kind": "integer", "description": "Decimal places from 0 to 6. Defaults to 2.", "required": false},
+        {"name": "show_unit", "kind": "boolean", "description": "Include the output unit. Defaults to true.", "required": false}
+      ]
+    }
+  ],
+  "settings": [],
+  "capabilities": ["planner_tool"]
+}

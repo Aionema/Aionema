@@ -49,6 +49,21 @@ cargo test --locked -p aionema-gateway --test console participation::
 
 验证写权限时，分别检查同一个 LifeId 的版本、已撤销的登录、活动研究分支和模型在途期间的设置变更。研究会话仍在使用对应授权时，切换到另一个会话也无法修改日常全局节奏。关闭研究模式并刷新后再修改。[管理台用法](chat.zh-CN.md#participation) · [HTTP 合成用例](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="planner-tools"></a>
+
+## 分开核对工具选择和续答
+
+在 `alpha.25` 源码目录运行下面的离线用例。网关用例需要本机有 Python 3.10 或更新版本才能实际执行插件。测试使用临时主体、真实 Python 进程和回环服务。
+
+```sh
+cargo test --locked --offline -p aionema-runtime --features ethos5m --lib store::tools::tests
+cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::tools
+```
+
+1. 对照 OpenAI Responses、兼容 Chat Completions 和 Gemini。三种协议都使用恒宇的 JSON 规划约定。首轮 `chat.tools` 给出工具声明，模型用 `{"choice":"tool","tool":1,"arguments":{}}` 选择第一个零参工具。第二轮只带所选工具的 `chat.tool_result`，保留原始问题，不再提供工具清单。
+2. 核对第一次请求、只读执行、第二次请求与最终选择。第二次可以沉默。工具结果和参数只在本轮中传递，宿主保存调用元数据与来源依赖。续答不接收模型提出的学习、知识或约定写入。对比不使用工具时的一次普通请求。
+3. 严格调度先结算首轮，再按带实际结果的请求计算续答预留。合成样本首轮实耗 6，续答预留 17，整轮额度 23 可继续，22 会停止。两次请求分别占用当日与群调用额度。通过「发言记录」和「来源与用量」对照重复收件、执行失败、授权变更和撤回。模拟用例验证流程，真实模型能否正确选用工具需另测。[使用指南](plugins.zh-CN.md#planner-tools)
+
 <a id="commitments"></a>
 
 ## 核验约定的时间和归属

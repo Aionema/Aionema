@@ -124,7 +124,7 @@ def check_sdk():
     version = capture(sys.executable, "-B", "-S", "-m", "aionema_plugin", "--version", cwd=root)
     if version != VERSION:
         raise ValueError("The bundled Python SDK must match the preview version")
-    for name in ("starlight", "hooks", "observer"):
+    for name in ("starlight", "hooks", "observer", "units"):
         manifest = json.loads((root / "examples" / name / "manifest.json").read_bytes())
         if manifest["version"] != VERSION:
             raise ValueError(f"{name} must match the preview version")
@@ -151,7 +151,8 @@ def binary(output, platform, target, bin_dir):
                      "aionema_plugin/__main__.py", "examples/starlight/manifest.json",
                      "examples/starlight/plugin.py", "examples/hooks/manifest.json",
                      "examples/hooks/plugin.py", "examples/observer/manifest.json",
-                     "examples/observer/plugin.py"):
+                     "examples/observer/plugin.py", "examples/units/manifest.json",
+                     "examples/units/plugin.py"):
             (sdk / path).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / "sdk" / "python" / path, sdk / path)
         notices(folder, target)

@@ -3,7 +3,7 @@
 use super::*;
 use aionema_life::LifeId;
 use aionema_runtime::{
-    Stage, TokenUsage,
+    Stage, TokenUsage, ToolStatus,
     store::{
         Snapshot,
         participation::{Policy, Reason},
@@ -45,6 +45,18 @@ fn is_zero(v: &u64) -> bool {
 }
 
 #[derive(Serialize)]
+struct ToolDetail {
+    plugin: Option<String>,
+    name: Option<String>,
+    status: ToolStatus,
+    calls: u8,
+    #[serde(skip)]
+    first_at: i64,
+    #[serde(skip)]
+    first_tokens: Option<u64>,
+}
+
+#[derive(Serialize)]
 struct Record<'a> {
     event: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +69,8 @@ struct Record<'a> {
     outcome: &'static str,
     reason: Option<Reason>,
     tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<ToolDetail>,
     #[serde(skip)]
     request_at: Option<i64>,
     #[serde(skip)]
@@ -84,7 +98,42 @@ impl Record<'_> {
             Stage::ModelRequested => {
                 self.planner = "external";
                 self.request_at = Some(at);
+                if let Some(tool) = &mut self.tool {
+                    tool.calls = 2;
+                }
                 "planning"
+            }
+            Stage::ToolCall {
+                plugin,
+                name,
+                status,
+                model_call,
+            } => {
+                self.planner = "external";
+                self.tool = Some(ToolDetail {
+                    plugin: plugin.clone(),
+                    name: name.clone(),
+                    status: *status,
+                    calls: 1,
+                    first_at: self.request_at.take().unwrap_or(at),
+                    first_tokens: usage(&model_call.usage),
+                });
+                match status {
+                    ToolStatus::Requested => "planning",
+                    ToolStatus::Budget => "budget",
+                    ToolStatus::Stale => "changed",
+                    _ => "unavailable",
+                }
+            }
+            Stage::ToolStopped(status) => {
+                if let Some(tool) = &mut self.tool {
+                    tool.status = *status;
+                }
+                match status {
+                    ToolStatus::Stale => "changed",
+                    ToolStatus::Budget => "budget",
+                    _ => "unavailable",
+                }
             }
             Stage::PluginRequested => {
                 self.planner = "plugin";
@@ -93,6 +142,9 @@ impl Record<'_> {
             Stage::Decision {
                 choice, model_call, ..
             } => {
+                if let Some(tool) = &mut self.tool {
+                    tool.status = ToolStatus::Completed;
+                }
                 if let Some(call) = model_call {
                     self.planner = "external";
                     self.request_at.get_or_insert(at);
@@ -119,6 +171,9 @@ impl Record<'_> {
                 }
             }
             Stage::DiscardedModelCall(call) => {
+                if let Some(tool) = &mut self.tool {
+                    tool.status = ToolStatus::Stale;
+                }
                 self.planner = "external";
                 self.request_at.get_or_insert(at);
                 self.tokens = usage(&call.usage);
@@ -162,9 +217,17 @@ impl Record<'_> {
                 _ => {}
             }
         }
-        if self.request_at.is_some_and(|at| day(at) == day(now)) {
+        // Charge each request on its own UTC day, including a failed continuation.
+        let first = self.tool.as_ref().map(|t| (t.first_at, t.first_tokens));
+        for (requested, total) in first
+            .into_iter()
+            .chain(self.request_at.map(|at| (at, self.tokens)))
+        {
+            if day(requested) != day(now) {
+                continue;
+            }
             today.planning += 1;
-            if let Some(tokens) = self.tokens {
+            if let Some(tokens) = total {
                 today.known_tokens = today.known_tokens.saturating_add(tokens);
             } else {
                 today.unmetered += 1;
@@ -273,6 +336,7 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             outcome: "observed",
             reason: None,
             tokens: None,
+            tool: None,
             request_at: None,
             outcome_at: row.at,
         });
@@ -307,8 +371,11 @@ pub(super) fn usage_by_source(s: &Snapshot, now: i64) -> (Today, HashMap<&Scope,
 fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'a>>) {
     let mut records = records(s, Projection::Log(scope));
     let mut today = Today::default();
-    for record in &records {
+    for record in &mut records {
         record.count(&mut today, now);
+        if let Some(first) = record.tool.as_ref().and_then(|t| t.first_tokens) {
+            record.tokens = Some(first.saturating_add(record.tokens.unwrap_or(0)));
+        }
     }
     // Trace insertion order is authoritative, even at identical timestamps.
     records.reverse();

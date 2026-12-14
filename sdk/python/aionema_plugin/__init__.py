@@ -27,6 +27,7 @@ _KEY = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _OUTPUT_LIMIT = 64 * 1024
 _INPUT_LIMIT = 256 * 1024
 _CONFIG_LIMIT = 128 * 1024
+_MAX_PARAMETERS = 12
 _FIELDS = {"protocol", "request_id", "action", "kind", "name", "text", "config", "storage"}
 
 
@@ -51,12 +52,13 @@ def _key(value: object) -> str:
     return value
 
 
-_Setting = str | int | bool | float | tuple[str, ...]
+_Argument = str | int | bool | float
+_ARGUMENT_KINDS = {str: "text", int: "integer", bool: "boolean", float: "number"}
+_Setting = _Argument | tuple[str, ...]
 
 
 def _setting(value: object, kind: str | None = None) -> _Setting:
-    actual = {str: "text", int: "integer", bool: "boolean", float: "number",
-              list: "strings"}.get(type(value))
+    actual = "strings" if type(value) is list else _ARGUMENT_KINDS.get(type(value))
     if kind == "number" and actual == "integer":
         try:
             value = float(value)
@@ -105,7 +107,7 @@ def _encode(obj: object) -> bytes:
 
 
 class Storage(MutableMapping[str, str]):
-    """Private working copy. A successful response proposes the complete replacement."""
+    """Scoped snapshot. Only writable calls propose a complete replacement."""
 
     def __init__(self, values: Mapping[str, str], *, read_only: bool = False):
         _require(isinstance(values, Mapping) and len(values) <= 32, "storage allows 32 keys")
@@ -196,6 +198,14 @@ class Context:
     roles: tuple[str, ...] = ()
     group_id: str | None = None
     event: Event | None = None
+    _arguments: Mapping[str, _Argument] | None = None
+
+    @property
+    def arguments(self) -> Mapping[str, _Argument]:
+        """Read-only arguments supplied exclusively to planner tools."""
+        if self._arguments is None:
+            raise AttributeError("only planner tools receive arguments")
+        return self._arguments
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +252,37 @@ def _event_input(request: Mapping) -> Event:
 
 def _input_text(kind: str, value: object) -> str:
     return _text(value, 16384 if kind in _HOOKS or kind == "message_observed" else 4096, "input")
+
+
+def _tool_input(request: Mapping, parameters: list[dict] | None = None) -> Mapping[str, _Argument]:
+    """Check the wire format, plus the manifest when simulating the host."""
+    _require(request["text"] == "", "planner tools require empty text")
+    values = request["arguments"]
+    _require(type(values) is dict and len(values) <= _MAX_PARAMETERS,
+             f"expected an object with at most {_MAX_PARAMETERS} arguments")
+    kinds = {}
+    for name, value in values.items():
+        kind = _ARGUMENT_KINDS.get(type(value))
+        _require(kind is not None, "tool arguments must be text, integer, boolean or number")
+        kinds[_key(name)] = kind
+        if kind == "text":
+            _text(value, 1024, "text argument")
+        elif kind == "integer":
+            _require(-(2**63) <= value < 2**63, "integer argument must fit signed 64 bits")
+        elif kind == "number":
+            _require(math.isfinite(value), "number argument must be finite")
+    _require(len(_encode(values)) <= 4096, "tool arguments exceed 4096 bytes")
+    if parameters is not None:
+        for param in parameters:
+            name, expected = param["name"], param["kind"]
+            actual = kinds.pop(name, None)
+            if actual is None:
+                _require(not param["required"], f"missing required argument {name}")
+            else:
+                _require(actual == expected or (actual == "integer" and expected == "number"),
+                         f"argument {name} must be {expected}")
+        _require(not kinds, "unknown tool argument")
+    return MappingProxyType(values.copy())
 
 
 def _hook_input(request: Mapping) -> tuple[tuple[str, ...], str | None]:
@@ -305,7 +346,11 @@ class Plugin:
         return self._register("command", name)
 
     def tool(self, name: str) -> Callable[[Handler], Handler]:
-        """Register a tool returning a text result for the host."""
+        """Register a tool returning text.
+
+        Declare parameters and planner_tool in the manifest for read-only
+        planner calls via ctx.arguments. Manual tools receive ctx.text.
+        """
         return self._register("tool", name)
 
     def event(self, name: str, *, on: str | None = None) -> Callable[[Handler], Handler]:
@@ -327,7 +372,10 @@ class Plugin:
         _require(isinstance(request, Mapping), "expected an invocation object")
         is_hook = request.get("kind") in _HOOKS
         is_event = request.get("kind") in _EVENTS
+        is_planner = request.get("kind") == "tool" and "arguments" in request
         extra = {"hook"} if is_hook else {"event"} if is_event else set()
+        if is_planner:
+            extra.add("arguments")
         _require(request.keys() == _FIELDS | extra, "unexpected invocation fields")
         _require(type(request["protocol"]) is int and request["protocol"] == 1
                  and request["action"] == "invoke", "unsupported protocol or action")
@@ -339,17 +387,20 @@ class Plugin:
         _require(isinstance(config, Mapping) and len(config) <= 16, "invalid configuration")
         settings = Config(MappingProxyType({_key(k): _setting(v) for k, v in config.items()}))
         _require(len(_encode(dict(settings))) <= _CONFIG_LIMIT, "configuration exceeds 128 KiB")
-        storage = Storage(request["storage"], read_only=is_hook or is_event)
+        storage = Storage(request["storage"], read_only=is_hook or is_event or is_planner)
         roles, group_id = _hook_input(request) if is_hook else ((), None)
         event = _event_input(request) if is_event else None
+        arguments = _tool_input(request) if is_planner else None
         text = _input_text(kind, request["text"])
         logs: list[str] = []
 
         def log(message: str) -> None:
+            _require(not is_planner, "planner tools cannot log")
             _require(len(logs) < 8, "at most eight log entries are allowed")
             logs.append(_text(message, 512, "log entry"))
 
-        ctx = Context(request_id, kind, name, text, settings, storage, log, roles, group_id, event)
+        ctx = Context(request_id, kind, name, text, settings, storage, log,
+                      roles, group_id, event, _arguments=arguments)
         result = self._handlers[kind, name](ctx)
         if is_event:
             _require(result is None and not storage, "subscriptions must return None and leave storage empty")
@@ -357,7 +408,7 @@ class Plugin:
             "protocol": 1,
             "request_id": request_id,
             "text": "",
-            "storage": dict(storage),
+            "storage": {} if is_planner else dict(storage),
             "logs": logs,
         }
         if is_hook:

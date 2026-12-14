@@ -16,6 +16,24 @@ pub struct Observation {
 }
 
 impl Ledger {
+    // A grant can change twice while the provider runs. Match the exact
+    // observed sources, including authorized cross-chat evidence, against
+    // the durable per-source revocation watermark.
+    pub(super) fn plugin_revision_current(
+        db: &Connection,
+        revision: i64,
+        scope: &Scope,
+    ) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM journal WHERE revision=?1)
+             AND NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8))
+             AND NOT EXISTS(SELECT 1 FROM plugin_source_revocations WHERE room=?9 AND revision>?1)",
+            params![revision,participation::OPERATION,participation::PAUSE,initiative::SETTINGS,
+                initiative::AUTHORIZE,initiative::DISMISS,access::JOURNAL,access::REVOKE,crate::social::room_key(scope)],
+            |r|r.get(0),
+        )?)
+    }
+
     /// Validate a reserved chat hook against a single read snapshot. Pacing
     /// controls only constrain handoff and do not change the hook's inputs.
     pub fn chat_hook_current(
@@ -23,18 +41,32 @@ impl Ledger {
         life: LifeId,
         id: &str,
         revision: i64,
+        shared: &[String],
         clock: &impl Clock,
     ) -> Result<bool> {
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
         if state.birth().life_id != life
             || !state.allows_planning_hooks(id)
+            || state.subject.closed(id, clock.now()).is_some()
             || !state.initiative_valid(id, clock.now())
-            || (state.revision() != revision && !Self::participation_only(&tx, revision)?)
         {
             return Ok(false);
         }
         let event = state.event(id).ok_or(StoreError::Stale)?;
+        if state.revision() != revision {
+            if !Self::plugin_revision_current(&tx, revision, &event.scope)? {
+                return Ok(false);
+            }
+            for source in shared {
+                let Some(prior) = state.event(source) else {
+                    return Ok(false);
+                };
+                if !Self::plugin_revision_current(&tx, revision, &prior.scope)? {
+                    return Ok(false);
+                }
+            }
+        }
         Ok(!editor::locked(&tx, &event.scope, clock.now())?)
     }
 
@@ -174,6 +206,12 @@ fn allowed(s: &Subject, scope: &Scope, id: &str, plugin: &str) -> bool {
         && !s.social.superseded.contains_key(id)
 }
 
+pub(crate) fn tool_source(s: &Subject, scope: &Scope, id: &str, plugin: &str) -> bool {
+    allowed(s, scope, id, plugin)
+        && s.event(id)
+            .is_some_and(|e| !aionema_memory::knowledge::confidential(&e.text))
+}
+
 /// A storage-derived reply must keep its own inputs even when the plugin
 /// clears its keys. Both delivery transactions recheck this exact dependency set.
 pub(crate) fn sources_valid(subject: &Subject, queued: &crate::Queued) -> bool {
@@ -183,7 +221,16 @@ pub(crate) fn sources_valid(subject: &Subject, queued: &crate::Queued) -> bool {
         .filter(|e| matches!(e.kind, EventKind::Message { .. }))
         .and_then(|event| command(&event.text))
     else {
-        return queued.plugin_sources.is_empty() && queued.plugin_id.is_none();
+        return match queued.plugin_id.as_deref() {
+            None => queued.plugin_sources.is_empty(),
+            Some(plugin) => {
+                queued.hook_generation.is_some()
+                    && queued
+                        .plugin_sources
+                        .iter()
+                        .all(|source| tool_source(subject, &queued.action.scope, source, plugin))
+            }
+        };
     };
     let Some(plugin) = queued.plugin_id.as_deref() else {
         return false;
@@ -258,6 +305,41 @@ impl Ledger {
                 .execute("DELETE FROM plugin_command_state WHERE plugin=?1", [plugin])?;
         }
         Ok(())
+    }
+
+    /// Read an enabled tool owner's command state for this question only.
+    /// The caller must carry the returned sources through final handoff.
+    pub fn planner_tool_storage(
+        &self,
+        life: LifeId,
+        id: &str,
+        revision: i64,
+        plugin: &str,
+        generation: &str,
+        clock: &impl Clock,
+    ) -> Result<(Storage, Vec<String>)> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        let at = clock.now();
+        let event = state.event(id).ok_or(StoreError::Stale)?;
+        if state.birth().life_id != life
+            || !state.allows_chat_hooks(id)
+            || (state.revision() != revision
+                && !Self::plugin_revision_current(&tx, revision, &event.scope)?)
+            || state.subject.closed(id, at).is_some()
+            || editor::locked(&tx, &event.scope, at)?
+            || aionema_memory::knowledge::confidential(&event.text)
+        {
+            return Err(StoreError::Stale);
+        }
+        let (storage, sources) = memory(&tx, &state, &event.scope, plugin, generation)?;
+        if sources
+            .iter()
+            .any(|id| !tool_source(&state.subject, &event.scope, id, plugin))
+        {
+            return Err(StoreError::Stale);
+        }
+        Ok((storage, sources))
     }
 
     pub fn plugin_storage(&self, scope: &Scope, plugin: &str, generation: &str) -> Result<Storage> {

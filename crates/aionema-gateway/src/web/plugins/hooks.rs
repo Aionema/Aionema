@@ -2,6 +2,7 @@
 //! can change. Every call is made outside settings and ledger transactions.
 use super::{market::Install, package::*, *};
 use aionema_runtime::{DecisionPlan, TokenQuote, store::personality::PersonalityBasis};
+use aionema_runtime::{PlannerTool, ToolEvidence, ToolRequest, ToolResult, ToolStatus};
 use std::cell::OnceCell;
 
 pub(super) fn generation(items: &[Install]) -> Option<String> {
@@ -24,6 +25,7 @@ struct Chain<'a> {
     id: &'a str,
     generation: String,
     items: Vec<Install>,
+    shared: OnceCell<Vec<String>>,
 }
 
 impl Chain<'_> {
@@ -49,9 +51,14 @@ impl Chain<'_> {
     fn check(&self, revision: i64) -> Result<(), HostError> {
         self.app.settings()?.with_plugin_host(|conn| {
             let db = Ledger::open_read_only(life_path(&self.app.data))?;
-            if !db.chat_hook_current(self.life, self.id, revision, &WallClock)?
-                || generation(&market::hooks(conn, &self.life.to_string())?).as_ref()
-                    != Some(&self.generation)
+            if !db.chat_hook_current(
+                self.life,
+                self.id,
+                revision,
+                self.shared.get().ok_or(StoreError::Stale)?,
+                &WallClock,
+            )? || generation(&market::hooks(conn, &self.life.to_string())?).as_ref()
+                != Some(&self.generation)
             {
                 return Err(StoreError::Stale.into());
             }
@@ -73,6 +80,7 @@ impl Chain<'_> {
             owner,
             &runner::Storage::new(),
             runner::Invocation {
+                arguments: None,
                 kind: &c.kind,
                 name: &c.name,
                 text,
@@ -89,6 +97,15 @@ impl Chain<'_> {
         revision: i64,
         external: bool,
     ) -> Result<Context, HostError> {
+        self.shared
+            .set(
+                context
+                    .knowledge
+                    .iter()
+                    .flat_map(|k| k.permit.evidence.iter().cloned())
+                    .collect(),
+            )
+            .map_err(|_| StoreError::Stale)?;
         let mut request = context.clone();
         let chat = request.chat.as_mut().ok_or(HostError::Forbidden)?;
         for (owner, c) in self.stage("filter_history") {
@@ -132,6 +149,29 @@ impl Chain<'_> {
                         *reply_to = None;
                     }
                 }
+            }
+        }
+        if external && context.allows_planner_tools() {
+            let mut bytes = 0;
+            for (owner, component) in self.stage("tool") {
+                let Some(parameters) = &component.parameters else {
+                    continue;
+                };
+                let package = owner.package();
+                if package.upstream.is_some() || !package.manifest.allows("planner_tool") {
+                    return Err(HostError::Forbidden);
+                }
+                let tool = PlannerTool {
+                    plugin: owner.id().into(),
+                    name: component.name.clone(),
+                    description: component.description.clone(),
+                    parameters: parameters.clone(),
+                };
+                bytes += serde_json::to_vec(&tool)?.len();
+                if chat.tools.len() >= 32 || bytes > 32768 {
+                    break;
+                }
+                chat.tools.push(tool);
             }
         }
         if external {
@@ -208,6 +248,102 @@ impl<M: Model> Planner<'_, M> {
 }
 
 impl<M: Model> Model for Planner<'_, M> {
+    fn tool_current(&self) -> bool {
+        self.revision
+            .is_some_and(|revision| self.chain.check(revision).is_ok())
+    }
+
+    fn tool_menu(&self) -> &[PlannerTool] {
+        self.prepared
+            .get()
+            .and_then(|ctx| ctx.chat.as_ref())
+            .map_or(&[], |chat| chat.tools.as_slice())
+    }
+
+    fn read_tool(
+        &mut self,
+        input: &Context,
+        request: &ToolRequest,
+    ) -> Result<ToolEvidence, ToolStatus> {
+        let revision = self.prepare(input).map_err(|_| ToolStatus::Stale)?;
+        let tool = request
+            .resolve(self.tool_menu())
+            .ok_or(ToolStatus::Invalid)?;
+        let owner = self
+            .chain
+            .items
+            .iter()
+            .find(|i| {
+                i.id() == tool.plugin
+                    && i.enabled
+                    && i.package().upstream.is_none()
+                    && i.package().manifest.allows("planner_tool")
+            })
+            .ok_or(ToolStatus::Stale)?;
+        let (storage, sources) = if owner.package().manifest.allows("storage") {
+            Ledger::open_read_only(life_path(&self.chain.app.data))
+                .and_then(|db| {
+                    db.planner_tool_storage(
+                        self.chain.life,
+                        self.chain.id,
+                        revision,
+                        owner.id(),
+                        &owner.generation,
+                        &WallClock,
+                    )
+                })
+                .map_err(|_| ToolStatus::Stale)?
+        } else {
+            (runner::Storage::new(), vec![])
+        };
+        self.chain.check(revision).map_err(|_| ToolStatus::Stale)?;
+        let out = self
+            .chain
+            .app
+            .plugins
+            .execute(
+                owner,
+                &storage,
+                runner::Invocation {
+                    kind: "tool",
+                    name: &tool.name,
+                    arguments: Some(&request.arguments),
+                    text: "",
+                    roles: &[],
+                    group_id: None,
+                    event: None,
+                },
+            )
+            .map_err(|_| ToolStatus::Failed)?;
+        self.chain.check(revision).map_err(|_| ToolStatus::Stale)?;
+        if out.text.trim().is_empty() {
+            return Err(ToolStatus::Failed);
+        }
+        let evidence = ToolEvidence {
+            plugin: tool.plugin.clone(),
+            name: tool.name.clone(),
+            sources,
+        };
+        let result = ToolResult {
+            scope: input.question.scope.clone(),
+            plugin: tool.plugin.clone(),
+            name: tool.name.clone(),
+            arguments: request.arguments.clone(),
+            text: out.text,
+        };
+        // Reuse the filtered view without running any pre-plan hook again.
+        let chat = self
+            .prepared
+            .get_mut()
+            .and_then(|c| c.chat.as_mut())
+            .ok_or(ToolStatus::Stale)?;
+        chat.tools.clear();
+        chat.tool_result = Some(result);
+        chat.commitments = None;
+        chat.follow_up_seconds = None;
+        Ok(evidence)
+    }
+
     fn visual_basis(&self) -> Option<&aionema_runtime::VisualBasis> {
         self.model.visual_basis()
     }
@@ -233,6 +369,10 @@ impl<M: Model> Model for Planner<'_, M> {
         let revision = self.prepare(input)?;
         let prepared = self.prepared.get().expect("prepared");
         let mut plan = self.model.plan(prepared)?;
+        if plan.tool.is_some() {
+            // The ledger reserves a separate generation before any final reply.
+            return Ok(plan);
+        }
         if prepared
             .chat
             .as_ref()
@@ -275,6 +415,7 @@ pub(in crate::web) fn decide(
             id,
             life,
             items,
+            shared: OnceCell::new(),
             generation,
         };
         let mut planner = Planner {

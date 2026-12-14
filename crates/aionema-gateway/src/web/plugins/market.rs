@@ -96,14 +96,15 @@ pub(super) fn installed(
     .transpose()
 }
 
-/// Load only enabled hook owners. A disabled or command-only installation
-/// cannot affect an ordinary conversation or invalidate its delivery.
+/// Only enabled hooks and native planner tools participate in the generation.
+/// A manual tool on its own cannot invalidate an ordinary conversation.
 pub(super) fn hooks(c: &Connection, life: &str) -> Result<Vec<Install>, HostError> {
     let mut stmt = c.prepare(
         "SELECT plugin FROM plugin_installs WHERE life=?1 AND json_extract(record,'$.enabled')=1
-         AND EXISTS (SELECT 1 FROM json_each(record,'$.current.package.manifest.components')
-         WHERE json_extract(value,'$.kind') IN ('filter_history','before_plan','after_reply','before_send'))
-         ORDER BY plugin"
+         AND EXISTS (SELECT 1 FROM json_each(record,'$.current.package.manifest.capabilities')
+         WHERE value IN ('filter_history','before_plan','after_reply','before_send')
+         OR (value='planner_tool' AND json_extract(record,'$.source')='aionema'))
+         ORDER BY plugin",
     )?;
     let mut entries = Vec::new();
     for row in stmt.query_map([life], |r| r.get::<_, String>(0))? {

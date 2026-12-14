@@ -134,6 +134,7 @@
     ["相同 ID 的另一个来源已安装。请先核对来源并卸载旧包。", "A plugin with this ID is installed from another source. Verify the source and uninstall the old package first."],
     ["插件状态、确认或 Python 环境不满足该操作。", "Check the plugin status, required confirmation and Python environment."],
     ["插件设置的字段、类型或长度不符合清单。", "Check the setting names, types and lengths against the plugin manifest."],
+    ["工具参数必须是符合清单的 JSON 对象。", "Enter a JSON object that matches the tool’s declared parameters."],
     ["请检查插件清单、组件、权限、配置和源文件。每个注入点都要声明同名权限。", "Check the plugin manifest, components, permissions, settings and source files. Each hook needs a permission with the same name."],
     ["插件运行失败。请检查 Python 版本、插件入口、声明的能力与配置。", "Plugin execution failed. Check the Python version, entry point, declared capabilities and settings."],
     ["插件返回的内容超出授权或格式不正确，已拒绝结果。", "The host rejected the plugin result because its format was invalid or it exceeded the granted permissions."],

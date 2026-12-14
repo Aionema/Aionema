@@ -469,6 +469,8 @@ impl Subject {
                 )
             };
             ChatView {
+                tools: vec![],
+                tool_result: None,
                 commitments: self.commitment_context(question, view),
                 topic,
                 follow_up_seconds: self
@@ -597,6 +599,7 @@ impl Subject {
         let input_bytes = serde_json::to_vec(&context)?.len();
         let decision = if let Some(reply) = self.control_feedback(id) {
             DecisionPlan {
+                tool: None,
                 commitments: vec![],
                 topic: None,
                 choice: Choice::Reply(reply.into()),
@@ -628,6 +631,9 @@ impl Subject {
             return Ok(vec![]);
         }
         let turn = turn.ok_or(Error::InvalidEvent)?;
+        if turn.decision.tool.is_some() {
+            return Err(Error::Model("unresolved tool request".into()));
+        }
         let evidence = turn.context.evidence();
         if self.context(id, at) != turn.context {
             self.log(at, id, Stage::EvidenceChanged, evidence);
@@ -646,6 +652,7 @@ impl Subject {
         deadline: Option<i64>,
     ) -> Vec<CommitmentChange> {
         let DecisionPlan {
+            tool: _,
             commitments,
             topic,
             choice,

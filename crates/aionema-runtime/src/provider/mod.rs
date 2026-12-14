@@ -399,6 +399,21 @@ impl ApiModel {
             || context.dispositions.iter().any(|t| t.scope != *scope)
             || context.related.iter().any(|e| e.scope != *scope)
             || context.chat.as_ref().is_some_and(|c| {
+                if !c.tools.is_empty() || c.tool_result.is_some() {
+                    if !context.allows_planner_tools()
+                        || c.tools.len() > 32
+                        || c.tools.iter().any(|t| !t.valid())
+                        || c.tool_result.as_ref().is_some_and(|r| {
+                            !c.tools.is_empty()
+                                || r.scope != *scope
+                                || r.text.trim().is_empty()
+                                || r.text.len() > 4096
+                                || !r.arguments.is_object()
+                        })
+                    {
+                        return true;
+                    }
+                }
                 let commitment_anchor = match &context.question.kind {
                     EventKind::Initiative {
                         reason: crate::InitiativeKind::Commitment,
@@ -558,6 +573,18 @@ impl ApiModel {
         } else {
             instructions
         };
+        let tool_instructions;
+        let (template, instructions) = match context.chat.as_ref() {
+            Some(chat) if chat.tool_result.is_some() => {
+                tool_instructions = format!("{instructions}\n\n{}", wire::RESULT_RULES);
+                ("conversation-tool-answer-v1", tool_instructions.as_str())
+            }
+            Some(chat) if !chat.tools.is_empty() => {
+                tool_instructions = format!("{instructions}\n\n{}", wire::TOOL_RULES);
+                ("conversation-tools-v1", tool_instructions.as_str())
+            }
+            _ => (template, instructions),
+        };
         #[cfg(feature = "ethos5m")]
         if let Some(personality) = &self.personality {
             return personality.payload(context, instructions);
@@ -571,15 +598,29 @@ impl ApiModel {
         let (template, instructions, data) = self.chat_payload(context)?;
         let (answer, call) =
             self.generate(&context.question.scope, template, &instructions, &data)?;
-        let (choice, learning, knowledge, topic, mut commitments) = if let Some(chat) = context
-            .chat
-            .as_ref()
-            .filter(|_| !matches!(context.question.kind, EventKind::Initiative { .. }))
-        {
-            wire::chat_candidate(&answer, chat.topic.as_ref())?
-        } else {
-            (wire::candidate(&answer)?, vec![], None, None, vec![])
-        };
+        let (mut choice, mut learning, mut knowledge, topic, mut commitments, tool) =
+            if let Some(chat) = context
+                .chat
+                .as_ref()
+                .filter(|_| !matches!(context.question.kind, EventKind::Initiative { .. }))
+            {
+                match wire::chat_candidate(&answer, chat.topic.as_ref()) {
+                    Ok(choice) => choice,
+                    // Discard a malformed continuation without losing a valid
+                    // provider usage report or treating it as chosen silence.
+                    Err(_) if chat.tool_result.is_some() => (
+                        Choice::Silence,
+                        vec![],
+                        None,
+                        None,
+                        vec![],
+                        Some(crate::ToolRequest::invalid()),
+                    ),
+                    Err(e) => return Err(e),
+                }
+            } else {
+                (wire::candidate(&answer)?, vec![], None, None, vec![], None)
+            };
         if context
             .chat
             .as_ref()
@@ -587,7 +628,20 @@ impl ApiModel {
         {
             commitments.clear();
         }
+        if context
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.tool_result.is_some())
+        {
+            learning.clear();
+            knowledge = None;
+            commitments.clear();
+            if matches!(choice, Choice::Sticker { .. }) {
+                choice = Choice::Silence;
+            }
+        }
         Ok(DecisionPlan {
+            tool,
             commitments,
             choice,
             model: Some(call),

@@ -23,6 +23,7 @@ pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
 pub mod study;
+mod tools;
 pub mod visual;
 
 use super::{Birth, BirthProfile, Clock, Error, Event, Gate, Memory, Model, Subject, Trace};
@@ -755,7 +756,7 @@ impl Ledger {
             || (personality::ordinary_message(event)
                 && base.subject.external_profile(&scope).is_some());
         let reserved = external || model.hook_generation().is_some();
-        let (revision, started) = if reserved {
+        let (mut revision, started) = if reserved {
             // Consume the opportunity before calling a model or a hook. Only this
             // stack frame holds the right to settle. A crash cannot retry the call.
             let claim = self.change_in_room(clock, "claim_planning", &scope, |tx, state, at| {
@@ -803,7 +804,7 @@ impl Ledger {
         {
             return Err(StoreError::Stale);
         }
-        let turn = match base.subject.prepare_turn(id, started, model) {
+        let mut turn = match base.subject.prepare_turn(id, started, model) {
             Ok(turn) => turn,
             Err(error) => {
                 if reserved {
@@ -823,6 +824,27 @@ impl Ledger {
                 return Err(error.into());
             }
         };
+        let mut tool_sources = None;
+        if let Some(t) = turn.as_mut() {
+            if let Some(request) = &t.decision.tool {
+                let Some(step) = self.continue_tool(
+                    &t.context,
+                    &t.decision,
+                    request,
+                    model,
+                    clock,
+                    revision,
+                    None,
+                    i64::MAX,
+                )?
+                else {
+                    return Ok(());
+                };
+                revision = step.revision;
+                t.decision = step.plan;
+                tool_sources = Some(step.evidence);
+            }
+        }
         let accepted = self.change_in_room(clock, "decision", &scope, |tx, state, at| {
             if at < started {
                 return Err(Error::Clock.into());
@@ -863,6 +885,7 @@ impl Ledger {
             state.active()?;
             state.subject.check_time(at)?;
             let changes = state.subject.finish_turn(id, at, turn)?;
+            state.attach_tool(id, tool_sources);
             state.apply_commitments(id, changes, at);
             state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
