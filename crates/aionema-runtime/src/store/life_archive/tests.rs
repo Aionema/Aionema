@@ -86,6 +86,80 @@ fn roundtrip(db: &Ledger, path: &Path) -> Ledger {
 }
 
 #[test]
+fn restored_picture_receipts_require_a_new_grant_and_an_explicit_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = start(&tmp.path().join("source.db"));
+    let scope = room(Audience::Group);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let now = Timestamp(10);
+    db.receive_chat(
+        chat::ChatInput {
+            id: "image".into(),
+            scope: scope.clone(),
+            display: "Alex".into(),
+            speaker: "alex".into(),
+            text: "poster".into(),
+            addressed: true,
+            platform_time: Some(5),
+            attachment: Some(bytes.into_inner()),
+            platform_media: None,
+            platform_fingerprint: None,
+            reply_to: None,
+        },
+        &now,
+    )
+    .unwrap();
+    db.reset_visual(Some("old-grant"), &now).unwrap();
+    let spec = |key: &str| visual::rebuild::GrantSpec {
+        generation: key.into(),
+        image_generation: None,
+        semantic: false,
+        daily_limit: 10,
+    };
+    let old = spec("old-grant");
+    let plan = db.rebuild_preview(&old, &scope, 1, &now).unwrap();
+    db.start_rebuild(&old, &scope, 1, &plan.receipt, &now)
+        .unwrap();
+    let mut invalid = db.export_life_archive().unwrap();
+    invalid.records.get_mut("visual_origins").unwrap()[0][2] = Integer(1);
+    assert!(invalid.validated().is_err());
+    let mut restored = roundtrip(&db, &tmp.path().join("copy.db"));
+    assert!(restored.rebuild_job().unwrap().is_none());
+    assert_eq!(restored.visual_generations().unwrap(), (None, None));
+    assert!(restored.rebuild_preview(&old, &scope, 1, &now).is_err());
+    restored.reset_visual(Some("new-grant"), &now).unwrap();
+    let new = spec("new-grant");
+    assert!(
+        restored
+            .list_pictures("new-grant", &scope, "")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !restored
+            .eligible_visual("new-grant", &scope, "image", &now)
+            .unwrap()
+    );
+    assert!(
+        restored
+            .start_rebuild(&new, &scope, 1, &plan.receipt, &now)
+            .is_err()
+    );
+    let next = restored.rebuild_preview(&new, &scope, 1, &now).unwrap();
+    assert_eq!((next.selected, next.describe), (1, 1));
+    restored
+        .start_rebuild(&new, &scope, 1, &next.receipt, &now)
+        .unwrap();
+    assert!(matches!(
+        restored.claim_rebuild(&new, &now).unwrap().unwrap().input,
+        visual::rebuild::Input::Describe(_)
+    ));
+}
+
+#[test]
 fn restores_both_audiences_without_live_authority_or_queued_actions() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = start(&dir.path().join("source"));

@@ -84,6 +84,7 @@
 !/crates/aionema-gateway/tests/console.rs
 !/crates/aionema-gateway/tests/visual/
 !/crates/aionema-gateway/tests/visual/mod.rs
+!/crates/aionema-gateway/tests/visual/rebuild.rs
 !/crates/aionema-gateway/tests/plugins/
 !/crates/aionema-gateway/tests/plugins/mod.rs
 !/assets/screens/plugins.png

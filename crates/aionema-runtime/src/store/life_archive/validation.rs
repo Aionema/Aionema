@@ -150,6 +150,55 @@ fn origins(db: &Connection, s: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+/// Receipts must follow the actual order of first-hand observations. Old
+/// imports, withheld entries and simulated branch media cannot be promoted
+/// to historical inference inputs by adding a row to the portable table.
+fn picture_receipts(db: &Connection, head: &Snapshot) -> Result<BTreeSet<(String, String)>> {
+    let mut originals = BTreeSet::new();
+    let mut query = db.prepare(
+        "SELECT v.event,v.scope,v.revision,v.at,j.at,j.operation
+         FROM visual_origins v LEFT JOIN journal j ON j.revision=v.revision
+         ORDER BY v.revision",
+    )?;
+    let mut rows = query.query([])?;
+    let sources = visual::Sources::new(&head.subject);
+    let mut observed = head
+        .trace()
+        .iter()
+        .filter(|row| row.stage == Stage::Observed);
+    let mut previous = 0;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let event = head.event(&id).ok_or(StoreError::Format)?;
+        let EventKind::Message {
+            media: Some(media), ..
+        } = &event.kind
+        else {
+            return Err(StoreError::Format);
+        };
+        let room = row.get::<_, String>(1)?;
+        let trace = observed.find(|r| r.event == id).ok_or(StoreError::Format)?;
+        let revision: i64 = row.get(2)?;
+        require(
+            !head.is_shadow()
+                && head.lifecycle() != Lifecycle::Terminated
+                && sources.valid_origin(event)
+                && room == serde_json::to_string(&event.scope)?
+                && revision > previous
+                && revision <= head.revision()
+                && row.get::<_, i64>(3)? == trace.at
+                && row.get::<_, Option<i64>>(4)? == Some(trace.at)
+                && matches!(
+                    row.get::<_, Option<String>>(5)?.as_deref(),
+                    Some("observe" | "chat_observe")
+                ),
+        )?;
+        originals.insert((room, media.digest.clone()));
+        previous = revision;
+    }
+    Ok(originals)
+}
+
 pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
     let (entries, minimum, maximum): (i64, Option<i64>, Option<i64>) = db.query_row(
         "SELECT count(*),min(revision),max(revision) FROM journal",
@@ -204,18 +253,24 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
         }
     }
     let references = media_references(head)?;
+    let mut originals = picture_receipts(db, head)?;
     let mut q = db.prepare("SELECT scope,digest,mime,data FROM chat_media")?;
     let mut cur = q.query([])?;
     while let Some(row) = cur.next()? {
-        let scope: Scope = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        let media = chat::inspect(row.get_ref(3)?.as_blob().map_err(|_| StoreError::Format)?)?;
+        let room = row.get::<_, String>(0)?;
+        let scope: Scope = serde_json::from_str(&room)?;
+        let bytes = row.get_ref(3)?.as_blob().map_err(|_| StoreError::Format)?;
+        let media = chat::inspect(bytes)?;
+        let key = (room, media.digest.clone());
         require(
             head.subject.grant(&scope).is_some()
-                && references.contains(&(row.get::<_, String>(0)?, media.digest.clone()))
+                && references.contains(&key)
                 && media.digest == row.get::<_, String>(1)?
-                && media.mime == row.get::<_, String>(2)?,
+                && media.mime == row.get::<_, String>(2)?
+                && (!originals.remove(&key) || crate::provider::tasks::supports_task_image(bytes)),
         )?;
     }
+    require(originals.is_empty())?;
     snapshot::verify(db, head, head)?;
     if head.subject.continuation.is_some() {
         require(!head.is_shadow() && head.lifecycle() != Lifecycle::Terminated)?;

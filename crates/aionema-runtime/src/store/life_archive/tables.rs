@@ -24,6 +24,8 @@ pub(super) const TABLES: &[Table] = &[
     table!("checkpoints", "revision,snapshot", "IT"),
     table!("deliveries", "question,status", "TT"),
     table!("chat_media", "scope,digest,mime,data", "TTTB"),
+    // Original receipt only. No provider grants, worker jobs or indexes.
+    table!("visual_origins", "event,scope,revision,at", "TTII"),
     table!("platform_ingress", "event,scope,fingerprint", "TTT"),
     table!(
         "reflections",

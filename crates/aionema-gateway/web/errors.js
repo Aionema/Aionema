@@ -3,6 +3,9 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["请选择最近 1 至 1000 张图片。", "Choose between 1 and 1,000 recent pictures."],
+    ["请先启用图文记忆。", "Enable visual memory first."],
+    ["请先预览要重建的图片。", "Preview the pictures to rebuild first."],
     ["每日调用上限应为 1 至 10000。", "Set a daily limit of 1–10,000 calls."],
     ["请先绑定规划模型，并试测和应用所需的视觉或文字向量服务。", "Choose a planner and apply the required vision and text embedding services first."],
     ["图片检索条件过长。", "The picture search is too long."],

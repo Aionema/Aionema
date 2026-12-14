@@ -81,6 +81,7 @@ impl Ledger {
         if image_index::generation(&tx, generation)?.as_deref() == image_generation {
             return Ok(());
         }
+        rebuild::image_changed(&tx, generation)?;
         tx.execute(
             "DELETE FROM image_access WHERE visual_generation=?1",
             [generation],
@@ -119,7 +120,7 @@ impl Ledger {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let state = Self::read(&tx)?;
         let at = clock.now();
-        if limit == 0 || at < state.committed_at {
+        if limit == 0 || at < state.committed_at || rebuild::reserved(&tx, id)? {
             return Ok(false);
         }
         let Some(digest) =

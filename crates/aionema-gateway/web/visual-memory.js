@@ -2,6 +2,7 @@
 
 window.visualMemory = (() => {
   const path = "/api/visual-memory";
+  const rebuildPath = path + "/rebuild";
   const title = uiText("图文记忆", "Visual memory");
   const categories = {
     photo: uiText("照片", "Photo"),
@@ -22,10 +23,11 @@ window.visualMemory = (() => {
     return store.view === "models" && store.owner && canManageLife();
   }
   function active(s) {
-    return s === settings && canConfigure() && s.life === $("life-id").textContent;
+    return s === settings && canConfigure() && s.life === $("life-id").textContent && s.room === store.room;
   }
   function clearSettings() {
     settings?.controller.abort();
+    if (settings) clearRebuild(settings);
     settings = null;
     const panel = $("visual-settings");
     panel.hidden = true;
@@ -48,6 +50,9 @@ window.visualMemory = (() => {
   };
   document.addEventListener("aionema-session-ended", reset);
   window.addEventListener("pagehide", reset);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && canConfigure()) render();
+  });
 
   function totals(stats) {
     const list = el("dl", undefined, "visual-totals");
@@ -153,8 +158,8 @@ window.visualMemory = (() => {
     form.append(
       enabled.label,
       el("p", uiText(
-        "仅处理授权后该主体新收到的普通图片消息，默认限群聊。历史图片不补录。",
-        "Applies only to new image messages this Life receives after authorization. Group chats only by default.",
+        "日常授权用于主体启用后新收到的普通图片消息，默认限群聊。处理历史图片需另行授权。",
+        "Daily permissions cover new image messages this Life receives after authorization. Group chats only by default. Historical images require separate approval.",
       ), "small"),
       options, approval, feedback,
     );
@@ -227,6 +232,7 @@ window.visualMemory = (() => {
   async function update(s, body) {
     if (!active(s) || s.busy) return;
     s.busy = true;
+    clearRebuild(s);
     const panel = $("visual-settings");
     panel.inert = true;
     panel.setAttribute("aria-busy", "true");
@@ -236,6 +242,7 @@ window.visualMemory = (() => {
       if (!active(s)) return;
       if (data.life !== s.life) return clearSettings();
       edit(s, data, !!body);
+      renderRebuild(s, data);
     } catch (error) {
       if (!active(s)) return;
       if (error.status === 401 || error.status === 403) return clearSettings();
@@ -269,8 +276,357 @@ window.visualMemory = (() => {
     content.append(el("p", uiText("正在读取授权…", "Loading permissions…"), "small"));
     panel.replaceChildren(heading, content);
     panel.hidden = false;
-    settings = { life: $("life-id").textContent, content, controller: new AbortController() };
+    settings = { life: $("life-id").textContent, room: store.room, content, controller: new AbortController() };
     return update(settings);
+  }
+
+  function clearRebuild(s) {
+    const r = s.rebuild;
+    if (!r) return;
+    s.rebuild = null;
+    clearTimeout(r.timer);
+    r.controller?.abort();
+    r.card.remove();
+  }
+  function rebuilding(r) {
+    return active(r.settings) && r.settings.rebuild === r;
+  }
+  function rebuildMetrics(values) {
+    const list = el("dl", undefined, "visual-rebuild-metrics");
+    const format = new Intl.NumberFormat(uiLocale());
+    for (const [label, value] of values) {
+      const cell = el("div");
+      cell.append(el("dt", label), el("dd", format.format(value)));
+      list.append(cell);
+    }
+    return list;
+  }
+  function rebuildSource(id) {
+    const room = store.rooms.find((room) => room.id === id);
+    return room ? roomLabel(room) : uiText("来源已不可用", "Source unavailable");
+  }
+  const rebuildStates = {
+    running: [uiText("运行中", "Running"), ["pause", "cancel"]],
+    paused: [uiText("已暂停", "Paused"), ["resume", "cancel"]],
+    budget: [uiText("今日额度已用完", "Daily limit reached"), ["resume", "cancel"]],
+    interrupted: [uiText("已中断", "Interrupted"), ["resume", "cancel"]],
+    failed: [uiText("失败", "Failed"), ["retry", "cancel"]],
+    completed: [uiText("已完成并发布索引", "Completed and published"), []],
+    cancelled: [uiText("已取消，暂存结果已丢弃", "Cancelled and staged results discarded"), []],
+  };
+  const rebuildErrors = {
+    request_failed: uiText("模型服务调用失败。", "A model request failed."),
+    interrupted: uiText("服务停止前有请求尚未完成。", "A request was in flight when processing stopped."),
+    budget: uiText("每日额度按 UTC 重置。额度恢复后可继续。", "The daily allowance resets at midnight UTC. Resume when calls are available."),
+    paused: uiText("可以继续此任务。", "You can resume this job."),
+    grant_changed: uiText("服务或授权已变化。", "Model services or permissions changed."),
+    source_busy: uiText("来源暂时无法处理，稍后可继续。", "The source is temporarily busy. Resume later."),
+    source_changed: uiText("来源资料在重建期间已变化。", "Source data changed during the rebuild."),
+  };
+  function rebuildCanCreate(r) {
+    return r.job === null || ["completed", "cancelled"].includes(r.job?.status);
+  }
+  function syncRebuild(r) {
+    const showForm = rebuildCanCreate(r);
+    r.form.hidden = !showForm;
+    r.previewCard.hidden = !showForm || !r.preview;
+    r.source.disabled = r.limit.disabled = r.busy || !r.hasSources;
+    r.previewButton.disabled = r.busy || !r.hasSources || !r.source.value || !r.limit.validity.valid;
+    r.confirm.input.disabled = r.busy || !r.preview?.selected || !r.preview?.receipt;
+    r.start.disabled = r.confirm.input.disabled || !r.confirm.input.checked;
+    r.refresh.disabled = r.busy;
+    r.card.setAttribute("aria-busy", String(r.busy));
+    const permitted = rebuildStates[r.job?.status]?.[1] ?? [];
+    for (const [action, control] of Object.entries(r.controls)) {
+      control.hidden = !permitted.includes(action);
+      control.disabled = r.busy;
+    }
+  }
+  function setRebuildNote(r, message, error = false) {
+    r.note.className = error ? "feedback" : "small";
+    r.note.textContent = message;
+  }
+  function showRebuildJob(r, job) {
+    const old = r.job;
+    r.job = job;
+    r.jobCard.hidden = !job;
+    if (!job) return;
+    const label = rebuildStates[job.status]?.[0] ?? job.status;
+    if (r.jobName.textContent !== label) r.jobName.textContent = label;
+    if (!old || old.id !== job.id || old.room !== job.room || old.limit !== job.limit) {
+      r.jobSource.textContent = uiText("来源 · ", "Source · ") + rebuildSource(job.room) +
+        uiText(` · 最近 ${job.limit} 张图片`, ` · Latest ${job.limit} images`);
+    }
+    if (!old || ["total", "done", "failed", "skipped", "used"].some((key) => old[key] !== job[key])) {
+      r.progress.max = Math.max(1, job.total);
+      r.progress.value = Math.min(job.total, job.done + job.failed + job.skipped);
+      r.jobMetrics.replaceChildren(rebuildMetrics([
+        [uiText("待处理总数", "Total items"), job.total],
+        [uiText("已处理", "Processed"), job.done],
+        [uiText("失败", "Failed"), job.failed],
+        [uiText("跳过", "Skipped"), job.skipped],
+        [uiText("已用调用", "Calls used"), job.used],
+      ]));
+    }
+    const code = job.error || (job.status === "budget" ? "budget" : "");
+    const message = (Object.hasOwn(rebuildErrors, code) ? rebuildErrors[code] : uiError(code)) || "";
+    if (r.jobNote.textContent !== message) r.jobNote.textContent = message;
+    r.jobNote.className = job.status === "failed" ? "feedback" : "small";
+  }
+  function discardRebuildPreview(r) {
+    r.preview = null;
+    r.previewDetails.replaceChildren();
+    r.confirm.input.checked = false;
+  }
+  function showRebuildPreview(r, preview) {
+    r.preview = preview;
+    const format = new Intl.NumberFormat(uiLocale());
+    const services = el("dl", undefined, "visual-services");
+    for (const [key, label, count, text] of [
+      ["vision", uiText("视觉理解", "Vision"), preview.describe, false],
+      ["embedding", uiText("文字向量", "Text embeddings"), preview.text, true],
+      ["image_embedding", uiText("图片向量", "Image embeddings"), preview.image, false],
+    ]) {
+      const detail = el("dd");
+      const model = preview.models?.[key];
+      const n = format.format(count);
+      detail.append(el("strong", preview[key] || uiText("未使用", "Unused")));
+      if (model && model !== preview[key]) detail.append(el("span", model, "small"));
+      detail.append(el("span", text
+        ? uiText(`最多 ${n} 条图文记录，包含描述、图中文字、分类、标签和配文。`, `Up to ${n} visual records with descriptions, visible text, categories, tags and captions.`)
+        : uiText(`最多 ${n} 张原图。`, `Up to ${n} original images.`), "small"));
+      services.append(el("dt", label), detail);
+    }
+    r.previewDetails.replaceChildren(
+      el("p", uiText("资料来源 · ", "Source · ") + rebuildSource(preview.room), "small"),
+      rebuildMetrics([
+        [uiText("可用历史图片", "Eligible historical images"), preview.eligible],
+        [uiText("所选最近图片数", "Recent image limit"), preview.limit],
+        [uiText("需补齐索引", "Images to index"), preview.selected],
+        [uiText("预计调用上限", "Maximum calls for this job"), preview.calls],
+        [uiText("主体每日上限", "Life’s daily call limit"), r.policy.daily_limit],
+        [uiText("今日剩余调用", "Calls left today"), preview.remaining],
+      ]),
+      services,
+    );
+    if (preview.calls > preview.remaining) {
+      r.previewDetails.append(el("p", uiText(
+        "额度用完后任务会等待，额度恢复后可手动继续。",
+        "The job will wait when it reaches the daily limit. Resume when calls are available.",
+      ), "small"));
+    }
+    if (preview.selected === 0) {
+      r.previewDetails.append(el("p", uiText("这个范围内没有需要补齐的图片索引。", "No images in this window need indexing."), "small"));
+    }
+    r.startApproval.hidden = !preview.selected || !preview.receipt;
+  }
+  function scheduleRebuild(r, delay = 5000) {
+    clearTimeout(r.timer);
+    if (rebuilding(r) && !document.hidden && r.job?.status === "running") {
+      r.timer = setTimeout(() => requestRebuild(r, undefined, true), delay);
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    const r = settings?.rebuild;
+    if (!r || !rebuilding(r)) return;
+    clearTimeout(r.timer);
+    if (!document.hidden && !r.controller && r.job?.status === "running") requestRebuild(r, undefined, true);
+  });
+  async function requestRebuild(r, body, background = false) {
+    if (!rebuilding(r) || r.busy || (background && document.hidden)) return;
+    clearTimeout(r.timer);
+    r.controller?.abort();
+    const controller = new AbortController();
+    r.controller = controller;
+    const current = () => rebuilding(r) && r.controller === controller;
+    r.busy = !background;
+    let failed = false;
+    if (!background) {
+      const progress = !body
+        ? uiText("正在读取重建状态…", "Loading rebuild status…")
+        : body.action === "preview"
+          ? uiText("正在本机预览…", "Preparing local preview…")
+          : uiText("正在提交重建操作…", "Submitting rebuild action…");
+      setRebuildNote(r, progress);
+      syncRebuild(r);
+    }
+    try {
+      const response = await request(rebuildPath, body ? "POST" : "GET", body, controller.signal);
+      const data = await response.json();
+      if (!current()) return;
+      if (data.life !== r.settings.life) return clearSettings();
+      if (body?.action === "preview") {
+        if (data.preview.room !== body.room || data.preview.limit !== body.limit) {
+          throw new Error(uiText("预览范围已变化，请重新预览。", "The preview scope changed. Preview it again."));
+        }
+        showRebuildPreview(r, data.preview);
+      } else {
+        showRebuildJob(r, data.job);
+        // Refresh counters without replacing a partially edited grant form.
+        if (data.stats) {
+          r.settings.content.querySelector(".visual-totals")?.replaceWith(totals(data.stats));
+        }
+        if (!rebuildCanCreate(r)) discardRebuildPreview(r);
+      }
+      if (!background || r.pollFailed) setRebuildNote(r, "");
+      r.pollFailed = false;
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401 || (error.status === 403 && !body)) return clearSettings();
+      failed = true;
+      r.pollFailed = background;
+      const message = error.status === 409
+        ? uiText("任务、来源或授权已变化。请刷新状态。若要重新预览，请先重新读取授权。", "The job, source or permissions changed. Refresh the status. Reload permissions before requesting another preview.")
+        : uiError(error.message);
+      setRebuildNote(r, message, true);
+    } finally {
+      if (current()) {
+        r.busy = false;
+        r.controller = null;
+        syncRebuild(r);
+        if (!failed && body?.action === "preview") r.previewTitle.focus();
+        scheduleRebuild(r, failed ? 10000 : 5000);
+      }
+    }
+  }
+  function rebuildAction(r, action) {
+    if (!rebuilding(r) || r.busy || !rebuildStates[r.job?.status]?.[1].includes(action)) return;
+    const { id, version, status } = r.job;
+    let confirm = "";
+    if (action === "cancel") {
+      confirm = uiText("取消任务并丢弃暂存的索引结果？", "Cancel the job and discard its staged index entries?");
+    } else if (action === "retry" || (action === "resume" && status === "interrupted")) {
+      confirm = uiText(
+        "重试未完成的请求可能再次调用服务并产生费用。继续？",
+        "Retrying unfinished requests may call the services again and incur charges. Continue?",
+      );
+    }
+    if (confirm && !window.confirm(confirm)) return;
+    requestRebuild(r, { life: r.settings.life, action, id, version, confirm: true });
+  }
+  function renderRebuild(s, policy) {
+    const card = el("section", undefined, "platform-card visual-rebuild");
+    card.id = "visual-rebuild";
+    const heading = el("h2", uiText("历史索引重建", "Rebuild historical index"));
+    heading.id = "visual-rebuild-title";
+    card.setAttribute("aria-labelledby", heading.id);
+    const refresh = button(uiText("刷新任务状态", "Refresh job status"), () => requestRebuild(r));
+    const head = el("div", undefined, "rowhead");
+    head.append(heading, refresh);
+    const note = el("p", undefined, "small");
+    note.setAttribute("role", "status");
+    const jobCard = el("div", undefined, "visual-rebuild-job");
+    jobCard.hidden = true;
+    const jobName = el("h3");
+    jobName.setAttribute("aria-live", "polite");
+    const jobSource = el("p", undefined, "small");
+    const progress = el("progress");
+    progress.setAttribute("aria-label", uiText("历史图片处理进度", "Historical image processing progress"));
+    const jobMetrics = el("div");
+    const jobNote = el("p", undefined, "small");
+    const actions = el("div", undefined, "rowhead visual-rebuild-actions");
+    const controls = {
+      pause: button(uiText("暂停", "Pause"), () => rebuildAction(r, "pause")),
+      resume: button(uiText("继续", "Resume"), () => rebuildAction(r, "resume"), "primary"),
+      retry: button(uiText("重试失败项", "Retry failed items"), () => rebuildAction(r, "retry"), "primary"),
+      cancel: button(uiText("取消任务", "Cancel job"), () => rebuildAction(r, "cancel")),
+    };
+    actions.append(...Object.values(controls));
+    jobCard.append(jobName, jobSource, progress, jobMetrics, jobNote, actions);
+    const form = el("form", undefined, "visual-rebuild-form");
+    form.autocomplete = "off";
+    const source = el("select");
+    source.required = true;
+    const sourceLabel = el("label");
+    const hintOption = el("option", uiText("选择一个获准会话", "Choose an authorized chat"));
+    hintOption.value = "";
+    source.append(hintOption);
+    const rooms = policy.enabled ? store.rooms.filter((room) =>
+      room.scope.audience === "group" || (policy.allow_direct && room.scope.audience === "direct"),
+    ) : [];
+    for (const room of rooms) {
+      const option = el("option", roomLabel(room));
+      option.value = room.id;
+      source.append(option);
+    }
+    sourceLabel.append(el("span", uiText("历史图片来源", "Historical image source")), source);
+    const limitLabel = el("label");
+    const limit = el("input");
+    limit.type = "number";
+    limit.inputMode = "numeric";
+    limit.required = true;
+    limit.min = 1;
+    limit.max = 1000;
+    limit.value = 50;
+    limitLabel.append(el("span", uiText("最近图片数（1–1,000）", "Recent images (1–1,000)")), limit);
+    const previewButton = el("button", uiText("在本机预览", "Preview locally"));
+    previewButton.type = "submit";
+    form.append(sourceLabel, limitLabel, previewButton);
+    const previewCard = el("div", undefined, "visual-rebuild-preview");
+    const previewTitle = el("h3", uiText("本机预览", "Local preview"));
+    previewTitle.tabIndex = -1;
+    const previewDetails = el("div");
+    const startApproval = el("div", undefined, "visual-rebuild-approval");
+    const confirm = check("rebuild-confirm", uiText(
+      "我授权按此预览把所列历史图片和图文记录发送给对应服务。调用可能产生费用。",
+      "I authorize sending the historical images and visual records listed in this preview to the specified services. Charges may apply.",
+    ));
+    const start = button(uiText("授权并启动重建", "Authorize and start rebuild"), () => {
+      if (!rebuilding(r) || r.busy || !rebuildCanCreate(r) || !r.preview || r.start.disabled) return;
+      if (r.preview.room !== source.value || r.preview.limit !== limit.valueAsNumber) return;
+      const { receipt, room, limit: count } = r.preview;
+      discardRebuildPreview(r);
+      requestRebuild(r, {
+        action: "start", life: policy.life, version: policy.version, token: policy.token,
+        room, limit: count, receipt, confirm: true,
+      });
+    }, "primary");
+    startApproval.append(confirm.label, start);
+    previewCard.append(previewTitle, previewDetails, startApproval);
+    card.append(
+      head,
+      el("p", uiText(
+        "从一个获准会话补齐缺失的图片描述与向量，复用仍有效的结果。索引在任务完成后统一发布。",
+        "Fill in missing image descriptions and vectors from one authorized chat. Existing valid results are reused. The index is published when the job finishes.",
+      )),
+      el("p", uiText(
+        "模型服务与每日额度由整个主体共享。历史图片需在此单独授权。",
+        "Model services and the daily allowance are shared across this Life. Approve historical images separately here.",
+      ), "small"),
+      note, jobCard, form,
+    );
+    if (!rooms.length) {
+      const unavailable = el("p", policy.enabled
+        ? uiText("暂无符合图文授权的会话。", "No chats match the current visual memory permissions.")
+        : uiText("请先保存图文记忆的日常服务授权。", "Authorize the daily visual memory services first."), "small");
+      form.append(unavailable);
+    }
+    card.append(previewCard);
+    const r = {
+      settings: s, policy, card, note, jobCard, jobName, jobSource, progress, jobMetrics, jobNote,
+      refresh, controls, form, hasSources: rooms.length > 0, source, limit, previewButton,
+      previewCard, previewTitle, previewDetails, startApproval, confirm, start,
+    };
+    function changePreviewScope() {
+      discardRebuildPreview(r);
+      setRebuildNote(r, "");
+      syncRebuild(r);
+    }
+    source.onchange = limit.oninput = changePreviewScope;
+    confirm.input.oninput = () => syncRebuild(r);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (!rebuilding(r) || r.busy || !rebuildCanCreate(r) || r.previewButton.disabled || !form.reportValidity()) return;
+      discardRebuildPreview(r);
+      requestRebuild(r, {
+        action: "preview", life: policy.life, version: policy.version, token: policy.token,
+        room: source.value, limit: limit.valueAsNumber,
+      });
+    };
+    s.rebuild = r;
+    syncRebuild(r);
+    $("visual-settings").after(card);
+    requestRebuild(r);
   }
 
   // Browsing is scoped to the signed-in chat, independently of deployer access.

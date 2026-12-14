@@ -45,7 +45,7 @@ Administrators can open an isolated editing branch from the catalog. [Research e
 
 ## Ask Aster about a picture and find the original caption
 
-**Visual memory starts off.** The deployer authorizes it for the entire LifeId. Administrators can inspect pictures in chats they can access. Processing starts with new ordinary image messages after authorization. Earlier images and imported archives stay out of the index. Direct messages require a separate opt-in.
+**Visual memory starts off.** The deployer authorizes it for the entire LifeId. Administrators can inspect pictures in chats they can access. Daily processing starts with new ordinary image messages after authorization. Rebuilding earlier images requires separate confirmation. Direct messages require a separate opt-in.
 
 1. In **Models → Planning & replies**, assign an external model. Under **Model tasks → Vision**, choose a service, select **Test**, review the result and select **Apply**. To find images using different wording, also test and apply **Text embeddings**.
 2. As the deployer, open **Models → Visual memory** and select **Enable visual memory**. Group chats are included by default. Choose **Include direct messages** or **Text semantic search** as needed and set a daily call limit. Check which services will receive images, observations and queries. Tick the authorization box and select **Authorize and save**. Tests and live calls can incur charges. [Data sent to each service and how calls are counted](providers.en.md#visual-memory)
@@ -57,9 +57,21 @@ Administrators can open an isolated editing branch from the catalog. [Research e
 
 **Find a picture manually.** Open **Learning → Visual memory** in the current chat, enter “North gate” and choose **Search locally**. It finds exact phrases regardless of case in captions, descriptions, visible text, category terms such as `screenshot`, and tags. Search text can contain up to 512 UTF-8 bytes. The host shows up to 50 recent matches and makes zero model calls. **Filter by message** narrows the view to one source. **Clear filters** restores the recent pictures in this chat.
 
-**Find similar images.** Choose **Find similar images** on a record in **Learning → Visual memory**. **Same file** identifies other messages in the same chat with identical image bytes, even with different captions. To also compare images by appearance, test and apply **Image embeddings**, then authorize **Similar image search** in **Models → Visual memory**. Image indexing starts with new images after authorization. The results show the query image and up to 50 other matches. A **Visual similarity** score is a cosine value. Compare the originals and their captions to confirm a match. **Clear filters** returns to the recent pictures. The search uses the local index and makes zero model calls.
+**Find similar images.** Choose **Find similar images** on a record in **Learning → Visual memory**. **Same file** identifies other messages in the same chat with identical image bytes, even with different captions. To also compare images by appearance, test and apply **Image embeddings**, then authorize **Similar image search** in **Models → Visual memory**. New images become eligible after authorization. A historical rebuild can fill in missing vectors for earlier images. The results show the query image and up to 50 other matches. A **Visual similarity** score is a cosine value. Compare the originals and their captions to confirm a match. **Clear filters** returns to the recent pictures. The search uses the local index and makes zero model calls.
 
-**Withdraw a source or disable the feature.** When Aionema receives a withdrawal, correction, confidentiality hold or erasure, it retires the affected descriptions and vectors. Disabling visual memory, changing direct message access or toggling text semantic search clears this Life’s index and keeps the original chat images. Turning off **Similar image search** alone clears the image vectors and keeps descriptions and text vectors. Changing only the daily limit preserves the index. Re-enabling starts with new messages. Provider retention policies still apply to content already sent.
+**Withdraw a source or disable the feature.** When Aionema receives a withdrawal, correction, confidentiality hold or erasure, it retires the affected descriptions and vectors. Disabling visual memory, changing direct message access or toggling text semantic search clears this Life’s index and keeps the original chat images. Turning off **Similar image search** alone clears the image vectors and keeps descriptions and text vectors. Changing only the daily limit preserves the index. Provider retention policies still apply to content already sent.
+
+<a id="visual-rebuild"></a>
+
+### Rebuild earlier image indexes
+
+In the `0.1.0-alpha.24` development checkout, the deployer can fill gaps for the current Life under **Models → Visual memory → Rebuild historical index**.
+
+1. Enable visual memory, choose one authorized chat and enter a recent image limit from 1 to 1,000. Select **Preview locally**. The limit covers the most recent eligible images. The job fills gaps in that window. Starting fixes the selection, and later arrivals follow daily processing.
+2. Check the source, images to index, what each service will receive and why, the maximum calls and today’s remaining allowance. The preview runs locally. Tick the authorization box and select **Authorize and start rebuild**. Daily authorization and archive restoration alone never send historical images. [Services and fees](providers.en.md#visual-rebuild)
+3. When the job completes, it publishes the batch of valid index entries together. You can then search locally or recall the images in ordinary chat under the current permissions. Pause or cancel a running job. If it reaches the daily limit, raise the limit or wait until the next UTC day, then select **Resume**. Resume an interrupted job or select **Retry failed items** for a failed job. Cancelling discards staged entries. Calls already sent still count.
+
+A native Life archive from the same version can carry records of ordinary images the Life received in authorized chats. On the new host, restore the chat and visual permissions, then select and confirm a rebuild. Unverified upstream imports, unauthorized direct messages and sources that were withdrawn, superseded, held confidential or erased are excluded.
 
 <a id="speaker-recall"></a>
 

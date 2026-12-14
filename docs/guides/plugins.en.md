@@ -2,7 +2,7 @@
 
 [简体中文](plugins.zh-CN.md) · [Docs](../README.md) · [Deployment](deploy.en.md) · [Chat](chat.en.md)
 
-For `main` and `0.1.0-alpha.23` with the native Python SDK `0.1.0-alpha.23` (Python package `0.1.0a23`). Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
+For `main` and `0.1.0-alpha.24` with the native Python SDK `0.1.0-alpha.24` (Python package `0.1.0a24`). Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
 
 ## Installation and activation
 
@@ -16,7 +16,7 @@ Running plugins and installing MaiBot releases require **Python 3.10 or later**.
 
 ## Compare chat and debugging with Starlight
 
-1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `0.1.0-alpha.23`.
+1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `0.1.0-alpha.24`.
 2. Select **安装** (Install). Keep the defaults or adjust the greeting `greeting`, increment `step` and counter visibility `show_count`. Select **保存主体配置** (Save life settings) to save changes.
 3. Review the reply, storage and logging permissions. Check the permission box, then select **授权并启用** (Authorize and enable).
 4. Open **会话** (Chat) and send the following command in a fresh console conversation.

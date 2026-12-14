@@ -368,13 +368,24 @@ impl Profile {
     }
 }
 
-fn image_part(provider: Provider, bytes: &[u8]) -> Result<Value, ProviderError> {
+/// Check a media blob already admitted by the native image decoder, without
+/// constructing a provider request or base64-encoding it.
+pub(crate) fn supports_task_image(bytes: &[u8]) -> bool {
+    let Ok(format) = image::guess_format(bytes) else {
+        return false;
+    };
+    task_image(format.to_mime_type(), bytes).is_ok()
+}
+
+fn task_image<'a>(
+    mime: &str,
+    bytes: &'a [u8],
+) -> Result<(&'static str, std::borrow::Cow<'a, [u8]>), ProviderError> {
     use ProviderError::Config;
     use image::codecs::{png::PngDecoder, webp::WebPDecoder};
-    let media = crate::store::archive::validate_image(bytes)
-        .map_err(|_| Config("invalid or oversized task image"))?;
-    let (mime, data) = match media.mime.as_str() {
-        "image/jpeg" => ("image/jpeg", STANDARD.encode(bytes)),
+    use std::borrow::Cow;
+    Ok(match mime {
+        "image/jpeg" => ("image/jpeg", Cow::Borrowed(bytes)),
         "image/png" => {
             let animated = PngDecoder::new(Cursor::new(bytes))
                 .and_then(|decoder| decoder.is_apng())
@@ -382,7 +393,7 @@ fn image_part(provider: Provider, bytes: &[u8]) -> Result<Value, ProviderError> 
             if animated {
                 return Err(Config("animated PNG is unsupported"));
             }
-            ("image/png", STANDARD.encode(bytes))
+            ("image/png", Cow::Borrowed(bytes))
         }
         "image/webp" => {
             let decoder =
@@ -398,10 +409,18 @@ fn image_part(provider: Provider, bytes: &[u8]) -> Result<Value, ProviderError> 
                 .write_to(&mut output, image::ImageFormat::Png)
                 .map_err(|_| Config("cannot convert WebP to PNG within the task size limit"))?;
             let len = output.position() as usize;
-            ("image/png", STANDARD.encode(&buffer[..len]))
+            buffer.truncate(len);
+            ("image/png", Cow::Owned(buffer))
         }
         _ => return Err(Config("task images must be static PNG, JPEG or WebP")),
-    };
+    })
+}
+
+fn image_part(provider: Provider, bytes: &[u8]) -> Result<Value, ProviderError> {
+    let media = crate::store::archive::validate_image(bytes)
+        .map_err(|_| ProviderError::Config("invalid or oversized task image"))?;
+    let (mime, image) = task_image(&media.mime, bytes)?;
+    let data = STANDARD.encode(image);
     if provider == Provider::Gemini {
         return Ok(json!({"inlineData":{"mimeType":mime,"data":data}}));
     }

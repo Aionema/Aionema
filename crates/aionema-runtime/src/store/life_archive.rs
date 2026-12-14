@@ -392,6 +392,7 @@ impl Ledger {
             state.subject.continuation = None;
         }
         portable(&mut state, &grants);
+        visual::retire(&tx, &state, "erase_evidence", None)?;
         reflections::prune(&tx, &mut state)?;
         let references = validation::media_references(&state)?;
         let mut media = tx.prepare("SELECT scope,digest FROM chat_media")?;
@@ -548,6 +549,8 @@ fn quiescent(db: &Connection) -> Result<bool> {
         OR EXISTS(SELECT 1 FROM visual_sources)
         OR EXISTS(SELECT 1 FROM visual_calls)
         OR EXISTS(SELECT 1 FROM visual_usage)
+        OR EXISTS(SELECT 1 FROM visual_rebuild)
+        OR EXISTS(SELECT 1 FROM visual_queue)
         OR EXISTS(SELECT 1 FROM image_access)
         OR EXISTS(SELECT 1 FROM image_embeddings)
         OR EXISTS(SELECT 1 FROM console_source_owners)

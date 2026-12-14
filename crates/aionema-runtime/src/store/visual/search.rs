@@ -262,7 +262,8 @@ impl Ledger {
     ) -> Result<Vec<VisualItem>> {
         let tx = self.connection.unchecked_transaction()?;
         let s = Self::read(&tx)?;
-        if !eligible(&tx, &s, generation, scope, id, s.committed_at)? {
+        let similar = matches!(mode, Related::Similar);
+        if !readable(&tx, &s, generation, scope, id, s.committed_at, similar)? {
             return Ok(vec![]);
         }
         let event = s.event(id).ok_or(StoreError::Stale)?;
@@ -272,7 +273,6 @@ impl Ledger {
         else {
             return Ok(vec![]);
         };
-        let similar = matches!(mode, Related::Similar);
         let digest = media.as_ref().map(|m| m.digest.as_str());
         if similar && digest.is_none() {
             return Ok(vec![]);

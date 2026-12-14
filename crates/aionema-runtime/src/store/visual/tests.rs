@@ -2,6 +2,8 @@ use super::*;
 use crate::{ReplyRef, store::chat::ChatInput};
 use aionema_life::Grant;
 
+mod rebuild;
+
 const NOW: Timestamp = Timestamp(50);
 const KEY: &str = "synthetic-generation";
 const IMAGE_KEY: &str = "synthetic-image-generation";

@@ -9,7 +9,10 @@ use axum::{
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
+mod rebuild;
+
 const POLICY: &str = "/api/visual-memory";
+const REBUILD: &str = "/api/visual-memory/rebuild";
 const SECRET: &str = "synthetic-visual-key";
 const QUERY: &str = "Which rendezvous venue?";
 const RELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNw2xIFRAwQCgAk7gVRYSKZ9gAAAABJRU5ErkJggg==";
@@ -18,7 +21,7 @@ const UNRELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEEl
 #[derive(Default)]
 struct Calls {
     contexts: Vec<Value>,
-    images: usize,
+    images: Vec<String>,
     texts: Vec<String>,
     image_embeddings: Vec<(String, String)>,
     pause: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -82,14 +85,14 @@ async fn respond(
         "vision" | "alternate" => {
             let url = input[1]["image_url"]["url"].as_str().unwrap();
             let image = url.strip_prefix("data:image/png;base64,").unwrap();
-            calls.images += 1;
+            calls.images.push(image.to_owned());
             let ocr = if image == PNG {
                 if let Some((started, wait)) = calls.pause.take() {
                     started.send(()).unwrap();
                     wait.recv_timeout(Duration::from_secs(3)).unwrap();
                 }
                 // The same bytes must be observed independently in another room.
-                if calls.images == 1 {
+                if calls.images.len() == 1 {
                     "NORTH-417"
                 } else {
                     "EAST-612"
@@ -174,7 +177,7 @@ impl Models {
         Self::bind(h, "vision", "vision");
         Self::bind(h, "text_embedding", "vectors");
         let probes = std::mem::take(&mut *models.calls.lock().unwrap());
-        assert_eq!(probes.images, 1);
+        assert_eq!(probes.images.len(), 1);
         assert_eq!(probes.texts, ["A red circle on a blue square."]);
         models
     }
@@ -219,7 +222,7 @@ impl Models {
 
     fn counts(&self) -> (usize, usize, usize) {
         let calls = self.calls.lock().unwrap();
-        (calls.contexts.len(), calls.images, calls.texts.len())
+        (calls.contexts.len(), calls.images.len(), calls.texts.len())
     }
 
     fn bind_image_embedding(&self, h: &Host, name: &str) {
@@ -556,6 +559,16 @@ fn only_the_owner_can_grant_and_each_room_keeps_its_own_picture_history() {
             .unwrap(),
     );
     assert_eq!(h.get(POLICY).status(), 403);
+    assert_eq!(h.get(REBUILD).status(), 403);
+    assert_eq!(
+        h.post(
+            REBUILD,
+            json!({"action":"preview","life":grant["life"],"version":grant["version"],
+                  "token":grant["token"],"room":first,"limit":1}),
+        )
+        .status(),
+        403
+    );
     assert_eq!(h.post(POLICY, grant.clone()).status(), 403);
     h.cookie = owner;
     let mut unconfirmed = grant.clone();

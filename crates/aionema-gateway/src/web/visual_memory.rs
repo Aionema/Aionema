@@ -1,5 +1,6 @@
-//! Life-wide consent for new images. Verification of a model with a synthetic
-//! probe alone never authorizes disclosure of a real message or attachment.
+//! Life-wide consent for new images and explicit, bounded historical grants.
+//! A synthetic probe alone never authorizes disclosure of real attachments.
+mod rebuild;
 mod turn;
 
 use super::*;
@@ -216,20 +217,25 @@ struct Update {
     confirm: bool,
 }
 
+fn require_owner(c: &Connection, who: &EditorIdentity) -> Result<(), HostError> {
+    let owner: bool = c.query_row(
+        "SELECT owner FROM operators WHERE name=?1",
+        [&who.operator],
+        |r| r.get(0),
+    )?;
+    if !owner {
+        return Err(HostError::Forbidden);
+    }
+    Ok(())
+}
+
 fn policy_view(
     app: &App,
     who: &EditorIdentity,
     update: Option<Update>,
 ) -> Result<Json<Value>, HostError> {
     model_tasks::with_operator(app, who, update.as_ref().map(|x| x.life), |c, _| {
-        let owner: bool = c.query_row(
-            "SELECT owner FROM operators WHERE name=?1",
-            [&who.operator],
-            |r| r.get(0),
-        )?;
-        if !owner {
-            return Err(HostError::Forbidden);
-        }
+        require_owner(c, who)?;
         let mut db = app.ledger()?;
         let services = Services::read(c, &db)?;
         let mut policy = resolve_policy(c, &mut db, &services)?;
@@ -366,6 +372,7 @@ async fn pictures(
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .merge(rebuild::routes())
         .route("/api/visual-memory", axum::routing::get(get).post(update))
         .route("/api/rooms/{room}/pictures", axum::routing::get(pictures))
 }

@@ -70,6 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let app = App::new(data.clone(), std::env::var("AIONEMA_GATEWAY_TOKEN").ok())?;
             let listener = tokio::net::TcpListener::bind(bind).await?;
+            let rebuild = app.start_visual_rebuild_worker();
             println!(
                 "Aionema console: http://{}",
                 launch::local(listener.local_addr()?)
@@ -116,6 +117,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::serve(listener, router(app))
                 .with_graceful_shutdown(stopping())
                 .await?;
+            if let Some(rebuild) = rebuild {
+                rebuild.abort();
+                let _ = rebuild.await;
+            }
             if let Some(worker) = worker {
                 worker.abort();
                 let _ = worker.await;

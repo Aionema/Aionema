@@ -12,6 +12,8 @@
 
 **0.1.0-alpha.23 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23) · [部署指南](docs/guides/deploy.zh-CN.md)
 
+**换了模型，还能找到以前的图吗？** 在源码版 `alpha.24` 中，部署者可以挑一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
+
 **「这是上次那张图吗？」** 在图文记忆里选一张图，恒宇先查相同文件，再用你选的图片向量模型找相似画面。两类结果分开标注，可以回到各自的原消息核对。[在图片库中查找](docs/guides/chat.zh-CN.md#visual-memory)
 
 **「上次那张海报写的是几点？」** 启用图文记忆后，Aster 可以读出新图里的文字。聊过别的话题，再问起集合时间，它能在同一会话里找回海报。管理员可以对照原图、配文和识别结果。[试试图文记忆](docs/guides/chat.zh-CN.md#visual-memory)
@@ -22,7 +24,7 @@
 
 **同一个人格，走进不同的聊天。** 私聊里的一件开心事，可以改变 Aster 在群里说话时的心情。它在所有群聊和私聊里共享同一条人格状态，原始对话仍按来源和授权取用。模型、学习策略和插件只需为这个 LifeId 配置一次。
 
-**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。用 SDK 0.1.0-alpha.23 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。在管理台预览，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
+**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。用 SDK 0.1.0-alpha.24 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。在管理台预览，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
 
 ## 聊过的话，有迹可循
 

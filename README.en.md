@@ -12,6 +12,8 @@
 
 **Preview 0.1.0-alpha.23** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23) · [Deployment guide](docs/guides/deploy.en.md)
 
+**Changed models and want to find old pictures?** In the `alpha.24` source build, choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
+
 **“Is this the picture we saw last time?”** Select a picture to find identical files first. An optional image embedding model can also find similar pictures. Each match has its own label and links back to the original message. [Search by image](docs/guides/chat.en.md#visual-memory)
 
 **“What time did that poster say?”** With visual memory enabled, Aster can read a new poster and find it again in the same conversation after the topic has changed. Administrators can check the original image, caption and recognized text side by side. [Try visual memory](docs/guides/chat.en.md#visual-memory)
@@ -22,7 +24,7 @@
 
 **One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
 
-**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.23 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.24 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
 
 ## A conversation that leaves a record
 

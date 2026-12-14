@@ -1,12 +1,13 @@
-//! Local, rebuildable image observations. The ledger admits only new native
-//! messages while a host grant is live. Neither grants nor derivatives are
-//! copied into subject snapshots, portable archives or research branches.
+//! Daily processing admits only new native messages while a host grant is
+//! live. A separate, bounded rebuild can fill missing history. Neither grants
+//! nor derivatives travel in snapshots, portable archives or research branches.
 use super::*;
 use crate::{EventKind, Receipt, Stage, provider::tasks::Picture};
 use aionema_life::{Audience, Scope};
 use std::collections::BTreeSet;
 
 mod image_index;
+pub mod rebuild;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -76,14 +77,14 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 
 // A room-wide scan should not walk all receipts and withdrawals per image.
 // Build the reply lineage lazily only if an observation quotes the subject.
-struct Sources<'a> {
+pub(in crate::store) struct Sources<'a> {
     subject: &'a Subject,
     withdrawn: BTreeSet<&'a str>,
     replies: std::cell::OnceCell<BTreeSet<&'a str>>,
 }
 
 impl<'a> Sources<'a> {
-    fn new(subject: &'a Subject) -> Self {
+    pub(in crate::store) fn new(subject: &'a Subject) -> Self {
         Self {
             subject,
             withdrawn: subject
@@ -142,10 +143,21 @@ impl<'a> Sources<'a> {
 
     // Also used during suspended platform recalls, when an active-life check
     // would incorrectly discard every other source.
-    fn valid(&self, e: &Event) -> bool {
+    pub(in crate::store) fn valid(&self, e: &Event) -> bool {
+        self.subject.grant(&e.scope).is_some_and(|g| g.can_send) && self.valid_lineage(e)
+    }
+
+    // Portable archives clear external sending grants. The receipt alone
+    // authorizes neither a model request nor access to an observation.
+    pub(in crate::store) fn valid_origin(&self, e: &Event) -> bool {
+        matches!(e.kind, EventKind::Message { media: Some(_), .. })
+            && self.subject.grant(&e.scope).is_some()
+            && self.valid_lineage(e)
+    }
+
+    fn valid_lineage(&self, e: &Event) -> bool {
         let s = self.subject;
         if !personality::ordinary_message(e)
-            || !s.grant(&e.scope).is_some_and(|g| g.can_send)
             || self.withdrawn.contains(e.id.as_str())
             || s.social.holds.contains_key(&e.id)
             || s.social.superseded.contains_key(&e.id)
@@ -188,23 +200,21 @@ pub(super) fn retire(
     room: Option<&Scope>,
 ) -> Result<()> {
     if state.lifecycle == Lifecycle::Terminated {
-        tx.execute("DELETE FROM visual_access", [])?;
+        tx.execute_batch("DELETE FROM visual_access; DELETE FROM visual_origins;")?;
         return Ok(());
     }
-    let Some(generation) = tx
+    let generation = tx
         .query_row("SELECT generation FROM visual_access", [], |r| {
             r.get::<_, String>(0)
         })
-        .optional()?
-    else {
-        return Ok(());
-    };
+        .optional()?;
     if state.lifecycle != Lifecycle::Active {
         tx.execute_batch(
             "UPDATE visual_calls SET status='cancelled' WHERE status='pending';
              UPDATE image_embeddings SET status='cancelled' WHERE status='pending';
              UPDATE visual_sources SET waiting_for=NULL WHERE waiting_for IS NOT NULL;",
         )?;
+        rebuild::suspend(tx)?;
     }
     let subject = &state.subject;
     match operation {
@@ -219,23 +229,31 @@ pub(super) fn retire(
                 .ok_or(StoreError::Format)?;
             let e = state.event(&row.event).ok_or(StoreError::Format)?;
             if let EventKind::Message { media, .. } = &e.kind {
-                if scope_permitted(&generation, &e.scope)
+                let daily = generation
+                    .as_deref()
+                    .is_some_and(|g| scope_permitted(g, &e.scope));
+                if (daily || media.is_some())
                     && state.allows_chat_hooks(&e.id)
                     && Sources::new(subject).valid(e)
                 {
-                    tx.execute(
-                        "INSERT INTO visual_sources(event,scope,revision,at,generation,digest)
-                         SELECT ?1,?2,?3,?4,generation,?5 FROM visual_access
-                         WHERE life=?6 AND start_revision<?3",
-                        params![
-                            e.id,
-                            serde_json::to_string(&e.scope)?,
-                            state.revision + 1,
-                            row.at,
-                            media.as_ref().map(|m| &m.digest),
-                            state.birth().life_id.to_string()
-                        ],
-                    )?;
+                    if let Some(media) = media {
+                        rebuild::admit(tx, e, media, state.revision + 1, row.at)?;
+                    }
+                    if daily {
+                        tx.execute(
+                            "INSERT INTO visual_sources(event,scope,revision,at,generation,digest)
+                             SELECT ?1,?2,?3,?4,generation,?5 FROM visual_access
+                             WHERE life=?6 AND start_revision<?3",
+                            params![
+                                e.id,
+                                serde_json::to_string(&e.scope)?,
+                                state.revision + 1,
+                                row.at,
+                                media.as_ref().map(|m| &m.digest),
+                                state.birth().life_id.to_string()
+                            ],
+                        )?;
+                    }
                 }
                 if !subject.social.holds.values().any(|id| id == &e.id)
                     && !subject.social.superseded.values().any(|id| id == &e.id)
@@ -263,7 +281,10 @@ pub(super) fn retire(
         _ => return Ok(()),
     }
     let key = room.map(serde_json::to_string).transpose()?;
-    let mut stmt = tx.prepare("SELECT event FROM visual_sources WHERE ?1 IS NULL OR scope=?1")?;
+    let mut stmt = tx.prepare(
+        "SELECT event FROM visual_sources WHERE ?1 IS NULL OR scope=?1
+         UNION SELECT event FROM visual_origins WHERE ?1 IS NULL OR scope=?1",
+    )?;
     let ids = stmt
         .query_map([key], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -271,9 +292,15 @@ pub(super) fn retire(
     let sources = Sources::new(subject);
     for id in ids {
         if state.event(&id).is_none_or(|e| !sources.valid(e)) {
+            if operation == "grant_chat_scope"
+                || state.event(&id).is_none_or(|e| !sources.valid_origin(e))
+            {
+                tx.execute("DELETE FROM visual_origins WHERE event=?1", [&id])?;
+            }
             tx.execute("DELETE FROM visual_sources WHERE event=?1", [id])?;
         }
     }
+    rebuild::retire(tx, state)?;
     Ok(())
 }
 
@@ -317,13 +344,14 @@ fn room_allowed(
         && !editor::locked(db, scope, at)?)
 }
 
-fn eligible(
+fn readable(
     db: &Connection,
     s: &Snapshot,
     generation: &str,
     scope: &Scope,
     id: &str,
     at: i64,
+    local_history: bool,
 ) -> Result<bool> {
     if !room_allowed(db, s, generation, scope, at)?
         || !s.allows_chat_hooks(id)
@@ -334,10 +362,25 @@ fn eligible(
         return Ok(false);
     }
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM visual_sources WHERE generation=?1 AND scope=?2 AND event=?3)",
-        params![generation, serde_json::to_string(scope)?, id],
+        "SELECT EXISTS(SELECT 1 FROM visual_sources s JOIN visual_access a USING(generation)
+         WHERE s.generation=?1 AND s.scope=?2 AND s.event=?3
+         AND (?4 OR s.revision>a.start_revision))",
+        params![generation, serde_json::to_string(scope)?, id, local_history],
         |r| r.get(0),
     )?)
+}
+
+// An explicit historical rebuild grants local lookup. It never advances
+// the automatic disclosure boundary of either live service.
+fn eligible(
+    db: &Connection,
+    s: &Snapshot,
+    generation: &str,
+    scope: &Scope,
+    id: &str,
+    at: i64,
+) -> Result<bool> {
+    readable(db, s, generation, scope, id, at, false)
 }
 
 /// Verify the original evidence again when accepting a decision or handing it off.
@@ -491,6 +534,7 @@ impl Ledger {
             _ => false,
         };
         if !permitted
+            || (kind != "query" && rebuild::reserved(&tx, id)?)
             || at < s.committed_at
             || tx.execute("UPDATE life SET wall_floor=?1 WHERE wall_floor<=?1", [at])? != 1
         {
@@ -650,7 +694,7 @@ impl Ledger {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let s = Self::read(&tx)?;
         let at = clock.now();
-        if !eligible(&tx, &s, generation, scope, id, at)? {
+        if !eligible(&tx, &s, generation, scope, id, at)? || rebuild::reserved(&tx, id)? {
             return Ok(false);
         }
         let reused = Self::reuse_in(&tx, &s, generation, scope, id, at)?;

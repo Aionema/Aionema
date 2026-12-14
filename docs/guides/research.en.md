@@ -23,7 +23,7 @@ To continue from the parent checkpoint, the parent’s entire eligible personali
 
 ## Check visual recall and source permissions
 
-Run these tests from the repository root. The console tests use temporary Lives, synthetic images and a loopback server with separate profiles for vision, text embeddings and planning. They require no provider credentials or messaging accounts.
+Run these tests from the repository root. The console tests use temporary Lives, synthetic images and a loopback server with separate profiles for vision, text embeddings, image embeddings and planning. They require no provider credentials or messaging accounts.
 
 ```sh
 cargo test -p aionema-gateway --locked --test console visual::
@@ -37,13 +37,27 @@ cargo test -p aionema-runtime --locked --lib store::visual::
 | What happens when access or the budget changes? | Revoking access during a vision request prevents a late result from entering the index. Lowering the daily limit below the calls already used preserves the index, its keyword matches and the day’s usage. |
 | What happens when a source is withdrawn? | A OneBot v11 recall cancels a turn waiting for its image. Runtime tests check confidentiality holds, corrections and withdrawals, including validation of the evidence behind queued replies. |
 
-The fixtures supply fixed text and vectors to test how evidence reaches the planner. For a live model study, record service versions, task fingerprints, vector dimensions, calls, recognition errors and retrieval hits separately. Distinguish evidence available during planning from records indexed later. Visual permissions and derived indexes stay on the daily host. Research branches, model comparisons and Life archives do not automatically include them. [Console tests](../../crates/aionema-gateway/tests/visual/mod.rs) · [Ledger tests](../../crates/aionema-runtime/src/store/visual/tests.rs) · [Service scope and waiting times](providers.en.md#visual-memory)
+The fixtures supply fixed text and vectors to test how evidence reaches the planner. For a live model study, record service versions, task fingerprints, vector dimensions, calls, recognition errors and retrieval hits separately. Distinguish evidence available during planning from records indexed later. Visual permissions, rebuild jobs and derived indexes stay on the daily host. Native Life archives can carry eligible image receipt records. A rebuild requires separate confirmation after restoration. [Console tests](../../crates/aionema-gateway/tests/visual/mod.rs) · [Ledger tests](../../crates/aionema-runtime/src/store/visual/tests.rs) · [Service scope and waiting times](providers.en.md#visual-memory)
 
 ### Check similar image results
 
 Use synthetic images in two chats. In one chat, send the same file twice with different captions, plus a distinct file. In the other chat, send a copy of the first file. Select **Find similar images** on the first record. Compare the event IDs and captions in the response to `GET /api/rooms/{room}/pictures?similar=<event>`. The repeated file in the same chat returns `same_file`. The selected event and the other chat’s copy are excluded.
 
 With **Similar image search** authorized, use preset image vectors above and below the 0.85 cosine threshold. Inspect `visual_similarity` and `similarity_milli` for a distinct file above the threshold and verify that searching leaves the provider call count unchanged. Disable the image option and repeat the query. The same-file result, descriptions and text vectors remain. This checks provenance, thresholds and authorization. Estimating retrieval quality requires labeled pairs and a separate evaluation.
+
+### Check a historical index rebuild
+
+Run the targeted synthetic tests in the `0.1.0-alpha.24` development checkout.
+
+```sh
+cargo test -p aionema-gateway --locked --test console visual::rebuild::
+```
+
+- Send synthetic images before authorization, then preview the latest eligible image in one authorized chat. Check that the preview, a wrong token and an unconfirmed start make zero model calls. After completion, check local search, the original message in ordinary reply sources and a new preview showing zero gaps and calls.
+- Use two earlier images that need only descriptions and a daily limit of one call. Restart after the job reaches the limit, raise the limit and resume. Check that previous usage carries over and the batch becomes searchable on completion.
+- Hold a loopback vision response, cancel the job and release the response. Check that the late result stays unpublished and that replaying the old start request makes zero new calls.
+
+These fixtures test permissions, call accounting, publication and provenance. Recognition accuracy and live retrieval quality require a separate evaluation. [Rebuild steps](chat.en.md#visual-rebuild) · [HTTP fixtures](../../crates/aionema-gateway/tests/visual/rebuild.rs)
 
 <a id="personality-study"></a>
 

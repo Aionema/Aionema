@@ -2,7 +2,7 @@
   "format": "aionema.plugin.v1",
   "id": "demo.observer",
   "name": "Event observer 事件观察",
-  "version": "0.1.0-alpha.23",
+  "version": "0.1.0-alpha.24",
   "author": "Aionema",
   "license": "AGPL-3.0-only",
   "description": "Observe incoming messages and delivery updates. Preview message length and receipt status in the simulator.",

@@ -51,6 +51,7 @@ pub struct App {
     plugins: Arc<plugins::Host>,
     vision_slots: Arc<tokio::sync::Semaphore>,
     vision_jobs: Arc<visual_memory::ImageJobs>,
+    rebuild_ready: Arc<tokio::sync::Notify>,
     #[cfg(feature = "ethos5m")]
     ethos: Arc<ethos::Backend>,
 }
@@ -73,6 +74,7 @@ impl App {
             plugins: Arc::new(plugins::Host::default()),
             vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
             vision_jobs: Default::default(),
+            rebuild_ready: Default::default(),
             archive_slots: Arc::new(tokio::sync::Semaphore::new(1)),
             serial: Default::default(),
             platforms: Arc::new(if shadow {
