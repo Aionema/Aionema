@@ -16,6 +16,8 @@
 
 In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.md#initiative), [give people time to finish](docs/guides/chat.en.md#message-bursts) or [pick up an earlier thread](docs/guides/chat.en.md#reply-threads). The [reply log](docs/guides/chat.en.md#participation) distinguishes a choice to stay silent from quiet hours or an unconfirmed delivery.
 
+**“Just listen in this one.”** Aster can chat with the astronomy club while learning new expressions locally in the observatory group. Both chats share one personality. In the `alpha.25` source build, [Sources & usage](docs/guides/chat.en.md#source-access) shows what came in, how often the planner ran and what reached each chat.
+
 **Changed models and want to find old pictures?** Choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
 
 **“The poster said seven. Why did Aster remember nine?”** Correct the text on a research branch and preview what Aster would see. Review the changes before applying them to daily chat. The original picture and caption stay intact. [Correct visual memory](docs/guides/chat.en.md#visual-corrections)

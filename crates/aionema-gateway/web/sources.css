@@ -1,0 +1,325 @@
+#room-mode-note {
+  margin: -8px 0 0;
+}
+#source-access {
+  max-width: 1440px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+#source-access .section-head,
+.access-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+#source-access h2,
+#source-access h3,
+#source-access p {
+  margin: 0;
+}
+#source-access h2 {
+  font-size: 17px;
+  line-height: 1.35;
+}
+#source-access h3,
+#access-controls legend {
+  font-size: 15px;
+  font-weight: 620;
+}
+#source-access button {
+  min-height: 44px;
+}
+#source-access button:disabled {
+  cursor: default;
+}
+#source-access :is([tabindex="-1"], summary):focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+#source-access #access-status:not(:empty) {
+  margin-bottom: 12px;
+}
+.access-overview,
+.access-layout {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.access-overview,
+.access-directory,
+#access-detail {
+  padding: clamp(14px, 1.8vw, 22px);
+  min-width: 0;
+}
+.access-totals,
+.access-layout {
+  display: grid;
+  gap: 12px 24px;
+}
+.access-totals {
+  grid-template-columns: minmax(0, 3fr) minmax(230px, 2fr);
+  margin-block: 14px;
+}
+.access-metrics {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.access-metrics dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+.access-metrics dd {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 620;
+  line-height: 1.4;
+}
+#access-usage dd {
+  font-size: clamp(20px, 2vw, 26px);
+}
+#source-access .access-counts {
+  margin-top: 6px;
+}
+.access-budgets {
+  display: grid;
+  gap: 10px 24px;
+  align-content: start;
+  font-size: 13px;
+}
+.access-budgets strong {
+  font-weight: 600;
+}
+.access-budgets progress {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  border: none;
+  border-radius: 4px;
+  height: 6px;
+  appearance: none;
+  overflow: hidden;
+  background: var(--well);
+}
+.access-budgets progress::-webkit-progress-bar {
+  background: var(--well);
+}
+.access-budgets progress::-webkit-progress-value {
+  background: var(--action);
+}
+.access-budgets progress::-moz-progress-bar {
+  background: var(--action);
+}
+.access-limit {
+  color: var(--danger);
+}
+.access-limit progress::-webkit-progress-value {
+  background: var(--danger);
+}
+.access-limit progress::-moz-progress-bar {
+  background: var(--danger);
+}
+#access-info {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: 14px;
+  color: var(--muted);
+}
+#access-info summary {
+  cursor: pointer;
+  color: var(--action);
+  font-weight: 550;
+}
+#access-sharing {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+}
+.access-layout {
+  grid-template-columns: minmax(254px, 34%) minmax(0, 1fr);
+  gap: 0;
+  margin-top: 16px;
+}
+.access-directory {
+  border-right: 1px solid var(--line);
+}
+#access-search {
+  width: 100%;
+  min-width: 0;
+  margin-block: 12px;
+  font-size: 14px;
+}
+#access-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 4px;
+  margin: -4px;
+  max-height: min(58svh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#access-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  text-align: start;
+  padding: 9px 10px;
+  border-color: transparent;
+  min-width: 0;
+}
+#access-list button[aria-pressed="true"] {
+  background: var(--pale);
+  border-color: var(--action);
+}
+#access-list strong {
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+#access-list .small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.access-flag {
+  font-size: 13px;
+  color: var(--action);
+  font-weight: 600;
+}
+.access-flag[data-mode="receive_only"] {
+  color: var(--notice-ink);
+}
+.access-flag[data-mode="disabled"] {
+  color: var(--danger);
+}
+#access-detail > .access-head > div {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+#access-detail #access-name {
+  font-size: 20px;
+}
+#access-state {
+  margin-block: 12px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  font-size: 14px;
+}
+#access-controls {
+  min-width: 0;
+  margin: 0;
+  border: none;
+  padding: 0;
+}
+#access-controls legend {
+  padding: 0;
+}
+#access-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-block: 8px;
+}
+#access-modes label {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  min-height: 44px;
+  font-size: 14px;
+  line-height: 1.3;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#access-modes label:has(:checked) {
+  background: var(--pale);
+  color: var(--action);
+  border-color: var(--action);
+  font-weight: 620;
+}
+#access-controls:disabled label {
+  cursor: default;
+}
+#access-modes input {
+  flex: none;
+  margin: 0;
+  width: 15px;
+  height: 15px;
+}
+#source-access #access-impact {
+  font-size: 14px;
+  background: var(--notice);
+  color: var(--notice-ink);
+  padding: 8px 12px;
+  border-radius: 8px;
+  margin-top: 8px;
+}
+#access-form .access-head {
+  margin-top: 12px;
+}
+#access-feedback {
+  font-size: 14px;
+  flex: 1 1 150px;
+}
+#access-feedback:empty {
+  display: none;
+}
+#access-save {
+  margin-inline-start: auto;
+}
+.access-usage {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+.access-usage .access-metrics,
+#access-source-budgets:not(:empty) {
+  margin-top: 10px;
+}
+@media (min-width: 801px) and (max-width: 1000px), (max-width: 740px) {
+  .access-totals {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #access-budgets {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  }
+}
+@media (min-width: 801px) and (max-width: 900px), (max-width: 680px) {
+  .access-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .access-directory {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  #access-list {
+    max-height: 196px;
+  }
+}
+@media (max-width: 570px) {
+  #access-search,
+  #room-form select,
+  #room-form input {
+    font-size: 16px;
+  }
+  #access-modes label {
+    padding: 6px 4px;
+    flex-direction: column;
+    text-align: center;
+  }
+  .access-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

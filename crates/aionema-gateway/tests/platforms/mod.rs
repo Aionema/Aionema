@@ -338,6 +338,72 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
 }
 
 #[test]
+fn disabled_onebot_source_skips_image_requests_but_still_honors_recalls() {
+    use super::sources::{accepted, set_mode, source};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (host, server) = onebot_host(dir.path());
+    let registered = accepted(host.post(
+        "/api/rooms",
+        json!({"platform":"onebot","account":"42","conversation":"77"}),
+    ));
+    let room = registered["id"].as_str().unwrap();
+    let picture = qq(40, json!("[CQ:image,file=known.image]晚安"));
+    let original = accepted(signed_qq(&host, picture));
+    assert_eq!(original["media"], "stored");
+    assert_eq!(server.count("/get_image"), 1);
+    let sent = server.count("/send_group_msg");
+    let view = accepted(host.get("/api/sources"));
+    let disabled = set_mode(&host, &view, room, "disabled");
+    assert_eq!(source(&disabled, room)["today"]["messages"], 1);
+    let messages = format!("/api/rooms/{room}/messages");
+    assert!(
+        accepted(host.get(&messages))["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line["event"] == original["event"])
+    );
+
+    let picture = qq(41, json!("[CQ:at,qq=42][CQ:image,file=unseen.image]晚安"));
+    let ignored = accepted(signed_qq(&host, picture));
+    assert_eq!(ignored["accepted"], false);
+    assert_eq!(ignored["reason"], "source_disabled");
+    assert_eq!(server.count("/get_image"), 1);
+    assert_eq!(server.count("/send_group_msg"), sent);
+    assert_eq!(
+        source(&accepted(host.get("/api/sources")), room)["today"]["messages"],
+        1
+    );
+
+    let recall = json!({"post_type":"notice","notice_type":"group_recall","self_id":42,
+        "group_id":77,"user_id":9,"message_id":40,"time":102});
+    assert_eq!(accepted(signed_qq(&host, recall))["recalled"], true);
+    let totals = accepted(host.get("/api/sources"));
+    assert_eq!(source(&totals, room)["today"]["messages"], 1);
+    assert_eq!(source(&totals, room)["today"]["delivered"], sent);
+    assert!(
+        !totals
+            .to_string()
+            .contains(original["event"].as_str().unwrap())
+    );
+    assert!(!totals.to_string().contains("晚安"));
+    assert!(
+        accepted(host.get(&messages))["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|line| line["event"] != original["event"])
+    );
+    assert!(
+        !host
+            .catalog(room)
+            .iter()
+            .any(|item| item["kind"] == "sticker")
+    );
+}
+
+#[test]
 fn burst_wait_keeps_both_inputs_and_sends_one_reply_to_the_telegram_topic() {
     let dir = tempfile::tempdir().unwrap();
     let server = PlatformServer::start(&dir.path().join("unused"));

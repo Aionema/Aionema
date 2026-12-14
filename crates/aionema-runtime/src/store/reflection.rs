@@ -64,6 +64,10 @@ pub struct Report {
     pub source_revision: i64,
 }
 pub trait Reflector {
+    /// True only for trusted offline processing without a model service.
+    fn local_only(&self) -> bool {
+        false
+    }
     fn name(&self) -> &str;
     fn quote(&self, _: &Input) -> std::result::Result<TokenQuote, String> {
         Err("reflection provider has no verified token counter".into())
@@ -234,6 +238,10 @@ impl Ledger {
         if existing.phase != "queued" || clock.now() >= existing.spec.expires_at {
             return Err(bad("reflection is inactive or expired"));
         }
+        let access = snapshot.source_access(scope)?;
+        if !provider.local_only() && access.mode != access::Mode::Active {
+            return Err(Error::Scope.into());
+        }
         let input_bytes = serde_json::to_vec(&input)?.len() as u64;
         if input_bytes > 256 * 1024 {
             return Err(StoreError::Budget("reflection input bytes"));
@@ -247,7 +255,9 @@ impl Ledger {
         let reservation = self.change(clock, "reflection_admit", |tx, state, at| {
             phase(state, scope)?;
             editor::writable(tx, scope, at)?;
-            if at >= existing.spec.expires_at || materialize(state, scope, &existing.spec)? != input
+            if state.source_access(scope)? != access
+                || at >= existing.spec.expires_at
+                || materialize(state, scope, &existing.spec)? != input
             {
                 return Err(StoreError::Stale);
             }
@@ -335,6 +345,7 @@ impl Ledger {
                 return Ok((Err(StoreError::Stale), charged));
             }
             let permitted = phase(s, scope).is_ok()
+                && s.source_access(scope)? == access
                 && !editor::locked(tx, scope, at)?
                 && at < existing.spec.expires_at
                 && materialize(s, scope, &existing.spec).is_ok_and(|new| new == input);
@@ -501,6 +512,9 @@ impl Ledger {
         use sha2::{Digest, Sha256};
         let snapshot = self.snapshot()?;
         phase(&snapshot, scope)?;
+        if snapshot.source_access(scope)?.mode == access::Mode::Disabled {
+            return Ok(None);
+        }
         let items: Vec<_> = snapshot.catalog(scope).into_iter().take(12).collect();
         if items.is_empty() {
             return Ok(None);

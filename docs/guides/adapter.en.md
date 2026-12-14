@@ -26,6 +26,14 @@ Repeated ingress does not issue the same outbound action twice. Reconcile a lost
 
 [Native QQ and Telegram adapters](platforms.en.md)
 
+<a id="source-access"></a>
+
+## Source access and callback results
+
+In the `alpha.25` source build, administrators manage access under [Sources & usage](chat.en.md#source-access). Receive-only inputs return an `event` and no `action`. For a disabled source, `POST /gateway/messages` returns HTTP 200 with `{"accepted":false,"reason":"source_disabled"}`. A permission change during queuing may return `source_changed`. Treat both as skipped inputs. Do not retry or replay them. Confirm earlier handoffs using their original IDs.
+
+Administrators can read `GET /api/sources` with their console session. Send the current `life`, the target source’s own `version` and `mode` (`active`, `receive_only` or `disabled`) to `POST /api/sources/{room}` with the console’s `X-Aionema-Request: console` header. On HTTP 409, refresh and review the conflict. A bridge token cannot read or change source permissions.
+
 <a id="reply-threads"></a>
 
 ## Send an explicit reply through the bridge

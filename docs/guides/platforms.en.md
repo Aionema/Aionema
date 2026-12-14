@@ -38,6 +38,14 @@ Choose **Telegram Bot API** in the new-conversation form. Register the numeric a
 
 The host accepts delivered private, group and supergroup messages, including UTF-16 mention offsets, replies, photos and static stickers. It downloads bounded media through `getFile` on the configured service. Known sticker file IDs can be reused in their own scope. Animated and video sticker files are outside this image contract. Telegram privacy settings determine which events arrive. [Telegram webhooks](https://core.telegram.org/bots/api#setwebhook) · [File access](https://core.telegram.org/bots/api#getfile)
 
+<a id="source-access"></a>
+
+## Receive first, then allow replies
+
+Choose **Receive only** in **New chat** to check account, chat and topic routing while inspecting local learning. When ready, open [Sources & usage](chat.en.md#source-access), select that source and save **Send & receive**. An adapter marked as configured has local settings for that account. Use callbacks and receipts to confirm actual delivery.
+
+**Disabled** blocks new callbacks before fetching attachments. The host skips stale requests if permissions change while a callback is queued or a file is being fetched. Signed OneBot recalls still work. Telegram forum topics have separate access grants and share the group pacing quota.
+
 <a id="participation"></a>
 
 ## Group pacing and platform receipts

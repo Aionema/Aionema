@@ -172,13 +172,14 @@ impl Ledger {
                 Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
                 return Ok((None, true));
             }
+            let sources = state.outbound(&queued.action.scope, queued.knowledge.iter())?;
             Self::record_delivery(tx, id, &DeliveryStatus::Uncertain)?;
             state
                 .subject
                 .log(at, id, Stage::Dispatching, queued.evidence.clone());
-            Ok((Some(queued), true))
+            Ok((Some((queued, sources)), true))
         })?;
-        let Some(queued) = queued else {
+        let Some((queued, sources)) = queued else {
             return self.delivery_status(id);
         };
 
@@ -199,7 +200,8 @@ impl Ledger {
                 }
                 Err(error) => return Err(error),
             }
-            if super::editor::locked(tx, &queued.action.scope, at)?
+            if !sources.current(state)
+                || super::editor::locked(tx, &queued.action.scope, at)?
                 || !state.initiative_valid(id, at)
                 || !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())?
             {

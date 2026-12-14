@@ -167,7 +167,18 @@ impl Ledger {
         input: chat::ChatInput,
         clock: &impl Clock,
     ) -> Result<bool> {
-        self.receive_chat_as(input, Some(who), clock)
+        self.receive_chat_as(input, Some(who), None, clock)
+    }
+
+    /// Atomically reject console drafts opened under an earlier permission.
+    pub fn receive_owned_chat_at_version(
+        &mut self,
+        who: &BranchIdentity,
+        input: chat::ChatInput,
+        version: i64,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        self.receive_chat_as(input, Some(who), Some(version), clock)
     }
 
     fn branch_access(

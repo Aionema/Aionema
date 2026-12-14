@@ -1,0 +1,417 @@
+//! Source access and spending through authenticated HTTP with synthetic chats.
+use super::{initiative::until, participation::external, *};
+
+const SOURCES: &str = "/api/sources";
+
+#[track_caller]
+pub(super) fn accepted(response: Response) -> Value {
+    let status = response.status();
+    let body = response.text().unwrap();
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn room_scope(topic: &str, mode: &str, life: &Value) -> Value {
+    json!({"platform":"bridge","account":"source-fixture","conversation":"observatory",
+        "topic":topic,"life":life,"mode":mode})
+}
+
+pub(super) fn source<'a>(view: &'a Value, room: &str) -> &'a Value {
+    row(&view["sources"], room)
+}
+
+fn row<'a>(list: &'a Value, room: &str) -> &'a Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == room)
+        .unwrap_or_else(|| panic!("missing room {room} in {list}"))
+}
+
+fn request(view: &Value, room: &str, mode: &str) -> Value {
+    json!({"life":view["life"],"version":source(view, room)["version"],"mode":mode})
+}
+
+pub(super) fn set_mode(host: &Host, view: &Value, room: &str, mode: &str) -> Value {
+    accepted(host.post(&format!("{SOURCES}/{room}"), request(view, room, mode)))
+}
+
+fn input(room: &str, id: &str, text: &str, addressed: bool) -> Value {
+    json!({"room":room,"id":id,"text":text,"addressed":addressed,"speaker":"001","display":"Mira"})
+}
+
+fn transcript(host: &Host, room: &str) -> Value {
+    accepted(host.get(&format!("/api/rooms/{room}/messages")))["messages"].clone()
+}
+
+#[test]
+fn source_modes_keep_history_and_receipts_while_counting_only_accepted_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let initial = accepted(host.get(SOURCES));
+    let life = &initial["life"];
+    assert_eq!(life, &host.info()["life"]);
+    assert_eq!(
+        initial["learning"],
+        accepted(host.get("/api/learning-settings"))["settings"]
+    );
+    assert_eq!(initial["budgets"]["initiative"]["enabled"], false);
+    assert_eq!(initial["budgets"]["visual"]["used"], 0);
+    assert_eq!(initial["budgets"]["strict"], Value::Null);
+
+    let north = accepted(host.post("/api/rooms", room_scope("north", "active", life)));
+    let north = north["id"].as_str().unwrap();
+    let registration = room_scope("south", "receive_only", life);
+    let south = accepted(host.post("/api/rooms", registration.clone()));
+    assert_eq!(south["mode"], "receive_only");
+    let south_id = south["id"].as_str().unwrap();
+    let listed = host.info();
+    let room = row(&listed["rooms"], south_id);
+    assert_eq!(room["mode"], south["mode"]);
+    assert_eq!(room["version"], south["version"]);
+    let same = accepted(host.post("/api/rooms", registration.clone()));
+    assert_eq!(same, south);
+    let mut conflicting = registration;
+    conflicting["mode"] = json!("active");
+    assert_eq!(host.post("/api/rooms", conflicting).status(), 409);
+
+    let model = external(&host, north);
+    let rhythm_path = format!("/api/rooms/{north}/participation");
+    let rhythm = accepted(host.get(&rhythm_path));
+    let mut policy = rhythm["policy"].clone();
+    policy["group_daily_limit"] = json!(1);
+    let rhythm = accepted(host.post(
+        &rhythm_path,
+        json!({"action":"configure","life":life,"version":rhythm["version"],"policy":policy}),
+    ));
+    let initiative_path = format!("/api/rooms/{north}/initiative");
+    let initiative = accepted(host.get(&initiative_path));
+    accepted(host.post(
+        &initiative_path,
+        json!({"action":"authorize","life":life,"version":initiative["version"],"enabled":true}),
+    ));
+    let first = input(north, "first", "The northern chart is ready.", false);
+    let pending = host.bridge("/gateway/messages", first.clone());
+    assert!(pending["action"].is_object(), "{pending}");
+    let revision = accepted(host.get(SOURCES));
+    assert_eq!(source(&revision, north)["initiative_authorized"], true);
+    assert_eq!(source(&revision, north)["today"]["uncertain"], 1);
+    assert_eq!(source(&revision, south_id)["planner"], "off");
+
+    let expression = "我的口头禅是到点收星";
+    for (id, body) in [("learn", expression), ("control", "/source")] {
+        let accepted = host.bridge("/gateway/messages", input(south_id, id, body, true));
+        assert!(accepted["event"].is_string(), "{accepted}");
+        assert!(accepted["action"].is_null(), "{accepted}");
+    }
+    assert_eq!(model.count(), 1);
+    assert!(
+        host.catalog(south_id)
+            .iter()
+            .any(|item| item["kind"] == "expression")
+    );
+
+    accepted(host.post(
+        &rhythm_path,
+        json!({"action":"pause","life":life,"version":rhythm["status"]["pause_version"],"minutes":10}),
+    ));
+    let muted = host.bridge(
+        "/gateway/messages",
+        input(north, "muted", "The roof is closing.", true),
+    );
+    assert!(muted["action"].is_null(), "{muted}");
+    let paused = accepted(host.get(SOURCES));
+    let north_view = source(&paused, north);
+    assert_eq!(north_view["reason"], "paused");
+    assert_eq!(north_view["planner"], "external");
+    assert_eq!(north_view["today"]["held"], 1);
+    assert_eq!(model.count(), 2);
+
+    let disabled = set_mode(&host, &paused, north, "disabled");
+    let north_view = source(&disabled, north);
+    assert_eq!(north_view["mode"], "disabled");
+    assert_eq!(north_view["can_send"], false);
+    assert_eq!(north_view["initiative_authorized"], false);
+    assert_eq!(source(&disabled, south_id)["version"], south["version"]);
+    assert_eq!(
+        host.post(
+            &format!("{SOURCES}/{north}"),
+            request(&paused, north, "active")
+        )
+        .status(),
+        409
+    );
+    drop(host);
+
+    let host = Host::start(dir.path());
+    let restored = accepted(host.get(SOURCES));
+    assert_eq!(source(&restored, north)["mode"], "disabled");
+    assert_eq!(source(&restored, north)["version"], north_view["version"]);
+    let history = transcript(&host, north);
+    assert!(
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line["event"] == pending["event"])
+    );
+    let mut stopped = input(north, "stopped", "This source is stopped.", true);
+    stopped["attachment"] = json!("ignore this undecodable attachment");
+    let skipped = host.bridge("/gateway/messages", stopped);
+    assert_eq!(skipped["accepted"], false);
+    assert_eq!(skipped["reason"], "source_disabled");
+    assert_eq!(transcript(&host, north), history);
+    let receipt = host.bridge(
+        "/gateway/receipts",
+        json!({"room":north,"id":"first","receipt":"first-delivered"}),
+    );
+    assert_eq!(receipt["status"]["delivered"], "first-delivered");
+    let final_view = accepted(host.get(SOURCES));
+    assert_eq!(final_view["planner"], "external");
+    assert!(
+        !final_view
+            .to_string()
+            .contains("The northern chart is ready.")
+    );
+    assert_eq!(
+        final_view["today"],
+        json!({"messages":4,"planning":2,"initiatives":0,"delivered":1,"held":1,
+            "uncertain":0,"known_tokens":32,"unmetered":0})
+    );
+    for room in [north, south_id] {
+        let row = source(&final_view, room);
+        assert_eq!(row["group_limit"], 1);
+        assert_eq!(row["group_used"], 1);
+    }
+    let south_today = &source(&final_view, south_id)["today"];
+    assert_eq!(south_today["messages"], 2);
+    assert_eq!(south_today["planning"], 0);
+    let resumed = set_mode(&host, &final_view, north, "active");
+    assert_eq!(source(&resumed, north)["initiative_authorized"], false);
+    assert!(host.bridge("/gateway/messages", first)["action"].is_null());
+    assert_eq!(model.count(), 2);
+}
+
+#[test]
+fn revoking_source_access_fences_a_model_call_even_after_immediate_restoration() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let life = host.info()["life"].clone();
+    let registered = accepted(host.post("/api/rooms", room_scope("race", "active", &life)));
+    let room = registered["id"].as_str().unwrap();
+    let model = external(&host, room);
+    let view = accepted(host.get(SOURCES));
+    let message = input(room, "race", "Could you read the chart?", true);
+    model.set_hold(true);
+    let response = std::thread::scope(|thread| {
+        let turn = thread.spawn(|| host.bridge("/gateway/messages", message.clone()));
+        until(|| model.count() == 1);
+        let changed = set_mode(&host, &view, room, "receive_only");
+        set_mode(&host, &changed, room, "active");
+        model.set_hold(false);
+        turn.join().unwrap()
+    });
+    assert!(response["action"].is_null(), "{response}");
+    assert_eq!(transcript(&host, room).as_array().unwrap().len(), 1);
+    assert!(host.bridge("/gateway/messages", message)["action"].is_null());
+    let view = accepted(host.get(SOURCES));
+    assert_eq!(source(&view, room)["today"]["planning"], 1);
+    assert_eq!(source(&view, room)["today"]["known_tokens"], 16);
+    assert_eq!(model.count(), 1);
+    // The global settings did not change. Editing an unrelated destination
+    // cannot invalidate a prepared reply that used no shared material.
+    let unrelated = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    model.set_hold(true);
+    let fresh = std::thread::scope(|thread| {
+        let next = thread.spawn(|| {
+            host.bridge(
+                "/gateway/messages",
+                input(room, "fresh", "And the new chart?", true),
+            )
+        });
+        until(|| model.count() == 2);
+        set_mode(&host, &view, &unrelated, "disabled");
+        model.set_hold(false);
+        next.join().unwrap()
+    });
+    assert!(fresh["action"].is_object(), "{fresh}");
+    assert_eq!(model.count(), 2);
+}
+
+#[test]
+fn source_changes_require_the_current_life_and_a_daily_administrator() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let info = host.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    let other = accepted(host.post("/api/rooms", room_scope("other", "active", &info["life"])));
+    let other = other["id"].as_str().unwrap();
+    let view = accepted(host.get(SOURCES));
+    let update = request(&view, room, "disabled");
+    let path = format!("{SOURCES}/{room}");
+    for method in [reqwest::Method::GET, reqwest::Method::POST] {
+        let endpoint = if method == reqwest::Method::GET {
+            SOURCES
+        } else {
+            &path
+        };
+        assert_eq!(
+            host.client
+                .request(method, format!("{}{endpoint}", host.url))
+                .bearer_auth(BRIDGE)
+                .header("x-aionema-request", "console")
+                .json(&update)
+                .send()
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    let mut wrong_life = update.clone();
+    wrong_life["life"] = json!("00000000-0000-0000-0000-000000000000");
+    assert!(host.post(&path, wrong_life).status().is_client_error());
+    host.send(room, "research-source", "我会把蓝色星图带到集合点", None);
+    accepted(host.post(
+        &format!("/api/rooms/{room}/research/start"),
+        json!({"experiment":"source-permission-contrast"}),
+    ));
+    assert_eq!(host.post(&path, update).status(), 409);
+    let researching = accepted(host.get(SOURCES));
+    assert_eq!(source(&researching, room)["mode"], "active");
+    assert_eq!(source(&researching, room)["editable"], false);
+    assert_eq!(source(&researching, other)["editable"], true);
+    let independent = set_mode(&host, &researching, other, "disabled");
+    assert_eq!(source(&independent, other)["mode"], "disabled");
+    assert_eq!(source(&independent, room)["mode"], "active");
+    assert_eq!(
+        host.post(&format!("/api/rooms/{room}/research/close"), json!({}))
+            .status(),
+        204
+    );
+    let restricted = set_mode(&host, &accepted(host.get(SOURCES)), room, "receive_only");
+    assert_eq!(source(&restricted, room)["can_send"], false);
+    assert!(
+        host.post(
+            &format!("/api/rooms/{room}/messages"),
+            json!({"id":"not-accepted","text":"This composer is disabled."}),
+        )
+        .status()
+        .is_client_error()
+    );
+    assert!(
+        transcript(&host, room)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|line| { line["text"] != "This composer is disabled." })
+    );
+    let restored = set_mode(&host, &restricted, room, "active");
+    let old = source(&view, room)["version"].clone();
+    let path_chat = format!("/api/rooms/{room}/messages");
+    let mut stale = json!({"id":"prior-send","text":"This draft predates the permission change.",
+        "expected_source_version":old});
+    assert_eq!(host.post(&path_chat, stale.clone()).status(), 409);
+    let refreshed = accepted(host.get(&format!("{path_chat}?after=")));
+    assert_eq!(refreshed["mode"], "active");
+    assert_eq!(refreshed["version"], source(&restored, room)["version"]);
+    stale["expected_source_version"] = refreshed["version"].clone();
+    assert_eq!(host.post(&path_chat, stale).status(), 200);
+    assert_eq!(host.post("/api/logout", json!({})).status(), 204);
+    assert_eq!(
+        host.post(&path, request(&restricted, room, "active"))
+            .status(),
+        401
+    );
+}
+
+#[test]
+fn the_strict_daily_budget_keeps_reservations_separate_from_reported_usage() {
+    use aionema_gateway::{WallClock, life_path, resolve};
+    use aionema_runtime::{
+        Choice, Clock, Context, EVENT_VERSION, Event, EventKind, Model, TokenQuote,
+        store::{
+            Ledger,
+            attention::{Limits, Policy},
+        },
+    };
+    struct Offline;
+    impl Model for Offline {
+        fn token_quote(&self, _: &Context) -> Result<TokenQuote, String> {
+            Ok(TokenQuote {
+                input: 3,
+                max_output: 7,
+            })
+        }
+        fn decide(&mut self, _: &Context) -> Result<Choice, String> {
+            Ok(Choice::Silence)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let info = host.info();
+    let add = |topic| {
+        accepted(host.post("/api/rooms", room_scope(topic, "active", &info["life"])))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let north = add("north");
+    let south = add("south");
+    let mut db = Ledger::open(life_path(dir.path())).unwrap();
+    let scope = resolve(&db, &north).unwrap();
+    db.configure_attention(
+        Policy::MentionsOnly,
+        Limits {
+            retained_bytes: 100_000,
+            conversation_bytes: 80_000,
+            checkpoint_bytes: 200_000,
+            hot_bytes: 8_192,
+            turn_tokens: 20,
+            online_tokens_per_day: 100,
+            calls_per_group_per_day: 5,
+            unaddressed_replies_per_group_per_day: 3,
+            background_jobs_per_day: 4,
+            background_tokens_per_day: 500,
+            batch_ms: 0,
+            window_ms: 10_000,
+        },
+        &WallClock,
+    )
+    .unwrap();
+    db.observe(
+        Event {
+            id: "test-opportunity".into(),
+            scope,
+            version: EVENT_VERSION,
+            speaker: "sample-member".into(),
+            text: "Synthetic reservation".into(),
+            platform_time: None,
+            kind: EventKind::Question {
+                key: None,
+                addressed: true,
+                deadline: WallClock.now() + 10_000,
+            },
+        },
+        &WallClock,
+    )
+    .unwrap();
+    db.decide("test-opportunity", &WallClock, &mut Offline)
+        .unwrap();
+    let view = accepted(host.get(SOURCES));
+    let strict = &view["budgets"]["strict"];
+    assert_eq!(strict["tokens"], json!({"used":10,"limit":100}));
+    assert_eq!(strict["background_jobs"]["limit"], 4);
+    assert_eq!(strict["background_tokens"]["limit"], 500);
+    for topic in [&north, &south] {
+        assert_eq!(
+            source(&view, topic)["strict_calls"],
+            json!({"used":1,"limit":5})
+        );
+    }
+    assert_eq!(
+        source(&view, info["rooms"][0]["id"].as_str().unwrap())["strict_calls"]["used"],
+        0
+    );
+    assert_eq!(view["today"]["known_tokens"], 0);
+    assert!(!view.to_string().contains("Synthetic reservation"));
+}

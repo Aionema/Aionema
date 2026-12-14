@@ -163,7 +163,7 @@ impl Snapshot {
             life: self.birth().life_id,
             version: control.version,
             policy: control.policy,
-            authorized: permission.is_some(),
+            authorized: self.initiative_authorized(scope),
             used_today: control.used_today(at),
             candidate: None,
             blocked: None,

@@ -100,6 +100,10 @@ struct Services {
 impl Services {
     fn read(c: &Connection, db: &Ledger) -> Result<Self, HostError> {
         let state = db.snapshot()?;
+        Self::from_state(c, &state)
+    }
+
+    fn from_state(c: &Connection, state: &Snapshot) -> Result<Self, HostError> {
         let life = state.birth().life_id;
         let binding = state.global_model_binding();
         let registry = config::Settings::registry(c)?;
@@ -162,6 +166,22 @@ impl Services {
             "planner":self.planner.as_ref().map(|p|&p.name),"stats":stats}),
         ))
     }
+}
+
+/// Inspect the current allowance without resolving service credentials or
+/// changing a stale grant. The usage row survives service and policy changes.
+pub(super) fn budget(
+    c: &Connection,
+    db: &Ledger,
+    state: &Snapshot,
+    clock: &impl Clock,
+) -> Result<Value, HostError> {
+    let policy = Policy::read(c, state.birth().life_id)?;
+    let active = policy.generation.is_some()
+        && db.visual_generations()?.0 == policy.generation
+        && Services::from_state(c, state)?.current(&policy)?;
+    let stats = db.visual_stats(policy.generation.as_deref().unwrap_or(""), clock)?;
+    Ok(json!({"used":stats.today, "limit":policy.daily_limit, "enabled":active}))
 }
 
 fn resolve_policy(

@@ -43,13 +43,25 @@ pub(super) struct Pending {
 
 pub(super) async fn run(
     app: App,
-    receive: impl FnOnce(&App) -> Result<Step, HostError> + Send + 'static,
+    room: Option<String>,
+    receive: impl FnOnce(&App, sources::Arrival) -> Result<Step, HostError> + Send + 'static,
 ) -> Result<Json<Value>, HostError> {
     let host = app.clone();
-    let turn = app.serial.clone().lock_owned().await;
+    // Pin the grant while waiting in the same FIFO as every other chat.
+    // Avoid retaining a full ledger snapshot for each queued callback.
+    let (turn, prior) = match app.serial.clone().try_lock_owned() {
+        Ok(turn) => (turn, sources::Arrival::Immediate),
+        Err(_) => {
+            let (turn, prior) = tokio::join!(
+                app.serial.clone().lock_owned(),
+                sources::arrival(life_path(&app.data), room),
+            );
+            (turn, prior?)
+        }
+    };
     let step = blocking(move || {
         let _turn = turn;
-        receive(&host)
+        receive(&host, prior)
     })
     .await?;
     let pending = match step {

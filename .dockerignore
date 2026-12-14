@@ -34,6 +34,8 @@
 !crates/aionema-gateway/web/participation.css
 !crates/aionema-gateway/web/threads.js
 !crates/aionema-gateway/web/threads.css
+!crates/aionema-gateway/web/sources.css
+!crates/aionema-gateway/web/sources.js
 !crates/aionema-gateway/web/plugins.js
 !sdk/
 !sdk/maibot/

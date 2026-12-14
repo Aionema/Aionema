@@ -179,6 +179,10 @@ pub enum StudyChoice {
 }
 
 pub trait StudyModel {
+    /// Only a trusted, entirely offline simulator may opt into local-only research.
+    fn local_only(&self) -> bool {
+        false
+    }
     fn choose(
         &mut self,
         input: &StudyInput,
@@ -459,9 +463,11 @@ impl Ledger {
             return Err(fail("sample and invitation are required"));
         }
         enum Prepared {
-            New(StudyInput, Vec<AssemblyEntry>),
+            New(StudyInput, Vec<AssemblyEntry>, Access),
             Existing(Box<Trial>),
         }
+        use access::{Access, Mode};
+        let local = model.local_only();
         let prepared =
             self.change(clock, "research_reserve", |tx, state, at| {
                 let (spec, mask) = branch_spec(tx, branch, state, at)?;
@@ -477,6 +483,10 @@ impl Ledger {
                     })?;
                     return Ok((Prepared::Existing(serde_json::from_str(&saved)?), false));
                 }
+                let access = state.source_access(&spec.scope)?;
+                if !local && access.mode != Mode::Active {
+                    return Err(Error::Scope.into());
+                }
                 let frozen = load_checkpoint(tx, spec.checkpoint)?;
                 let (input, trace) = assemble(
                     &frozen,
@@ -489,16 +499,19 @@ impl Ledger {
                     "INSERT INTO research_trials (branch,sample,invitation) VALUES (?1,?2,?3)",
                     params![branch.0, sample, invitation],
                 )?;
-                Ok((Prepared::New(input, trace), false))
+                Ok((Prepared::New(input, trace, access), false))
             })?;
-        let (input, assembly) = match prepared {
+        let (input, assembly, access) = match prepared {
             Prepared::Existing(t) => return Ok(*t),
-            Prepared::New(i, t) => (i, t),
+            Prepared::New(i, t, a) => (i, t, a),
         };
         let bytes = serde_json::to_vec(&input)?.len();
         let (choice, model_call) = model.choose(&input).map_err(Error::Model)?;
         self.change(clock, "research_result", |tx, state, at| {
             let (spec, mask) = branch_spec(tx, branch, state, at)?;
+            if state.source_access(&spec.scope)? != access {
+                return Err(StoreError::Stale);
+            }
             let frozen = load_checkpoint(tx, spec.checkpoint)?;
             let (_, current) = assemble(
                 &frozen,

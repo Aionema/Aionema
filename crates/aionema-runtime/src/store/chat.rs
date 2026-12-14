@@ -128,6 +128,13 @@ impl Snapshot {
             && Transcript::new(&self.subject, scope, None).contains(anchor)
     }
 
+    /// Receiving an inbound quote does not authorize an outgoing message.
+    pub fn can_receive_quote(&self, scope: &Scope, anchor: &LineRef) -> bool {
+        self.source_access(scope)
+            .is_ok_and(|a| a.mode != access::Mode::Disabled)
+            && Transcript::new(&self.subject, scope, None).contains(anchor)
+    }
+
     /// Rebuild a bounded same-room thread using the current source boundaries.
     pub fn reply_thread(&self, scope: &Scope, anchor: &LineRef) -> Option<ReplyThread> {
         self.subject.grant(scope)?;
@@ -248,41 +255,26 @@ pub(crate) fn native_fact(f: &aionema_memory::Fact) -> Learned {
 }
 
 impl Ledger {
-    pub fn grant_chat_scope(&mut self, grant: Grant, clock: &impl Clock) -> Result<()> {
-        if !grant.scope.is_complete() {
-            return Err(Error::Scope.into());
-        }
-        self.change_in_room(
-            clock,
-            "grant_chat_scope",
-            &grant.scope.clone(),
-            |_, s, at| {
-                s.active()?;
-                let mut grants = s.grants().to_vec();
-                if let Some(existing) = grants.iter_mut().find(|g| g.scope == grant.scope) {
-                    if *existing == grant {
-                        return Ok(((), false));
-                    }
-                    s.cancel_room_decisions(&grant.scope, at);
-                    s.invalidate_initiatives(Some(&grant.scope));
-                    *existing = grant;
-                } else {
-                    grants.push(grant);
-                }
-                s.subject.grants = Some(grants);
-                Ok(((), true))
-            },
-        )
+    pub fn receive_chat(&mut self, input: ChatInput, clock: &impl Clock) -> Result<bool> {
+        self.receive_chat_as(input, None, None, clock)
     }
 
-    pub fn receive_chat(&mut self, input: ChatInput, clock: &impl Clock) -> Result<bool> {
-        self.receive_chat_as(input, None, clock)
+    /// Bind delayed ingress (including downloaded attachments) to the exact
+    /// source permission checked before the adapter started the operation.
+    pub fn receive_chat_at_version(
+        &mut self,
+        input: ChatInput,
+        version: i64,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        self.receive_chat_as(input, None, Some(version), clock)
     }
 
     pub(super) fn receive_chat_as(
         &mut self,
         input: ChatInput,
         owner: Option<&branches::BranchIdentity>,
+        version: Option<i64>,
         clock: &impl Clock,
     ) -> Result<bool> {
         if owner.is_some()
@@ -300,7 +292,11 @@ impl Ledger {
         let media = input.attachment.as_deref().map(inspect).transpose()?;
         self.change_in_room(clock, "chat_observe", &input.scope.clone(), |tx, s, at| {
             s.active()?;
-            if s.subject.grant(&input.scope).is_none() {
+            let access = s.source_access(&input.scope)?;
+            if version.is_some_and(|expected| access.version != expected) {
+                return Err(StoreError::Stale);
+            }
+            if access.mode == access::Mode::Disabled || (owner.is_some() && access.mode != access::Mode::Active) {
                 return Err(Error::Scope.into());
             }
             if let (Some(m), Some(bytes)) = (&media, &input.attachment) {
@@ -328,7 +324,7 @@ impl Ledger {
                 if matches!(input.scope.platform.as_str(), "console" | "bridge")
                     && link.platform_message.starts_with("line:")
                     && s.event(&input.id).is_none()
-                    && !link.event.as_ref().is_some_and(|event| s.can_quote(&input.scope, &LineRef {
+                    && !link.event.as_ref().is_some_and(|event| s.can_receive_quote(&input.scope, &LineRef {
                         event: event.clone(), from_subject: link.to_subject,
                     }))
                 {

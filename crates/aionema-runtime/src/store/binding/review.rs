@@ -304,6 +304,9 @@ fn open_review(
 ) -> Result<SwitchPreview> {
     state.active()?;
     editor::life_operator(tx, state, who, at)?;
+    if state.source_access(scope)?.mode != access::Mode::Active {
+        return Err(Error::Scope.into());
+    }
     let id = request.id;
     let scoped = serde_json::to_string(scope)?;
     let exists: bool = tx.query_row(

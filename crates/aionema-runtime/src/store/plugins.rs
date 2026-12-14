@@ -471,8 +471,9 @@ pub(super) fn retire(
         return Ok(());
     }
     if operation == "grant_chat_scope" {
-        if let Some(scope) = scope.filter(|sc| !state.subject.grant(sc).is_some_and(|g| g.can_send))
-        {
+        // Both directions fence queued callbacks. Receive-only events must
+        // never turn into subscriber work after a later grant.
+        if let Some(scope) = scope {
             tx.execute(
                 "INSERT OR REPLACE INTO plugin_source_revocations VALUES(?1,?2)",
                 params![crate::social::room_key(scope), state.revision + 1],

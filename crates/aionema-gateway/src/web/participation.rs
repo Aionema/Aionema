@@ -1,4 +1,4 @@
-//! Life-wide reply policy and a single-room projection of the native trace.
+//! Life-wide reply policy and scope-filtered projections of the native trace.
 //! No message text, draft, adapter handle or provider response is returned here.
 use super::*;
 use aionema_life::LifeId;
@@ -11,7 +11,7 @@ use aionema_runtime::{
     },
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -29,7 +29,7 @@ enum Change {
 }
 
 #[derive(Default, Serialize)]
-struct Today {
+pub(super) struct Today {
     messages: u64,
     #[serde(skip_serializing_if = "is_zero")]
     initiatives: u64,
@@ -173,28 +173,42 @@ impl Record<'_> {
     }
 }
 
-fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'a>>) {
-    let withdrawn: BTreeSet<_> = s
-        .trace()
-        .iter()
-        .filter_map(|row| {
-            if row.stage != Stage::Observed {
-                return None;
-            }
-            let event = s.event(&row.event)?;
-            match &event.kind {
-                EventKind::Withdraw { question } if event.scope == *scope => {
-                    Some(question.as_str())
+// Only the reply log returns event identifiers. The source dashboard keeps
+// aggregate usage for recalled messages without returning their identifiers.
+enum Projection<'a> {
+    Log(&'a Scope),
+    Totals,
+}
+
+fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
+    let withdrawn: BTreeSet<_> = match projection {
+        Projection::Totals => BTreeSet::new(),
+        Projection::Log(scope) => s
+            .trace()
+            .iter()
+            .filter_map(|row| {
+                if row.stage != Stage::Observed {
+                    return None;
                 }
-                _ => None,
-            }
-        })
-        .collect();
+                let event = s.event(&row.event)?;
+                match &event.kind {
+                    EventKind::Withdraw { question } if event.scope == *scope => {
+                        Some(question.as_str())
+                    }
+                    _ => None,
+                }
+            })
+            .collect(),
+    };
     let mut records: Vec<Record<'_>> = Vec::new();
     let mut index: BTreeMap<&str, usize> = BTreeMap::new();
     for row in s.trace() {
         let id = row.event.as_str();
         if let Some(&i) = index.get(id) {
+            // A recall cannot undo a completed handoff or a charge.
+            if row.stage == Stage::Withdrawn && matches!(projection, Projection::Totals) {
+                continue;
+            }
             // A later receipt resolves the original handoff. Its accounting
             // date stays with that attempt even if confirmation came tomorrow.
             let at = if row.reconciled {
@@ -208,9 +222,12 @@ fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'
         if row.stage != Stage::Observed || withdrawn.contains(id) {
             continue;
         }
-        let Some(event) = s.event(id).filter(|e| e.scope == *scope) else {
+        let Some(event) = s.event(id) else {
             continue;
         };
+        if matches!(projection, Projection::Log(scope) if event.scope != *scope) {
+            continue;
+        }
         let (kind, addressed, anchor) = match &event.kind {
             EventKind::Initiative { anchor, reason, .. }
                 if !withdrawn.contains(anchor.as_str()) =>
@@ -259,11 +276,37 @@ fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'
             outcome_at: row.at,
         });
     }
-    let mut today = Today::default();
     for record in &mut records {
         if record.outcome == "queued" && !s.queued_reply(record.event) {
             record.outcome = "suppressed";
         }
+    }
+    records
+}
+
+impl Today {
+    pub(super) fn overview(&self) -> Result<Value, HostError> {
+        let mut result = serde_json::to_value(self)?;
+        result["initiatives"] = json!(self.initiatives);
+        Ok(result)
+    }
+}
+
+pub(super) fn usage_by_source(s: &Snapshot, now: i64) -> (Today, HashMap<&Scope, Today>) {
+    let mut totals = Today::default();
+    let mut by_source = HashMap::new();
+    for record in records(s, Projection::Totals) {
+        let source = &s.event(record.event).expect("recorded observation").scope;
+        record.count(&mut totals, now);
+        record.count(by_source.entry(source).or_default(), now);
+    }
+    (totals, by_source)
+}
+
+fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'a>>) {
+    let mut records = records(s, Projection::Log(scope));
+    let mut today = Today::default();
+    for record in &records {
         record.count(&mut today, now);
     }
     // Trace insertion order is authoritative, even at identical timestamps.
@@ -276,7 +319,13 @@ fn view(app: &App, s: &Snapshot, scope: &Scope, now: i64) -> Result<Json<Value>,
     let settings = s.participation()?;
     let status = s.participation_status(scope, now)?;
     let (today, records) = history(s, scope, now);
-    let planning_mode = if s.global_model_binding().target.is_some() {
+    let planning_mode = if s.source_access(scope)?.mode != Mode::Active {
+        "off"
+    } else if s
+        .global_model_binding()
+        .target
+        .is_some_and(|t| t.provider != "local")
+    {
         "external"
     } else if (scope.platform == "console" || app.local_simulation)
         && !s.personality(scope)?.enabled

@@ -771,6 +771,7 @@ impl Ledger {
         let basis = model.personality_basis().cloned();
         base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
         let ctx = Attention::context(&base.subject, topic, at);
+        let sources = base.outbound(&topic.scope, ctx.knowledge.iter().map(|k| &k.permit))?;
         super::editor::writable(&self.connection, &ctx.question.scope, at)?;
         let control = base.subject.control_feedback(id);
         let host_operation = matches!(ctx.question.kind, EventKind::Message { .. })
@@ -823,7 +824,7 @@ impl Ledger {
         let reservation = self.change(clock, "reserve_model", |tx, state, at| {
             super::editor::writable(tx, &ctx.question.scope, at)?;
             state.active()?;
-            if initiative && !state.initiative_valid(id, at) {
+            if !sources.current(state) || (initiative && !state.initiative_valid(id, at)) {
                 return Err(StoreError::Stale);
             }
             if hooks {
@@ -888,6 +889,7 @@ impl Ledger {
         };
         // A quote can perform network I/O. Check once more after the committed
         // reservation before sending any context to the generation endpoint.
+        model.planning_revision(reserved_revision);
         let allowed = if basis.is_some() || initiative {
             let snapshot = self.snapshot()?;
             (snapshot.revision == reserved_revision
@@ -898,11 +900,10 @@ impl Ledger {
                 && clock.now() < topic.deadline
                 && !super::editor::locked(&self.connection, &topic.scope, clock.now())?
         } else {
-            true
+            self.head_revision()? == reserved_revision || sources.current(&self.snapshot()?)
         };
-        model.planning_revision(reserved_revision);
         let generated = if !allowed {
-            Err("personality authorization changed during reservation".to_owned())
+            Err("planning authorization changed during reservation".to_owned())
         } else if let Some(reply) = control {
             Ok(crate::DecisionPlan {
                 choice: Choice::Reply(reply.into()),
@@ -930,7 +931,8 @@ impl Ledger {
         let failed = generated.as_ref().err().cloned();
         self.change_in_room(clock, "settle_model", &topic.scope, |tx, state, at| {
             let visual_current = state.visual_current(tx, &topic.scope, model.visual_basis())?;
-            let current_wake = !initiative || state.initiative_valid(id, at);
+            let authorized =
+                sources.current(state) && (!initiative || state.initiative_valid(id, at));
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
             let usage = meter.as_ref();
             let actual = usage.and_then(|m| m.total);
@@ -965,7 +967,7 @@ impl Ledger {
             else {
                 return Ok(((), true));
             };
-            if !current_wake
+            if !authorized
                 || !visual_current
                 || state.subject.learning_version() != learning
                 || state.subject.model_version(&ctx.question.scope) != binding

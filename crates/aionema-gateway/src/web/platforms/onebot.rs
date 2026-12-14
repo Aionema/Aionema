@@ -64,7 +64,7 @@ impl Onebot {
         }
         req
     }
-    fn scope(&self, e: &Value, group: bool) -> Result<Scope, HostError> {
+    pub(super) fn scope(&self, e: &Value, group: bool) -> Result<Scope, HostError> {
         Ok(Scope {
             platform: "onebot".into(),
             account: self.account.clone(),
@@ -116,7 +116,12 @@ impl Onebot {
         )?;
         Ok(Json(json!({"accepted":true,"recalled":true})))
     }
-    pub fn handle(&self, app: &App, e: Value) -> Result<turns::Step, HostError> {
+    pub fn handle(
+        &self,
+        app: &App,
+        e: Value,
+        prior: sources::Arrival,
+    ) -> Result<turns::Step, HostError> {
         if number(&e["self_id"])? != self.account {
             return Err(HostError::Forbidden);
         }
@@ -172,6 +177,7 @@ impl Onebot {
         process(
             app,
             self,
+            prior,
             Incoming {
                 scope: self.scope(&e, e["message_type"] == "group")?,
                 id: number(&e["message_id"])?,

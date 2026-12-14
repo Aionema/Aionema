@@ -99,6 +99,10 @@ enum Backend {
     Remote(Box<ApiModel>),
 }
 impl StudyModel for Backend {
+    fn local_only(&self) -> bool {
+        matches!(self, Self::Local)
+    }
+
     fn choose(&mut self, input: &StudyInput) -> Result<(StudyChoice, ModelCall), String> {
         if let Self::Remote(model) = self {
             return model

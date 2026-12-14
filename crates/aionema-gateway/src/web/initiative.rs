@@ -20,7 +20,7 @@ enum Update {
     },
 }
 
-fn available(app: &App, scope: &Scope) -> bool {
+pub(super) fn available(app: &App, scope: &Scope) -> bool {
     match scope.platform.as_str() {
         "console" => true,
         "bridge" => app.bridge.is_some(),

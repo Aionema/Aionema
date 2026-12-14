@@ -5,6 +5,7 @@
 | 一键包与 Docker · Native packages and Docker | [部署指南](guides/deploy.zh-CN.md) | [Deployment guide](guides/deploy.en.md) |
 | 交给部署助手 · Install with a deployment assistant | [部署 Prompt](guides/deploy-prompt.zh-CN.md) | [Deployment prompt](guides/deploy-prompt.en.md) |
 | 管理台聊天、学习目录与主体重启 · Chat, inspect learned material and reopen a life | [聊天机器人用户指南](guides/chat.zh-CN.md) | [Chat companion guide](guides/chat.en.md) |
+| 收发权限和每日额度 · Permissions and daily allowances | [来源与用量](guides/chat.zh-CN.md#source-access) | [Sources & usage](guides/chat.en.md#source-access) |
 | 到期跟进与自主开场 · Follow-ups and openings | [主动发言规则与授权](guides/chat.zh-CN.md#initiative) | [Proactive messages and permissions](guides/chat.en.md#initiative) |
 | 连续消息 · Consecutive messages | [等一句再回](guides/chat.zh-CN.md#message-bursts) | [Wait for follow-ups](guides/chat.en.md#message-bursts) |
 | 引用与话题 · Replies and threads | [接着聊与定位原话](guides/chat.zh-CN.md#reply-threads) | [Follow a thread and find the original](guides/chat.en.md#reply-threads) |

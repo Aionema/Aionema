@@ -52,6 +52,7 @@
     send_denied: uiText("当前会话无发送权限", "Sending is disabled in this chat"),
     continued: uiText("同一人接着说了下一句", "The same speaker continued"),
   };
+  window.participationReasons = Object.freeze(reasons);
   const initiativeReasons = {
     ...reasons,
     disabled: uiText("跟进与开场均已关闭", "Follow-ups and openings are off"),
@@ -249,7 +250,7 @@
   }
 
   function canEditInitiative(session) {
-    return !!session.initiative && canManageLife() && session.room.can_send === true &&
+    return !!session.initiative && canManageLife() && canSend(session.room) &&
       !["inactive", "send_denied", "research_locked"].includes(session.initiative.blocked);
   }
 
@@ -320,19 +321,20 @@
     const group = room.scope.audience === "group";
     const availability = field("availability");
     const unbound = saved.planning_mode === "unbound";
+    const off = saved.planning_mode === "off";
     availability.textContent = store.lifecycle !== "active"
       ? uiText("主体已暂停", "Life paused")
-      : reasons[status.reason] ?? (unbound
+      : off ? reasons.send_denied : reasons[status.reason] ?? (unbound
         ? uiText("待绑定规划模型", "No planner assigned")
         : uiText("可自动回复", "Eligible to auto-reply"));
-    availability.classList.toggle("limited", store.lifecycle !== "active" || !!status.reason || unbound);
+    availability.classList.toggle("limited", store.lifecycle !== "active" || !!status.reason || unbound || off);
     const facts = [
       fact(uiText("评估对象", "Applies to"), group
         ? uiText("群内普通未点名消息", "Ordinary group messages without a mention")
         : uiText("普通私聊消息", "Ordinary direct messages")),
       fact(uiText("状态读取于", "Read at"), timestamp.format(saved.now)),
     ];
-    facts.push(fact(uiText("规划方式", "Planning mode"), unbound
+    facts.push(fact(uiText("规划方式", "Planning mode"), off ? uiText("不规划", "Off") : unbound
       ? uiText("待绑定规划模型", "No planner assigned")
       : saved.planning_mode === "local" ? uiText("本机模拟", "Local simulation") : planners.external));
     if (paused) facts.push(fact(uiText("本会话暂停至", "Chat paused until"), timestamp.format(status.paused_until)));
@@ -498,7 +500,7 @@
     await invoke(session, uiText("正在定位原消息…", "Locating the original message…"), async () => {
       const result = await api(session.base + "/messages?after=");
       if (!isCurrent(session)) return;
-      acceptDialogue(result);
+      if (!acceptDialogue(result)) return;
       renderTimeline();
       if (!result.messages.some((line) => !line.from_subject && line.event === event)) {
         setFeedback(uiText("原消息已无法在本会话中查看。", "The original message is no longer available in this chat."), true);
@@ -550,10 +552,11 @@
         drawRecords();
       }
       if (messageRevision === dialogueRead &&
-          (dialogue.burst_wait_ms !== store.burstWaitMs ||
+          (dialogue.version !== session.room.version || dialogue.burst_wait_ms !== store.burstWaitMs ||
            JSON.stringify(dialogue.messages) !== JSON.stringify(store.messages))) {
-        acceptDialogue(dialogue);
+        if (!acceptDialogue(dialogue)) return;
         renderTimeline();
+        updateControls();
       }
     } catch {
       // The visible snapshot and manual refresh remain available.

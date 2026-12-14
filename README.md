@@ -44,6 +44,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.md#initiative), [give people time to finish](docs/guides/chat.en.md#message-bursts) or [pick up an earlier thread](docs/guides/chat.en.md#reply-threads). The [reply log](docs/guides/chat.en.md#participation) distinguishes a choice to stay silent from quiet hours or an unconfirmed delivery.
 
+**「这个群，先听听就好。」** 一边在星图社和大家聊天，一边在观测站群里只收消息、在本机学新词。用 `alpha.25` 源码版的[来源与用量](docs/guides/chat.zh-CN.md#source-access)查看各处的收件、模型调用和投递。两个群里的 Aster 共享同一个人格。
+
+**“Just listen in this one.”** Aster can chat with the astronomy club while learning new expressions locally in the observatory group. Both chats share one personality. In the `alpha.25` source build, [Sources & usage](docs/guides/chat.en.md#source-access) shows what came in, how often the planner ran and what reached each chat.
+
 **换了模型，还能找到以前的图吗？** 部署者可以选择一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
 
 **Changed models and want to find old pictures?** Choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)

@@ -21,6 +21,7 @@
     <link rel="stylesheet" href="/visual-memory.css" />
     <link rel="stylesheet" href="/visual-edits.css" />
     <link rel="stylesheet" href="/participation.css" />
+    <link rel="stylesheet" href="/sources.css" />
     <link rel="stylesheet" href="/threads.css" />
     <link rel="stylesheet" href="/appearance.css" />
     <script defer src="/locale.js"></script>
@@ -38,6 +39,7 @@
     <script defer src="/life-branches.js"></script>
     <script defer src="/learning-settings.js"></script>
     <script defer src="/participation.js"></script>
+    <script defer src="/sources.js"></script>
   </head>
   <body>
     <a class="skip" id="skip" href="#token">跳到登录表单</a>
@@ -215,6 +217,7 @@
               <button id="chat-participation-records" type="button" aria-haspopup="dialog" hidden>
                 发言记录
               </button>
+              <button id="chat-access" type="button" hidden>来源与用量</button>
               <button id="model-shortcut" class="pill"></button>
             </div>
           </div>
@@ -334,8 +337,76 @@
               <span class="sub">实例设置</span>
               <h1 id="platforms-title">平台接入</h1>
             </div>
+            <button type="button" id="platform-access" hidden>来源与用量</button>
           </div>
           <div class="platform-list" id="platform-list"></div>
+        </section>
+        <section id="source-access" class="screen" aria-labelledby="access-title" hidden>
+          <div class="section-head">
+            <div>
+              <span class="sub" id="access-life"></span>
+              <h1 id="access-title" tabindex="-1">来源与用量</h1>
+            </div>
+            <div class="rowhead">
+              <button type="button" id="access-platforms" class="quiet">平台接入</button>
+              <button type="button" id="access-refresh">刷新</button>
+            </div>
+          </div>
+          <p id="access-status" role="status" tabindex="-1"></p>
+          <div id="access-content" hidden>
+            <section aria-labelledby="access-today" class="access-overview">
+              <div class="access-head">
+                <h2 id="access-today">全部来源 · 今日用量</h2>
+                <time id="access-time" class="small"></time>
+              </div>
+              <div class="access-totals">
+                <div id="access-usage"></div>
+                <div id="access-budgets" class="access-budgets"></div>
+              </div>
+              <details id="access-info">
+                <summary>共享设置与统计说明</summary>
+                <div id="access-sharing"></div>
+              </details>
+            </section>
+            <div class="access-layout">
+              <section class="access-directory" aria-labelledby="access-list-label">
+                <div class="access-head">
+                  <h2 id="access-list-label">会话来源</h2>
+                  <span class="small" id="access-count" role="status"></span>
+                </div>
+                <input id="access-search" type="search" autocomplete="off"
+                  placeholder="搜索会话、平台或账号" aria-label="搜索会话、平台或账号" />
+                <div id="access-list"></div>
+              </section>
+              <section id="access-detail" aria-labelledby="access-name" hidden>
+                <div class="access-head">
+                  <div>
+                    <h2 id="access-name" tabindex="-1"></h2>
+                    <p class="small" id="access-scope"></p>
+                  </div>
+                  <button type="button" id="access-chat">打开会话</button>
+                </div>
+                <div id="access-state"></div>
+                <form id="access-form">
+                  <fieldset id="access-controls" disabled>
+                    <legend>收发权限</legend>
+                    <div id="access-modes"></div>
+                  </fieldset>
+                  <p class="small" id="access-description"></p>
+                  <p id="access-impact" hidden></p>
+                  <div class="access-head">
+                    <p id="access-feedback" role="status" tabindex="-1"></p>
+                    <button id="access-save" class="primary" type="submit" disabled>保存权限</button>
+                  </div>
+                </form>
+                <section aria-labelledby="access-source-title" class="access-usage">
+                  <h3 id="access-source-title">本来源今日用量 · UTC</h3>
+                  <div id="access-source-usage"></div>
+                  <div class="access-budgets" id="access-source-budgets"></div>
+                </section>
+              </section>
+            </div>
+          </div>
         </section>
         <section id="plugins" class="screen" aria-labelledby="plugins-title" hidden>
           <div class="section-head">
@@ -1478,7 +1549,14 @@
             <option value="group">群聊</option>
             <option value="direct">私聊</option>
           </select></label
-        ><button class="primary" type="submit">创建会话</button>
+        >
+        <label>收发权限<select name="mode" aria-describedby="room-mode-note">
+          <option value="active">正常收发</option>
+          <option value="receive_only">只收消息</option>
+          <option value="disabled">停收停发</option>
+        </select></label>
+        <p id="room-mode-note" class="small"></p>
+        <button class="primary" type="submit">创建会话</button>
         <p class="feedback" role="status"></p>
       </form>
     </dialog>

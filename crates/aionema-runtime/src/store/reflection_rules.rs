@@ -36,6 +36,9 @@ impl RuleReflector {
     }
 }
 impl Reflector for RuleReflector {
+    fn local_only(&self) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         match self {
             Self::Recent => "recent-window-v1",

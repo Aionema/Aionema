@@ -38,6 +38,14 @@
 
 宿主处理实际投递的私聊、群与超级群消息，识别 UTF-16 提及位置、引用、照片与静态贴纸。图片经配置的服务调用 `getFile` 并按额度下载，已知贴纸可在原作用域复用平台 file ID。动画与视频贴纸不属于当前图片契约。Telegram 群隐私设置决定哪些消息会投递。[Telegram webhook](https://core.telegram.org/bots/api#setwebhook) · [文件接口](https://core.telegram.org/bots/api#getfile)
 
+<a id="source-access"></a>
+
+## 先收件，再决定是否开口
+
+在「新建会话」中选「只收消息」，可以先核对平台账号、会话和话题，并在管理台观察本机学习结果。准备好后打开[来源与用量](chat.zh-CN.md#source-access)，选中该来源，保存「正常收发」。连接状态表示宿主已载入匹配账号的配置，实际收发以平台回调和回执为准。
+
+「停收停发」会在获取新附件前拦下回调。排队或获取附件期间权限发生变化时，宿主会跳过旧请求。OneBot 签名撤回仍可处理。Telegram 论坛中的每个话题单独登记，共用该群的接话额度。
+
 <a id="participation"></a>
 
 ## 平台群聊节奏与回执

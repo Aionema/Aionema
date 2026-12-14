@@ -469,7 +469,7 @@ impl Subject {
         {
             let Some(e) = self
                 .event(&row.event)
-                .filter(|e| e.scope != q.scope && self.grant(&e.scope).is_some())
+                .filter(|e| e.scope != q.scope && self.grant(&e.scope).is_some_and(|g| g.can_send))
             else {
                 continue;
             };

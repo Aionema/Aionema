@@ -153,7 +153,12 @@ impl Sender for Deliver<'_> {
             .deliver(self.http, a, self.original, self.image.as_ref())
     }
 }
-fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<turns::Step, HostError> {
+fn process(
+    app: &App,
+    driver: &impl Driver,
+    prior: sources::Arrival,
+    mut msg: Incoming,
+) -> Result<turns::Step, HostError> {
     let mut ledger = app.ledger()?;
     let state = ledger.snapshot()?;
     if !state.grants().iter().any(|g| g.scope == msg.scope) {
@@ -165,6 +170,10 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<turns::
         return Ok(turns::Step::Complete(Json(
             json!({"accepted":false,"reason":"inactive"}),
         )));
+    }
+    let access = state.source_access(&msg.scope)?;
+    if let Some(result) = sources::skip(access, prior) {
+        return Ok(result);
     }
     let id = event_id(&msg.scope, &msg.id)?;
     let attachment_identity = msg.image.as_ref().map(|m| match m {
@@ -240,8 +249,12 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<turns::
         let (attachment, platform_media) = image
             .map(|m| (Some(m.content), m.handle))
             .unwrap_or_default();
-        let listeners = plugins::Batch::incoming(app, &ledger);
-        let inserted = ledger.receive_chat(
+        let listeners = if access.mode == Mode::Active {
+            plugins::Batch::incoming(app, &ledger)
+        } else {
+            plugins::Batch::default()
+        };
+        let inserted = ledger.receive_chat_at_version(
             ChatInput {
                 id: id.clone(),
                 scope: msg.scope.clone(),
@@ -258,8 +271,15 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<turns::
                 reply_to,
                 platform_fingerprint: Some(fingerprint.clone()),
             },
+            access.version,
             &WallClock,
-        )?;
+        );
+        let inserted = match inserted {
+            Err(StoreError::Stale) => {
+                return Ok(turns::Step::Complete(sources::ignored("source_changed")));
+            }
+            other => other?,
+        };
         listeners.observed(app, &ledger, &id, inserted);
     }
     turns::plan(
@@ -355,12 +375,19 @@ async fn qq(
         })
         .await;
     }
-    turns::run(app, move |app| {
+    let room = if event["post_type"] == "message"
+        && matches!(event["message_type"].as_str(), Some("group" | "private"))
+    {
+        Some(room_id(&d.scope(&event, event["message_type"] == "group")?))
+    } else {
+        None
+    };
+    turns::run(app, room, move |app, prior| {
         app.platforms
             .onebot
             .as_ref()
             .expect("configured driver")
-            .handle(app, event)
+            .handle(app, event, prior)
     })
     .await
 }
@@ -380,10 +407,11 @@ async fn tg(
     let Some(event) = d.incoming(&update)? else {
         return Ok(Json(json!({"accepted":false,"reason":"ignored_update"})));
     };
-    turns::run(app, move |app| {
+    turns::run(app, Some(room_id(&event.scope)), move |app, prior| {
         process(
             app,
             app.platforms.telegram.as_ref().expect("configured driver"),
+            prior,
             event,
         )
     })

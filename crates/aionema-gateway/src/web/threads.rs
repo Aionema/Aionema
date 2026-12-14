@@ -18,7 +18,7 @@ pub(super) fn quote(
     let state = ledger.snapshot()?;
     // Retries still pass through the ledger's exact event comparison. A
     // previously accepted id must never acquire a different parent.
-    if state.event(id).is_none() && !state.can_quote(scope, &target) {
+    if state.event(id).is_none() && !state.can_receive_quote(scope, &target) {
         return Err(HostError::Bad("这条消息已无法引用，请重新选择。"));
     }
     let key = Sha256::digest(serde_json::to_vec(&(scope, &target))?);

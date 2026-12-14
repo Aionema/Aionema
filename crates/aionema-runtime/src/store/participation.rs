@@ -242,10 +242,29 @@ impl Control {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Usage {
     today: u32,
     last: Option<i64>,
+}
+
+// A single interval and quota cover all topics of one conversation.
+fn conversation(scope: &Scope) -> (&str, &str, &Audience, &str) {
+    (
+        &scope.platform,
+        &scope.account,
+        &scope.audience,
+        &scope.conversation,
+    )
+}
+
+impl Usage {
+    fn include(&mut self, scope: &Scope, at: i64, now: i64) {
+        self.last = Some(self.last.map_or(at, |last| last.max(at)));
+        if scope.audience == Audience::Group && at.div_euclid(DAY) == now.div_euclid(DAY) {
+            self.today = self.today.saturating_add(1);
+        }
+    }
 }
 
 impl Snapshot {
@@ -287,15 +306,13 @@ impl Snapshot {
     // Reconstruct from the authoritative trace. Claims reserve an allowance
     // across connections and crashes. A handoff settles at its actual time.
     // Reconciliation is a lookup only and cannot shift usage to another day.
-    fn reply_usage(&self, scope: &Scope, now: i64, current: Option<&str>) -> Usage {
+    fn visit_replies<'a>(
+        &'a self,
+        filter: Option<&Scope>,
+        current: Option<&str>,
+        mut visit: impl FnMut(&'a Scope, i64),
+    ) {
         let mut pending = HashMap::new();
-        let mut usage = Usage::default();
-        let mut count = |at: i64| {
-            usage.last = Some(usage.last.map_or(at, |last| last.max(at)));
-            if scope.audience == Audience::Group && at.div_euclid(DAY) == now.div_euclid(DAY) {
-                usage.today = usage.today.saturating_add(1);
-            }
-        };
         for row in self.trace() {
             if current == Some(&row.event) || row.reconciled {
                 continue;
@@ -304,29 +321,54 @@ impl Snapshot {
                 let Some(event) = self.event(&row.event) else {
                     continue;
                 };
-                let room = &event.scope;
-                if room.platform == scope.platform
-                    && room.account == scope.account
-                    && room.audience == scope.audience
-                    && room.conversation == scope.conversation
+                if filter.is_none_or(|scope| conversation(&event.scope) == conversation(scope))
                     && matches!(Kind::of(event), Some(Kind::Group | Kind::Direct))
                 {
-                    pending.insert(row.event.as_str(), row.at);
+                    pending.insert(row.event.as_str(), (&event.scope, row.at));
                 }
-            } else if !pending.is_empty()
-                && pending.remove(row.event.as_str()).is_some()
-                && matches!(
+            } else if let Some((scope, _)) = pending.remove(row.event.as_str()) {
+                if matches!(
                     row.stage,
                     Stage::Receipt(Receipt::Delivered(_) | Receipt::Unknown)
-                )
-            {
-                count(row.at);
+                ) {
+                    visit(scope, row.at);
+                }
             }
         }
-        for at in pending.into_values() {
-            count(at);
+        for (scope, at) in pending.into_values() {
+            visit(scope, at);
         }
+    }
+
+    fn reply_usage(&self, scope: &Scope, now: i64, current: Option<&str>) -> Usage {
+        let mut usage = Usage::default();
+        self.visit_replies(Some(scope), current, |scope, at| {
+            usage.include(scope, at, now)
+        });
         usage
+    }
+
+    /// The same delivery accounting used by the sender, in grant order.
+    /// Scan receipts once even when many chats share this Life.
+    pub fn participation_overview(&self, now: i64) -> Result<Vec<(&aionema_life::Grant, Status)>> {
+        self.validate_participation()?;
+        let mut uses = HashMap::new();
+        self.visit_replies(None, None, |scope, at| {
+            uses.entry(conversation(scope))
+                .or_insert_with(Usage::default)
+                .include(scope, at, now);
+        });
+        Ok(self
+            .grants()
+            .iter()
+            .map(|grant| {
+                let usage = uses
+                    .get(&conversation(&grant.scope))
+                    .copied()
+                    .unwrap_or_default();
+                (grant, self.status_for_grant(grant, now, usage))
+            })
+            .collect())
     }
 
     /// The effective state for an ordinary unaddressed group message or a direct message.
@@ -347,15 +389,19 @@ impl Snapshot {
         current: Option<&str>,
     ) -> Result<Status> {
         let grant = self.subject.grant(scope).ok_or(Error::Scope)?;
-        let policy = self.participation.policy();
-        let rules = policy.rules(Kind::unsolicited(scope));
         let usage = self.reply_usage(scope, now, current);
+        Ok(self.status_for_grant(grant, now, usage))
+    }
+
+    fn status_for_grant(&self, grant: &aionema_life::Grant, now: i64, usage: Usage) -> Status {
+        let scope = &grant.scope;
+        let rules = self.participation.policy().rules(Kind::unsolicited(scope));
         let mut status = self.reply_status(scope, now, rules, usage);
         if !grant.can_send {
             status.reason = Some(Reason::SendDenied);
             status.next_reply_at = None;
         }
-        Ok(status)
+        status
     }
 
     fn reply_status(&self, scope: &Scope, now: i64, rules: Rules, usage: Usage) -> Status {

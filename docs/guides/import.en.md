@@ -36,6 +36,8 @@ The file-only command creates `aionema-restored/<LifeId>/` in the current direct
 
 An archive carries the permitted life state, conversations, memories, media, provenance and known erasure markers. A restored offline shadow remains read-only. Manage credentials, external sending authority, outstanding actions, temporary research sessions, separate Ethos replay checkpoints and model weights independently. Configure platform accounts and model providers on the destination host.
 
+In the `alpha.25` source build, disabled sources stay disabled on restore. Previously active platform sources return as **Receive only**. Verify the account and topic, then restore sending in [Sources & usage](chat.en.md#source-access). Proactive messages require fresh authorization.
+
 A v1 `.lifebundle` is a readable ZIP. Keep it private. Anyone holding the file can read its history. Changes made on the original host after export require a later snapshot. Restoring offline leaves the original machine’s running state outside the destination’s control.
 
 ![Inspecting restored rooms in a synthetic life archive](../../assets/screens/life-archive.png)

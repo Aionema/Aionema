@@ -21,6 +21,7 @@ mod plugins;
 mod reflection;
 mod research;
 mod social;
+mod sources;
 mod threads;
 mod turns;
 mod visual_memory;
@@ -313,7 +314,7 @@ async fn state(
         #[cfg(not(feature = "ethos5m"))]
         let (probe, text_probe) = ("unconfigured", "unconfigured");
         Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"operator":op,"life":snapshot.birth().life_id,"name":snapshot.birth().profile.name,
-            "lifecycle":snapshot.lifecycle(),"rooms":rooms(&ledger)?,"profiles":profiles,
+            "lifecycle":snapshot.lifecycle(),"rooms":rooms_in(&snapshot)?,"profiles":profiles,
             "platforms":app.platforms.accounts(),"continuity":continuity,"ethos_probe":probe,
             "ethos_text_probe":text_probe, "local_simulation":app.local_simulation})))
     }).await
@@ -342,14 +343,27 @@ async fn change_life(
 }
 #[derive(Deserialize)]
 struct NewRoom {
+    life: Option<aionema_life::LifeId>,
+    expected_operator: Option<String>,
+    mode: Option<Mode>,
     topic: Option<String>,
     conversation: String,
     platform: Option<String>,
     account: Option<String>,
     direct: Option<bool>,
 }
-async fn add_room(State(app): State<App>, Json(x): Json<NewRoom>) -> Result<Json<Room>, HostError> {
+async fn add_room(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(x): Json<NewRoom>,
+) -> Result<Json<Room>, HostError> {
     blocking(move || {
+        if x.expected_operator
+            .as_ref()
+            .is_some_and(|op| op != &who.operator)
+        {
+            return Err(StoreError::Stale.into());
+        }
         let platform = x.platform.unwrap_or_else(|| "console".into());
         if !["console", "bridge", "onebot", "telegram"].contains(&platform.as_str()) {
             return Err(HostError::Bad("unsupported platform"));
@@ -379,18 +393,21 @@ async fn add_room(State(app): State<App>, Json(x): Json<NewRoom>) -> Result<Json
             conversation: x.conversation.trim().into(),
             topic: x.topic.filter(|t| !t.trim().is_empty()),
         };
-        app.ledger()?.grant_chat_scope(
-            Grant {
-                scope: scope.clone(),
-                can_send: true,
-            },
-            &WallClock,
-        )?;
-        Ok(Json(Room {
-            id: room_id(&scope),
-            scope,
-            can_send: true,
-        }))
+        let mut ledger = app.ledger()?;
+        let life = match x.life {
+            Some(id) => id,
+            None => ledger.snapshot()?.birth().life_id,
+        };
+        let access = app.settings()?.with_login(&who, |_| {
+            Ok(ledger.register_source(
+                &who,
+                life,
+                &scope,
+                x.mode.unwrap_or(Mode::Active),
+                &WallClock,
+            )?)
+        })?;
+        Ok(Json(Room::new(scope, access)))
     })
     .await
 }
@@ -402,6 +419,7 @@ struct SendMessage {
     reply_to: Option<aionema_runtime::LineRef>,
     expected_life: Option<aionema_life::LifeId>,
     expected_operator: Option<String>,
+    expected_source_version: Option<i64>,
 }
 #[derive(Deserialize)]
 struct DialogueQuery {
@@ -434,6 +452,10 @@ async fn conversation(
         // Keep the ordinary room representation independent of unrelated
         // ledger writes. Only live observers need an invalidation cursor.
         if query.after.is_some() {
+            let access = state.source_access(&scope)?;
+            dialogue["mode"] = json!(access.mode);
+            dialogue["version"] = json!(access.version);
+            dialogue["can_send"] = json!(access.mode == Mode::Active);
             dialogue["cursor"] = json!(cursor(state.revision())?);
             dialogue["life"] = json!(state.birth().life_id);
             dialogue["operator"] = json!(operator.name);
@@ -604,6 +626,16 @@ fn plan_chat(
         // A failed call must never be replaced with a canned answer or
         // silently submitted to another model on platform redelivery.
         ledger.skip_chat_decision(scope, id, &WallClock)?;
+        // The adapter's input was accepted even if its authorization changed
+        // during planning. Acknowledge it without causing a delivery retry.
+        if matches!(error, HostError::Store(StoreError::Stale)) {
+            let latest = ledger.snapshot()?;
+            if latest.source_access(scope)?.version != state.source_access(scope)?.version
+                && !latest.queued_reply(id)
+            {
+                return Ok(latest);
+            }
+        }
         return Err(error);
     }
     Ok(ledger.snapshot()?)
@@ -645,7 +677,7 @@ async fn send(
     Route(room): Route<String>,
     Json(x): Json<SendMessage>,
 ) -> Result<Json<Value>, HostError> {
-    turns::run(app, move |app| {
+    turns::run(app, None, move |app, _| {
         let mut ledger = app.ledger()?;
         // A tab can retain a pending text while another tab signs in.
         // A stale composer must not submit it under the new identity.
@@ -659,6 +691,15 @@ async fn send(
             return Err(StoreError::Stale.into());
         }
         let scope = resolve_state(&state, &room)?;
+        let access = state.source_access(&scope)?;
+        if x.expected_source_version
+            .is_some_and(|version| version != access.version)
+        {
+            return Err(StoreError::Stale.into());
+        }
+        if access.mode != Mode::Active {
+            return Err(HostError::Forbidden);
+        }
         drop(state);
         if ledger.editor_status(&who, &scope, &WallClock)?.is_some() {
             return Err(HostError::Bad("关闭研究会话后才能向日常主线发送消息"));
@@ -683,9 +724,15 @@ async fn send(
         // Bind only the first accepted local observation to this account generation.
         // Release the settings transaction before a provider or delivery can run.
         let listeners = plugins::Batch::incoming(app, &ledger);
-        let inserted = app.settings()?.with_branch_operator(&who, |identity| {
-            Ok(ledger.receive_owned_chat(identity, input, &WallClock)?)
-        })?;
+        let inserted =
+            app.settings()?.with_branch_operator(&who, |identity| {
+                Ok(ledger.receive_owned_chat_at_version(
+                    identity,
+                    input,
+                    access.version,
+                    &WallClock,
+                )?)
+            })?;
         listeners.observed(app, &ledger, &id, inserted);
         turns::plan(app, &mut ledger, scope, id, turns::Target::Console(who))
     })
@@ -803,12 +850,18 @@ async fn ingress(
     Json(x): Json<BridgeMessage>,
 ) -> Result<Json<Value>, HostError> {
     bridge_auth(&app, &h)?;
-    turns::run(app, move |app| {
+    turns::run(app, Some(x.room.clone()), move |app, prior| {
         let mut ledger = app.ledger()?;
-        let scope = resolve(&ledger, &x.room)?;
+        let state = ledger.snapshot()?;
+        let scope = resolve_state(&state, &x.room)?;
         if scope.platform != "bridge" {
             return Err(HostError::Forbidden);
         }
+        let access = state.source_access(&scope)?;
+        if let Some(result) = sources::skip(access, prior) {
+            return Ok(result);
+        }
+        drop(state);
         let id = event_id(&scope, &x.id)?;
         let source_request = matches!(x.text.trim(), "/source" | "/源码");
         let reply_to = threads::quote(&ledger, &scope, &id, x.reply_to)?;
@@ -816,8 +869,12 @@ async fn ingress(
             || scope.audience == Audience::Direct
             || source_request
             || reply_to.as_ref().is_some_and(|link| link.to_subject);
-        let listeners = plugins::Batch::incoming(app, &ledger);
-        let inserted = ledger.receive_chat(
+        let listeners = if access.mode == Mode::Active {
+            plugins::Batch::incoming(app, &ledger)
+        } else {
+            plugins::Batch::default()
+        };
+        let inserted = ledger.receive_chat_at_version(
             ChatInput {
                 platform_fingerprint: None,
                 reply_to,
@@ -831,8 +888,15 @@ async fn ingress(
                 platform_time: x.platform_time,
                 attachment: decode(x.attachment)?,
             },
+            access.version,
             &WallClock,
-        )?;
+        );
+        let inserted = match inserted {
+            Err(StoreError::Stale) => {
+                return Ok(turns::Step::Complete(sources::ignored("source_changed")));
+            }
+            other => other?,
+        };
         listeners.observed(app, &ledger, &id, inserted);
         turns::plan(app, &mut ledger, scope, id, turns::Target::Bridge)
     })
@@ -937,6 +1001,7 @@ pub fn router(app: App) -> Router {
             .merge(model_tasks::routes())
             .merge(model_tuning::routes())
             .merge(participation::routes())
+            .merge(sources::routes())
             .merge(initiative::routes())
             .merge(threads::routes())
             .merge(visual_memory::routes())
@@ -1014,6 +1079,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/model-tuning.js"),
+                )
+            }),
+        )
+        .route(
+            "/sources.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/sources.css"),
+                )
+            }),
+        )
+        .route(
+            "/sources.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/sources.js"),
                 )
             }),
         )

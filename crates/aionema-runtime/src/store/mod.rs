@@ -1,5 +1,6 @@
 //! Single-host SQLite ledger. Each database is authoritative for one native life.
 
+pub mod access;
 pub mod activity;
 pub mod archive;
 pub mod attention;
@@ -97,6 +98,8 @@ pub struct Snapshot {
     subject: Subject,
     #[serde(default)]
     activity: activity::ActivityState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    access: Vec<access::Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attention: Option<attention::Attention>,
     #[serde(default, skip_serializing_if = "participation::Control::empty")]
@@ -175,7 +178,14 @@ impl Snapshot {
             .subject
             .outbox
             .iter()
-            .filter(|(_, queued)| queued.action.scope == *scope)
+            .filter(|(_, queued)| {
+                queued.action.scope == *scope
+                    || queued
+                        .knowledge
+                        .iter()
+                        .flat_map(|u| &u.evidence)
+                        .any(|id| self.event(id).is_some_and(|e| e.scope == *scope))
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in pending {
@@ -275,6 +285,7 @@ impl Ledger {
             shadow: registration.is_some(),
             subject,
             activity: activity::ActivityState::default(),
+            access: Vec::new(),
             attention: None,
             participation: participation::Control::default(),
             initiative: initiative::Control::default(),
@@ -356,6 +367,7 @@ impl Ledger {
         if snapshot.format != FORMAT {
             return Err(StoreError::Format);
         }
+        snapshot.validate_access()?;
         snapshot.validate_participation()?;
         snapshot.validate_initiative()?;
         Ok(snapshot)
@@ -522,6 +534,18 @@ impl Ledger {
         };
         tx.execute_batch("RELEASE state_change")?;
         if changed {
+            // One transaction can revoke both delivery and the timer grant.
+            // Keep the normal retirement hooks and count both versions on restore.
+            let journal_operation = match room {
+                Some(scope) if operation == access::OPERATION => {
+                    if snapshot.revoke_source_initiative(scope)? {
+                        access::REVOKE
+                    } else {
+                        access::JOURNAL
+                    }
+                }
+                _ => operation,
+            };
             if snapshot.subject.continuation.is_some() {
                 personality::continuation::prune(&mut snapshot.subject);
             }
@@ -541,7 +565,7 @@ impl Ledger {
             tx.execute("UPDATE life SET snapshot=?1 WHERE singleton=1", [encoded])?;
             tx.execute(
                 "INSERT INTO journal VALUES (?1, ?2, ?3)",
-                params![snapshot.revision, at, operation],
+                params![snapshot.revision, at, journal_operation],
             )?;
         }
         tx.commit()?;
@@ -622,6 +646,11 @@ impl Ledger {
         at: i64,
     ) -> Result<bool> {
         state.active()?;
+        if !matches!(event.kind, crate::EventKind::Withdraw { .. })
+            && state.source_access(&event.scope)?.mode == access::Mode::Disabled
+        {
+            return Err(Error::Scope.into());
+        }
         if event.id.starts_with("archive-reviewed/")
             || (event.id.starts_with("archive/")
                 && tx.query_row(
@@ -686,12 +715,12 @@ impl Ledger {
         self.decide_with_binding(id, None, clock, model)
     }
 
-    // Learning and personality versions are checked at settlement. Timer
-    // edits invalidate the affected wake, not a regular chat already in flight.
+    // Both planning paths recheck the versions of the destination and all
+    // material actually shared into the turn. An unrelated source may change.
     fn independent_settings_only(tx: &Transaction<'_>, revision: i64) -> Result<bool> {
         Ok(tx.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7))",
-            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE, initiative::SETTINGS, initiative::AUTHORIZE],
+            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8,?9))",
+            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, access::JOURNAL, access::REVOKE],
             |r| r.get(0),
         )?)
     }
@@ -764,6 +793,11 @@ impl Ledger {
             (base.revision, started)
         };
         model.planning_revision(revision);
+        if self.head_revision()? != revision
+            && !Self::participation_only(&self.connection, revision)?
+        {
+            return Err(StoreError::Stale);
+        }
         let turn = match base.subject.prepare_turn(id, started, model) {
             Ok(turn) => turn,
             Err(error) => {
@@ -788,15 +822,22 @@ impl Ledger {
             if at < started {
                 return Err(Error::Clock.into());
             }
-            if (initiative && !state.initiative_valid(id, at))
+            let stale = state.revision != revision
+                && (!Self::independent_settings_only(tx, revision)?
+                    || !base
+                        .outbound(
+                            &scope,
+                            turn.iter()
+                                .flat_map(|t| t.context.knowledge.iter().map(|k| &k.permit)),
+                        )?
+                        .current(state));
+            if stale
+                || (initiative && !state.initiative_valid(id, at))
                 || state.subject.learning_version() != base.subject.learning_version()
                 || !state.visual_current(tx, &scope, model.visual_basis())?
                 || state.subject.personality_version(&scope)
                     != base.subject.personality_version(&scope)
                 || model.personality_basis() != basis.as_ref()
-                || (reserved
-                    && state.revision != revision
-                    && !Self::independent_settings_only(tx, revision)?)
             {
                 // Inference already happened. Retain its meter without accepting any output.
                 let metered = turn
@@ -815,12 +856,6 @@ impl Ledger {
             }
             editor::writable(tx, &scope, at)?;
             state.active()?;
-            if !reserved
-                && state.revision != revision
-                && !Self::independent_settings_only(tx, revision)?
-            {
-                return Err(StoreError::Stale);
-            }
             state.subject.check_time(at)?;
             state.subject.finish_turn(id, at, turn)?;
             state.start_reply_wait(id, at);

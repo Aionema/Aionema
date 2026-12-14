@@ -61,6 +61,8 @@
 !/crates/aionema-gateway/web/participation.css
 !/crates/aionema-gateway/web/threads.js
 !/crates/aionema-gateway/web/threads.css
+!/crates/aionema-gateway/web/sources.css
+!/crates/aionema-gateway/web/sources.js
 !/crates/aionema-gateway/web/plugins.js
 !/sdk/
 !/sdk/maibot/
@@ -88,6 +90,8 @@
 !/docs/guides/plugins.zh-CN.md
 !/crates/aionema-gateway/tests/
 !/crates/aionema-gateway/tests/console.rs
+!/crates/aionema-gateway/tests/sources/
+!/crates/aionema-gateway/tests/sources/mod.rs
 !/crates/aionema-gateway/tests/initiative/
 !/crates/aionema-gateway/tests/initiative/mod.rs
 !/crates/aionema-gateway/tests/participation/

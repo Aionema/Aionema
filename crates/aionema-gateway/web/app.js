@@ -48,21 +48,23 @@ function sendIdentity() {
   return {
     expected_life: $("life-id").textContent,
     expected_operator: $("operator").textContent,
+    expected_source_version: store.rooms.find((room) => room.id === store.room)?.version,
   };
 }
 
 function submittedHandoff() {
-  return store.rooms.flatMap(({ id: room }) => {
+  return store.rooms.flatMap(({ id: room, version }) => {
     const entries = submittedChats.get(sendScope(room));
     if (!entries?.size) return [];
-    return [{ room, entries: [...entries.values()].map(({ id, text, replyTo, state }) =>
+    return [{ room, version, entries: [...entries.values()].map(({ id, text, replyTo, state }) =>
       ({ id, text, replyTo, state })) }];
   });
 }
 
 function restoreSubmitted(saved) {
-  for (const { room, entries } of saved.submitted ?? []) {
-    if (!store.rooms.some((chat) => chat.id === room && chat.scope.platform === "console" && chat.can_send))
+  for (const { room, version, entries } of saved.submitted ?? []) {
+    if (!store.rooms.some((chat) => chat.id === room && chat.version === version &&
+        chat.scope.platform === "console" && canSend(chat)))
       continue;
     submittedChats.set(sendScope(room), new Map(entries.map(({ id, text, replyTo, state }) => [
       id,
@@ -79,6 +81,8 @@ window.prepareLocaleChange = () => {
   history.replaceState({
     aionemaLocale: {
       at: Date.now(), view: store.view, room: store.room,
+      version: store.rooms.find((room) => room.id === store.room)?.version,
+      source: window.sourceAccess?.selected(),
       life: $("life-id").textContent, operator: $("operator").textContent,
       draft, file, quote, retry: pending?.input === current ? pending : null,
       submitted: submittedHandoff(),
@@ -91,13 +95,15 @@ function resumeAfterSwitch() {
   if (!saved || Date.now() - saved.at > 60000 ||
       saved.life !== $("life-id").textContent || saved.operator !== $("operator").textContent)
     return;
-  if (["chat","library","models","platforms","plugins","continuity"].includes(saved.view))
+  if (["chat","library","models","platforms","source-access","plugins","continuity"].includes(saved.view))
     store.view = saved.view;
+  if (store.view === "source-access") store.restoredSource = saved.source;
   if (!store.continuity) restoreSubmitted(saved);
   if (store.room && store.room === saved.room && !store.continuity) return saved;
 }
 function restoreComposer(saved) {
   if (!saved || !window.chatThreads.canCompose() ||
+      saved.version !== store.rooms.find((room) => room.id === store.room)?.version ||
       saved.life !== $("life-id").textContent || saved.room !== store.room ||
       saved.operator !== $("operator").textContent) return;
   $("message").value = saved.draft;
@@ -117,11 +123,13 @@ function setComposerBusy(busy) {
   window.chatThreads.drawComposer();
   renderSendResults();
 }
-function resetComposer() {
+function resetComposer(keepDialogue = false) {
   composerEpoch++;
-  dialogueCursor = null;
+  if (!keepDialogue) {
+    dialogueCursor = null;
+    store.burstWaitMs = 0;
+  }
   pending = null;
-  store.burstWaitMs = 0;
   $("message").value = "";
   clearFile();
   window.chatThreads.close();
@@ -137,6 +145,25 @@ function lifeScope() {
 function canManageLife() {
   return store.dailyReady && store.lifecycle === "active" &&
     !store.research && !store.continuity && !$("workspace").hidden;
+}
+function canSend(room) {
+  return room?.mode === "active" && room.can_send === true && !room.updatingAccess;
+}
+function sourceModeLabel(mode) {
+  return Array.from($("room-form").elements.mode.options).find((o) => o.value === mode)?.textContent;
+}
+function sourceModeNote(mode, platform) {
+  if (mode === "receive_only") return platform === "console"
+    ? uiText("此模式下管理台输入框不可用。本机聊天没有平台消息入口。", "This mode disables the composer. Local chats have no incoming platform messages.")
+    : uiText("接收新消息并按主体设置在本机学习。消息不会触发外部规划、插件或发言。", "Incoming messages can be learned locally under this Life’s settings. They trigger no external planning, plugins or replies.");
+  if (mode === "disabled") return uiText(
+    "管理员仍可查阅历史。撤回和已交接消息的回执照常处理。",
+    "Admins can still read chat history. Withdrawals and receipts for messages already handed off are still processed.",
+  );
+  return uiText(
+    "按主体设置处理新消息。外部模型规划可能产生费用，包括未点名的群消息。",
+    "New messages follow this Life’s settings. External planning can incur charges, even without a mention.",
+  );
 }
 function selectedModel() {
   return store.profiles.global_model ?? null;
@@ -168,7 +195,7 @@ function loginView() {
   window.visualMemory.reset();
   store.owner = store.dailyReady = false;
   $("plugins-nav").hidden = $("plugins").hidden = true;
-  if (store.view === "plugins") store.view = "chat";
+  if (["plugins", "source-access"].includes(store.view)) store.view = "chat";
   document.dispatchEvent(new Event("aionema-session-ended"));
   $("life-branches-open").hidden = true;
   clearFinder();
@@ -201,6 +228,12 @@ function loginView() {
     "models-life",
     "model-sample-scope",
     "room-life",
+    "room-mode-note",
+    "room",
+    "room-title",
+    "room-platform",
+    "readonly-room",
+    "platform-list",
     "model-life",
     "binding-notice",
     "binding-history",
@@ -284,7 +317,9 @@ async function api(path, method = "GET", body) {
   return result.status === 204 ? null : result.json();
 }
 async function initialize() {
+  const generation = store.request;
   const data = await api("/api/state");
+  if (generation !== store.request) return;
   const previousRoom = store.room;
   const previousLife = $("life-id").textContent;
   const previousOperator = $("operator").textContent;
@@ -295,6 +330,7 @@ async function initialize() {
   store.owner = data.operator.owner === true;
   store.continuity = data.continuity || null;
   store.platforms = data.platforms || {};
+  const previousRooms = store.rooms;
   store.rooms = data.rooms;
   store.profiles = data.profiles;
   store.version = data.version || "";
@@ -325,29 +361,19 @@ async function initialize() {
   const preferred = store.room || sessionStorage.getItem("aionema.room");
   store.room =
     data.rooms.find((r) => r.id === preferred)?.id || data.rooms[0]?.id;
+  const versions = new Map(previousRooms.map((r) => [r.id, r.version]));
+  const changed = data.rooms.filter((r) => versions.has(r.id) && versions.get(r.id) !== r.version);
+  for (const r of changed) submittedChats.delete(sendScope(r.id));
   if (previousRoom !== store.room || previousLife !== String(data.life) ||
-      previousOperator !== data.operator.name || wasShadow !== !!store.continuity) {
+      previousOperator !== data.operator.name || wasShadow !== !!store.continuity ||
+      changed.some((r) => r.id === store.room)) {
     if (previousLife !== String(data.life) || previousOperator !== data.operator.name ||
         wasShadow !== !!store.continuity) submittedChats.clear();
     store.messages = [];
     replace("timeline");
     resetComposer();
   }
-  replace(
-    "room",
-    ...data.rooms.map((r) => {
-      const o = el(
-        "option",
-        r.scope.conversation +
-          (r.scope.topic ? " / " + r.scope.topic : "") +
-          " · " +
-          (r.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat")),
-      );
-      o.value = r.id;
-      return o;
-    }),
-  );
-  $("room").value = store.room || "";
+  renderRoomOptions();
   const saved = resumeAfterSwitch();
   const shadow = !!store.continuity;
   $("workspace").classList.toggle("offline-shadow", shadow);
@@ -369,6 +395,18 @@ async function initialize() {
   if (shadow) navigate(store.view);
   await reload(saved);
   if (!shadow) navigate(store.view);
+}
+function renderRoomOptions() {
+  replace("room", ...store.rooms.map((r) => {
+    const option = el("option", [
+      r.scope.conversation + (r.scope.topic ? " / " + r.scope.topic : ""),
+      r.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
+      !store.continuity && r.mode !== "active" ? sourceModeLabel(r.mode) : "",
+    ].filter(Boolean).join(" · "));
+    option.value = r.id;
+    return option;
+  }));
+  $("room").value = store.room || "";
 }
 function renderContinuity(name) {
   const { registration, latest, life } = store.continuity;
@@ -433,13 +471,14 @@ function navigate(view) {
     "library",
     "models",
     "platforms",
+    "source-access",
     "plugins",
     "continuity",
   ]) {
     $(name).hidden = name !== view;
   }
   for (const node of $("nav").querySelectorAll("[data-view]")) {
-    if (node.dataset.view === view) node.setAttribute("aria-current", "page");
+    if (node.dataset.view === (view === "source-access" ? "platforms" : view)) node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
   }
   $("crumb").textContent = {
@@ -448,6 +487,7 @@ function navigate(view) {
     library: uiText("学习目录", "Learning"),
     models: uiText("模型服务", "Models"),
     platforms: uiText("平台接入", "Platforms"),
+    "source-access": uiText("来源与用量", "Sources & usage"),
     plugins: uiText("插件", "Plugins"),
   }[view];
   document.dispatchEvent(new Event("aionema-plugins-context"));
@@ -458,6 +498,7 @@ function navigate(view) {
     window.modelTuning.reset();
   }
   if (view === "platforms") renderPlatforms();
+  window.sourceAccess?.sync();
 }
 function mediaUrl(m, branch = false) {
   return (
@@ -524,11 +565,7 @@ async function reload(savedComposer = null) {
   );
   if (generation !== store.request) return;
   store.research = mode.session;
-  $("life-branches-open").hidden =
-    !!mode.session ||
-    store.lifecycle !== "active" ||
-    room.scope.platform !== "console" ||
-    !room.can_send;
+  if (!acceptDialogue(dialogue)) return;
   $("research-bar").hidden = !mode.session;
   $("ethos-open").hidden = !mode.session || store.ethosProbe !== "ready";
   $("ethos-fault").hidden = !mode.session || store.ethosProbe !== "invalid";
@@ -551,16 +588,9 @@ async function reload(savedComposer = null) {
     room.scope.platform +
     " / " +
     (room.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"));
-  $("composer").hidden = !!store.research || room.scope.platform !== "console" || !room.can_send;
-  $("readonly-room").textContent = store.research
-    ? uiText("当前为研究分支，使用分支预览进行模拟。", "You’re on a research branch. Use the branch preview to simulate a conversation.")
-    : room.scope.platform === "console"
-      ? uiText("本会话仅供查阅。", "This chat is read-only.")
-      : uiText("平台会话由聊天适配器接收和投递。", "The platform adapter receives and sends messages for this chat.");
-  $("readonly-room").hidden = !$("composer").hidden;
   store.dailyReady = true;
-  if (!window.chatThreads.canCompose()) resetComposer();
-  acceptDialogue(dialogue);
+  renderChatAccess(room);
+  if (!window.chatThreads.canCompose()) resetComposer(true);
   if (window.chatThreads.canCompose()) restoreComposer(savedComposer);
   renderTimeline();
   renderCatalog();
@@ -574,6 +604,20 @@ async function reload(savedComposer = null) {
     document.dispatchEvent(new Event("aionema-plugins-context"));
   if (store.view === "models") renderModels();
   else personality.load();
+}
+function renderChatAccess(room) {
+  const local = room.scope.platform === "console";
+  $("life-branches-open").hidden = !canManageLife() || !local || !canSend(room);
+  $("composer").hidden = !window.chatThreads.canCompose();
+  $("message").disabled = $("attachment").disabled = $("composer").hidden;
+  $("readonly-room").textContent = store.research
+    ? uiText("当前为研究分支，使用分支预览进行模拟。", "You’re on a research branch. Use the branch preview to simulate a conversation.")
+    : room.mode !== "active"
+      ? sourceModeLabel(room.mode) + " · " + sourceModeNote(room.mode, room.scope.platform)
+      : local
+        ? uiText("本会话仅供查阅。", "This chat is read-only.")
+        : uiText("平台会话由聊天适配器接收和投递。", "The platform adapter receives and sends messages for this chat.");
+  $("readonly-room").hidden = !$("composer").hidden;
 }
 $("visual-library-open").onclick = () => window.visualMemory.open();
 function pictureButton(id) {
@@ -625,11 +669,12 @@ function renderTimeline() {
   });
   if (!nodes.length) {
     const empty = el("div", undefined, "empty");
-    empty.append(
-      el("span", "✦", "star"),
+    empty.append(el("span", "✦", "star"));
+    if (window.chatThreads.canCompose()) empty.append(
       el("h2", uiText("与 Aster 开始对话", "Start a chat with Aster")),
       el("p", uiText("介绍自己、分享表情，或解释群里常用的说法。", "Introduce yourself, share a sticker or explain a phrase your group uses.")),
     );
+    else empty.append(el("h2", uiText("暂无聊天记录", "No messages yet")));
     nodes.push(empty);
   }
   replace("timeline", ...nodes);
@@ -2217,22 +2262,25 @@ function clearFile() {
   $("file-name").hidden = true;
   updateComposerSend();
 }
-function modal(form, dlg, onSubmit) {
+function modal(form, dlg, onSubmit, session = () => null) {
   $(form).addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = e.currentTarget,
+    const owner = session(),
+      f = e.currentTarget,
       send = f.querySelector('button[type="submit"]'),
       feedback = f.querySelector(".feedback");
+    if (send.disabled) return;
     feedback.textContent = "";
     send.disabled = true;
     try {
       await onSubmit(Object.fromEntries(new FormData(f)));
+      if (owner !== session()) return;
       $(dlg).close();
       f.reset();
     } catch (err) {
-      feedback.textContent = err.message;
+      if (owner === session()) feedback.textContent = err.message;
     } finally {
-      send.disabled = false;
+      if (owner === session()) send.disabled = false;
     }
   });
 }
@@ -2351,17 +2399,43 @@ function updateBurstWait(value) {
 }
 
 function acceptDialogue(dialogue) {
+  if (dialogue.room !== store.room || dialogue.life !== $("life-id").textContent ||
+      dialogue.operator !== $("operator").textContent) {
+    loginView();
+    return false;
+  }
+  const room = store.rooms.find((value) => value.id === store.room);
+  if (!room || dialogue.version < room.version) return false;
+  if (updateRoomAccess(room, dialogue)) renderRoomOptions();
   dialogueRead++;
   dialogueCursor = dialogue.cursor;
   store.messages = dialogue.messages;
   updateBurstWait(dialogue.burst_wait_ms);
+  return true;
+}
+
+// Only the matching source can invalidate a pending send or its quoted draft.
+function updateRoomAccess(room, { mode, version, can_send }) {
+  if (version < room.version ||
+      (version === room.version && room.mode === mode && room.can_send === can_send)) return false;
+  Object.assign(room, { mode, version, can_send });
+  submittedChats.delete(sendScope(room.id));
+  if (room.id === store.room) {
+    dialogueRead++;
+    resetComposer(true);
+    if (store.dailyReady && !store.continuity) {
+      renderChatAccess(room);
+      status("");
+    }
+  }
+  return true;
 }
 
 // Timed replies can arrive without a local send. An unchanged chat costs
 // one indexed revision check. Keep the current draft and reading position.
 function watchingChat() {
   return store.view === "chat" && store.dailyReady && !store.continuity &&
-    !store.research && !store.busy && !sendsInProgress() && !document.hidden &&
+    !store.research && !document.hidden &&
     !$("workspace").hidden && !document.querySelector("dialog[open]");
 }
 
@@ -2376,16 +2450,16 @@ async function checkChatUpdates() {
     const fresh = await api(path + encodeURIComponent(dialogueCursor));
     if (!fresh || generation !== store.request || revision !== dialogueRead ||
         scope !== sendScope() || !watchingChat()) return;
-    if (fresh.room !== store.room || fresh.life !== $("life-id").textContent ||
-        fresh.operator !== $("operator").textContent) {
-      loginView();
-      return;
-    }
     const timeline = $("timeline");
     const top = timeline.scrollTop;
     const reading = timeline.scrollHeight - timeline.clientHeight - top > 40;
-    const changed = JSON.stringify(store.messages) !== JSON.stringify(fresh.messages);
-    acceptDialogue(fresh);
+    const room = store.rooms.find((value) => value.id === store.room);
+    const changedAccess = room?.version !== fresh.version || room?.can_send !== fresh.can_send;
+    // A revocation still takes effect while the previous reply is in flight.
+    if (!changedAccess && (store.busy || sendsInProgress()) &&
+        fresh.life === $("life-id").textContent && fresh.operator === $("operator").textContent) return;
+    const changed = changedAccess || JSON.stringify(store.messages) !== JSON.stringify(fresh.messages);
+    if (!acceptDialogue(fresh)) return;
     if (changed) {
       renderTimeline();
       if (reading) timeline.scrollTop = top;
@@ -2487,7 +2561,7 @@ async function refreshSubmittedChat(scope, base) {
     ]);
     if (revision !== dialogueRead || generation !== store.request ||
         scope !== sendScope() || !window.chatThreads.canCompose()) return;
-    acceptDialogue(dialogue);
+    if (!acceptDialogue(dialogue)) return;
     renderTimeline();
     if (catalog) {
       store.items = catalog.items;
@@ -2611,25 +2685,54 @@ $("composer").addEventListener("submit", async (e) => {
     if (epoch === composerEpoch) setComposerBusy(false);
   }
 });
-$("add-room").onclick = () => $("room-dialog").showModal();
+let registering = null;
+function openRegistration(platform = "console") {
+  if (!canManageLife()) return;
+  const form = $("room-form");
+  registering = { life: $("life-id").textContent, expected_operator: $("operator").textContent };
+  form.reset();
+  form.querySelector('button[type="submit"]').disabled = false;
+  form.querySelector(".feedback").textContent = "";
+  form.elements.platform.value = platform;
+  form.elements.platform.dispatchEvent(new Event("change"));
+  $("room-dialog").showModal();
+}
+$("room-dialog").addEventListener("close", () => {
+  if (!$("room-dialog").open) registering = null;
+});
+$("add-room").onclick = () => openRegistration();
 $("add-model").onclick = () => {
   if (canManageLife()) $("model-dialog").showModal();
 };
 $("chat-tuning").onclick = () =>
   window.modelTuning.task("chat", $("chat-tuning"), selectedModel());
 modal("room-form", "room-dialog", async (f) => {
-  const r = await api("/api/rooms", "POST", {
-    platform: f.platform,
-    account: f.account,
-    conversation: f.conversation,
-    direct: f.audience === "direct",
-    topic: f.topic?.trim() || null,
-  });
-  store.room = r.id;
-  status("");
-  await initialize();
+  const identity = registering;
+  const current = () => identity && identity === registering && $("room-dialog").open &&
+    canManageLife() && identity.life === $("life-id").textContent &&
+    identity.expected_operator === $("operator").textContent;
+  if (!current()) return;
+  let room;
+  try {
+    room = await api("/api/rooms", "POST", {
+      ...identity, mode: f.mode, platform: f.platform, account: f.account,
+      conversation: f.conversation, direct: f.audience === "direct", topic: f.topic?.trim() || null,
+    });
+  } catch (error) {
+    if (error.status === 409) throw new Error(uiText(
+      "登记信息有变化。已有会话请在「来源与用量」修改权限，重新登记不会覆盖权限。",
+      "Registration has changed. For an existing chat, edit access in Sources & usage. Registering again keeps its current permissions.",
+    ));
+    throw error;
+  }
+  if (!current()) return;
+  const existing = store.rooms.find((value) => value.id === room.id);
+  if (existing) updateRoomAccess(existing, room);
+  else store.rooms.push(room);
+  renderRoomOptions();
   navigate("chat");
-});
+  await switchRoom(room.id);
+}, () => registering);
 modal("model-form", "model-dialog", async (f) => {
   if (!canManageLife()) throw new Error(uiText("请在主体运行时退出研究模式，再管理模型。", "To manage models, resume this Life and exit Research mode."));
   const life = $("life-id").textContent;
@@ -3168,6 +3271,11 @@ $("repair-commit").onclick = async () => {
   }
 };
 
+function updateRoomNote() {
+  const controls = $("room-form").elements;
+  $("room-mode-note").textContent = sourceModeNote(controls.mode.value, controls.platform.value);
+}
+$("room-form").elements.mode.onchange = updateRoomNote;
 $("room-form").elements.platform.addEventListener("change", (e) => {
   const form = $("room-form"),
     platform = e.target.value;
@@ -3176,6 +3284,7 @@ $("room-form").elements.platform.addEventListener("change", (e) => {
     (["console", "bridge"].includes(platform) ? "local" : "");
   form.elements.topic.disabled = platform !== "telegram";
   if (platform !== "telegram") form.elements.topic.value = "";
+  updateRoomNote();
 });
 
 function renderPlatforms() {
@@ -3225,14 +3334,9 @@ function renderPlatforms() {
         el("p", spec.keys, "detail-text small"),
       );
       card.append(details);
-      card.append(
-        button(uiText("登记会话", "Register chat"), () => {
-          const f = $("room-form");
-          f.elements.platform.value = spec.id;
-          f.elements.platform.dispatchEvent(new Event("change"));
-          $("room-dialog").showModal();
-        }),
-      );
+      const register = button(uiText("登记会话", "Register chat"), () => openRegistration(spec.id), "register-room");
+      register.disabled = !canManageLife();
+      card.append(register);
       return card;
     }),
   );

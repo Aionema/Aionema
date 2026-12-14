@@ -19,6 +19,19 @@ A research branch keeps the same LifeId and grants temporary access to compare m
 
 To continue from the parent checkpoint, the parent’s entire eligible personality history must come from the selected local conversation. The creator’s own selected entries must cover every observation. An observation from another conversation or another participant prevents continuation from that checkpoint. **Ethos5M 初态** lets the child start from the model’s initial state without those inheritance requirements. [Choose a starting state](chat.en.md#branch-personality)
 
+<a id="source-access"></a>
+
+## Compare disabled, receive-only and paused chats
+
+Create two synthetic topics in one group from an empty ledger. Keep the same Life and model, change access for one topic, and compare the inbox, learning catalog, model requests and receipts with the other topic. Use a temporary reply pause as the control.
+
+```sh
+cargo test --locked -p aionema-runtime --features ethos5m --lib access::
+cargo test --locked -p aionema-gateway --features ethos5m --test console -- sources:: disabled_onebot_source
+```
+
+Receive-only input can teach an expression locally without an external call or a delivery. A pause still permits external planning. Disabled sources skip new images while earlier receipts and recalls remain available. Revoking and immediately restoring access must invalidate an old draft. Compare strict reservations, reported tokens and confirmed deliveries separately. [Source access](chat.en.md#source-access)
+
 <a id="participation"></a>
 
 ## Verify daily pacing and delivery receipts

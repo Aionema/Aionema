@@ -95,7 +95,7 @@ impl Subject {
         let source = old.id.clone();
         let version = k.version;
         if let Some((target, purpose)) = destination {
-            if k.confidential {
+            if k.confidential || !self.grant(&e.scope).is_some_and(|g| g.can_send) {
                 return denial();
             }
             self.social.permissions.push(Permission {

@@ -31,7 +31,7 @@ window.chatThreads = (() => {
 
   function canCompose() {
     const room = readRoom();
-    return !!room && room.scope.platform === "console" && room.can_send === true;
+    return !!room && room.scope.platform === "console" && canSend(room);
   }
 
   function findLine(ref) {
@@ -198,7 +198,7 @@ window.chatThreads = (() => {
         const result = await request(session.base + "/messages?after=", "GET", undefined, session.controller.signal);
         const dialogue = await result.json();
         if (!isCurrent(session)) return;
-        acceptDialogue(dialogue);
+        if (!acceptDialogue(dialogue)) return;
         renderTimeline();
         if (!findLine(ref)) {
           setFeedback(uiText("这条消息已无法在本会话中查看。", "This message is no longer available in this chat."), true);

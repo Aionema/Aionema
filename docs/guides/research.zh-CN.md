@@ -19,6 +19,19 @@
 
 要让子主体延续父检查点，父主体完整的有效人格序列必须全部来自所选本机会话，并由创建者本人选中的获准条目完整覆盖。只要序列还含其他会话或他人提供的观察，就不能用部分资料代表父状态。使用「Ethos5M 初态」可以直接从模型初态起步。[选择人格起点](chat.zh-CN.md#branch-personality)
 
+<a id="source-access"></a>
+
+## 区分停收、只收和临时暂停
+
+从空库创建同群不同话题的两条合成来源。保持同一人格与同一模型，在一个话题切换三种权限，对比另一个话题的收件、学习目录、模型请求及回执。单独暂停自动回复作为对照。
+
+```sh
+cargo test --locked -p aionema-runtime --features ethos5m --lib access::
+cargo test --locked -p aionema-gateway --features ethos5m --test console -- sources:: disabled_onebot_source
+```
+
+只收时本机可学到表达，外部调用与投递不增加。暂停时仍有外部规划。停收时不取图片，旧回执与撤回仍有效。在途撤权并立即恢复后，旧结果仍应失效。严格调度的预留量、服务报告的 tokens 和已确认的投递分别核对。 [查看来源权限](chat.zh-CN.md#source-access)
+
 <a id="participation"></a>
 
 ## 核验日常聊天节奏与回执

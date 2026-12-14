@@ -866,6 +866,7 @@ mod learning_settings;
 mod life_archive;
 mod participation;
 mod platforms;
+mod sources;
 mod speaker;
 mod threads;
 

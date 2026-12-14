@@ -79,6 +79,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
         }
     }
     validation::scopes(&serde_json::to_value(&s.subject)?, s.grants())?;
+    s.verify_access(db, head)?;
     s.verify_participation(db, head)?;
     s.verify_initiative(db, head)?;
     let (at, retired): (i64, bool) = db.query_row(

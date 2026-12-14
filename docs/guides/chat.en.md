@@ -41,6 +41,30 @@ The first command prints a new administrator token. Revocation also invalidates 
 
 Administrators can open an isolated editing branch from the catalog. [Research editing and mainline repairs](research.en.md)
 
+<a id="source-access"></a>
+
+## Manage sources and inspect usage
+
+In the `0.1.0-alpha.25` source build, deployers and authorized administrators can open **Sources & usage** from **Chat** or **Platforms**. The Life shares one personality, model configuration, learning and suggestion settings, plugins and pacing policy. Each source identifies a platform, account, group or direct chat, conversation and optional topic.
+
+1. Choose a permission when creating a chat. **Send & receive** is the default. To edit an existing source, search by chat, platform or account. Selecting a result shows details. **Open chat** switches the conversation.
+2. Check the account and topic, select the access level, review its effects and select **Save access**. If another administrator has changed it, refresh and check again. Registering the same source again cannot overwrite access.
+3. When you restore sending, eligible history and catalog entries can inform new turns. Skipped replies stay retired. Grant [proactive messaging](#initiative) again if you want Aster to follow up without new input.
+
+| Message access | Incoming messages |
+| --- | --- |
+| Send & receive | Learning, planning and delivery follow the shared settings. The model may stay silent. Pacing limits apply. |
+| Receive only | The adapter accepts messages for local learning. New inputs trigger no external planning, visual services, plugins or replies, and add no Ethos5M observations. |
+| Disabled | No new messages enter the ledger. Administrators retain the history. Platform recalls and receipts for earlier handoffs can still be processed. |
+
+The local console composer requires **Send & receive**. Leaving this mode cancels pending replies and proactive authorization, restricts use in other chats and clears affected visual indexes and plugin working state. Requests already sent to a service may incur charges. To keep learning and planning while temporarily holding replies, use [Pause auto-replies](#participation).
+
+### Reading the numbers
+
+The top section covers all sources for the current UTC day. Select one chat or topic for its individual counts. Unprompted group replies share a quota across topics in the same group. Proactive planning and visual memory each have a daily allowance for the entire Life. When strict scheduling is enabled, additional counters show conversation calls, online tokens and background budgets, including reservations.
+
+**Known tokens** counts only reported planner usage. Calls with incomplete usage are listed separately. Aggregates include recorded activity for recalled messages without disclosing their contents. The reply log hides recalled entries and erasure can remove associated records. Use the provider’s bill for actual charges. [Platform behavior](platforms.en.md#source-access) · [Synthetic checks](research.en.md#source-access)
+
 <a id="participation"></a>
 
 ## Set chat pacing and inspect the reply log

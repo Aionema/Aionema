@@ -124,6 +124,32 @@ impl Control {
 }
 
 impl Snapshot {
+    pub fn initiative_authorized(&self, scope: &Scope) -> bool {
+        self.subject.grant(scope).is_some_and(|g| g.can_send)
+            && self.initiative.permission(scope).is_some()
+    }
+
+    /// UTC usage, daily allowance and the life-wide timer setting.
+    pub fn initiative_usage(&self, at: i64) -> (u32, u32, bool) {
+        let control = &self.initiative;
+        (
+            control.used_today(at.max(self.committed_at)),
+            control.policy.daily_limit,
+            control.policy.enabled(),
+        )
+    }
+
+    pub(super) fn revoke_source_initiative(&mut self, scope: &Scope) -> Result<bool> {
+        // A new grant must never reactivate a dormant timer permission.
+        if self.initiative.permission(scope).is_none() {
+            return Ok(false);
+        }
+        let c = &mut self.initiative;
+        c.permissions.retain(|p| p.scope != *scope);
+        c.version = c.version.checked_add(1).ok_or(StoreError::Stale)?;
+        Ok(true)
+    }
+
     pub fn initiative_enabled(&self) -> bool {
         self.lifecycle == Lifecycle::Active
             && !self.shadow
@@ -152,7 +178,9 @@ impl Snapshot {
             || c.day.is_some() != (c.used != 0)
             || c.day.is_some_and(|d| d > self.committed_at.div_euclid(DAY))
             || c.permissions.iter().any(|p| {
-                self.subject.grant(&p.scope).is_none()
+                !self
+                    .source_access(&p.scope)
+                    .is_ok_and(|a| a.mode == access::Mode::Active || a.version == 0)
                     || !scopes.insert(&p.scope)
                     || p.input
                         .is_some_and(|i| !(2..=self.revision).contains(&i.revision) || i.model < 1)
@@ -167,8 +195,8 @@ impl Snapshot {
         self.validate_initiative()?;
         let c = &self.initiative;
         let version: i64 = db.query_row(
-            "SELECT count(*) FROM journal WHERE operation IN (?1,?2) AND revision<=?3",
-            params![SETTINGS, AUTHORIZE, self.revision],
+            "SELECT count(*) FROM journal WHERE operation IN (?1,?2,?3) AND revision<=?4",
+            params![SETTINGS, AUTHORIZE, access::REVOKE, self.revision],
             |r| r.get(0),
         )?;
         let last: Option<i64> = db.query_row(

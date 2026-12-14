@@ -26,6 +26,14 @@
 
 [原生 QQ 与 Telegram 接入](platforms.zh-CN.md)
 
+<a id="source-access"></a>
+
+## 理解来源权限与回调结果
+
+`alpha.25` 源码版通过[来源与用量](chat.zh-CN.md#source-access)管理权限。只收消息时，成功收件仍有 `event`，`action` 为空。停收时，`POST /gateway/messages` 返回 HTTP 200 和 `{"accepted":false,"reason":"source_disabled"}`。排队期间权限更新也可能返回 `source_changed`。这些结果表示该请求已跳过，不要重试或另行补投。已经交接的行动仍按原编号提交回执。
+
+管理员可用现有管理台会话读取 `GET /api/sources`。向 `POST /api/sources/{room}` 提交当前 `life`、目标来源自己的 `version` 和 `mode`（`active`、`receive_only` 或 `disabled`）。沿用管理台的 `X-Aionema-Request: console` 请求头。若返回 409，重新读取后核对冲突。桥接令牌不能读取或更改这些授权。
+
 <a id="reply-threads"></a>
 
 ## 通过桥接提交显式引用

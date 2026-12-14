@@ -5,7 +5,10 @@ pub mod launch;
 pub mod web;
 
 use aionema_life::{Audience, BirthProfile, Grant, Scope};
-use aionema_runtime::store::{Ledger, Lifecycle, StoreError};
+use aionema_runtime::store::{
+    Ledger, Lifecycle, Snapshot, StoreError,
+    access::{Access, Mode},
+};
 use aionema_runtime::{
     Action, ChatView, Choice, Clock, Context, EventKind, Gate, Learned, LearnedKind, LearningBasis,
     Model, RecallTarget, Receipt, Sender,
@@ -386,18 +389,29 @@ pub struct Room {
     pub id: String,
     pub scope: Scope,
     pub can_send: bool,
+    pub mode: Mode,
+    pub version: i64,
+}
+impl Room {
+    fn new(scope: Scope, access: Access) -> Self {
+        Self {
+            id: room_id(&scope),
+            scope,
+            can_send: access.mode == Mode::Active,
+            mode: access.mode,
+            version: access.version,
+        }
+    }
 }
 pub fn rooms(ledger: &Ledger) -> Result<Vec<Room>, HostError> {
-    Ok(ledger
-        .snapshot()?
+    rooms_in(&ledger.snapshot()?)
+}
+fn rooms_in(state: &Snapshot) -> Result<Vec<Room>, HostError> {
+    state
         .grants()
         .iter()
-        .map(|g| Room {
-            id: room_id(&g.scope),
-            scope: g.scope.clone(),
-            can_send: g.can_send,
-        })
-        .collect())
+        .map(|g| Ok(Room::new(g.scope.clone(), state.source_access(&g.scope)?)))
+        .collect()
 }
 pub fn resolve(ledger: &Ledger, id: &str) -> Result<Scope, HostError> {
     resolve_state(&ledger.snapshot()?, id)
