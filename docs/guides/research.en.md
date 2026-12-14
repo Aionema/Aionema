@@ -47,7 +47,7 @@ With **Similar image search** authorized, use preset image vectors above and bel
 
 ### Check a historical index rebuild
 
-Run the targeted synthetic tests in the `0.1.0-alpha.24` development checkout.
+Run these synthetic tests in a checkout of `v0.1.0-alpha.24`.
 
 ```sh
 cargo test -p aionema-gateway --locked --test console visual::rebuild::
@@ -63,7 +63,7 @@ These fixtures test permissions, call accounting, publication and provenance. Re
 
 ### Verify visual corrections
 
-In the `0.1.0-alpha.24` development checkout, open an image in a research branch and save a revised OCR observation. Compare **Mainline history**, **Branch history** and the **Simulate preview** result. The preview uses the selected source and saved branch version locally. The mainline search uses its current published version until you confirm **Apply to mainline**. [Console steps](chat.en.md#visual-corrections)
+Open an image in a research branch and save a revised OCR observation. Compare **Mainline history**, **Branch history** and the **Simulate preview** result. The preview uses the selected source and saved branch version locally. The mainline search uses its current published version until you confirm **Apply to mainline**. [Console steps](chat.en.md#visual-corrections)
 
 ```sh
 cargo test -p aionema-gateway --locked --test console visual::corrections::

@@ -4,7 +4,7 @@
 
 **Separate installations.** Try a new version in a separate application directory with its own data directory or Docker Compose project. Keep existing installations and their volumes intact.
 
-**Restore on the same version.** One `.lifebundle` file restores the same life on another machine running alpha.23. The default export is v1. Selecting **附带 Ethos5M 延续信息** produces v2 when at least one conversation has eligible observations. Authorize the personality again on the destination. [Single-file restore and optional personality continuation](import.en.md#personality-continuation)
+**Restore on the same version.** One `.lifebundle` file restores the same life on another machine running alpha.24. The default export is v1. Selecting **附带 Ethos5M 延续信息** produces v2 when at least one conversation has eligible observations. Authorize the personality again on the destination. [Single-file restore and optional personality continuation](import.en.md#personality-continuation)
 
 **Live chat requires a bound language model.** Without a binding, QQ, Telegram and the bridge receive messages and learn locally. Once bound, eligible group messages reach the provider even without a mention and can incur charges. The model may choose silence. Failed calls do not produce canned replies. [Personality and planning](ethos.en.md#live-personality)
 
@@ -14,14 +14,14 @@
 
 ## One-click package
 
-Download your archive and `SHA256SUMS` from the official preview. Extract the entire archive before starting the launcher. Each package includes the console, the offline research commands, the AGPL license, dependency notices and a corresponding-source link. [Preview downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23)
+Download your archive and `SHA256SUMS` from the official preview. Extract the entire archive before starting the launcher. Each package includes the console, the offline research commands, the AGPL license, dependency notices and a corresponding-source link. [Preview downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24)
 
-| Machine | File for version 0.1.0-alpha.23 | Start | Default data location |
+| Machine | File for version 0.1.0-alpha.24 | Start | Default data location |
 | --- | --- | --- | --- |
-| Windows x64 | `aionema-0.1.0-alpha.23-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema\0.1.0-alpha.23` |
-| Mac with Apple silicon | `aionema-0.1.0-alpha.23-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema/0.1.0-alpha.23` |
-| Intel Mac | `aionema-0.1.0-alpha.23-macos-x86_64.zip` | `Start Aionema.command` | Same as above |
-| Linux x64 / ARM64 | `aionema-0.1.0-alpha.23-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.23-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema/0.1.0-alpha.23` or `~/.local/share/aionema/0.1.0-alpha.23` |
+| Windows x64 | `aionema-0.1.0-alpha.24-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema\0.1.0-alpha.24` |
+| Mac with Apple silicon | `aionema-0.1.0-alpha.24-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema/0.1.0-alpha.24` |
+| Intel Mac | `aionema-0.1.0-alpha.24-macos-x86_64.zip` | `Start Aionema.command` | Same as above |
+| Linux x64 / ARM64 | `aionema-0.1.0-alpha.24-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.24-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema/0.1.0-alpha.24` or `~/.local/share/aionema/0.1.0-alpha.24` |
 
 Compare `Get-FileHash -Algorithm SHA256 <archive>` in PowerShell, `shasum -a 256 <archive>` on macOS, or `sha256sum <archive>` on Linux with the matching line in `SHA256SUMS`. These preview archives use SHA-256 integrity verification. The desktop builds are distributed without a publisher certificate or Apple notarization.
 
@@ -31,11 +31,11 @@ The launcher opens the local console. The terminal displays the deployer token o
 
 ## Docker Compose
 
-Install Docker with Compose and Git. The default project name is `aionema-alpha23`. The environment variable `COMPOSE_PROJECT_NAME` overrides it. If the effective name belongs to another instance, use that variable to choose a new name and keep it for later commands. If port 8787 is busy, set `AIONEMA_PORT` to a free port before starting.
+Install Docker with Compose and Git. The default project name is `aionema-alpha24`. The environment variable `COMPOSE_PROJECT_NAME` overrides it. If the effective name belongs to another instance, use that variable to choose a new name and keep it for later commands. If port 8787 is busy, set `AIONEMA_PORT` to a free port before starting.
 
 ```sh
-git clone --branch v0.1.0-alpha.23 https://github.com/Aionema/Aionema.git Aionema-alpha23
-cd Aionema-alpha23
+git clone --branch v0.1.0-alpha.24 https://github.com/Aionema/Aionema.git Aionema-alpha24
+cd Aionema-alpha24
 docker compose up --build -d
 docker compose exec -T aionema aionema health
 ```
@@ -46,7 +46,7 @@ Use `docker compose stop` to stop the host. Use `docker compose start` or `docke
 
 ## Source build and data
 
-The release includes `aionema-0.1.0-alpha.23-source.tar.gz` with the exact source revision, Cargo lockfile, dependency sources and offline Cargo configuration. With Rust 1.85 or newer and a C compiler installed, extract it, enter its top-level directory and run these commands.
+The release includes `aionema-0.1.0-alpha.24-source.tar.gz` with the exact source revision, Cargo lockfile, dependency sources and offline Cargo configuration. With Rust 1.85 or newer and a C compiler installed, extract it, enter its top-level directory and run these commands.
 
 ```sh
 cargo build --offline --locked --release --workspace --bins --features aionema-gateway/ethos5m,aionema-research/ethos5m,aionema-research/wasm-controller

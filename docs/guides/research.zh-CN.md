@@ -63,7 +63,7 @@ cargo test -p aionema-gateway --locked --test console visual::rebuild::
 
 ### 复核图文修订
 
-使用源码开发版 `0.1.0-alpha.24`，在研究分支打开一张图片并保存修订后的图中文字。比较「主线历史」「分支历史」与「模拟预览」中的版本。预览只在本机读取所选来源及已保存的分支版本。确认「写入主线」前，日常搜索使用当前已发布的版本。[管理台操作](chat.zh-CN.md#visual-corrections)
+在研究分支打开一张图片并保存修订后的图中文字。比较「主线历史」「分支历史」与「模拟预览」中的版本。预览只在本机读取所选来源及已保存的分支版本。确认「写入主线」前，日常搜索使用当前已发布的版本。[管理台操作](chat.zh-CN.md#visual-corrections)
 
 ```sh
 cargo test -p aionema-gateway --locked --test console visual::corrections::

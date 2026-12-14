@@ -65,7 +65,7 @@ Administrators can open an isolated editing branch from the catalog. [Research e
 
 ### Rebuild earlier image indexes
 
-In the `0.1.0-alpha.24` development checkout, the deployer can fill gaps for the current Life under **Models → Visual memory → Rebuild historical index**.
+The deployer can fill gaps for the current Life under **Models → Visual memory → Rebuild historical index**.
 
 1. Enable visual memory, choose one authorized chat and enter a recent image limit from 1 to 1,000. Select **Preview locally**. The limit covers the most recent eligible images. The job fills gaps in that window. Starting fixes the selection, and later arrivals follow daily processing.
 2. Check the source, images to index, what each service will receive and why, the maximum calls and today’s remaining allowance. The preview runs locally. Tick the authorization box and select **Authorize and start rebuild**. Daily authorization and archive restoration alone never send historical images. [Services and fees](providers.en.md#visual-rebuild)
@@ -77,7 +77,7 @@ A native Life archive from the same version can carry records of ordinary images
 
 ### Correct an image description or OCR
 
-In the `0.1.0-alpha.24` development checkout, an administrator can correct a picture already indexed in an authorized chat.
+An administrator can correct a picture already indexed in an authorized chat.
 
 1. In that chat, choose **Learning → Start research**, name the experiment, then open **Visual memory → Review and edit** for the selected image. The branch freezes the eligible records at its checkpoint. Pictures indexed later are available in a new branch.
 2. Edit the description, visible text (OCR), category, tags or uncertain details. Enter a reason and select **Save to branch**. **Mainline history** starts with **v1 · Model observation**. **Branch history** shows each saved human correction with its author, time and reason. Enter a sample question and choose **Simulate preview** to inspect the branch evidence locally without calling a model or sending a message.

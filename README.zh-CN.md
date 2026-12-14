@@ -10,9 +10,9 @@
 
 <p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a></p>
 
-**0.1.0-alpha.23 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23) · [部署指南](docs/guides/deploy.zh-CN.md)
+**0.1.0-alpha.24 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [部署指南](docs/guides/deploy.zh-CN.md)
 
-**换了模型，还能找到以前的图吗？** 在源码版 `alpha.24` 中，部署者可以挑一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
+**换了模型，还能找到以前的图吗？** 部署者可以选择一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
 
 **「海报上写的是七点，怎么记成了九点？」** 在研究分支里改正识别文字，看看 Aster 下一次会读到什么。确认差异后再写入主线，原图和当时的配文都还在。[修订图文记忆](docs/guides/chat.zh-CN.md#visual-corrections)
 

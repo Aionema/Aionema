@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23"><strong>下载预览版 · Download 0.1.0-alpha.23</strong></a>
+  <a href="https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24"><strong>下载预览版 · Download 0.1.0-alpha.24</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -36,9 +36,9 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ![弦月和 Aster 的学习目录 · The two lives side by side](assets/screens/life-branches.png)
 
-**换了模型，还能找到以前的图吗？** 在源码版 `alpha.24` 中，部署者可以挑一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
+**换了模型，还能找到以前的图吗？** 部署者可以选择一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
 
-**Changed models and want to find old pictures?** In the `alpha.24` source build, choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
+**Changed models and want to find old pictures?** Choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
 
 **「海报上写的是七点，怎么记成了九点？」** 在研究分支里改正识别文字，看看 Aster 下一次会读到什么。确认差异后再写入主线，原图和当时的配文都还在。[修订图文记忆](docs/guides/chat.zh-CN.md#visual-corrections)
 
