@@ -112,6 +112,16 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
             row.personality_version.is_none()
                 && row.at >= last
                 && row.at <= s.committed_at
+                && row.picture_evidence.len() <= 3
+                && row.picture_evidence.iter().all(|p| {
+                    p.version > 0
+                        && (1..=s.revision()).contains(&p.source_revision)
+                        && row.evidence.contains(&p.event)
+                        && s.event(&p.event).is_some_and(|source| {
+                            source.scope == e.scope
+                                && matches!(source.kind, EventKind::Message { media: Some(_), .. })
+                        })
+                })
                 && row.evidence.iter().all(|id| s.event(id).is_some()),
         )?;
         last = row.at;

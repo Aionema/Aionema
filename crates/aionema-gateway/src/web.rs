@@ -1007,6 +1007,24 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/visual-edits.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/visual-edits.css"),
+                )
+            }),
+        )
+        .route(
+            "/visual-edits.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/visual-edits.js"),
+                )
+            }),
+        )
+        .route(
             "/model-tasks.css",
             get(|| async {
                 (

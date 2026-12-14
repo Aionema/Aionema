@@ -7,6 +7,7 @@
 | 管理台聊天、学习目录与主体重启 · Chat, inspect learned material and reopen a life | [聊天机器人用户指南](guides/chat.zh-CN.md) | [Chat companion guide](guides/chat.en.md) |
 | 图片描述与以图搜图 · Read and match pictures | [图文记忆](guides/chat.zh-CN.md#visual-memory) | [Visual memory](guides/chat.en.md#visual-memory) |
 | 补建历史图片索引 · Rebuild a picture index | [范围、授权和进度](guides/chat.zh-CN.md#visual-rebuild) | [Scope, permissions and progress](guides/chat.en.md#visual-rebuild) |
+| 图文识别纠错 · Correct an image observation | [修订、模拟与主线确认](guides/chat.zh-CN.md#visual-corrections) | [Edit, simulate and confirm](guides/chat.en.md#visual-corrections) |
 | 插件市场与开发 · Plugin marketplace and SDK | [搜索、安装与开发](guides/plugins.zh-CN.md) | [Browse, install and develop](guides/plugins.en.md) |
 | 从获准的前史创建新 LifeId · Fork a life from selected history | [独立生命分支](guides/chat.zh-CN.md#life-branches) | [Independent life branches](guides/chat.en.md#life-branches) |
 | 子生命的独立人格起点 · Choose a child’s initial state | [分支人格](guides/chat.zh-CN.md#branch-personality) | [Branch personality](guides/chat.en.md#branch-personality) |

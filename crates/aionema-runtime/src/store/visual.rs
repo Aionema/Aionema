@@ -1,11 +1,13 @@
 //! Daily processing admits only new native messages while a host grant is
 //! live. A separate, bounded rebuild can fill missing history. Neither grants
-//! nor derivatives travel in snapshots, portable archives or research branches.
+//! nor derivatives travel in portable archives. A research branch references
+//! the exact local picture revisions admitted at its checkpoint.
 use super::*;
 use crate::{EventKind, Receipt, Stage, provider::tasks::Picture};
 use aionema_life::{Audience, Scope};
 use std::collections::BTreeSet;
 
+pub mod edits;
 mod image_index;
 pub mod rebuild;
 mod search;
@@ -16,6 +18,8 @@ pub(super) use image_index::migrate as migrate_image_index;
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct VisualItem {
     pub event: String,
+    pub source_revision: i64,
+    pub version: u64,
     pub scope: Scope,
     pub digest: String,
     pub at: i64,
@@ -28,9 +32,19 @@ pub struct VisualItem {
 }
 
 impl VisualItem {
+    pub fn evidence(&self) -> crate::PictureEvidence {
+        crate::PictureEvidence {
+            event: self.event.clone(),
+            source_revision: self.source_revision,
+            version: self.version,
+        }
+    }
+
     /// Compare the underlying evidence regardless of how it was retrieved.
     pub fn same_observation(&self, other: &Self) -> bool {
         self.event == other.event
+            && self.source_revision == other.source_revision
+            && self.version == other.version
             && self.scope == other.scope
             && self.digest == other.digest
             && self.at == other.at
@@ -111,10 +125,11 @@ impl<'a> Sources<'a> {
                     match &row.stage {
                         Stage::Decision { .. } => {
                             let scope = s.event(&row.event).map(|e| &e.scope);
-                            if row
-                                .reply_evidence
-                                .iter()
-                                .any(|id| invalid.contains(id.as_str()))
+                            if row.outdated_picture
+                                || row
+                                    .reply_evidence
+                                    .iter()
+                                    .any(|id| invalid.contains(id.as_str()))
                                 || row.evidence.iter().any(|id| {
                                     self.withdrawn.contains(id.as_str())
                                         || s.social.holds.contains_key(id)
@@ -190,6 +205,36 @@ impl<'a> Sources<'a> {
         }
         true
     }
+}
+
+/// Propagate a repair through actual assistant inputs. A question and its
+/// answer share an id, so an independent mention of the question is harmless.
+fn invalidate_picture_outputs(
+    tx: &Transaction<'_>,
+    state: &mut Snapshot,
+    scope: &Scope,
+    event: &str,
+) -> Result<()> {
+    let mut stale = BTreeSet::new();
+    for row in &mut state.subject.trace {
+        if matches!(row.stage, Stage::Decision { .. })
+            && (row
+                .picture_evidence
+                .iter()
+                .any(|source| source.event == event)
+                || row
+                    .reply_evidence
+                    .iter()
+                    .any(|id| stale.contains(id.as_str())))
+        {
+            row.outdated_picture = true;
+            stale.insert(row.event.as_str());
+        }
+    }
+    rebuild::picture_changed(tx, scope, event)?;
+    // Retire any observations quoting a now-stale reply, including queued
+    // candidates. The original source itself is still valid.
+    retire(tx, state, "catalog_repair", Some(scope))
 }
 
 /// Run in the source transaction, before the next revision becomes visible.
@@ -402,7 +447,8 @@ pub(super) fn basis_valid(
     }
     let sources = Sources::new(&s.subject);
     let room = serde_json::to_string(scope)?;
-    for id in ids {
+    for source in ids {
+        let id = &source.event;
         let Some(event) = s
             .event(id)
             .filter(|e| e.scope == *scope && sources.valid(e))
@@ -417,8 +463,15 @@ pub(super) fn basis_valid(
         };
         let available: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM visual_sources WHERE event=?1 AND generation=?2
-             AND scope=?3 AND digest=?4 AND picture IS NOT NULL)",
-            params![id, generation, room, media.digest],
+             AND scope=?3 AND digest=?4 AND picture IS NOT NULL AND revision=?5 AND version=?6)",
+            params![
+                id,
+                generation,
+                room,
+                media.digest,
+                source.source_revision,
+                i64::try_from(source.version).map_err(|_| StoreError::Format)?
+            ],
             |r| r.get(0),
         )?;
         if !available {
@@ -514,7 +567,7 @@ impl Ledger {
         }
         let event = s.event(id).ok_or(StoreError::Stale)?;
         let (media, picture, indexed): (bool, bool, bool) = tx.query_row(
-            "SELECT digest IS NOT NULL,picture IS NOT NULL,embedding IS NOT NULL
+            "SELECT digest IS NOT NULL,picture IS NOT NULL,embedding IS NOT NULL OR version>1
              FROM visual_sources WHERE event=?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -723,8 +776,10 @@ impl Ledger {
         let row: Option<(String, Option<String>, Option<Vec<u8>>)> = tx
             .query_row(
                 "SELECT event,picture,embedding FROM visual_sources s
-                 WHERE scope=?1 AND generation=?2 AND digest=?3
-                 AND (picture IS NOT NULL OR EXISTS(
+                 WHERE scope=?1 AND generation=?2 AND digest=?3 AND version=1
+                 AND ((picture IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM visual_sources c WHERE c.scope=?1 AND c.generation=?2
+                     AND c.digest=?3 AND c.version>1)) OR EXISTS(
                      SELECT 1 FROM visual_calls c WHERE c.event=s.event
                      AND kind='describe' AND status='pending'))
                  ORDER BY picture IS NOT NULL DESC,event=?4 DESC,revision DESC LIMIT 1",

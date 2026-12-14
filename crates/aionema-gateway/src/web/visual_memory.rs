@@ -1,5 +1,6 @@
 //! Life-wide consent for new images and explicit, bounded historical grants.
 //! A synthetic probe alone never authorizes disclosure of real attachments.
+mod corrections;
 mod rebuild;
 mod turn;
 
@@ -372,6 +373,7 @@ async fn pictures(
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .merge(corrections::routes())
         .merge(rebuild::routes())
         .route("/api/visual-memory", axum::routing::get(get).post(update))
         .route("/api/rooms/{room}/pictures", axum::routing::get(pictures))

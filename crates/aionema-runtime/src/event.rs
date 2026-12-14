@@ -254,9 +254,16 @@ pub struct TokenQuote {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureEvidence {
+    pub event: String,
+    pub source_revision: i64,
+    pub version: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualBasis {
     pub generation: String,
-    pub sources: Vec<String>,
+    pub sources: Vec<PictureEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_generation: Option<String>,
 }
@@ -393,4 +400,10 @@ pub struct Trace {
     /// answers were actually present in the decision's conversation history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reply_evidence: Vec<String>,
+    /// Only references are retained, never the description or OCR payload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picture_evidence: Vec<PictureEvidence>,
+    /// The original transcript remains viewable after a correction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated_picture: bool,
 }

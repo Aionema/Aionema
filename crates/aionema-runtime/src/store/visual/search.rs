@@ -118,7 +118,7 @@ fn terms(text: &str) -> BTreeSet<String> {
     keys
 }
 
-fn read_item(
+pub(super) fn read_item(
     row: &rusqlite::Row<'_>,
     sources: &Sources<'_>,
     scope: &Scope,
@@ -139,6 +139,8 @@ fn read_item(
     picture.validate().map_err(|_| StoreError::Format)?;
     Ok(Some(VisualItem {
         event: id,
+        source_revision: row.get(4)?,
+        version: u64::try_from(row.get::<_, i64>(5)?).map_err(|_| StoreError::Format)?,
         scope: scope.clone(),
         digest,
         at: row.get(2)?,
@@ -162,7 +164,7 @@ impl Ledger {
             return Ok(None);
         }
         let mut stmt = tx.prepare(
-            "SELECT event,digest,at,picture FROM visual_sources
+            "SELECT event,digest,at,picture,revision,version FROM visual_sources
              WHERE generation=?1 AND scope=?2 AND event=?3 AND picture IS NOT NULL",
         )?;
         let mut rows = stmt.query(params![generation, serde_json::to_string(scope)?, id])?;
@@ -207,7 +209,7 @@ impl Ledger {
             return Ok(vec![]);
         }
         let mut stmt = tx.prepare(
-            "SELECT event,digest,at,picture FROM visual_sources WHERE generation=?1 AND scope=?2
+            "SELECT event,digest,at,picture,revision,version FROM visual_sources WHERE generation=?1 AND scope=?2
              AND picture IS NOT NULL ORDER BY revision DESC",
         )?;
         let mut rows = stmt.query(params![generation, serde_json::to_string(scope)?])?;
@@ -310,7 +312,7 @@ impl Ledger {
             None
         };
         let mut stmt = tx.prepare(
-            "SELECT s.event,s.digest,s.at,s.picture,CASE WHEN ?4 THEN s.embedding END,e.vector
+            "SELECT s.event,s.digest,s.at,s.picture,s.revision,s.version,CASE WHEN ?4 THEN s.embedding END,e.vector
              FROM visual_sources s LEFT JOIN image_embeddings e ON e.event=s.event AND e.generation=?8
              AND e.status='done'
              WHERE s.generation=?1 AND s.scope=?2 AND s.picture IS NOT NULL
@@ -361,7 +363,7 @@ impl Ledger {
                         .count();
                     count as f64 / keys.len().max(1) as f64
                 };
-                let similarity = match (text_vector, row.get_ref(4)?) {
+                let similarity = match (text_vector, row.get_ref(6)?) {
                     (Some((v, len)), rusqlite::types::ValueRef::Blob(b)) => {
                         cosine(b, v, len).filter(|d| *d >= 0.60).unwrap_or_default()
                     }
@@ -385,7 +387,7 @@ impl Ledger {
 }
 
 fn score_image(row: &rusqlite::Row<'_>, query: Option<&(Vec<f32>, f64)>) -> Result<Option<f64>> {
-    let (Some((vector, length)), rusqlite::types::ValueRef::Blob(bytes)) = (query, row.get_ref(5)?)
+    let (Some((vector, length)), rusqlite::types::ValueRef::Blob(bytes)) = (query, row.get_ref(7)?)
     else {
         return Ok(None);
     };

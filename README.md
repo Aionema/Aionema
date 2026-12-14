@@ -40,6 +40,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 **Changed models and want to find old pictures?** In the `alpha.24` source build, choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
 
+**「海报上写的是七点，怎么记成了九点？」** 在研究分支里改正识别文字，看看 Aster 下一次会读到什么。确认差异后再写入主线，原图和当时的配文都还在。[修订图文记忆](docs/guides/chat.zh-CN.md#visual-corrections)
+
+**“The poster said seven. Why did Aster remember nine?”** Correct the text on a research branch and preview what Aster would see. Review the changes before applying them to daily chat. The original picture and caption stay intact. [Correct visual memory](docs/guides/chat.en.md#visual-corrections)
+
 **「这是上次那张图吗？」** 在图文记忆里选一张图，恒宇先查相同文件，再用你选的图片向量模型找相似画面。两类结果分开标注，可以回到各自的原消息核对。[在图片库中查找](docs/guides/chat.zh-CN.md#visual-memory)
 
 **“Is this the picture we saw last time?”** Select a picture to find identical files first. An optional image embedding model can also find similar pictures. Each match has its own label and links back to the original message. [Search by image](docs/guides/chat.en.md#visual-memory)

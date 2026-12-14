@@ -36,8 +36,11 @@ window.visualMemory = (() => {
     panel.replaceChildren();
   }
   function clearLibrary() {
-    library?.controller?.abort();
+    const s = library;
     library = null;
+    s?.controller?.abort();
+    s?.editor?.close();
+    clearTimeout(s?.expiry);
     if (dialog.open) dialog.close();
     dialog.replaceChildren();
   }
@@ -668,7 +671,7 @@ window.visualMemory = (() => {
     );
     return reference;
   }
-  function picture(s, item) {
+  function picture(s, item, detail = false) {
     const data = item.picture;
     const card = el("article", undefined, "visual-picture");
     const image = el("img");
@@ -696,7 +699,11 @@ window.visualMemory = (() => {
       dateStyle: "medium", timeStyle: "short",
     });
     const heading = el("div", undefined, "rowhead");
-    heading.append(el("strong", category), el("span", time, "small"));
+    if (!detail) heading.append(el("strong", category));
+    heading.append(el("span", time, "small"));
+    if (item.version >= 1) {
+      heading.append(el("span", window.visualEdits.versionLabel(item), "visual-match"));
+    }
     if (item.match_kind === "same_file") {
       heading.append(el("span", uiText("同一文件", "Same file"), "visual-match"));
     } else if (item.match_kind === "visual_similarity") {
@@ -709,46 +716,74 @@ window.visualMemory = (() => {
     const field = (label, text) => {
       if (text) details.append(el("dt", label), el("dd", text, "detail-text"));
     };
-    field(uiText("图片描述", "Description"), data.description);
-    field(uiText("原消息配文", "Original caption"), item.caption);
-    field(uiText("图中文字", "Visible text (OCR)"), data.ocr);
-    field(uiText("标签", "Tags"), data.tags.join(uiText("、", ", ")));
-    field(uiText("不确定内容", "Uncertain details"), data.uncertain.join("\n"));
-    const actions = el("div", undefined, "rowhead");
-    if (s.selection?.kind !== "event") {
-      actions.append(button(uiText("只看这条消息", "Filter by message"), () =>
-        select(s, "event", item.event), "source-link"));
+    if (detail) {
+      if (item.source_revision != null) {
+        field(uiText("来源版本", "Source revision"), String(item.source_revision));
+      }
+      field(uiText("原消息配文", "Original caption"), item.caption || uiText("无", "None"));
+    } else {
+      field(uiText("图片描述", "Description"), data.description);
+      field(uiText("原消息配文", "Original caption"), item.caption);
+      field(uiText("图中文字", "Visible text (OCR)"), data.ocr);
+      field(uiText("标签", "Tags"), data.tags.join(uiText("、", ", ")));
+      field(uiText("不确定内容", "Uncertain details"), data.uncertain.join("\n"));
     }
-    actions.append(button(uiText("查找相似图片", "Find similar images"), () =>
-      select(s, "similar", item.event), "source-link"));
-    if (original(item.event))
-      actions.append(button(uiText("定位原消息", "Go to original message"), () => {
-        if (!viewing(s)) return;
-        const row = original(item.event);
-        if (!row) return;
-        clearLibrary();
-        if ($("sources-dialog").open) $("sources-dialog").close();
-        navigate("chat");
-        row.focus({ preventScroll: true });
-        row.scrollIntoView({ block: "center", behavior: "instant" });
+    const actions = el("div", undefined, "rowhead");
+    if (s.branch) {
+      if (!detail) actions.append(button(uiText("查看与修订", "Review and edit"), () => {
+        s.selection = { kind: "event", event: item.event };
+        search(s);
+        s.back.focus({ preventScroll: true });
       }, "source-link"));
-    info.append(heading, details, actions);
+    } else {
+      if (s.selection?.kind !== "event") {
+        actions.append(button(uiText("只看这条消息", "Filter by message"), () =>
+          select(s, "event", item.event), "source-link"));
+      }
+      actions.append(button(uiText("查找相似图片", "Find similar images"), () =>
+        select(s, "similar", item.event), "source-link"));
+      if (original(item.event)) {
+        actions.append(button(uiText("定位原消息", "Go to original message"), () => {
+          if (!viewing(s)) return;
+          const row = original(item.event);
+          if (!row) return;
+          clearLibrary();
+          if ($("sources-dialog").open) $("sources-dialog").close();
+          navigate("chat");
+          row.focus({ preventScroll: true });
+          row.scrollIntoView({ block: "center", behavior: "instant" });
+        }, "source-link"));
+      }
+    }
+    info.append(heading, details);
+    if (actions.childElementCount) info.append(actions);
     card.append(expand, info);
     return card;
   }
+  function expireLibrary() {
+    clearLibrary();
+    status(uiText("研究分支已到期，请重新开启。", "The research branch expired. Open a new one to continue."));
+    reload().catch((error) => status(uiError(error.message)));
+  }
   async function search(s) {
     if (!viewing(s)) return;
+    if (s.branch && Date.now() >= s.expiresAt) return expireLibrary();
+    s.editor?.close();
+    s.editor = null;
     s.controller?.abort();
     const controller = new AbortController();
     s.controller = controller;
     const valid = () => viewing(s) && !controller.signal.aborted;
-    const q = s.query.value.trim();
+    const detail = s.branch && s.selection?.kind === "event";
+    const q = detail ? "" : s.query.value.trim();
     if (q) s.selection = null;
     const selection = s.selection;
-    const similar = selection?.kind === "similar";
+    const similar = !s.branch && selection?.kind === "similar";
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     else if (selection) params.set(selection.kind, selection.event);
+    s.form.hidden = !!detail;
+    s.back.hidden = !detail;
     s.all.hidden = !q && !selection;
     s.filter.hidden = !selection;
     s.filter.textContent = similar
@@ -761,7 +796,7 @@ window.visualMemory = (() => {
     s.note.textContent = uiText("正在本机查找…", "Searching locally…");
     dialog.scrollTop = 0;
     try {
-      const url = "/api/rooms/" + encodeURIComponent(s.room.id) + "/pictures";
+      const url = s.path + "/pictures";
       const get = async (query) => {
         const response = await request(
           query.size ? url + "?" + query : url, "GET", undefined, controller.signal,
@@ -773,6 +808,7 @@ window.visualMemory = (() => {
         similar ? get(new URLSearchParams({ event: selection.event })) : null,
       ]);
       if (!valid()) return;
+      if (s.branch && Date.now() >= s.expiresAt) return expireLibrary();
       if (data.life !== s.life || (source && source.life !== s.life)) return clearLibrary();
       const inRoom = (item) => sameScope(item.scope, s.room.scope);
       let items = data.items.filter(inRoom);
@@ -795,6 +831,30 @@ window.visualMemory = (() => {
         }
       } else if (selection) {
         items = items.filter((item) => item.event === selection.event);
+      }
+      if (detail) {
+        if (!items.length || data.item?.event !== selection.event || !inRoom(data.item)) {
+          s.note.textContent = uiText("这条消息暂无分支图文记录。", "This message has no branch visual record.");
+          return;
+        }
+        s.editor = window.visualEdits.create(data, {
+          path: s.path, life: s.life, branch: s.branch, categories,
+          renderPicture: (item) => picture(s, item, true),
+          active: () => valid() && Date.now() < s.expiresAt,
+          inRoom,
+          refresh: () => {
+            search(s);
+            s.back.focus({ preventScroll: true });
+          },
+          onApplied: () => {
+            clearLibrary();
+            status(uiText("已修订主线图文记录。", "Mainline visual record corrected."));
+            return reload().catch((error) => status(uiError(error.message)));
+          },
+        });
+        s.results.replaceChildren(s.editor.node);
+        s.note.textContent = "";
+        return;
       }
       s.results.replaceChildren(...items.map((item) => picture(s, item)));
       if (items.length === 50)
@@ -822,8 +882,10 @@ window.visualMemory = (() => {
     const room = store.rooms.find((entry) => entry.id === store.room);
     if (!room || $("workspace").hidden) return;
     clearLibrary();
+    const session = store.research;
+    if (session && Date.now() >= session.expires_at) return expireLibrary();
     const heading = el("header");
-    const name = el("h2", title);
+    const name = el("h2", session ? uiText("研究分支 · 图文记忆", "Visual memory · Research branch") : title);
     name.id = "visual-title";
     const close = button("×", clearLibrary);
     close.setAttribute("aria-label", uiText("关闭", "Close"));
@@ -835,7 +897,9 @@ window.visualMemory = (() => {
     query.id = "visual-query";
     query.autocomplete = "off";
     query.spellcheck = false;
-    query.placeholder = uiText("搜索本会话的图文记录", "Search pictures in this chat");
+    query.placeholder = session
+      ? uiText("搜索分支图文记录", "Search branch pictures")
+      : uiText("搜索本会话的图文记录", "Search pictures in this chat");
     query.setAttribute("aria-label", query.placeholder);
     query.oninput = () => {
       query.setCustomValidity(new TextEncoder().encode(query.value.trim()).length > 512
@@ -848,6 +912,12 @@ window.visualMemory = (() => {
     const all = button(uiText("清除筛选", "Clear filters"), () => select(s, null));
     all.id = "visual-all";
     form.append(query, submit, all);
+    const back = button(uiText("返回图片列表", "Back to pictures"), () => {
+      s.selection = null;
+      search(s);
+      query.focus({ preventScroll: true });
+    }, "source-link");
+    back.hidden = true;
     const note = el("p", undefined, "small");
     note.id = "visual-count";
     note.setAttribute("role", "status");
@@ -857,11 +927,13 @@ window.visualMemory = (() => {
     const reference = el("div");
     const results = el("div");
     results.id = "visual-results";
-    dialog.append(heading, el("p", roomLabel(room), "small"), form, filter, reference, note, results);
+    dialog.append(heading, el("p", roomLabel(room), "small"), form, back, filter, reference, note, results);
     const s = {
       life: $("life-id").textContent, room, revision: store.request,
-      branch: store.research?.branch, selection: eventId ? { kind: "event", event: eventId } : null,
-      query, all, note, filter, reference, results,
+      branch: session?.branch, expiresAt: session?.expires_at,
+      selection: eventId ? { kind: "event", event: eventId } : null,
+      path: "/api/rooms/" + encodeURIComponent(room.id) + (session ? "/research" : ""),
+      form, query, all, back, note, filter, reference, results,
     };
     library = s;
     form.onsubmit = (event) => {
@@ -869,8 +941,14 @@ window.visualMemory = (() => {
       search(s);
     };
     dialog.showModal();
-    query.focus({ preventScroll: true });
-    return search(s);
+    if (s.branch) {
+      s.expiry = setTimeout(() => {
+        if (viewing(s)) expireLibrary();
+      }, s.expiresAt - Date.now());
+    }
+    const pending = search(s);
+    (s.branch && eventId ? back : query).focus({ preventScroll: true });
+    return pending;
   }
   return { render, reset, open };
 })();

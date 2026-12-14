@@ -6,7 +6,7 @@ The question is whether an unaddressed invitation reaches the subject before the
 
 ## Edit a research branch in the console
 
-1. Sign in as an authorized administrator. Select a conversation with learned material, open **学习目录 → 开启研究模式**, and name the experiment. This freezes a scoped checkpoint for a 30-minute session bound to this administrator login.
+1. Sign in as an authorized administrator. Select a conversation with learned material or indexed pictures, open **Learning → Start research**, and name the experiment. This freezes a scoped checkpoint for a 30-minute session bound to this administrator login.
 2. Open an expression, jargon entry, sticker, person profile or memory. Edit its label or value, give a reason and select **保存到分支**. Stickers also accept a replacement image. The lookup key of a native fact stays fixed. The original source messages, operator and revisions are available in the detail view.
 3. Choose **预览分支** to inspect the assembled input locally. **调用模型一次** sends the authorized branch input to the external model bound to this LifeId. The trial uses a simulated sender. Closing research mode revokes edit rights. Ordinary chat uses the mainline catalog.
 4. To apply one saved edit to the mainline, choose **预览主线修订**. The host briefly pauses writes in that conversation and displays the before and after values. Select **取消并恢复写入** to release the pause, or **提交到主线** to confirm. The preview expires after 60 seconds or when the research session ends. A version conflict requires a fresh preview. The LifeId and prior revision remain available after repair.
@@ -58,6 +58,18 @@ cargo test -p aionema-gateway --locked --test console visual::rebuild::
 - Hold a loopback vision response, cancel the job and release the response. Check that the late result stays unpublished and that replaying the old start request makes zero new calls.
 
 These fixtures test permissions, call accounting, publication and provenance. Recognition accuracy and live retrieval quality require a separate evaluation. [Rebuild steps](chat.en.md#visual-rebuild) · [HTTP fixtures](../../crates/aionema-gateway/tests/visual/rebuild.rs)
+
+<a id="visual-corrections"></a>
+
+### Verify visual corrections
+
+In the `0.1.0-alpha.24` development checkout, open an image in a research branch and save a revised OCR observation. Compare **Mainline history**, **Branch history** and the **Simulate preview** result. The preview uses the selected source and saved branch version locally. The mainline search uses its current published version until you confirm **Apply to mainline**. [Console steps](chat.en.md#visual-corrections)
+
+```sh
+cargo test -p aionema-gateway --locked --test console visual::corrections::
+```
+
+The loopback fixtures check frozen sources, version conflicts and separate confirmation. After confirmation, keyword search finds the revised OCR. The index keeps the image vector and drops the stale text vector. Later model requests exclude replies that used the superseded observation. The fixtures also check independent copies and confirm that cancellation, branch closure and a signed OneBot recall invalidate a pending confirmation. [HTTP fixtures](../../crates/aionema-gateway/tests/visual/corrections.rs)
 
 <a id="personality-study"></a>
 

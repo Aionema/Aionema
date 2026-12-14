@@ -1,4 +1,4 @@
-//! Operator-bound catalog edits. Daily reads, branch revisions and explicit
+//! Operator-bound edits. Daily reads, branch revisions and explicit
 //! mainline repairs have distinct entry points and transaction boundaries.
 
 use super::study::{AssemblyEntry, Branch, Object, ResearchSpec, StudyInput};
@@ -26,16 +26,95 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 fn denied(s: &'static str) -> StoreError {
     StoreError::Research(s)
 }
+fn repair_owner(db: &Connection, scope: &Scope, at: i64) -> Result<Option<String>> {
+    // A read without a clock may supply an older snapshot time. An expiry
+    // already observed by this ledger must still release the room.
+    Ok(db
+        .query_row(
+            "SELECT p.branch FROM scope_repairs p JOIN research_branches b ON b.id=p.branch
+         JOIN research_sessions s ON s.id=b.session JOIN life l ON l.singleton=1
+         WHERE p.scope=?1 AND p.expires>max(?2,l.wall_floor) AND s.active=1
+           AND json_extract(s.spec,'$.expires_at')>max(?2,l.wall_floor)",
+            params![serde_json::to_string(scope)?, at],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 pub(super) fn locked(db: &Connection, scope: &Scope, at: i64) -> Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM scope_repairs p JOIN research_branches b ON b.id=p.branch
-        JOIN research_sessions s ON s.id=b.session WHERE p.scope=?1 AND p.expires>?2 AND s.active=1 AND json_extract(s.spec,'$.expires_at')>?2)",
-        params![serde_json::to_string(scope)?,at],|r|r.get(0))?)
+    Ok(repair_owner(db, scope, at)?.is_some())
 }
 pub(super) fn writable(db: &Connection, scope: &Scope, at: i64) -> Result<()> {
     if locked(db, scope, at)? {
         return Err(denied("scope temporarily paused for a mainline repair"));
     }
     Ok(())
+}
+
+pub(super) fn check_repair_owner(
+    db: &Connection,
+    scope: &Scope,
+    branch: &Branch,
+    at: i64,
+) -> Result<()> {
+    if repair_owner(db, scope, at)?.is_some_and(|owner| owner != branch.id()) {
+        return Err(denied("another editor has paused this scope"));
+    }
+    Ok(())
+}
+
+/// Catalog and picture repairs compete for the same short-lived room lock.
+pub(super) fn reserve_repair(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    branch: &Branch,
+    spec: &ResearchSpec,
+    item: &str,
+    version: u64,
+    at: i64,
+) -> Result<(String, i64)> {
+    check_repair_owner(tx, &spec.scope, branch, at)?;
+    let token = Uuid::new_v4().to_string();
+    let expires = at.saturating_add(60_000).min(spec.expires_at);
+    tx.execute(
+        "INSERT OR REPLACE INTO scope_repairs VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            serde_json::to_string(&spec.scope)?,
+            branch.id(),
+            item,
+            token,
+            state.revision,
+            i64::try_from(version).map_err(|_| StoreError::Format)?,
+            expires
+        ],
+    )?;
+    Ok((token, expires))
+}
+
+pub(super) fn repair_version(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    branch: &Branch,
+    scope: &Scope,
+    item: &str,
+    token: &str,
+    at: i64,
+) -> Result<u64> {
+    tx.query_row(
+        "SELECT edit_version FROM scope_repairs WHERE scope=?1 AND branch=?2 AND item=?3
+         AND token=?4 AND main_revision=?5 AND expires>?6",
+        params![
+            serde_json::to_string(scope)?,
+            branch.id(),
+            item,
+            token,
+            state.revision,
+            at
+        ],
+        attention::unsigned_count,
+    )
+    .optional()?
+    .ok_or(StoreError::Stale)
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +171,18 @@ fn binding(db: &Connection, who: &EditorIdentity, scope: &Scope) -> Result<Optio
         .optional()?
         .map(Branch))
 }
+fn check_login(db: &Connection, who: &EditorIdentity) -> Result<()> {
+    let revoked: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM revoked_editor_logins WHERE login=?1 AND until>unixepoch())",
+        [&who.login],
+        |r| r.get(0),
+    )?;
+    if revoked {
+        return Err(denied("the operator login is revoked"));
+    }
+    Ok(())
+}
+
 pub(super) fn editor(
     tx: &Transaction<'_>,
     state: &Snapshot,
@@ -99,6 +190,7 @@ pub(super) fn editor(
     scope: &Scope,
     at: i64,
 ) -> Result<(Branch, ResearchSpec)> {
+    check_login(tx, who)?;
     let b = binding(tx, who, scope)?.ok_or(denied("open an authorized research session first"))?;
     let (spec, _) = study::branch_spec(tx, &b, state, at)?;
     if spec.operator != who.operator || spec.scope != *scope {
@@ -181,14 +273,7 @@ pub(super) fn daily_operator(
     if who.operator.trim().is_empty() || who.login.is_empty() || who.expected_branch.is_some() {
         return Err(denied("a daily operator login is required"));
     }
-    let revoked: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM revoked_editor_logins WHERE login=?1 AND until>unixepoch())",
-        [&who.login],
-        |r| r.get(0),
-    )?;
-    if revoked {
-        return Err(denied("the operator login is revoked"));
-    }
+    check_login(tx, who)?;
     writable(tx, scope, at)?;
     importable(tx, state, who, scope, at)
 }
@@ -234,6 +319,7 @@ impl Ledger {
             {
                 return Err(denied("invalid research authorization"));
             }
+            check_login(tx, who)?;
             if let Some(b) = binding(tx, who, scope)? {
                 match study::branch_spec(tx, &b, state, at) {
                     Ok((spec, _)) if spec.experiment == experiment => {
@@ -241,17 +327,18 @@ impl Ledger {
                     }
                     Ok(_) => return Err(denied("close the open experiment before switching")),
                     Err(StoreError::Research(_)) => {
+                        tx.execute(
+                            "UPDATE research_sessions SET active=0 WHERE id=(
+                            SELECT session FROM research_branches WHERE id=?1)",
+                            [b.id()],
+                        )?;
                         tx.execute("DELETE FROM catalog_bindings WHERE branch=?1", [b.id()])?;
                     }
                     Err(e) => return Err(e),
                 }
             }
-            let revoked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM revoked_editor_logins WHERE login=?1 AND until>unixepoch())",[&who.login],|r|r.get(0))?;
-            if revoked{return Err(denied("the operator login is revoked"));}
+            writable(tx, scope, at)?;
             let items = state.catalog(scope);
-            if items.is_empty() {
-                return Err(denied("the conversation has no catalog items to edit"));
-            }
             let frozen = Self::checkpoint_tx(tx)?;
             let spec = ResearchSpec {
                 operator: who.operator.clone(),
@@ -279,6 +366,12 @@ impl Ledger {
                 "INSERT INTO research_branches VALUES(?1,?2,'[]')",
                 params![branch.0, session],
             )?;
+            let pictures = visual::edits::freeze(tx, state, &branch, scope)?;
+            if items.is_empty() && pictures == 0 {
+                return Err(denied(
+                    "the conversation has no catalog items or pictures to edit",
+                ));
+            }
             tx.execute(
                 "INSERT INTO catalog_bindings VALUES(?1,?2,?3,?4)",
                 params![
@@ -535,31 +628,7 @@ impl Ledger {
             if before.version != rev.base_version {
                 return Err(StoreError::Stale);
             }
-            let scoped = serde_json::to_string(scope)?;
-            if locked(tx, scope, at)? {
-                let owner: String = tx.query_row(
-                    "SELECT branch FROM scope_repairs WHERE scope=?1",
-                    [&scoped],
-                    |r| r.get(0),
-                )?;
-                if owner != b.0 {
-                    return Err(denied("another editor has paused this scope"));
-                }
-            }
-            let token = Uuid::new_v4().to_string();
-            let expiry = at.saturating_add(60_000).min(spec.expires_at);
-            tx.execute(
-                "INSERT OR REPLACE INTO scope_repairs VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![
-                    scoped,
-                    b.0,
-                    id,
-                    token,
-                    s.revision,
-                    rev.item.version as i64,
-                    expiry
-                ],
-            )?;
+            let (token, expiry) = reserve_repair(tx, s, &b, &spec, id, rev.item.version, at)?;
             Ok((
                 RepairPreview {
                     life_id: s.birth().life_id,
@@ -601,11 +670,10 @@ impl Ledger {
         self.change_in_room(clock,"catalog_repair",scope,|tx,s,at|{
             let (b,spec)=editor(tx,s,who,scope,at)?;
             let scoped=serde_json::to_string(scope)?;
-            let version:Option<i64>=tx.query_row("SELECT edit_version FROM scope_repairs WHERE scope=?1 AND branch=?2 AND item=?3 AND token=?4 AND main_revision=?5 AND expires>?6",
-                params![scoped,b.0,id,token,s.revision,at],|r|r.get(0)).optional()?;
+            let version = repair_version(tx, s, &b, scope, id, token, at)?;
             let rev=revisions(tx,&b,id)?.pop().ok_or(StoreError::Stale)?;
             let before=s.item_history(scope,id).pop().ok_or(StoreError::Stale)?;
-            if s.birth().life_id!=confirm_life || version!=Some(rev.item.version as i64) || before.version!=rev.base_version {return Err(StoreError::Stale);}
+            if s.birth().life_id!=confirm_life || version!=rev.item.version || before.version!=rev.base_version {return Err(StoreError::Stale);}
             let eid=format!("research/{}",Uuid::new_v4());
             let record=crate::Event{version:crate::EVENT_VERSION,id:eid.clone(),scope:scope.clone(),speaker:who.operator.clone(),platform_time:Some(at),text:rev.reason,
                 kind:EventKind::ResearchRevision{item:id.into(),experiment:spec.experiment,previous_version:before.version}};

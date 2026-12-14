@@ -3822,6 +3822,12 @@ async function showSources(line) {
         el("p", s.text, "detail-text"),
       );
       if (s.message) {
+        if (s.picture_version) {
+          row.append(el("p", uiText(
+            "回答时使用的图片说明版本 · ",
+            "Picture description used for this answer · ",
+          ) + "v" + s.picture_version, "small"));
+        }
         const image = store.messages.find((m) =>
           !m.from_subject && m.event === s.event && m.media,
         );

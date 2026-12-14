@@ -59,7 +59,7 @@ Administrators can open an isolated editing branch from the catalog. [Research e
 
 **Find similar images.** Choose **Find similar images** on a record in **Learning → Visual memory**. **Same file** identifies other messages in the same chat with identical image bytes, even with different captions. To also compare images by appearance, test and apply **Image embeddings**, then authorize **Similar image search** in **Models → Visual memory**. New images become eligible after authorization. A historical rebuild can fill in missing vectors for earlier images. The results show the query image and up to 50 other matches. A **Visual similarity** score is a cosine value. Compare the originals and their captions to confirm a match. **Clear filters** returns to the recent pictures. The search uses the local index and makes zero model calls.
 
-**Withdraw a source or disable the feature.** When Aionema receives a withdrawal, correction, confidentiality hold or erasure, it retires the affected descriptions and vectors. Disabling visual memory, changing direct message access or toggling text semantic search clears this Life’s index and keeps the original chat images. Turning off **Similar image search** alone clears the image vectors and keeps descriptions and text vectors. Changing only the daily limit preserves the index. Provider retention policies still apply to content already sent.
+**Withdraw a source or disable the feature.** When an original message is withdrawn, superseded, held confidential or erased, Aionema retires its descriptions and vectors. Disabling visual memory, changing direct message access or toggling text semantic search clears this Life’s index and keeps the original chat images. Turning off **Similar image search** alone clears the image vectors and keeps descriptions and text vectors. Changing only the daily limit preserves the index. Provider retention policies still apply to content already sent.
 
 <a id="visual-rebuild"></a>
 
@@ -72,6 +72,18 @@ In the `0.1.0-alpha.24` development checkout, the deployer can fill gaps for the
 3. When the job completes, it publishes the batch of valid index entries together. You can then search locally or recall the images in ordinary chat under the current permissions. Pause or cancel a running job. If it reaches the daily limit, raise the limit or wait until the next UTC day, then select **Resume**. Resume an interrupted job or select **Retry failed items** for a failed job. Cancelling discards staged entries. Calls already sent still count.
 
 A native Life archive from the same version can carry records of ordinary images the Life received in authorized chats. On the new host, restore the chat and visual permissions, then select and confirm a rebuild. Unverified upstream imports, unauthorized direct messages and sources that were withdrawn, superseded, held confidential or erased are excluded.
+
+<a id="visual-corrections"></a>
+
+### Correct an image description or OCR
+
+In the `0.1.0-alpha.24` development checkout, an administrator can correct a picture already indexed in an authorized chat.
+
+1. In that chat, choose **Learning → Start research**, name the experiment, then open **Visual memory → Review and edit** for the selected image. The branch freezes the eligible records at its checkpoint. Pictures indexed later are available in a new branch.
+2. Edit the description, visible text (OCR), category, tags or uncertain details. Enter a reason and select **Save to branch**. **Mainline history** starts with **v1 · Model observation**. **Branch history** shows each saved human correction with its author, time and reason. Enter a sample question and choose **Simulate preview** to inspect the branch evidence locally without calling a model or sending a message.
+3. Select **Preview mainline revision** to compare the changes. This pauses related chat writes for up to 60 seconds. Tick the confirmation box and choose **Apply to mainline**, or select **Cancel preview** to release the pause. Review a new preview if it expires or the source changes. Applying the correction closes the affected research branch. Open a new branch to review the published history.
+
+Keyword search uses the corrected text immediately. The original image and caption stay attached to the message, and other messages with the same image keep their own records. Replies based on the superseded observation are excluded from future model context. The old text vector is cleared. Use an explicitly authorized historical rebuild to fill that gap. [Index and authorization details](providers.en.md#visual-corrections)
 
 <a id="speaker-recall"></a>
 

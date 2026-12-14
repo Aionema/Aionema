@@ -247,10 +247,28 @@ pub(super) fn retire(tx: &Transaction<'_>, state: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+// An active queue may already have copied a description from this exact
+// file. Do not let stale text or staged vectors reappear at publication.
+pub(super) fn picture_changed(tx: &Transaction<'_>, scope: &Scope, event: &str) -> Result<()> {
+    if let Some(mut r) = Record::load(tx)?.filter(|r| r.active() && r.job.scope == *scope) {
+        let touched: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM visual_queue WHERE digest=(
+               SELECT digest FROM visual_sources WHERE event=?1))",
+            [event],
+            |row| row.get(0),
+        )?;
+        if touched {
+            r.close(tx, "cancelled", Some("source_changed"))?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct Candidate {
     event: String,
     digest: String,
+    version: u64,
     describe: bool,
     text: bool,
     image: bool,
@@ -295,7 +313,8 @@ fn plan(
     let mut q = db.prepare(
         "SELECT o.event,s.picture IS NULL,s.embedding IS NULL,i.vector IS NULL,
          s.waiting_for IS NOT NULL OR i.status IS 'pending' OR EXISTS(
-           SELECT 1 FROM visual_calls WHERE event=o.event AND kind<>'query' AND status='pending')
+           SELECT 1 FROM visual_calls WHERE event=o.event AND kind<>'query' AND status='pending'),
+         coalesce(s.version,1)
          FROM visual_origins o
          LEFT JOIN visual_sources s ON s.event=o.event AND s.generation=?2
          LEFT JOIN image_embeddings i ON i.event=o.event AND i.generation=?3
@@ -338,6 +357,7 @@ fn plan(
             window.push(Candidate {
                 event: id,
                 digest: m.digest.clone(),
+                version: u64::try_from(row.get::<_, i64>(5)?).map_err(|_| StoreError::Format)?,
                 describe,
                 text,
                 image,

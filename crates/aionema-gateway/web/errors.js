@@ -3,6 +3,8 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["请填写模拟问题，最多 2048 个 UTF-8 字节。", "Enter a sample question of up to 2,048 UTF-8 bytes."],
+    ["请选择一条图片消息。", "Select one picture message."],
     ["请选择最近 1 至 1000 张图片。", "Choose between 1 and 1,000 recent pictures."],
     ["请先启用图文记忆。", "Enable visual memory first."],
     ["请先预览要重建的图片。", "Preview the pictures to rebuild first."],
@@ -211,6 +213,11 @@
     ["invalid research authorization", "研究授权无效。"],
     ["close the open experiment before switching", "请先关闭当前实验，再切换。"],
     ["the conversation has no catalog items to edit", "该会话暂无可编辑的学习条目。"],
+    ["the conversation has no catalog items or pictures to edit", "该会话暂无可编辑的学习条目或图片。"],
+    ["an explicit research branch is required", "请指定当前研究分支。"],
+    ["a valid picture and a reason of up to 512 UTF-8 bytes are required", "请检查图片说明，并填写不超过 512 个 UTF-8 字节的修订原因。"],
+    ["save a changed picture before preparing a repair", "请先保存修改后的图片说明，再预览主线修订。"],
+    ["the picture has not changed", "图片说明没有变化。"],
     ["research branch changed", "研究分支已变化，请重新打开。"],
     ["item unavailable", "条目暂不可用。"],
     ["a bounded label, value and edit reason are required", "请填写名称、内容和修订原因，并检查长度。"],

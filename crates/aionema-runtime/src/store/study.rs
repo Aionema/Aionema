@@ -89,6 +89,10 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 20 {
         super::visual::rebuild::migrate(tx)?;
     }
+    if version <= 21 {
+        tx.execute_batch("ALTER TABLE visual_sources ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK(version>0);")?;
+        super::visual::edits::migrate(tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

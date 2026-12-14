@@ -4,11 +4,18 @@ use aionema_life::Grant;
 
 mod rebuild;
 
-const NOW: Timestamp = Timestamp(50);
-const KEY: &str = "synthetic-generation";
-const IMAGE_KEY: &str = "synthetic-image-generation";
+fn observed(db: &Ledger, scope: &Scope, event: &str) -> crate::PictureEvidence {
+    db.lookup_picture(KEY, scope, event)
+        .unwrap()
+        .unwrap()
+        .evidence()
+}
 
-fn room(name: &str) -> Scope {
+pub(super) const NOW: Timestamp = Timestamp(50);
+pub(super) const KEY: &str = "synthetic-generation";
+pub(super) const IMAGE_KEY: &str = "synthetic-image-generation";
+
+pub(super) fn room(name: &str) -> Scope {
     Scope {
         platform: "synthetic".into(),
         account: "one".into(),
@@ -22,7 +29,7 @@ fn room(name: &str) -> Scope {
     }
 }
 
-fn start(path: &Path) -> Ledger {
+pub(super) fn start(path: &Path) -> Ledger {
     let mut db = Ledger::create(
         path,
         BirthProfile {
@@ -44,7 +51,13 @@ fn start(path: &Path) -> Ledger {
     db
 }
 
-fn input(scope: &Scope, id: &str, text: &str, image: bool, reply: Option<&str>) -> ChatInput {
+pub(super) fn input(
+    scope: &Scope,
+    id: &str,
+    text: &str,
+    image: bool,
+    reply: Option<&str>,
+) -> ChatInput {
     let attachment = image.then(|| {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(2, 2)
@@ -70,7 +83,7 @@ fn input(scope: &Scope, id: &str, text: &str, image: bool, reply: Option<&str>) 
         }),
     }
 }
-fn picture() -> Picture {
+pub(super) fn picture() -> Picture {
     Picture {
         description: "A violet sign".into(),
         ocr: "周六北坡集合".into(),
@@ -80,7 +93,7 @@ fn picture() -> Picture {
     }
 }
 
-fn describe(db: &mut Ledger, scope: &Scope, id: &str, caption: &str) {
+pub(super) fn describe(db: &mut Ledger, scope: &Scope, id: &str, caption: &str) {
     db.receive_chat(input(scope, id, caption, true, None), &NOW)
         .unwrap();
     assert!(
@@ -90,7 +103,7 @@ fn describe(db: &mut Ledger, scope: &Scope, id: &str, caption: &str) {
     db.record_picture(KEY, scope, id, picture(), &NOW).unwrap();
 }
 
-fn color_picture(
+pub(super) fn color_picture(
     db: &mut Ledger,
     scope: &Scope,
     id: &str,
@@ -114,7 +127,7 @@ fn color_picture(
     assert!(db.lookup_picture(KEY, scope, id).unwrap().is_some());
 }
 
-fn image_embedding(db: &mut Ledger, scope: &Scope, id: &str, values: &[f32]) {
+pub(super) fn image_embedding(db: &mut Ledger, scope: &Scope, id: &str, values: &[f32]) {
     assert!(
         db.claim_image_embedding(KEY, IMAGE_KEY, scope, id, 20, &NOW)
             .unwrap()
@@ -158,7 +171,7 @@ fn image_grants_are_forward_only_and_same_room_reuse_is_free() {
     );
     let basis = crate::VisualBasis {
         generation: KEY.into(),
-        sources: vec!["first".into(), "copy".into()],
+        sources: vec![observed(&db, &a, "first"), observed(&db, &a, "copy")],
         image_generation: Some(IMAGE_KEY.into()),
     };
     assert!(
@@ -537,6 +550,7 @@ fn governance_retires_dependent_records_and_rejects_late_results() {
     let mut db = start(&tmp.path().join("life.db"));
     let sc = room("alpha");
     describe(&mut db, &sc, "image", "original");
+    let original = observed(&db, &sc, "image");
     let valid = |db: &Ledger| {
         basis_valid(
             &db.connection,
@@ -544,7 +558,7 @@ fn governance_retires_dependent_records_and_rejects_late_results() {
             &sc,
             &crate::VisualBasis {
                 generation: KEY.into(),
-                sources: vec!["image".into()],
+                sources: vec![original.clone()],
                 image_generation: None,
             },
         )
@@ -659,7 +673,7 @@ fn filtering_old_replies_does_not_hide_unrelated_new_answers() {
     color_picture(&mut db, &sc, "other", "independent", 2, None);
     let mut planner = Planner(crate::VisualBasis {
         generation: KEY.into(),
-        sources: vec!["photo".into()],
+        sources: vec![observed(&db, &sc, "photo")],
         image_generation: None,
     });
     for (id, text) in [
@@ -676,7 +690,7 @@ fn filtering_old_replies_does_not_hide_unrelated_new_answers() {
         }
         db.decide(id, &NOW, &mut planner).unwrap();
         db.dispatch(id, &lease, &NOW, &mut sink).unwrap();
-        planner.0.sources = vec!["other".into()];
+        planner.0.sources = vec![observed(&db, &sc, "other")];
     }
     let history = db
         .snapshot()
@@ -714,7 +728,7 @@ fn quote_lineage_and_in_flight_delivery_follow_the_image_evidence() {
     }
     let mut planner = Planner(crate::VisualBasis {
         generation: KEY.into(),
-        sources: vec!["old-photo".into()],
+        sources: vec![observed(&db, &sc, "old-photo")],
         image_generation: None,
     });
     db.receive_chat(input(&sc, "question", "Where?", false, None), &NOW)
@@ -739,7 +753,7 @@ fn quote_lineage_and_in_flight_delivery_follow_the_image_evidence() {
     .unwrap();
     assert!(!db.eligible_visual(KEY, &sc, "quote", &NOW).unwrap());
     assert_eq!(db.visual_stats(KEY, &NOW).unwrap().pictures, 1);
-    planner.0.sources = vec!["unrelated".into()];
+    planner.0.sources = vec![observed(&db, &sc, "unrelated")];
     db.receive_chat(input(&sc, "pending", "Which?", false, None), &NOW)
         .unwrap();
     let snapshot = db.snapshot().unwrap();
@@ -769,4 +783,109 @@ fn quote_lineage_and_in_flight_delivery_follow_the_image_evidence() {
         Some(DeliveryStatus::Suppressed)
     );
     assert_eq!(sink.0, 1);
+}
+
+#[test]
+fn correction_rejects_stale_delivery_and_historical_embedding_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = start(&tmp.path().join("life.db"));
+    let sc = room("alpha");
+    let lease = db.acquire(2_000, &NOW).unwrap();
+    describe(&mut db, &sc, "source", "posted schedule");
+    db.receive_chat(input(&sc, "waiting", "When?", false, None), &NOW)
+        .unwrap();
+    let mut planner = Planner(crate::VisualBasis {
+        generation: KEY.into(),
+        image_generation: None,
+        sources: vec![observed(&db, &sc, "source")],
+    });
+    db.decide("waiting", &NOW, &mut planner).unwrap();
+    assert!(db.snapshot().unwrap().queued_reply("waiting"));
+
+    // The operator has authorized text embeddings, but the old version's
+    // grant must not silently cover a revised description.
+    let spec = super::rebuild::GrantSpec {
+        generation: KEY.into(),
+        image_generation: None,
+        semantic: true,
+        daily_limit: 20,
+    };
+    let original = db.rebuild_preview(&spec, &sc, 10, &NOW).unwrap();
+    let batch = db
+        .start_rebuild(&spec, &sc, 10, &original.receipt, &NOW)
+        .unwrap();
+    let in_flight = db.claim_rebuild(&spec, &NOW).unwrap().unwrap();
+    let mut who = editor::EditorIdentity {
+        operator: "reviewer".into(),
+        login: "test-session".into(),
+        expected_branch: None,
+    };
+    let session = db
+        .enable_editor(&who, &sc, "read timetable", 10_000, &NOW)
+        .unwrap();
+    who.expected_branch = Some(session.branch);
+    let mut corrected = picture();
+    corrected.ocr = "Sunday at noon".into();
+    db.edit_picture(
+        &who,
+        &sc,
+        "source",
+        1,
+        corrected,
+        "Read the visible date",
+        &NOW,
+    )
+    .unwrap();
+    let approval = db
+        .prepare_picture_repair(&who, &sc, "source", 2, &NOW)
+        .unwrap();
+    db.apply_picture_repair(&who, &sc, "source", &approval.token, approval.life_id, &NOW)
+        .unwrap();
+
+    let status = db.rebuild_job().unwrap().unwrap();
+    assert_eq!(status.id, batch.id);
+    assert_eq!(status.status, "cancelled");
+    assert!(
+        db.finish_rebuild(
+            &spec,
+            &in_flight,
+            super::rebuild::Output::Vector(vec![1.0, 0.0]),
+            &NOW
+        )
+        .is_err()
+    );
+    assert_eq!(db.visual_stats(KEY, &NOW).unwrap().indexed, 0);
+    assert!(
+        !db.claim_visual(KEY, &sc, "source", "embed", 20, &NOW)
+            .unwrap()
+    );
+    assert!(
+        !db.snapshot()
+            .unwrap()
+            .visual_current(&db.connection, &sc, planner.visual_basis())
+            .unwrap()
+    );
+    let mut sink = Sink::default();
+    assert_eq!(
+        db.dispatch("waiting", &lease, &NOW, &mut sink).unwrap(),
+        Some(DeliveryStatus::Suppressed)
+    );
+    assert_eq!(sink.0, 0);
+    let fresh = db.rebuild_preview(&spec, &sc, 10, &NOW).unwrap();
+    assert_eq!((fresh.describe, fresh.text), (0, 1));
+    db.start_rebuild(&spec, &sc, 10, &fresh.receipt, &NOW)
+        .unwrap();
+    let work = db.claim_rebuild(&spec, &NOW).unwrap().unwrap();
+    assert!(
+        matches!(&work.input,super::rebuild::Input::Text(line) if line.contains("Sunday at noon") && !line.contains("周六北坡集合"))
+    );
+    db.finish_rebuild(
+        &spec,
+        &work,
+        super::rebuild::Output::Vector(vec![0.0, 1.0]),
+        &NOW,
+    )
+    .unwrap();
+    assert_eq!(db.visual_stats(KEY, &NOW).unwrap().indexed, 1);
+    assert_eq!(observed(&db, &sc, "source").version, 2);
 }

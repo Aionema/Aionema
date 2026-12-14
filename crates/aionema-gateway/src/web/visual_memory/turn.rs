@@ -405,7 +405,7 @@ pub(in crate::web) fn plan(
                         .image_generation
                         .clone()
                         .filter(|_| pictures.iter().any(uses_image_vector)),
-                    sources: pictures.iter().map(|p| p.event.clone()).collect(),
+                    sources: pictures.iter().map(VisualItem::evidence).collect(),
                 };
                 return plugins::decide(
                     app,

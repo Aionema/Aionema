@@ -37,7 +37,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -114,8 +114,8 @@ impl Snapshot {
         let Some(basis) = basis else { return };
         let add = |list: &mut Vec<String>| {
             for source in &basis.sources {
-                if !list.contains(source) {
-                    list.push(source.clone());
+                if !list.contains(&source.event) {
+                    list.push(source.event.clone());
                 }
             }
         };
@@ -131,6 +131,7 @@ impl Snapshot {
             .find(|r| r.event == id && matches!(r.stage, crate::Stage::Decision { .. }))
         {
             add(&mut row.evidence);
+            row.picture_evidence.clone_from(&basis.sources);
         }
     }
     /// A registered continuation awaits a separate live handover. This ledger cannot send.

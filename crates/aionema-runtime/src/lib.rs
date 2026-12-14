@@ -218,6 +218,8 @@ impl Subject {
         self.trace.push(Trace {
             disabled_learning,
             reply_evidence: Vec::new(),
+            picture_evidence: Vec::new(),
+            outdated_picture: false,
             personality_version: if stage == Stage::Observed {
                 self.event(id)
                     .and_then(|event| self.observed_generation(event, at))
@@ -715,6 +717,14 @@ impl Subject {
 
     fn block_delivery(&self, queued: &Queued, at: i64) -> Option<(Stage, Vec<String>)> {
         let id = &queued.action.question;
+        if self
+            .trace
+            .iter()
+            .rev()
+            .any(|row| row.event == *id && row.outdated_picture)
+        {
+            return Some((Stage::EvidenceChanged, queued.evidence.clone()));
+        }
         if !store::plugins::sources_valid(self, queued) {
             return Some((Stage::SendDenied, queued.evidence.clone()));
         }

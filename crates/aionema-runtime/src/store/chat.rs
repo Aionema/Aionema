@@ -100,6 +100,8 @@ pub struct ReplySource {
     pub speaker: String,
     pub text: String,
     pub message: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_version: Option<u64>,
 }
 impl Snapshot {
     pub fn queued_action(&self, id: &str) -> Option<&crate::Action> {
@@ -175,6 +177,11 @@ impl Snapshot {
                 kind: kind.into(),
                 text: e.text.clone(),
                 message,
+                picture_version: decision
+                    .picture_evidence
+                    .iter()
+                    .find(|p| &p.event == id)
+                    .map(|p| p.version),
             });
         }
         Some(sources)

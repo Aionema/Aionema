@@ -14,6 +14,8 @@
 
 **Changed models and want to find old pictures?** In the `alpha.24` source build, choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
 
+**“The poster said seven. Why did Aster remember nine?”** Correct the text on a research branch and preview what Aster would see. Review the changes before applying them to daily chat. The original picture and caption stay intact. [Correct visual memory](docs/guides/chat.en.md#visual-corrections)
+
 **“Is this the picture we saw last time?”** Select a picture to find identical files first. An optional image embedding model can also find similar pictures. Each match has its own label and links back to the original message. [Search by image](docs/guides/chat.en.md#visual-memory)
 
 **“What time did that poster say?”** With visual memory enabled, Aster can read a new poster and find it again in the same conversation after the topic has changed. Administrators can check the original image, caption and recognized text side by side. [Try visual memory](docs/guides/chat.en.md#visual-memory)

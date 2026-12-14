@@ -71,6 +71,14 @@ In the `0.1.0-alpha.24` development checkout, the rebuild preview lists authoriz
 
 The job reserves one unit of allowance per request. Reuse can lower that count. The job waits when the allowance runs out. Resuming an interrupted job or retrying failed items may send another request and incur a charge. The job rechecks source validity and permissions and skips invalid sources. Changes to authorized services or access invalidate the old job. Authorize the new settings and preview again. Cancelling discards staged entries. Content already sent remains subject to each provider’s retention policy. [Rebuild steps](chat.en.md#visual-rebuild)
 
+<a id="visual-corrections"></a>
+
+### Index effects of a visual correction
+
+Saving, simulating and applying a correction run locally. Applying it makes the revised words searchable, removes the old text vector and keeps the image vector for the original file. If **Text semantic search** is already authorized, use **Rebuild historical index** to include the corrected message in the preview. Authorize the rebuild separately to send the corrected text to the text embedding service. Later ordinary model requests can use the corrected observation under the chat’s existing permissions. Each correction applies to one source message, so other messages with identical image bytes keep their own records. [Correction steps](chat.en.md#visual-corrections)
+
+A source withdrawal clears its local visual record and correction history. Withdrawing visual memory authorization, changing a service in a way that invalidates that authorization, or clearing the entire visual index also clears its local correction histories. Changing only the image embedding service clears image vectors and keeps the text records and their histories.
+
 <a id="switch-model"></a>
 
 ## Change the model for a life

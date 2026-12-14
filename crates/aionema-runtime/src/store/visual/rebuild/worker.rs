@@ -51,6 +51,18 @@ impl Item {
         sources: &Sources<'_>,
         event: &Event,
     ) -> Result<()> {
+        // A manual correction belongs only to its source. Neither it nor a
+        // conflicting cached description can seed another occurrence.
+        let corrected: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM visual_sources
+             WHERE scope=?1 AND digest=?2 AND generation=?3 AND version>1)",
+            params![
+                serde_json::to_string(&r.job.scope)?,
+                self.digest,
+                r.generation
+            ],
+            |row| row.get(0),
+        )?;
         let mut stmt = tx.prepare(
             "SELECT s.event,s.picture,s.embedding,i.vector FROM visual_sources s
              LEFT JOIN image_embeddings i ON i.event=s.event AND i.generation=?4
@@ -76,7 +88,8 @@ impl Item {
                 continue;
             };
             let picture: String = row.get(1)?;
-            if self.picture.get_or_insert_with(|| picture.clone()) == &picture
+            if !corrected
+                && self.picture.get_or_insert_with(|| picture.clone()) == &picture
                 && self.embedding.is_none()
                 && r.semantic
                 && other.text == event.text

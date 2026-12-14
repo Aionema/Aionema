@@ -9,12 +9,14 @@ use axum::{
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
+mod corrections;
 mod rebuild;
 
 const POLICY: &str = "/api/visual-memory";
 const REBUILD: &str = "/api/visual-memory/rebuild";
 const SECRET: &str = "synthetic-visual-key";
 const QUERY: &str = "Which rendezvous venue?";
+const CORRECTED_OCR: &str = "SOUTH-208";
 const RELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNw2xIFRAwQCgAk7gVRYSKZ9gAAAABJRU5ErkJggg==";
 const UNRELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGM4IbcFiBggFAAtNgZpYjwCJAAAAABJRU5ErkJggg==";
 
@@ -71,8 +73,8 @@ async fn respond(
         let input = body["input"].as_str().unwrap();
         assert!(!input.contains(PNG));
         calls.texts.push(input.to_owned());
-        // Only this paraphrase matches the first picture in vector space.
-        let vector = if input == QUERY || input.contains("NORTH-417") {
+        // Keep the lookup fixtures orthogonal to the other pictures' vectors.
+        let vector = if matches!(input, QUERY | CORRECTED_OCR) || input.contains("NORTH-417") {
             [1, 0]
         } else {
             [0, 1]

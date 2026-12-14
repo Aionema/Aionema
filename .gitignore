@@ -42,7 +42,9 @@
 !/crates/aionema-gateway/web/app.css
 !/crates/aionema-gateway/web/app.js
 !/crates/aionema-gateway/web/visual-memory.js
+!/crates/aionema-gateway/web/visual-edits.js
 !/crates/aionema-gateway/web/visual-memory.css
+!/crates/aionema-gateway/web/visual-edits.css
 !/crates/aionema-gateway/web/locale.js
 !/crates/aionema-gateway/web/errors.js
 !/crates/aionema-gateway/web/appearance.js
@@ -85,6 +87,7 @@
 !/crates/aionema-gateway/tests/visual/
 !/crates/aionema-gateway/tests/visual/mod.rs
 !/crates/aionema-gateway/tests/visual/rebuild.rs
+!/crates/aionema-gateway/tests/visual/corrections.rs
 !/crates/aionema-gateway/tests/plugins/
 !/crates/aionema-gateway/tests/plugins/mod.rs
 !/assets/screens/plugins.png

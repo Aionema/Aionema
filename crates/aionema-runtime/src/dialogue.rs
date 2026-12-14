@@ -265,10 +265,11 @@ impl Subject {
                     media: media.clone(),
                 }),
                 Stage::Decision { choice, .. } => {
-                    if row
-                        .evidence
-                        .iter()
-                        .any(|id| restricted.contains(id.as_str()))
+                    if (before.is_some() && row.outdated_picture)
+                        || row
+                            .evidence
+                            .iter()
+                            .any(|id| restricted.contains(id.as_str()))
                         || row
                             .reply_evidence
                             .iter()
