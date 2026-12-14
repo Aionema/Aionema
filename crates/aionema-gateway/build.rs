@@ -39,9 +39,9 @@ fn main() {
         .filter(|s| s.starts_with("https://") && !s.chars().any(char::is_whitespace))
         .unwrap_or_else(|| {
             if revision == "unversioned" {
-                "https://github.com/KohakuKirisame/Aionema".into()
+                "https://github.com/Aionema/Aionema".into()
             } else {
-                format!("https://github.com/KohakuKirisame/Aionema/archive/{revision}.tar.gz")
+                format!("https://github.com/Aionema/Aionema/archive/{revision}.tar.gz")
             }
         });
     println!("cargo:rustc-env=AIONEMA_COMPILED_SOURCE={url}");

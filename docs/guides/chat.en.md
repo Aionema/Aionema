@@ -93,7 +93,7 @@ Local rules recognize common English and Chinese questions. Aionema filters pers
 You need Git, Rust 1.85 or newer with Cargo, and a C compiler to build the bundled SQLite library. The first build downloads the locked dependencies.
 
 ```sh
-git clone https://github.com/KohakuKirisame/Aionema.git
+git clone https://github.com/Aionema/Aionema.git
 cd Aionema
 cargo run --locked -p aionema-research --bin aionema-replay
 ```

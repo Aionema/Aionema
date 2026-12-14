@@ -24,7 +24,7 @@
 Aionema is an independent Rust platform for digital life research. Chat with Aster, follow a memory back to its source, then watch two lives take different paths from the same starting point.
 
 <p align="center">
-  <a href="https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23"><strong>下载预览版 · Download 0.1.0-alpha.23</strong></a>
+  <a href="https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23"><strong>下载预览版 · Download 0.1.0-alpha.23</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
 </p>
 
@@ -162,6 +162,6 @@ Bring your own OpenAI, DeepSeek, Qwen, Gemini or OpenAI-compatible endpoint to t
 
 **研究预览 · Research preview.** 默认回放使用合成事件、固定模型选择和模拟发送器。The default replay runs locally with synthetic events, fixed model choices and a simulated sender.
 
-[文档 · Docs](docs/README.md) · [源码 · Source](crates) · [反馈 · Issues](https://github.com/KohakuKirisame/Aionema/issues)
+[文档 · Docs](docs/README.md) · [源码 · Source](crates) · [反馈 · Issues](https://github.com/Aionema/Aionema/issues)
 
 Aionema 恒宇 · [GNU Affero General Public License v3.0 only](LICENSE)

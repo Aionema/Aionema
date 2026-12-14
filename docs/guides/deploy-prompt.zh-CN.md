@@ -3,7 +3,7 @@
 将下列请求复制给能在目标机器执行命令的部署助手。[部署指南](deploy.zh-CN.md) · [English](deploy-prompt.en.md)
 
 ```text
-请在本机从 GitHub 官方仓库 KohakuKirisame/Aionema 的 0.1.0-alpha.23 预览版安装并验证恒宇。
+请在本机从 GitHub 官方仓库 Aionema/Aionema 的 0.1.0-alpha.23 预览版安装并验证恒宇。
 
 先识别操作系统和 CPU 架构，检查已有服务、目录、端口和 Docker 项目。使用新的程序目录和独立的数据位置，不覆盖已有实例，也不沿用其他实例的凭据。默认使用回环监听，公开服务需要我明确指定。
 
@@ -24,4 +24,4 @@
 只在独立测试实例用测试管理员登录，发送一句“星门就是集合地点”，验证黑话及对应来源。用同版本和同一数据目录或卷重启，确认 LifeId 和条目仍在。最后报告压缩包文件名及校验值，或 Docker 镜像 ID，并列出健康检查、重启结果和需要我决定的问题。
 ```
 
-[官方预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23)
+[官方预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23)

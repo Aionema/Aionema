@@ -14,7 +14,7 @@
 
 ## One-click package
 
-Download your archive and `SHA256SUMS` from the official preview. Extract the entire archive before starting the launcher. Each package includes the console, the offline research commands, the AGPL license, dependency notices and a corresponding-source link. [Preview downloads](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23)
+Download your archive and `SHA256SUMS` from the official preview. Extract the entire archive before starting the launcher. Each package includes the console, the offline research commands, the AGPL license, dependency notices and a corresponding-source link. [Preview downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23)
 
 | Machine | File for version 0.1.0-alpha.23 | Start | Default data location |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ The launcher opens the local console. The terminal displays the deployer token o
 Install Docker with Compose and Git. The default project name is `aionema-alpha23`. The environment variable `COMPOSE_PROJECT_NAME` overrides it. If the effective name belongs to another instance, use that variable to choose a new name and keep it for later commands. If port 8787 is busy, set `AIONEMA_PORT` to a free port before starting.
 
 ```sh
-git clone --branch v0.1.0-alpha.23 https://github.com/KohakuKirisame/Aionema.git Aionema-alpha23
+git clone --branch v0.1.0-alpha.23 https://github.com/Aionema/Aionema.git Aionema-alpha23
 cd Aionema-alpha23
 docker compose up --build -d
 docker compose exec -T aionema aionema health

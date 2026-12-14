@@ -17,7 +17,7 @@ ARG REVISION=unversioned
 LABEL org.opencontainers.image.title="Aionema 恒宇" \
       org.opencontainers.image.version="0.1.0-alpha.24" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/KohakuKirisame/Aionema" \
+      org.opencontainers.image.source="https://github.com/Aionema/Aionema" \
       org.opencontainers.image.revision=$REVISION
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 aionema && useradd --system --uid 10001 --gid aionema --home-dir /data aionema \

@@ -311,7 +311,7 @@ impl Listing {
             source: NATIVE,
             meta: package.manifest.clone(),
             repository: if builtin {
-                "https://github.com/KohakuKirisame/Aionema".into()
+                "https://github.com/Aionema/Aionema".into()
             } else {
                 String::new()
             },

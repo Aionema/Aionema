@@ -14,7 +14,7 @@
 
 ## 一键启动包
 
-从官方预览版下载适配本机的压缩包及 `SHA256SUMS`。完整解压后运行启动器。每个包都包含聊天管理台、离线研究命令、AGPL 许可证、依赖声明和对应源码入口。[预览版下载](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23)
+从官方预览版下载适配本机的压缩包及 `SHA256SUMS`。完整解压后运行启动器。每个包都包含聊天管理台、离线研究命令、AGPL 许可证、依赖声明和对应源码入口。[预览版下载](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23)
 
 | 系统 | 0.1.0-alpha.23 文件名 | 启动器 | 默认数据目录 |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ Windows PowerShell 使用 `Get-FileHash -Algorithm SHA256 <压缩包>`，macOS �
 准备 Docker、Compose 和 Git。默认项目名为 `aionema-alpha23`，环境变量 `COMPOSE_PROJECT_NAME` 可以覆盖它。若实际项目名已被其他实例占用，请用该变量另选新名称，并在后续命令中沿用。端口 8787 已被占用时，启动前用 `AIONEMA_PORT` 指定其他端口。
 
 ```sh
-git clone --branch v0.1.0-alpha.23 https://github.com/KohakuKirisame/Aionema.git Aionema-alpha23
+git clone --branch v0.1.0-alpha.23 https://github.com/Aionema/Aionema.git Aionema-alpha23
 cd Aionema-alpha23
 docker compose up --build -d
 docker compose exec -T aionema aionema health

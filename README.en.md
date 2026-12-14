@@ -10,7 +10,7 @@
 
 <p align="center"><a href="docs/guides/chat.en.md">Meet Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.en.md">Reproduce the study</a></p>
 
-**Preview 0.1.0-alpha.23** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23) · [Deployment guide](docs/guides/deploy.en.md)
+**Preview 0.1.0-alpha.23** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23) · [Deployment guide](docs/guides/deploy.en.md)
 
 **Changed models and want to find old pictures?** In the `alpha.24` source build, choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
 
@@ -103,6 +103,6 @@ A raw historical database can take the same route. A message without reliable re
 
 The default replay runs locally with synthetic events, fixed model choices and a simulated sender. Live QQ and Telegram pilots await a designated test room.
 
-[Documentation](docs/README.md) · [Source](crates) · [Give feedback](https://github.com/KohakuKirisame/Aionema/issues)
+[Documentation](docs/README.md) · [Source](crates) · [Give feedback](https://github.com/Aionema/Aionema/issues)
 
 Aionema 恒宇 · [GNU Affero General Public License v3.0 only](LICENSE)

@@ -78,7 +78,7 @@ cargo run --locked -p aionema-gateway --bin aionema -- admin revoke reviewer
 准备好 Git、带 Cargo 的 Rust 1.85 或更新版本，以及用于编译内置 SQLite 的 C 编译器。首次构建会下载锁定的依赖。
 
 ```sh
-git clone https://github.com/KohakuKirisame/Aionema.git
+git clone https://github.com/Aionema/Aionema.git
 cd Aionema
 cargo run --locked -p aionema-research --bin aionema-replay
 ```

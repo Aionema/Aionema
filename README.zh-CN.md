@@ -10,7 +10,7 @@
 
 <p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a></p>
 
-**0.1.0-alpha.23 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23) · [部署指南](docs/guides/deploy.zh-CN.md)
+**0.1.0-alpha.23 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23) · [部署指南](docs/guides/deploy.zh-CN.md)
 
 **换了模型，还能找到以前的图吗？** 在源码版 `alpha.24` 中，部署者可以挑一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
 
@@ -105,6 +105,6 @@ Aster 喜欢私下唱歌，却在一次公开表演中被观众取笑。再邀�
 
 默认回放在本机运行，使用合成事件、固定模型选择和模拟发送器。QQ 与 Telegram 的实群试点仍待指定。
 
-[文档](docs/README.md) · [源码](crates) · [反馈问题](https://github.com/KohakuKirisame/Aionema/issues)
+[文档](docs/README.md) · [源码](crates) · [反馈问题](https://github.com/Aionema/Aionema/issues)
 
 Aionema 恒宇 · [GNU Affero General Public License v3.0 only](LICENSE)

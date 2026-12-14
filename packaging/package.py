@@ -16,7 +16,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "https://github.com/KohakuKirisame/Aionema"
+REPO = "https://github.com/Aionema/Aionema"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 BINARIES = ("aionema", "aionema-replay", "aionema-ledger", "aionema-study", "aionema-attention", "aionema-reflect", "aionema-society", "aionema-import", "aionema-ethos")
 SOURCE_URL = f"{REPO}/releases/download/v{VERSION}/aionema-{VERSION}-source.tar.gz"

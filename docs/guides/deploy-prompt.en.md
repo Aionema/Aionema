@@ -3,7 +3,7 @@
 Copy this request to a deployment assistant that can run commands on the intended machine. [Deployment guide](deploy.en.md) · [简体中文](deploy-prompt.zh-CN.md)
 
 ```text
-Install and verify Aionema 0.1.0-alpha.23 from the official KohakuKirisame/Aionema GitHub release on this machine.
+Install and verify Aionema 0.1.0-alpha.23 from the official Aionema/Aionema GitHub release on this machine.
 
 Detect the OS and architecture. Check existing services, directories, ports and Docker projects. Use a new application directory and separate storage. Leave existing installations intact and keep their credentials separate. Bind to loopback unless I explicitly request a public service.
 
@@ -24,4 +24,4 @@ Verify the /health response identifies Aionema and the version. Tell me the loca
 Only on an isolated test instance, sign in with a test operator, send "moonstep means a night walk" and verify the glossary entry and its source. Restart the same version with the same data directory or volume and verify the LifeId and entry. Report the archive name and checksum or the Docker image ID, the verified health and restart results, and any step that needs my input.
 ```
 
-[Official preview](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23)
+[Official preview](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.23)
