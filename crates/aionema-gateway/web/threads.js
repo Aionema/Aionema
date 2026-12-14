@@ -61,7 +61,7 @@ window.chatThreads = (() => {
     if (visible && !line) quote.invalid = true;
     quotePanel.hidden = !visible;
     quoteCancel.disabled = store.busy;
-    $("send").disabled = store.busy || (visible && !line);
+    updateComposerSend();
     for (const control of $("timeline").querySelectorAll(".thread-quote-action"))
       control.disabled = store.busy;
     if (!visible) quoteContent.replaceChildren();
@@ -198,7 +198,7 @@ window.chatThreads = (() => {
         const result = await request(session.base + "/messages", "GET", undefined, session.controller.signal);
         const dialogue = await result.json();
         if (!isCurrent(session)) return;
-        store.messages = dialogue.messages;
+        acceptDialogue(dialogue);
         renderTimeline();
         if (!findLine(ref)) {
           setFeedback(uiText("这条消息已无法在本会话中查看。", "This message is no longer available in this chat."), true);

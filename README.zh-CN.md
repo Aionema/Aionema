@@ -12,6 +12,8 @@
 
 **0.1.0-alpha.24 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [部署指南](docs/guides/deploy.zh-CN.md)
 
+**「周六见」「改到七点」「还是在北坡」** 在 `alpha.25` 源码版，给 Aster 留一小段等待时间。你接着说时，它会收起还没发出的草稿，听完再答。[设置连续消息等待](docs/guides/chat.zh-CN.md#message-bursts)
+
 **「那我们就在那里见吧。」** 群里已经聊起了天气，你引用 Aster 说的「去北坡观测站」，就能接着聊集合安排。在 `alpha.25` 源码版，点「相关话题」可以回看这段对话，随时跳回原话。[引用与话题](docs/guides/chat.zh-CN.md#reply-threads)
 
 **「刚才那句怎么没回？」** 在 `alpha.25` 源码版，打开「发言记录」就能分清 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。你可以为整个人格设置聊天节奏，也能让眼前的会话暂时安静下来。[聊天节奏与发言记录](docs/guides/chat.zh-CN.md#participation)

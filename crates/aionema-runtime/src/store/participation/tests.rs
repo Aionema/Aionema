@@ -121,6 +121,7 @@ struct Fixed {
     calls: usize,
     peer: Option<Ledger>,
     basis: Option<personality::PersonalityBasis>,
+    next: Option<std::result::Result<Choice, String>>,
 }
 impl Model for Fixed {
     fn personality_basis(&self) -> Option<&personality::PersonalityBasis> {
@@ -148,7 +149,9 @@ impl Model for Fixed {
             )
             .unwrap();
         }
-        Ok(Choice::Reply("A fixed reply".into()))
+        self.next
+            .take()
+            .unwrap_or_else(|| Ok(Choice::Reply("A fixed reply".into())))
     }
     fn decide_with_metadata(
         &mut self,
@@ -628,6 +631,10 @@ fn invalid_requests_are_atomic_and_a_read_only_source_still_cannot_plan() {
     }
     for invalid in [
         Policy {
+            burst_wait_ms: 3_001,
+            ..policy
+        },
+        Policy {
             group_interval_seconds: 3_601,
             ..policy
         },
@@ -798,3 +805,5 @@ fn crash_before_receipt_keeps_the_claim_until_reconciliation_without_a_second_de
         .unwrap();
     assert_eq!((s.today_unaddressed, s.last_reply_at), (0, Some(1)));
 }
+
+mod burst;

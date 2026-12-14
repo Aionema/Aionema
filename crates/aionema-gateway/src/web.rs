@@ -21,6 +21,7 @@ mod reflection;
 mod research;
 mod social;
 mod threads;
+mod turns;
 mod visual_memory;
 use aionema_runtime::store::chat::{ChatInput, MAX_MEDIA};
 use aionema_runtime::store::editor::EditorIdentity;
@@ -47,6 +48,7 @@ pub struct App {
     instance_marker: String,
     archive_slots: Arc<tokio::sync::Semaphore>,
     serial: Arc<tokio::sync::Mutex<()>>,
+    waiters: turns::Waiters,
     bridge: Option<[u8; 32]>,
     local_simulation: bool,
     platforms: Arc<platforms::Platforms>,
@@ -79,6 +81,7 @@ impl App {
             rebuild_ready: Default::default(),
             archive_slots: Arc::new(tokio::sync::Semaphore::new(1)),
             serial: Default::default(),
+            waiters: Default::default(),
             platforms: Arc::new(if shadow {
                 platforms::Platforms::default()
             } else {
@@ -394,6 +397,8 @@ struct SendMessage {
     text: String,
     attachment: Option<String>,
     reply_to: Option<aionema_runtime::LineRef>,
+    expected_life: Option<aionema_life::LifeId>,
+    expected_operator: Option<String>,
 }
 async fn conversation(
     State(app): State<App>,
@@ -401,9 +406,10 @@ async fn conversation(
 ) -> Result<Json<Value>, HostError> {
     blocking(move || {
         let ledger = app.ledger()?;
-        let scope = resolve(&ledger, &id)?;
+        let state = ledger.snapshot()?;
+        let scope = resolve_state(&state, &id)?;
         Ok(Json(
-            json!({"messages":ledger.snapshot()?.dialogue(&scope)}),
+            json!({"messages":state.dialogue(&scope), "burst_wait_ms":state.participation()?.policy.burst_wait_ms}),
         ))
     })
     .await
@@ -524,10 +530,10 @@ fn plan_chat(
     ledger: &mut Ledger,
     scope: &Scope,
     id: &str,
-) -> Result<Option<Action>, HostError> {
+) -> Result<aionema_runtime::store::Snapshot, HostError> {
     let state = ledger.snapshot()?;
     if !state.needs_plan(id) {
-        return Ok(state.queued_action(id).cloned());
+        return Ok(state);
     }
     if !state
         .grants()
@@ -535,7 +541,7 @@ fn plan_chat(
         .any(|g| g.scope == *scope && g.can_send)
     {
         ledger.skip_chat_decision(scope, id, &WallClock)?;
-        return Ok(None);
+        return Ok(ledger.snapshot()?);
     }
     let request_source = state
         .event(id)
@@ -571,7 +577,7 @@ fn plan_chat(
         ledger.skip_chat_decision(scope, id, &WallClock)?;
         return Err(error);
     }
-    Ok(ledger.snapshot()?.queued_action(id).cloned())
+    Ok(ledger.snapshot()?)
 }
 fn handoff(
     app: &App,
@@ -603,20 +609,6 @@ fn handoff(
     plugins::delivery(app, ledger, id, listeners, prior.as_ref(), status.as_ref());
     Ok(status)
 }
-fn respond(
-    app: &App,
-    ledger: &mut Ledger,
-    scope: &Scope,
-    id: &str,
-    sender: &mut impl Sender,
-) -> Result<Option<DeliveryStatus>, HostError> {
-    if plan_chat(app, ledger, scope, id)?.is_some() {
-        handoff(app, ledger, id, sender)
-    } else {
-        Ok(ledger.delivery_status(id)?)
-    }
-}
-
 async fn send(
     State(app): State<App>,
     Extension(op): Extension<config::Operator>,
@@ -624,11 +616,21 @@ async fn send(
     Route(room): Route<String>,
     Json(x): Json<SendMessage>,
 ) -> Result<Json<Value>, HostError> {
-    let turn = app.serial.clone().lock_owned().await;
-    blocking(move || {
-        let _turn = turn;
+    turns::run(app, move |app| {
         let mut ledger = app.ledger()?;
-        let scope = resolve(&ledger, &room)?;
+        // A tab can retain a pending text while another tab signs in.
+        // A stale composer must not submit it under the new identity.
+        let state = ledger.snapshot()?;
+        if x.expected_operator
+            .as_ref()
+            .is_some_and(|name| *name != op.name)
+            || x.expected_life
+                .is_some_and(|life| life != state.birth().life_id)
+        {
+            return Err(StoreError::Stale.into());
+        }
+        let scope = resolve_state(&state, &room)?;
+        drop(state);
         if ledger.editor_status(&who, &scope, &WallClock)?.is_some() {
             return Err(HostError::Bad("关闭研究会话后才能向日常主线发送消息"));
         }
@@ -651,24 +653,12 @@ async fn send(
         };
         // Bind only the first accepted local observation to this account generation.
         // Release the settings transaction before a provider or delivery can run.
-        let listeners = plugins::Batch::incoming(&app, &ledger);
+        let listeners = plugins::Batch::incoming(app, &ledger);
         let inserted = app.settings()?.with_branch_operator(&who, |identity| {
             Ok(ledger.receive_owned_chat(identity, input, &WallClock)?)
         })?;
-        listeners.observed(&app, &ledger, &id, inserted);
-        let result = respond(&app, &mut ledger, &scope, &id, &mut ConsoleSender)?;
-        let snap = ledger.snapshot()?;
-        let decision = if matches!(result, Some(DeliveryStatus::Suppressed)) {
-            None
-        } else {
-            snap.trace().iter().rev().find_map(|t| match &t.stage {
-                aionema_runtime::Stage::Decision { choice, .. } if t.event == id => Some(choice),
-                _ => None,
-            })
-        };
-        Ok(Json(
-            json!({"decision":decision,"delivery":result,"messages":snap.dialogue(&scope)}),
-        ))
+        listeners.observed(app, &ledger, &id, inserted);
+        turns::plan(app, &mut ledger, scope, id, turns::Target::Console(who))
     })
     .await
 }
@@ -784,9 +774,7 @@ async fn ingress(
     Json(x): Json<BridgeMessage>,
 ) -> Result<Json<Value>, HostError> {
     bridge_auth(&app, &h)?;
-    let turn = app.serial.clone().lock_owned().await;
-    blocking(move || {
-        let _turn = turn;
+    turns::run(app, move |app| {
         let mut ledger = app.ledger()?;
         let scope = resolve(&ledger, &x.room)?;
         if scope.platform != "bridge" {
@@ -799,7 +787,7 @@ async fn ingress(
             || scope.audience == Audience::Direct
             || source_request
             || reply_to.as_ref().is_some_and(|link| link.to_subject);
-        let listeners = plugins::Batch::incoming(&app, &ledger);
+        let listeners = plugins::Batch::incoming(app, &ledger);
         let inserted = ledger.receive_chat(
             ChatInput {
                 platform_fingerprint: None,
@@ -816,20 +804,8 @@ async fn ingress(
             },
             &WallClock,
         )?;
-        listeners.observed(&app, &ledger, &id, inserted);
-        let mut sender = Handoff::default();
-        let status = respond(&app, &mut ledger, &scope, &id, &mut sender)?;
-        let attachment = sender
-            .0
-            .as_ref()
-            .and_then(|a| a.media.as_ref())
-            .map(|m| ledger.chat_media(&scope, &m.digest))
-            .transpose()?
-            .flatten()
-            .map(|(mime, b)| json!({"mime":mime,"data":STANDARD.encode(b)}));
-        Ok(Json(
-            json!({"event":id,"action":sender.0,"attachment":attachment,"status":status}),
-        ))
+        listeners.observed(app, &ledger, &id, inserted);
+        turns::plan(app, &mut ledger, scope, id, turns::Target::Bridge)
     })
     .await
 }

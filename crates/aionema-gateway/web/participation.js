@@ -20,6 +20,7 @@
     group_interval_seconds: 0,
     direct_interval_seconds: 0,
     group_daily_limit: 0,
+    burst_wait_ms: 0,
     quiet: null,
   };
   const quietFields = [input.quietStart, input.quietEnd, input.quietOffset, input.quietGroups, input.quietMentions];
@@ -36,6 +37,7 @@
     daily_limit: uiText("已达群聊每日上限", "Group daily limit reached"),
     settings_changed: uiText("节奏设置已更新", "Pacing settings updated"),
     send_denied: uiText("当前会话无发送权限", "Sending is disabled in this chat"),
+    continued: uiText("同一人接着说了下一句", "The same speaker continued"),
   };
   const outcomes = {
     observed: uiText("已收件", "Received"),
@@ -120,6 +122,7 @@
     input.groupInterval.value = policy.group_interval_seconds;
     input.directInterval.value = policy.direct_interval_seconds;
     input.groupLimit.value = policy.group_daily_limit;
+    input.burstWait.value = policy.burst_wait_ms ?? 0;
     input.quietEnabled.checked = quiet !== null;
     input.quietStart.value = time(quiet?.start_minute ?? 1320);
     input.quietEnd.value = time(quiet?.end_minute ?? 480);
@@ -142,6 +145,7 @@
       group_interval_seconds: input.groupInterval.valueAsNumber,
       direct_interval_seconds: input.directInterval.valueAsNumber,
       group_daily_limit: input.groupLimit.valueAsNumber,
+      burst_wait_ms: input.burstWait.valueAsNumber,
       quiet: input.quietEnabled.checked ? {
         start_minute: input.quietStart.valueAsNumber / 60000,
         end_minute: input.quietEnd.valueAsNumber / 60000,
@@ -157,7 +161,8 @@
     const scalarMatch = candidate.group_mode === policy.group_mode &&
       candidate.group_interval_seconds === policy.group_interval_seconds &&
       candidate.group_daily_limit === policy.group_daily_limit &&
-      candidate.direct_interval_seconds === policy.direct_interval_seconds;
+      candidate.direct_interval_seconds === policy.direct_interval_seconds &&
+      candidate.burst_wait_ms === (policy.burst_wait_ms ?? 0);
     if (!scalarMatch) return false;
     if (!candidate.quiet || !policy.quiet) return candidate.quiet === policy.quiet;
     return Object.keys(candidate.quiet).every((key) => candidate.quiet[key] === policy.quiet[key]);
@@ -330,6 +335,7 @@
       const result = await api(session.path, "POST", { action, life: session.life, ...payload });
       if (!isCurrent(session)) return;
       const changed = accept(session, result, action === "configure");
+      if (action === "configure") applyBurstSetting(result.policy.burst_wait_ms);
       setFeedback(currentMessage(confirmation, changed));
       feedback.focus();
     });
@@ -346,7 +352,7 @@
     await invoke(session, uiText("正在定位原消息…", "Locating the original message…"), async () => {
       const result = await api(session.base + "/messages");
       if (!isCurrent(session)) return;
-      store.messages = result.messages;
+      acceptDialogue(result);
       renderTimeline();
       if (!result.messages.some((line) => !line.from_subject && line.event === event)) {
         setFeedback(uiText("原消息已无法在本会话中查看。", "The original message is no longer available in this chat."), true);

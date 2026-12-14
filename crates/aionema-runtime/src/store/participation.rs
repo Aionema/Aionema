@@ -35,6 +35,9 @@ pub struct Quiet {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub group_mode: GroupMode,
+    /// Delay eligible text replies after planning, never the observations.
+    #[serde(default)]
+    pub burst_wait_ms: u32,
     pub group_interval_seconds: u32,
     pub direct_interval_seconds: u32,
     pub group_daily_limit: u32,
@@ -54,6 +57,7 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
+    Continued,
     Paused,
     GroupSilent,
     MentionsOnly,
@@ -131,6 +135,7 @@ impl Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Rules {
     blocked: Option<Reason>,
+    burst_wait_ms: u32,
     interval_ms: i64,
     limit: u32,
     window: Option<(u16, u16, i16)>,
@@ -138,7 +143,8 @@ struct Rules {
 
 impl Policy {
     fn valid(self) -> bool {
-        self.group_interval_seconds <= 3_600
+        self.burst_wait_ms <= 3_000
+            && self.group_interval_seconds <= 3_600
             && self.direct_interval_seconds <= 3_600
             && self.group_daily_limit <= 10_000
             && self.quiet.is_none_or(|q| {
@@ -163,6 +169,7 @@ impl Policy {
         };
         Rules {
             blocked,
+            burst_wait_ms: self.burst_wait_ms,
             interval_ms: i64::from(seconds) * 1_000,
             limit,
             window: self
@@ -363,7 +370,11 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn participation_hold(&self, id: &str, now: i64) -> Option<Reason> {
+    pub(super) fn participation_hold(&self, queued: &crate::Queued, now: i64) -> Option<Reason> {
+        if queued.burst == Some(Burst::Continued) {
+            return Some(Reason::Continued);
+        }
+        let id = queued.action.question.as_str();
         let event = self.event(id)?;
         let kind = Kind::of(event)?;
         let rules = self.participation.policy().rules(kind);
@@ -602,5 +613,7 @@ impl Snapshot {
     }
 }
 
+mod burst;
 #[cfg(test)]
 mod tests;
+pub(crate) use burst::Burst;

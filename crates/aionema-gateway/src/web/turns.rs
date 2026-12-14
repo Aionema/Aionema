@@ -1,0 +1,191 @@
+//! Keep observation and planning in life order. A draft can then wait for
+//! follow-ups without holding either the life lock or a database connection.
+use super::*;
+use aionema_life::LifeId;
+use std::{collections::HashSet, sync::Mutex, time::Duration};
+
+type Key = (LifeId, String);
+pub(super) type Waiters = Arc<Mutex<HashSet<Key>>>;
+
+// The ledger is authoritative. This reservation only ensures that a concurrent
+// retry cannot take the original HTTP request's handoff while it sleeps.
+struct Reservation {
+    waiters: Waiters,
+    key: Key,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
+pub(super) enum Target {
+    Console(EditorIdentity),
+    Bridge,
+    Platform { remote: String, media: &'static str },
+}
+
+pub(super) enum Step {
+    Complete(Json<Value>),
+    Waiting(Box<Pending>),
+}
+
+pub(super) struct Pending {
+    owner: Reservation,
+    scope: Scope,
+    target: Target,
+    wait_ms: u64,
+}
+
+pub(super) async fn run(
+    app: App,
+    receive: impl FnOnce(&App) -> Result<Step, HostError> + Send + 'static,
+) -> Result<Json<Value>, HostError> {
+    let host = app.clone();
+    let turn = app.serial.clone().lock_owned().await;
+    let step = blocking(move || {
+        let _turn = turn;
+        receive(&host)
+    })
+    .await?;
+    let pending = match step {
+        Step::Complete(response) => return Ok(response),
+        Step::Waiting(pending) => pending,
+    };
+    tokio::time::sleep(Duration::from_millis(pending.wait_ms)).await;
+    let turn = app.serial.clone().lock_owned().await;
+    blocking(move || {
+        let _turn = turn;
+        let mut ledger = app.ledger()?;
+        let (life, id) = &pending.owner.key;
+        let state = ledger.snapshot()?;
+        if state.birth().life_id != *life
+            || state.event(id).is_none_or(|e| e.scope != pending.scope)
+        {
+            return Err(StoreError::Stale.into());
+        }
+        if let Target::Console(who) = &pending.target {
+            app.settings()?.with_login(who, |_| Ok(()))?;
+        }
+        // Never re-run planning, even after a policy change or a failed model.
+        pending.target.finish(
+            &app,
+            &mut ledger,
+            &pending.scope,
+            id,
+            state.queued_action(id),
+            false,
+        )
+    })
+    .await
+}
+
+pub(super) fn plan(
+    app: &App,
+    ledger: &mut Ledger,
+    scope: Scope,
+    id: String,
+    target: Target,
+) -> Result<Step, HostError> {
+    let state = plan_chat(app, ledger, &scope, &id)?;
+    let action = state.queued_action(&id);
+    if let Some(action) = action {
+        let key = (action.life_id, id.clone());
+        let wait_ms = state.reply_wait_ms(&id, config::now());
+        let mut slots = app.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if slots.contains(&key) {
+            drop(slots);
+            return target
+                .finish(app, ledger, &scope, &id, None, true)
+                .map(Step::Complete);
+        }
+        if wait_ms > 0 {
+            slots.insert(key.clone());
+            let owner = Reservation {
+                waiters: app.waiters.clone(),
+                key,
+            };
+            return Ok(Step::Waiting(Box::new(Pending {
+                owner,
+                scope,
+                target,
+                wait_ms,
+            })));
+        }
+    }
+    target
+        .finish(app, ledger, &scope, &id, action, false)
+        .map(Step::Complete)
+}
+
+impl Target {
+    fn finish(
+        self,
+        app: &App,
+        ledger: &mut Ledger,
+        scope: &Scope,
+        id: &str,
+        action: Option<&Action>,
+        waiting: bool,
+    ) -> Result<Json<Value>, HostError> {
+        match self {
+            Self::Console(_) => {
+                let delivery = if action.is_some() {
+                    handoff(app, ledger, id, &mut ConsoleSender)?
+                } else {
+                    ledger.delivery_status(id)?
+                };
+                let snap = ledger.snapshot()?;
+                // A cancellation can retire a draft while this request sleeps.
+                // Never expose an unsent reply through a decision or its retry.
+                let decision = snap.trace().iter().rev().find_map(|t| match &t.stage {
+                    aionema_runtime::Stage::Decision { choice, .. }
+                        if t.event == id
+                            && (choice.message().is_none()
+                                || matches!(delivery, Some(DeliveryStatus::Delivered(_)))) =>
+                    {
+                        Some(choice)
+                    }
+                    _ => None,
+                });
+                Ok(Json(
+                    json!({"decision":decision, "delivery":delivery, "waiting":waiting,
+                               "messages":snap.dialogue(scope)}),
+                ))
+            }
+            Self::Bridge => {
+                let mut sender = Handoff::default();
+                let status = if action.is_some() {
+                    handoff(app, ledger, id, &mut sender)?
+                } else {
+                    ledger.delivery_status(id)?
+                };
+                let attachment = sender
+                    .0
+                    .as_ref()
+                    .and_then(|a| a.media.as_ref())
+                    .map(|m| ledger.chat_media(scope, &m.digest))
+                    .transpose()?
+                    .flatten()
+                    .map(|(mime, b)| json!({"mime":mime,"data":STANDARD.encode(b)}));
+                Ok(Json(
+                    json!({"event":id, "action":sender.0, "attachment":attachment,
+                               "status":status, "waiting":waiting}),
+                ))
+            }
+            Self::Platform { remote, media } => {
+                let status = if let Some(action) = action {
+                    platforms::deliver(app, ledger, action, &remote)?
+                } else {
+                    ledger.delivery_status(id)?
+                };
+                Ok(Json(json!({"accepted":true, "event":id, "media":media,
+                               "status":status, "waiting":waiting})))
+            }
+        }
+    }
+}

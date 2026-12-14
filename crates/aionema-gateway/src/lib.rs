@@ -400,10 +400,14 @@ pub fn rooms(ledger: &Ledger) -> Result<Vec<Room>, HostError> {
         .collect())
 }
 pub fn resolve(ledger: &Ledger, id: &str) -> Result<Scope, HostError> {
-    rooms(ledger)?
-        .into_iter()
-        .find(|r| r.id == id)
-        .map(|r| r.scope)
+    resolve_state(&ledger.snapshot()?, id)
+}
+fn resolve_state(state: &aionema_runtime::store::Snapshot, id: &str) -> Result<Scope, HostError> {
+    state
+        .grants()
+        .iter()
+        .find(|g| room_id(&g.scope) == id)
+        .map(|g| g.scope.clone())
         .ok_or(HostError::NotFound)
 }
 

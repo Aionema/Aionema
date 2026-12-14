@@ -36,6 +36,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ![弦月和 Aster 的学习目录 · The two lives side by side](assets/screens/life-branches.png)
 
+**「周六见」「改到七点」「还是在北坡」** 在 `alpha.25` 源码版，给 Aster 留一小段等待时间。你接着说时，它会收起还没发出的草稿，听完再答。[设置连续消息等待](docs/guides/chat.zh-CN.md#message-bursts)
+
+**“See you Saturday.” “Make it seven.” “Still at North Ridge.”** In the `alpha.25` source build, give Aster a moment to listen. When you continue, Aster sets aside the unsent draft and can answer the whole thought. [Set the follow-up wait](docs/guides/chat.en.md#message-bursts)
+
 **「那我们就在那里见吧。」** 群里已经聊起了天气，你引用 Aster 说的「去北坡观测站」，就能接着聊集合安排。在 `alpha.25` 源码版，点「相关话题」可以回看这段对话，随时跳回原话。[引用与话题](docs/guides/chat.zh-CN.md#reply-threads)
 
 **“See you there, then.”** The group has moved on to the weather. Quote Aster’s suggestion to meet at the North Ridge Observatory to pick up the plan again. In the `alpha.25` source build, open **Related conversation** to follow the exchange or jump back to the original message. [Replies and threads](docs/guides/chat.en.md#reply-threads)

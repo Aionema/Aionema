@@ -36,6 +36,19 @@ cargo test --locked -p aionema-gateway --test console participation::
 
 验证写权限时，分别检查同一个 LifeId 的版本、已撤销的登录、活动研究分支和模型在途期间的设置变更。研究会话仍在使用对应授权时，切换到另一个会话也无法修改日常全局节奏。关闭研究模式并刷新后再修改。[管理台用法](chat.zh-CN.md#participation) · [HTTP 合成用例](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="message-bursts"></a>
+
+## 复核连续消息与投递
+
+用固定时钟验证决策后等待、重启和提前领取，再用本机回环服务重叠提交三条消息。核对三次规划、前两条被拦下和最后一次交接。比较同名不同账号、不同论坛话题、点名状态或引用方向不同的情况。停用等待作为对照。
+
+```sh
+cargo test --locked -p aionema-runtime --lib participation::tests::burst
+cargo test --locked -p aionema-gateway --test console burst_wait
+```
+
+[查看聊天设置](chat.zh-CN.md#message-bursts)
+
 <a id="reply-threads"></a>
 
 ## 核验显式引用与话题上下文

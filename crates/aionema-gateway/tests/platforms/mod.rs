@@ -338,6 +338,54 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
 }
 
 #[test]
+fn burst_wait_keeps_both_inputs_and_sends_one_reply_to_the_telegram_topic() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = PlatformServer::start(&dir.path().join("unused"));
+    let host = Host::with_env(
+        dir.path(),
+        &[
+            ("AIONEMA_TELEGRAM_BOT_TOKEN", BOT_TOKEN.into()),
+            ("AIONEMA_TELEGRAM_WEBHOOK_SECRET", TG_SECRET.into()),
+            ("AIONEMA_TELEGRAM_API_BASE", server.url.clone()),
+        ],
+    );
+    let room = host
+        .post(
+            "/api/rooms",
+            json!({
+                "platform":"telegram", "account":"123456","conversation":"-77","topic":"55"
+            }),
+        )
+        .json::<Value>()
+        .unwrap();
+    let id = room["id"].as_str().unwrap();
+    let model = super::participation::external(&host, id);
+    super::participation::enable_burst_wait(&host, id);
+    let send = |number, text: &str| {
+        let mut message = telegram_message(number);
+        message["message_thread_id"] = json!(55);
+        message["text"] = json!(text);
+        tg(&host, message)
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| send(1, "The meeting time"));
+        super::participation::wait_for_queued(&host, id, "1");
+        let last = send(2, "is now seven.");
+        assert_eq!(first.join().unwrap()["status"], "suppressed");
+        assert!(last["status"]["delivered"].is_string());
+    });
+    assert_eq!(model.count(), 2);
+    let input = model.last_chat_context();
+    assert_eq!(input["chat"]["history"][0]["text"], "The meeting time");
+    assert_eq!(input["question"]["text"], "is now seven.");
+    assert_eq!(server.count("/sendMessage"), 1);
+    assert_eq!(
+        server.api.requests.lock().unwrap().last().unwrap().1["message_thread_id"],
+        55
+    );
+}
+
+#[test]
 fn telegram_secret_utf16_mentions_replies_file_downloads_and_native_stickers() {
     let dir = tempfile::tempdir().unwrap();
     let server = PlatformServer::start(&dir.path().join("unused"));

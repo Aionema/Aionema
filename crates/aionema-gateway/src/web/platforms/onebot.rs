@@ -85,46 +85,53 @@ impl Onebot {
             )
     }
 
-    pub fn handle(&self, app: &App, e: Value) -> Result<Json<Value>, HostError> {
+    pub fn recall(&self, app: &App, e: Value) -> Result<Json<Value>, HostError> {
         if number(&e["self_id"])? != self.account {
             return Err(HostError::Forbidden);
         }
-        if Self::is_recall(&e) {
-            let scope = self.scope(&e, e["notice_type"] == "group_recall")?;
-            let mut ledger = app.ledger()?;
-            let remote = number(&e["message_id"])?;
-            let target = event_id(&scope, &remote)?;
-            let snap = ledger.snapshot()?;
-            let Some(original) = snap.event(&target).filter(|v| v.scope == scope) else {
-                return Ok(Json(
-                    json!({"accepted":false,"reason":"unobserved_message"}),
-                ));
-            };
-            if number(&e["user_id"])? != original.speaker {
-                return Err(HostError::Forbidden);
-            }
-            ledger.recall_chat(
-                aionema_runtime::Event {
-                    version: 1,
-                    id: format!("recall/{target}"),
-                    scope,
-                    speaker: original.speaker.clone(),
-                    platform_time: e["time"].as_i64().and_then(|t| t.checked_mul(1000)),
-                    text: "Platform recall".into(),
-                    kind: aionema_runtime::EventKind::Withdraw { question: target },
-                },
-                &WallClock,
-            )?;
-            return Ok(Json(json!({"accepted":true,"recalled":true})));
+        let scope = self.scope(&e, e["notice_type"] == "group_recall")?;
+        let mut ledger = app.ledger()?;
+        let remote = number(&e["message_id"])?;
+        let target = event_id(&scope, &remote)?;
+        let snap = ledger.snapshot()?;
+        let Some(original) = snap.event(&target).filter(|v| v.scope == scope) else {
+            return Ok(Json(
+                json!({"accepted":false,"reason":"unobserved_message"}),
+            ));
+        };
+        if number(&e["user_id"])? != original.speaker {
+            return Err(HostError::Forbidden);
+        }
+        ledger.recall_chat(
+            aionema_runtime::Event {
+                version: 1,
+                id: format!("recall/{target}"),
+                scope,
+                speaker: original.speaker.clone(),
+                platform_time: e["time"].as_i64().and_then(|t| t.checked_mul(1000)),
+                text: "Platform recall".into(),
+                kind: aionema_runtime::EventKind::Withdraw { question: target },
+            },
+            &WallClock,
+        )?;
+        Ok(Json(json!({"accepted":true,"recalled":true})))
+    }
+    pub fn handle(&self, app: &App, e: Value) -> Result<turns::Step, HostError> {
+        if number(&e["self_id"])? != self.account {
+            return Err(HostError::Forbidden);
         }
         if e["post_type"] != "message"
             || !matches!(e["message_type"].as_str(), Some("group" | "private"))
         {
-            return Ok(Json(json!({"accepted":false,"reason":"ignored_event"})));
+            return Ok(turns::Step::Complete(Json(
+                json!({"accepted":false,"reason":"ignored_event"}),
+            )));
         }
         let speaker = number(&e["user_id"])?;
         if speaker == self.account {
-            return Ok(Json(json!({"accepted":false,"reason":"self_echo"})));
+            return Ok(turns::Step::Complete(Json(
+                json!({"accepted":false,"reason":"self_echo"}),
+            )));
         }
         let segments = match &e["message"] {
             Value::Array(a) => a.clone(),

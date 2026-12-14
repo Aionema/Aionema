@@ -60,6 +60,18 @@ Sign in as an authorized administrator. Select a group, direct chat or topic in 
 
 Authorized ordinary messages can still reach learning and external planning while replies are held or paused, so they can incur charges. Planning attempts include failures. **Known tokens** totals usage available from provider reports, and calls without complete usage are counted separately. After a source is withdrawn, the reply log and its usage totals exclude that message. Requests already sent and any charges follow the provider’s terms. [Platform receipts](platforms.en.md#participation) · [Synthetic verification](research.en.md#participation)
 
+<a id="message-bursts"></a>
+
+## Give someone time to finish a thought
+
+In the `alpha.25` source build, open **Chat → Chat pacing → Consecutive messages**. Set **Wait for follow-up messages (ms)** to `1500` and save. In a local chat, send “See you Saturday”, “Make it seven” and “Still at North Ridge” in quick succession. If the next message arrives while the previous draft is waiting, Aster sets that draft aside. Aster can still stay silent. Look for **The same speaker continued** in **Reply log**.
+
+- One setting applies to the whole Life. The default `0` disables the wait. The maximum is `3000` ms, starting when each text reply is ready. **Three eligible inputs still make three external planning calls.** Model latency is separate.
+- Messages must have the same account, chat, topic, speaker ID and addressed status. Unquoted text must be consecutive. When both messages quote the same member line or the same delivered answer, other people can speak in between. The earlier input must remain in the available history. Images, sticker replies and explicit commands are handled separately.
+- A draft stays retired even if the follow-up is withdrawn, planning fails or Aster stays silent. Replies already handed to a platform retain their original delivery status. The platform or bridge must be able to submit another message while the first request is open. [Platform behavior](platforms.en.md#message-bursts) · [Synthetic verification](research.en.md#message-bursts)
+
+In a local chat, you can send text while a reply is pending. To keep quoting the same line, select **Quote** again before sending the next message. Wait for pending sends to finish before sending attachments or slash commands. A language switch carries over unconfirmed messages. **Check result** and **Retry** reuse the original ID. Reloading or closing the tab clears local failure notices.
+
 <a id="reply-threads"></a>
 
 ## Quote a message and view its reply thread

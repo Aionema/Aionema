@@ -36,6 +36,19 @@ Distinguish a planner’s decline, a platform rejection and an uncertain receipt
 
 Check write authorization against the LifeId, policy version, revoked logins, and active research session. Also test a policy change while a model request is in flight. Moving to a different chat while the research grant is active still blocks writes to the daily Life-wide policy. Close research mode and refresh before changing it. [Console controls](chat.en.md#participation) · [Synthetic HTTP tests](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="message-bursts"></a>
+
+## Verify consecutive messages and delivery
+
+Use a fixed clock to test the wait after planning, restart and early delivery attempts. Then overlap three requests against the loopback host. Check for three planning calls, two retired drafts and a single handoff. Compare identical names with different account IDs, separate forum topics, different addressed states and the two sides of a quote. Use a zero wait as the control.
+
+```sh
+cargo test --locked -p aionema-runtime --lib participation::tests::burst
+cargo test --locked -p aionema-gateway --test console burst_wait
+```
+
+[Chat settings](chat.en.md#message-bursts)
+
 <a id="reply-threads"></a>
 
 ## Verify explicit replies and thread context

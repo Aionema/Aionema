@@ -49,3 +49,12 @@ Include optional `reply_to` in `POST /gateway/messages`. To quote a member’s m
 The target must be an available message in the same registered source. An unavailable target, including a foreign, unknown, unconfirmed or withdrawn message, returns HTTP 4xx. If there is no verified target, the adapter can submit the current message on its own. Retry an unchanged request with the same `id` and quote to preserve the original record. Changing to another available quote on an accepted `id` returns HTTP 409. Use a new platform message ID for a new message or a different quote.
 
 The authorized external planner can use the current message and its quote. The direct target and history linked to the same root stay within that source. Quoting the Life’s confirmed reply can count as addressing it. Delivery remains subject to send authorization and chat pacing. [View threads in the console](chat.en.md#reply-threads) · [Native platform replies and recalls](platforms.en.md#reply-threads)
+
+<a id="message-bursts"></a>
+
+## Consecutive messages and concurrent retries
+
+With the [follow-up wait](chat.en.md#message-bursts) enabled in the `alpha.25` source build, submit messages in platform order, each with a distinct `id`. You can have more than one HTTP request in flight. Preserve each speaker’s account ID, addressed status and quote direction.
+
+- A duplicate while the original request is waiting returns `waiting: true` with null `action` and `status`. Wait for the original request to finish. A duplicate cannot collect a second reply or extend the window.
+- A superseded draft returns `status: "suppressed"` and null `action`. Only the request that receives an `action` should deliver it, once. Confirm delivery with that request’s original `id`. Reconcile any uncertain handoff through the usual receipt flow.

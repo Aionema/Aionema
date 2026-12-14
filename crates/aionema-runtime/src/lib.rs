@@ -47,6 +47,8 @@ pub enum Error {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Queued {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    burst: Option<store::participation::Burst>,
     #[serde(default)]
     binding_version: i64,
     #[serde(default, skip_serializing_if = "is_zero_version")]
@@ -677,6 +679,7 @@ impl Subject {
             self.outbox.insert(
                 id.to_owned(),
                 Queued {
+                    burst: None,
                     binding_version: self.model_version(&context.question.scope),
                     learning_version: self.learning_version(),
                     personality_version: self.personality_version(&context.question.scope),

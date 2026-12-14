@@ -50,6 +50,12 @@ Recognized platform mentions and replies directed at the bot count as addressed 
 
 A signed OneBot recall withdraws the source message and its derived evidence and removes the associated reply-log entry. Model requests already sent and any charges follow the provider’s terms. The receipt for a previously sent reply establishes its own delivery status.
 
+<a id="message-bursts"></a>
+
+## Consecutive messages on a platform
+
+With the [follow-up wait](chat.en.md#message-bursts) enabled, QQ and Telegram callbacks can arrive while a draft is waiting. The host uses its own observation and planning times. Platform timestamps stay in the record. An adapter that sends requests strictly one at a time will usually submit the next message after the first reply has gone out. Allow time for planning, waiting and delivery in the callback timeout. Keep the original message ID on retries. [Bridge responses](adapter.en.md#message-bursts)
+
 <a id="reply-threads"></a>
 
 ## Quote a message in QQ or Telegram

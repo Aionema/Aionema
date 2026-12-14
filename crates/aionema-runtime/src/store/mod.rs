@@ -644,6 +644,7 @@ impl Ledger {
         if changed {
             // Both the scheduler and the immediate path append Observed first.
             state.subject.trace[cursor].participation_revision = revision;
+            state.observe_continuation(cursor);
             if let Some(old) = superseded {
                 reflection::invalidate(tx, &old)?;
                 study::invalidate(tx, &old)?;
@@ -798,6 +799,7 @@ impl Ledger {
             }
             state.subject.check_time(at)?;
             state.subject.finish_turn(id, at, turn)?;
+            state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
             if let Some(queued) = state.subject.outbox.get_mut(id) {
                 queued.hook_generation = model.hook_generation().map(str::to_owned);

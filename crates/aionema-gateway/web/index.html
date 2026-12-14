@@ -228,6 +228,7 @@
                 aria-live="polite"
               ></div>
               <form id="composer" class="composer">
+                <ul id="chat-send-results" class="chat-send-results" aria-label="发送状态" aria-live="polite" hidden></ul>
                 <div id="thread-quote" class="thread-quote" hidden>
                   <div id="thread-quote-content" aria-live="polite"></div>
                   <button type="button" class="quiet" id="thread-quote-cancel">取消引用</button>
@@ -937,6 +938,13 @@
                 <p class="meta">填 0 表示不限。</p>
               </fieldset>
             </div>
+            <fieldset class="participation-fieldset">
+              <legend>连续消息</legend>
+              <label>等待后续消息（毫秒）
+                <input name="burstWait" type="number" min="0" max="3000" step="1" required />
+              </label>
+              <p class="meta">同一人在同一话题接着说时，恒宇会收起上一条回复草稿。每条消息仍单独规划。填 0 关闭等待，最长 3000 毫秒。</p>
+            </fieldset>
             <fieldset class="participation-fieldset">
               <legend>免打扰时段</legend>
               <label class="participation-check">

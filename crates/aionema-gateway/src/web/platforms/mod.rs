@@ -127,31 +127,32 @@ trait Driver {
         image: Option<&OutboundImage>,
     ) -> Receipt;
 }
-struct Deliver<'a, D> {
-    driver: &'a D,
+struct Deliver<'a> {
+    driver: &'a dyn Driver,
     http: &'a Client,
     original: &'a str,
     image: Option<OutboundImage>,
 }
-impl<D: Driver> Sender for Deliver<'_, D> {
+impl Sender for Deliver<'_> {
     fn send(&mut self, a: &Action) -> Receipt {
         self.driver
             .deliver(self.http, a, self.original, self.image.as_ref())
     }
 }
-fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<Json<Value>, HostError> {
+fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<turns::Step, HostError> {
     let mut ledger = app.ledger()?;
     let state = ledger.snapshot()?;
     if !state.grants().iter().any(|g| g.scope == msg.scope) {
-        return Ok(Json(
+        return Ok(turns::Step::Complete(Json(
             json!({"accepted":false,"reason":"unregistered_scope"}),
-        ));
+        )));
     }
     if state.lifecycle() != Lifecycle::Active {
-        return Ok(Json(json!({"accepted":false,"reason":"inactive"})));
+        return Ok(turns::Step::Complete(Json(
+            json!({"accepted":false,"reason":"inactive"}),
+        )));
     }
     let id = event_id(&msg.scope, &msg.id)?;
-    let http = client()?;
     let attachment_identity = msg.image.as_ref().map(|m| match m {
         InboundImage::Onebot { file, url } => (
             "onebot",
@@ -205,7 +206,7 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<Json<Va
         let image = msg
             .image
             .as_ref()
-            .map(|m| driver.image(&http, m))
+            .map(|m| driver.image(&client()?, m))
             .transpose()?
             .flatten();
         media_status = match (&msg.image, &image) {
@@ -215,9 +216,9 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<Json<Va
         };
         if msg.text.trim().is_empty() && image.is_none() {
             if msg.image.is_none() {
-                return Ok(Json(
+                return Ok(turns::Step::Complete(Json(
                     json!({"accepted":false,"reason":"unsupported_content"}),
-                ));
+                )));
             }
             msg.text = "[unavailable image]".into();
         }
@@ -247,36 +248,57 @@ fn process(app: &App, driver: &impl Driver, mut msg: Incoming) -> Result<Json<Va
         )?;
         listeners.observed(app, &ledger, &id, inserted);
     }
-    let status = if let Some(action) = plan_chat(app, &mut ledger, &msg.scope, &id)? {
-        let data = if let Some(media) = action.media {
-            let (mime, content) = ledger
-                .chat_media(&msg.scope, &media.digest)?
-                .ok_or(HostError::NotFound)?;
-            Some(OutboundImage {
-                mime,
-                content,
-                handle: ledger.platform_media(&msg.scope, &media.digest)?,
-            })
-        } else {
-            None
-        };
-        handoff(
-            app,
-            &mut ledger,
-            &id,
-            &mut Deliver {
-                driver,
-                http: &http,
-                original: &msg.id,
-                image: data,
-            },
-        )?
+    turns::plan(
+        app,
+        &mut ledger,
+        msg.scope,
+        id,
+        turns::Target::Platform {
+            remote: msg.id,
+            media: media_status,
+        },
+    )
+}
+
+pub(super) fn deliver(
+    app: &App,
+    ledger: &mut Ledger,
+    action: &Action,
+    original: &str,
+) -> Result<Option<DeliveryStatus>, HostError> {
+    let data = if let Some(media) = &action.media {
+        let (mime, content) = ledger
+            .chat_media(&action.scope, &media.digest)?
+            .ok_or(HostError::NotFound)?;
+        Some(OutboundImage {
+            mime,
+            content,
+            handle: ledger.platform_media(&action.scope, &media.digest)?,
+        })
     } else {
-        ledger.delivery_status(&id)?
+        None
     };
-    Ok(Json(
-        json!({"accepted":true,"event":id,"media":media_status,"status":status}),
-    ))
+    let http = client()?;
+    let driver: &dyn Driver = match action.scope.platform.as_str() {
+        "onebot" => app.platforms.onebot.as_ref().ok_or(HostError::Forbidden)?,
+        "telegram" => app
+            .platforms
+            .telegram
+            .as_ref()
+            .ok_or(HostError::Forbidden)?,
+        _ => return Err(HostError::Forbidden),
+    };
+    handoff(
+        app,
+        ledger,
+        &action.question,
+        &mut Deliver {
+            driver,
+            http: &http,
+            original,
+            image: data,
+        },
+    )
 }
 
 async fn qq(
@@ -299,21 +321,29 @@ async fn qq(
                 .onebot
                 .as_ref()
                 .expect("configured driver")
-                .handle(&host, recall)
+                .recall(&host, recall)
         })
         .await?;
         if result.0["reason"] != "unobserved_message" {
             return Ok(result);
         }
+        let turn = app.serial.clone().lock_owned().await;
+        return blocking(move || {
+            let _turn = turn;
+            app.platforms
+                .onebot
+                .as_ref()
+                .expect("configured driver")
+                .recall(&app, event)
+        })
+        .await;
     }
-    let turn = app.serial.clone().lock_owned().await;
-    blocking(move || {
-        let _turn = turn;
+    turns::run(app, move |app| {
         app.platforms
             .onebot
             .as_ref()
             .expect("configured driver")
-            .handle(&app, event)
+            .handle(app, event)
     })
     .await
 }
@@ -333,11 +363,9 @@ async fn tg(
     let Some(event) = d.incoming(&update)? else {
         return Ok(Json(json!({"accepted":false,"reason":"ignored_update"})));
     };
-    let turn = app.serial.clone().lock_owned().await;
-    blocking(move || {
-        let _turn = turn;
+    turns::run(app, move |app| {
         process(
-            &app,
+            app,
             app.platforms.telegram.as_ref().expect("configured driver"),
             event,
         )

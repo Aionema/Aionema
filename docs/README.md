@@ -5,6 +5,7 @@
 | 一键包与 Docker · Native packages and Docker | [部署指南](guides/deploy.zh-CN.md) | [Deployment guide](guides/deploy.en.md) |
 | 交给部署助手 · Install with a deployment assistant | [部署 Prompt](guides/deploy-prompt.zh-CN.md) | [Deployment prompt](guides/deploy-prompt.en.md) |
 | 管理台聊天、学习目录与主体重启 · Chat, inspect learned material and reopen a life | [聊天机器人用户指南](guides/chat.zh-CN.md) | [Chat companion guide](guides/chat.en.md) |
+| 连续消息 · Consecutive messages | [等一句再回](guides/chat.zh-CN.md#message-bursts) | [Wait for follow-ups](guides/chat.en.md#message-bursts) |
 | 引用与话题 · Replies and threads | [接着聊与定位原话](guides/chat.zh-CN.md#reply-threads) | [Follow a thread and find the original](guides/chat.en.md#reply-threads) |
 | 免打扰与发言记录 · Quiet hours and delivery outcomes | [聊天节奏与记录](guides/chat.zh-CN.md#participation) | [Chat pacing and reply log](guides/chat.en.md#participation) |
 | 图片描述与以图搜图 · Read and match pictures | [图文记忆](guides/chat.zh-CN.md#visual-memory) | [Visual memory](guides/chat.en.md#visual-memory) |

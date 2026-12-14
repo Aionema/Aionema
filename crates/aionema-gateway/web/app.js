@@ -15,6 +15,7 @@ const store = {
   messages: [],
   view: "chat",
   busy: false,
+  burstWaitMs: 0,
   request: 0,
   research: null,
   continuity: null,
@@ -27,12 +28,45 @@ let resumeView = history.state?.aionemaLocale;
 if (resumeView) history.replaceState(null, "");
 let pending = null;
 let composerEpoch = 0;
+const submittedChats = new Map();
+let dialogueRead = 0;
 
 function composerInput(text, file, reply) {
   return JSON.stringify([
-    $("life-id").textContent, store.room, text, file?.name, file?.size,
+    $("life-id").textContent, $("operator").textContent, store.room, text, file?.name, file?.size,
     file?.type, file?.lastModified, reply?.event, reply?.from_subject,
   ]);
+}
+
+function sendScope(room = store.room) {
+  return JSON.stringify([$("life-id").textContent, $("operator").textContent, room]);
+}
+
+function sendIdentity() {
+  return {
+    expected_life: $("life-id").textContent,
+    expected_operator: $("operator").textContent,
+  };
+}
+
+function submittedHandoff() {
+  return store.rooms.flatMap(({ id: room }) => {
+    const entries = submittedChats.get(sendScope(room));
+    if (!entries?.size) return [];
+    return [{ room, entries: [...entries.values()].map(({ id, text, replyTo, state }) =>
+      ({ id, text, replyTo, state })) }];
+  });
+}
+
+function restoreSubmitted(saved) {
+  for (const { room, entries } of saved.submitted ?? []) {
+    if (!store.rooms.some((chat) => chat.id === room && chat.scope.platform === "console" && chat.can_send))
+      continue;
+    submittedChats.set(sendScope(room), new Map(entries.map(({ id, text, replyTo, state }) => [
+      id,
+      { id, text, replyTo, state: state === "sending" ? "unconfirmed" : state },
+    ])));
+  }
 }
 
 window.prepareLocaleChange = () => {
@@ -45,6 +79,7 @@ window.prepareLocaleChange = () => {
       at: Date.now(), view: store.view, room: store.room,
       life: $("life-id").textContent, operator: $("operator").textContent,
       draft, file, quote, retry: pending?.input === current ? pending : null,
+      submitted: submittedHandoff(),
     },
   }, "");
 };
@@ -56,6 +91,7 @@ function resumeAfterSwitch() {
     return;
   if (["chat","library","models","platforms","plugins","continuity"].includes(saved.view))
     store.view = saved.view;
+  if (!store.continuity) restoreSubmitted(saved);
   if (store.room && store.room === saved.room && !store.continuity) return saved;
 }
 function restoreComposer(saved) {
@@ -77,10 +113,12 @@ function setComposerBusy(busy) {
   store.busy = busy;
   $("send").textContent = busy ? uiText("发送中…", "Sending…") : uiText("发送 ↗", "Send ↗");
   window.chatThreads.drawComposer();
+  renderSendResults();
 }
 function resetComposer() {
   composerEpoch++;
   pending = null;
+  store.burstWaitMs = 0;
   $("message").value = "";
   clearFile();
   window.chatThreads.close();
@@ -121,6 +159,7 @@ function status(text) {
 }
 function loginView() {
   resumeView = null;
+  submittedChats.clear();
   window.modelTasks.reset();
   window.visualMemory.reset();
   store.owner = store.dailyReady = false;
@@ -284,6 +323,8 @@ async function initialize() {
     data.rooms.find((r) => r.id === preferred)?.id || data.rooms[0]?.id;
   if (previousRoom !== store.room || previousLife !== String(data.life) ||
       previousOperator !== data.operator.name || wasShadow !== !!store.continuity) {
+    if (previousLife !== String(data.life) || previousOperator !== data.operator.name ||
+        wasShadow !== !!store.continuity) submittedChats.clear();
     store.messages = [];
     replace("timeline");
     resetComposer();
@@ -435,6 +476,7 @@ async function reload(savedComposer = null) {
   window.modelTuning.reset();
   $("chat-tuning").disabled = true;
   store.dailyReady = false;
+  updateComposerSend();
   window.chatThreads.close();
   $("add-model").disabled = true;
   $("profile-list").inert = $("binding-history").inert = true;
@@ -496,7 +538,7 @@ async function reload(savedComposer = null) {
   $("experiment-name").textContent = mode.session
     ? mode.session.experiment + uiText(" · 检查点 ", " · Checkpoint ") + mode.session.checkpoint
     : "";
-  store.messages = dialogue.messages;
+  acceptDialogue(dialogue);
   store.items = catalog.items;
   $("room-title").textContent =
     room.scope.conversation +
@@ -585,6 +627,7 @@ function renderTimeline() {
   replace("timeline", ...nodes);
   $("timeline").scrollTop = $("timeline").scrollHeight;
   window.chatThreads.drawComposer();
+  renderSendResults();
 }
 function renderCounts() {
   replace(
@@ -2164,6 +2207,7 @@ function attachmentData(file) {
 function clearFile() {
   $("attachment").value = "";
   $("file-name").hidden = true;
+  updateComposerSend();
 }
 function modal(form, dlg, onSubmit) {
   $(form).addEventListener("submit", async (e) => {
@@ -2259,6 +2303,7 @@ $("open-library").onclick = $("mobile-library").onclick = () => {
 $("model-shortcut").onclick = () => navigate("models");
 $("attachment").onchange = () => {
   const f = $("attachment").files[0];
+  updateComposerSend();
   if (!f) return;
   if (f.size > 2 * 1024 * 1024) {
     clearFile();
@@ -2269,28 +2314,212 @@ $("attachment").onchange = () => {
   $("file-name").hidden = false;
 };
 $("file-name").onclick = clearFile;
+$("message").addEventListener("input", updateComposerSend);
 $("message").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     $("composer").requestSubmit();
   }
 });
+
+function sendsInProgress() {
+  const entries = submittedChats.get(sendScope());
+  return !!entries && [...entries.values()].some((entry) => entry.state === "sending");
+}
+
+function canSendInBurst(text, file) {
+  return store.burstWaitMs > 0 && !!text && !text.startsWith("/") && !file;
+}
+
+function updateComposerSend() {
+  const text = $("message").value.trim();
+  const file = $("attachment").files[0];
+  $("send").disabled = store.busy || !window.chatThreads.canCompose() ||
+    !window.chatThreads.quoteAvailable() || (sendsInProgress() && !canSendInBurst(text, file));
+}
+
+function updateBurstWait(value) {
+  store.burstWaitMs = Number.isInteger(value) && value >= 1 && value <= 3000 ? value : 0;
+}
+
+function acceptDialogue(dialogue) {
+  dialogueRead++;
+  store.messages = dialogue.messages;
+  updateBurstWait(dialogue.burst_wait_ms);
+}
+
+function applyBurstSetting(value) {
+  dialogueRead++;
+  updateBurstWait(value);
+  updateComposerSend();
+  renderSendResults();
+}
+
+function renderSendResults() {
+  const list = $("chat-send-results");
+  const scope = sendScope();
+  const entries = window.chatThreads.canCompose() ? submittedChats.get(scope) : null;
+  list.hidden = !entries?.size;
+  const rows = [...(entries?.values() ?? [])].map((entry) => {
+    const row = el("li");
+    const details = el("div");
+    const hint = {
+      sending: uiText("等待发送结果", "Waiting for send result"),
+      unconfirmed: uiText("发送结果未确认", "Send not confirmed"),
+      waiting: uiText("仍在等待后续消息", "Still waiting for follow-up messages"),
+      failed: entry.error || uiText("发送未完成", "Send did not complete"),
+    }[entry.state];
+    const description = entry.replyTo
+      ? uiText("含引用", "Quoted reply") + " · " + hint
+      : hint;
+    details.append(el("p", entry.text), el("p", description, "meta"));
+    row.append(details);
+    if (entry.state !== "sending") {
+      const actions = el("div", undefined, "chat-send-result-actions");
+      const label = entry.state === "waiting"
+        ? uiText("查看结果", "Check result")
+        : uiText("重试", "Retry");
+      const retry = button(label, () => {
+        $("message").focus();
+        submitText(entry, scope);
+      }, "quiet");
+      retry.disabled = store.busy || (store.burstWaitMs === 0 && sendsInProgress());
+      actions.append(retry);
+      if (entry.state === "failed" || entry.state === "unconfirmed") {
+        actions.append(button(uiText("移除提醒", "Dismiss"), () => {
+          if (scope !== sendScope() || submittedChats.get(scope)?.get(entry.id) !== entry ||
+              (entry.state !== "failed" && entry.state !== "unconfirmed")) return;
+          entries.delete(entry.id);
+          if (!entries.size) submittedChats.delete(scope);
+          $("message").focus();
+          renderSendResults();
+        }, "quiet"));
+      }
+      row.append(actions);
+    }
+    return row;
+  });
+  list.replaceChildren(...rows);
+}
+
+function sendErrorMessage(error) {
+  return error.status === 502
+    ? uiText(
+      "外部模型未能完成本次规划，未改用本机规则。请检查模型服务。",
+      "The external model couldn’t finish planning. No local rules were used. Check the model service.",
+    )
+    : error.message;
+}
+
+function showSendDecision(decision) {
+  if (typeof decision !== "string") return;
+  status(
+    {
+      silence: uiText("Aster 选择了沉默。", "Aster chose to stay silent."),
+      decline: uiText("Aster 谢绝了这次邀请。", "Aster declined the invitation."),
+      rest: uiText("Aster 选择休息。", "Aster chose to rest."),
+      wait: uiText("Aster 决定再等等。", "Aster decided to wait."),
+    }[decision] || "",
+  );
+}
+
+async function refreshSubmittedChat(scope, base) {
+  const generation = store.request;
+  const revision = ++dialogueRead;
+  const settled = !sendsInProgress() &&
+    ![...(submittedChats.get(scope)?.values() ?? [])].some((entry) => entry.state === "waiting");
+  try {
+    const [dialogue, catalog] = await Promise.all([
+      api(base + "/messages"),
+      settled ? api(base + "/catalog").catch(() => null) : null,
+    ]);
+    if (revision !== dialogueRead || generation !== store.request ||
+        scope !== sendScope() || !window.chatThreads.canCompose()) return;
+    acceptDialogue(dialogue);
+    renderTimeline();
+    if (catalog) {
+      store.items = catalog.items;
+      renderCatalog();
+      renderCounts();
+    }
+  } catch {
+    // The send has its own outcome. A failed read must not mark it for retry.
+  }
+}
+
+async function submitText(entry, scope) {
+  const entries = submittedChats.get(scope);
+  if (scope !== sendScope() || !window.chatThreads.canCompose() || store.busy ||
+      entries?.get(entry.id) !== entry || entry.state === "sending" ||
+      (store.burstWaitMs === 0 && sendsInProgress())) return;
+  const base = "/api/rooms/" + encodeURIComponent(store.room);
+  const identity = sendIdentity();
+  dialogueRead++;
+  entry.state = "sending";
+  renderSendResults();
+  updateComposerSend();
+  let settled = false;
+  try {
+    const result = await api(base + "/messages", "POST", {
+      id: entry.id, text: entry.text, attachment: null,
+      ...identity,
+      ...(entry.replyTo ? { reply_to: entry.replyTo } : {}),
+    });
+    if (entries !== submittedChats.get(scope)) return;
+    settled = true;
+    if (result.waiting === true) entry.state = "waiting";
+    else {
+      entries.delete(entry.id);
+      if (!entries.size) submittedChats.delete(scope);
+      if (scope === sendScope() && window.chatThreads.canCompose())
+        showSendDecision(result.decision);
+    }
+  } catch (error) {
+    if (entries !== submittedChats.get(scope)) return;
+    settled = true;
+    entry.state = "failed";
+    entry.error = sendErrorMessage(error);
+  } finally {
+    if (settled && scope === sendScope() && window.chatThreads.canCompose()) {
+      renderSendResults();
+      updateComposerSend();
+      void refreshSubmittedChat(scope, base);
+    }
+  }
+}
+
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (store.busy || !window.chatThreads.canCompose() || !window.chatThreads.quoteAvailable()) return;
   const text = $("message").value.trim(),
     file = $("attachment").files[0];
+  const parallel = canSendInBurst(text, file);
+  if (!parallel && sendsInProgress()) return;
   if (!text && !file) {
     $("message").focus();
     return;
   }
   const room = store.room;
   const epoch = composerEpoch;
+  const identity = sendIdentity();
   const replyTo = window.chatThreads.draft()?.target;
   const input = composerInput(text, file, replyTo);
   if (!pending || pending.input !== input)
     pending = { input, id: crypto.randomUUID() };
   const id = pending.id;
+  if (parallel) {
+    const scope = sendScope();
+    const entries = submittedChats.get(scope) ?? new Map();
+    const entry = { id, text, replyTo, state: "unconfirmed" };
+    entries.set(id, entry);
+    submittedChats.set(scope, entries);
+    pending = null;
+    $("message").value = "";
+    window.chatThreads.clear();
+    status("");
+    await submitText(entry, scope);
+    return;
+  }
   setComposerBusy(true);
   status("");
   try {
@@ -2301,10 +2530,15 @@ $("composer").addEventListener("submit", async (e) => {
       "POST",
       {
         id, text, attachment,
+        ...identity,
         ...(replyTo ? { reply_to: replyTo } : {}),
       },
     );
     if (epoch !== composerEpoch) return;
+    if (result.waiting === true) {
+      status(uiText("仍在等待后续消息。", "Still waiting for follow-up messages."));
+      return;
+    }
     const currentText = $("message").value.trim();
     const currentFile = $("attachment").files[0];
     if (composerInput(currentText, currentFile, window.chatThreads.draft()?.target) === input) {
@@ -2314,28 +2548,12 @@ $("composer").addEventListener("submit", async (e) => {
     }
     pending = null;
     await reload();
-    if (epoch === composerEpoch && typeof result.decision === "string") {
-      status(
-        {
-          silence: uiText("Aster 选择了沉默。", "Aster chose to stay silent."),
-          decline: uiText("Aster 谢绝了这次邀请。", "Aster declined the invitation."),
-          rest: uiText("Aster 选择休息。", "Aster chose to rest."),
-          wait: uiText("Aster 决定再等等。", "Aster decided to wait."),
-        }[result.decision] || "",
-      );
-    }
+    if (epoch === composerEpoch) showSendDecision(result.decision);
   } catch (err) {
     if (epoch === composerEpoch) {
       if (err.status === 400 && err.message === window.chatThreads.unavailableError)
         window.chatThreads.invalidate(replyTo);
-      status(
-        err.status === 502
-          ? uiText(
-            "外部模型未能完成本次规划，未改用本机规则。请检查模型服务。",
-            "The external model couldn’t finish planning. No local rules were used. Check the model service.",
-          )
-          : err.message,
-      );
+      status(sendErrorMessage(err));
     }
   } finally {
     if (epoch === composerEpoch) setComposerBusy(false);

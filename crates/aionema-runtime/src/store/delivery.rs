@@ -139,6 +139,11 @@ impl Ledger {
     ) -> Result<Option<DeliveryStatus>> {
         let queued = self.change(clock, "claim", |tx, state, at| {
             Self::permit(tx, state, lease, at)?;
+            // A retry must not consume the draft or reserve a delivery slot
+            // before its fixed deadline. The caller can wait outside SQLite.
+            if state.reply_wait_ms(id, at) != 0 {
+                return Ok((None, false));
+            }
             let Some(queued) = state.subject.outbox.remove(id) else {
                 return Ok((None, false));
             };
@@ -158,7 +163,7 @@ impl Ledger {
                 Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
                 return Ok((None, true));
             }
-            if let Some(reason) = state.participation_hold(id, at) {
+            if let Some(reason) = state.participation_hold(&queued, at) {
                 state
                     .subject
                     .log(at, id, Stage::ParticipationHeld(reason), queued.evidence);
@@ -205,7 +210,7 @@ impl Ledger {
             {
                 state.subject.log(at, id, stage, evidence);
                 DeliveryStatus::Suppressed
-            } else if let Some(reason) = state.participation_hold(id, at) {
+            } else if let Some(reason) = state.participation_hold(&queued, at) {
                 state
                     .subject
                     .log(at, id, Stage::ParticipationHeld(reason), queued.evidence);

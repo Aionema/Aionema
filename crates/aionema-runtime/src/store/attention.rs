@@ -988,6 +988,7 @@ impl Ledger {
             if rest {
                 Self::move_life(tx, state, Lifecycle::Resting, at)?;
             }
+            state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
             Ok(((), true))
         })?;

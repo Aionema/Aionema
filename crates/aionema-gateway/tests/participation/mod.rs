@@ -1,6 +1,6 @@
 //! Daily participation through the console, an authenticated bridge, and local OneBot HTTP.
 use super::bindings::{Endpoint, activate_initial};
-use super::platforms::{qq, signed_qq};
+use super::platforms::{qq, signed_qq, with_onebot};
 use super::*;
 use axum::{Json, Router, extract::State, routing::post};
 use std::sync::{
@@ -99,7 +99,7 @@ fn transcript(host: &Host, room: &str) -> Value {
     accepted(host.get(&format!("/api/rooms/{room}/messages")))["messages"].clone()
 }
 
-fn external(host: &Host, room: &str) -> Endpoint {
+pub(super) fn external(host: &Host, room: &str) -> Endpoint {
     let model = Endpoint::with_learning(MODEL, vec![]);
     model.install(host, MODEL);
     activate_initial(host, room, MODEL);
@@ -120,7 +120,7 @@ fn group_cooldown_preserves_planning_and_inbox_and_exempts_explicit_mentions() {
         initial["policy"],
         json!({
             "group_mode":"open","group_interval_seconds":0,"direct_interval_seconds":0,
-            "group_daily_limit":0,"quiet":null
+            "group_daily_limit":0,"quiet":null,"burst_wait_ms":0
         })
     );
     let mut policy = initial["policy"].clone();
@@ -632,4 +632,216 @@ fn change_during_planning(with_hooks: bool) {
         );
     });
     assert_eq!(service.script.planned.load(Ordering::Relaxed), 1);
+}
+
+const BURST_WAIT_MS: u64 = 3_000;
+
+#[test]
+fn stale_console_drafts_never_move_to_another_life_or_operator() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let state = host.info();
+    let room = state["rooms"][0]["id"].as_str().unwrap();
+    let path = format!("/api/rooms/{room}/messages");
+    let mut draft = json!({
+        "id":"draft", "text":"A local test message.",
+        "expected_life":state["life"], "expected_operator":"previous-operator"
+    });
+    assert_eq!(host.post(&path, draft.clone()).status(), 409);
+    draft["expected_operator"] = state["operator"]["name"].clone();
+    draft["expected_life"] = json!("00000000-0000-0000-0000-000000000000");
+    assert_eq!(host.post(&path, draft.clone()).status(), 409);
+    assert!(transcript(&host, room).as_array().unwrap().is_empty());
+    draft["expected_life"] = state["life"].clone();
+    assert_eq!(host.post(&path, draft).status(), 200);
+}
+
+pub(super) fn enable_burst_wait(host: &Host, room: &str) {
+    let before = read(host, room);
+    let mut policy = before["policy"].clone();
+    policy["burst_wait_ms"] = json!(BURST_WAIT_MS);
+    let changed = accepted(host.post(&path(room), configure(&before, &policy)));
+    assert_eq!(changed["policy"]["burst_wait_ms"], BURST_WAIT_MS);
+    let conversation = accepted(host.get(&format!("/api/rooms/{room}/messages")));
+    assert_eq!(conversation["burst_wait_ms"], BURST_WAIT_MS);
+}
+
+pub(super) fn wait_for_queued(host: &Host, room: &str, id: &str) {
+    let event = format!("chat/{room}/{id}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let view = read(host, room);
+        if view["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["event"] == event && row["outcome"] == "queued")
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{event} did not reach the reply window: {view}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn burst_message(room: &str, id: &str, speaker: &str, addressed: bool) -> Value {
+    json!({
+        "room":room,"id":id,"speaker":speaker,"display":"Mira",
+        "text":format!("Synthetic turn {id}."),
+        "addressed":addressed
+    })
+}
+
+#[test]
+fn burst_wait_plans_each_bridge_message_and_hands_off_only_the_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let room = bridge_room(&host, "burst-bridge", None, false);
+    let model = external(&host, &room);
+    let root = ingress(&host, &room, "anchor", "The chart is ready.", false);
+    assert!(root["action"].is_object());
+    confirm(&host, &room, "anchor");
+    enable_burst_wait(&host, &room);
+
+    let request = |id| {
+        let mut body = burst_message(&room, id, "001", false);
+        body["reply_to"] = json!({"event":root["event"],"from_subject":false});
+        body
+    };
+    let submit = |id| host.bridge("/gateway/messages", request(id));
+    let (first, second, last) = std::thread::scope(|thread| {
+        let first = thread.spawn(|| submit("first"));
+        wait_for_queued(&host, &room, "first");
+        let repeat = submit("first");
+        assert!(repeat["action"].is_null(), "{repeat}");
+        assert!(repeat["status"].is_null(), "{repeat}");
+        assert_eq!(repeat["waiting"], true);
+        assert_eq!(model.count(), 2);
+
+        let second = thread.spawn(|| submit("second"));
+        wait_for_queued(&host, &room, "second");
+        let last = submit("last");
+        (first.join().unwrap(), second.join().unwrap(), last)
+    });
+
+    for previous in [first, second] {
+        assert_eq!(previous["status"], "suppressed");
+        assert!(previous["action"].is_null(), "{previous}");
+        held(&read(&host, &room), &previous["event"], "continued");
+    }
+    assert_eq!(last["status"], "uncertain");
+    assert!(last["action"].is_object(), "{last}");
+    let context = model.last_chat_context();
+    let history = context["chat"]["history"].as_array().unwrap();
+    for text in ["Synthetic turn first.", "Synthetic turn second."] {
+        assert!(
+            history
+                .iter()
+                .any(|line| line["text"] == text && line["from_subject"] == false)
+        );
+    }
+    // The only delivered reply in the quoted exchange is the original anchor.
+    assert_eq!(
+        history
+            .iter()
+            .filter(|line| line["from_subject"] == true)
+            .count(),
+        1
+    );
+    confirm(&host, &room, "last");
+    assert!(submit("last")["action"].is_null());
+    assert_eq!(model.count(), 4);
+    let view = read(&host, &room);
+    assert_eq!(record(&view, &last["event"])["outcome"], "delivered");
+    assert_eq!(
+        transcript(&host, &room)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| line["from_subject"] == false)
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn burst_wait_distinguishes_topics_speakers_mentions_and_quote_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let north = bridge_room(&host, "burst-topics", Some("north"), false);
+    let south = bridge_room(&host, "burst-topics", Some("south"), false);
+    let model = external(&host, &north);
+    let first = ingress(&host, &north, "root-a", "A note about maps.", false);
+    let second = ingress(&host, &north, "root-b", "A note about telescopes.", false);
+    enable_burst_wait(&host, &north);
+
+    // Both authors have the same display name. The two quotes select different
+    // targets, then the addressed reply repeats the second target.
+    let cases = [
+        (&north, "north-a", "001", false, None),
+        (&north, "north-b", "002", false, None),
+        (&south, "south-b", "002", false, None),
+        (&north, "quote-a", "002", false, Some(&first["event"])),
+        (&north, "quote-b", "002", false, Some(&second["event"])),
+        (&north, "mention", "002", true, Some(&second["event"])),
+    ];
+    std::thread::scope(|thread| {
+        let mut pending = Vec::new();
+        let host = &host;
+        for (room, id, speaker, addressed, target) in cases {
+            let mut request = burst_message(room, id, speaker, addressed);
+            if let Some(target) = target {
+                request["reply_to"] = json!({"event":target,"from_subject":false});
+            }
+            pending.push(thread.spawn(move || host.bridge("/gateway/messages", request)));
+            wait_for_queued(host, room, id);
+        }
+        let view = read(host, &south);
+        accepted(host.post(&path(&south), pause(&view, 10)));
+        for ((room, id, _, _, _), pending) in cases.into_iter().zip(pending) {
+            let result = pending.join().unwrap();
+            if id == "south-b" {
+                assert_eq!(result["status"], "suppressed");
+                assert!(result["action"].is_null(), "{result}");
+                held(&read(host, room), &result["event"], "paused");
+            } else {
+                assert_eq!(result["status"], "uncertain", "{id}: {result}");
+                assert!(result["action"].is_object(), "{id}: {result}");
+            }
+        }
+    });
+    assert_eq!(model.count(), 2 + cases.len());
+}
+
+#[test]
+fn burst_wait_sends_only_one_signed_onebot_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let sends = with_onebot(dir.path(), |host| {
+        let room = accepted(host.post(
+            "/api/rooms",
+            json!({"platform":"onebot","account":"42","conversation":"77"}),
+        ));
+        let room = room["id"].as_str().unwrap();
+        let model = external(host, room);
+        enable_burst_wait(host, room);
+        let start = qq(1, json!("The chart is ready."));
+        let end = qq(2, json!("I left it on the telescope."));
+        std::thread::scope(|thread| {
+            let first = thread.spawn(|| accepted(signed_qq(host, start)));
+            wait_for_queued(host, room, "1");
+            let second = accepted(signed_qq(host, end.clone()));
+            let first = first.join().unwrap();
+            assert_eq!(first["status"], "suppressed");
+            held(&read(host, room), &first["event"], "continued");
+            assert!(second["status"]["delivered"].is_string(), "{second}");
+            let replay = accepted(signed_qq(host, end));
+            assert_eq!(replay["media"], "redelivery");
+            assert_eq!(replay["status"], second["status"]);
+        });
+        assert_eq!(model.count(), 2);
+    });
+    assert_eq!(sends, 1);
 }

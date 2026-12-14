@@ -487,6 +487,40 @@ dialog h2 {
   margin-left: auto;
   min-width: 82px;
 }
+.chat-send-results {
+  max-block-size: min(112px, 18svh);
+  overflow: auto;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+.chat-send-results li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-block-end: 1px solid var(--line);
+}
+.chat-send-results li > div:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-send-results li p {
+  margin: 0;
+  font-size: 13px;
+}
+.chat-send-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 2px;
+}
+.chat-send-results button {
+  flex: none;
+  min-height: 44px;
+  font-size: 13px;
+}
 .file-button {
   color: var(--muted);
   padding: 8px;

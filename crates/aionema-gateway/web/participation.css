@@ -139,7 +139,8 @@
   font-weight: 620;
 }
 
-.participation-policy-grid + .participation-fieldset {
+.participation-policy-grid + .participation-fieldset,
+.participation-fieldset + .participation-fieldset {
   margin-top: 12px;
 }
 
