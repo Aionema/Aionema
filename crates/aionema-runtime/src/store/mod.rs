@@ -37,7 +37,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -107,7 +107,7 @@ impl Snapshot {
         basis: Option<&crate::VisualBasis>,
     ) -> Result<bool> {
         let Some(basis) = basis else { return Ok(true) };
-        visual::basis_valid(db, self, &basis.generation, scope, &basis.sources)
+        visual::basis_valid(db, self, scope, basis)
     }
 
     fn attach_images(&mut self, id: &str, basis: Option<&crate::VisualBasis>) {

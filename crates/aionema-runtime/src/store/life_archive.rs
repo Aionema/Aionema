@@ -548,6 +548,8 @@ fn quiescent(db: &Connection) -> Result<bool> {
         OR EXISTS(SELECT 1 FROM visual_sources)
         OR EXISTS(SELECT 1 FROM visual_calls)
         OR EXISTS(SELECT 1 FROM visual_usage)
+        OR EXISTS(SELECT 1 FROM image_access)
+        OR EXISTS(SELECT 1 FROM image_embeddings)
         OR EXISTS(SELECT 1 FROM console_source_owners)
         OR EXISTS(SELECT 1 FROM research_sessions) OR EXISTS(SELECT 1 FROM revoked_editor_logins)
         OR EXISTS(SELECT 1 FROM model_reviews)

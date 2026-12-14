@@ -15,7 +15,7 @@ RUN cargo build --locked --release --workspace --bins --features aionema-researc
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG REVISION=unversioned
 LABEL org.opencontainers.image.title="Aionema 恒宇" \
-      org.opencontainers.image.version="0.1.0-alpha.22" \
+      org.opencontainers.image.version="0.1.0-alpha.23" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/KohakuKirisame/Aionema" \
       org.opencontainers.image.revision=$REVISION

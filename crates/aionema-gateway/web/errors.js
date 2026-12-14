@@ -6,6 +6,8 @@
     ["每日调用上限应为 1 至 10000。", "Set a daily limit of 1–10,000 calls."],
     ["请先绑定规划模型，并试测和应用所需的视觉或文字向量服务。", "Choose a planner and apply the required vision and text embedding services first."],
     ["图片检索条件过长。", "The picture search is too long."],
+    ["请先试测并应用图片向量服务。", "Test and apply an image embedding service first."],
+    ["请单独选择一张图片进行检索。", "Select one image to search by."],
     ["请核对模型参数范围。", "Check the allowed range for each model parameter."],
     ["嵌入任务仅支持超时时间。", "Embedding tasks only support timeout settings."],
     ["该模型不支持所选思考力度。", "This model does not support the selected reasoning effort."],

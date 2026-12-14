@@ -39,6 +39,12 @@ cargo test -p aionema-runtime --locked --lib store::visual::
 
 这些样本预设了识别文本和向量，用来核对取证路径。评估真实模型时，单独记录服务版本、任务指纹、返回维数、调用计数、识别错误和检索命中。区分本轮规划实际收到的证据与之后才完成的索引。图文授权与派生索引留在日常宿主，研究分支、模型比较和生命档案不会自动带入这些记录。[管理台测试](../../crates/aionema-gateway/tests/visual/mod.rs) · [账本测试](../../crates/aionema-runtime/src/store/visual/tests.rs) · [服务范围与等待时间](providers.zh-CN.md#visual-memory)
 
+### 复核相似图片结果
+
+在两个会话使用合成图片。第一个会话发送两次相同文件，配文各自不同，再发一张不同文件。第二个会话发送首个文件的副本。在第一个会话的首条记录点「查找相似图片」，或调用 `GET /api/rooms/{room}/pictures?similar=<event>` 核对事件 ID 与配文。本会话的重复文件标为 `same_file`，查询事件自身和另一会话的副本均应排除。
+
+授权「图片相似检索」后，用预设向量分别覆盖余弦值 0.85 的阈值两侧。核对阈值以上不同文件的 `visual_similarity` 与 `similarity_milli`，确认查询期间供应商调用计数不变。单独停用图片检索后再次查询，同一文件结果、图片说明和文字向量仍保留。这个实验核对来源、阈值和授权。检索质量需要用已标注的图片对单独评估。
+
 <a id="personality-study"></a>
 
 ## 用同一条邀请比较两种人格状态

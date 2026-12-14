@@ -2,6 +2,13 @@
 //! persisted here. Captions and media references always come from the ledger.
 use super::*;
 
+const IMAGE_SIMILARITY: f64 = 0.85;
+
+enum Related<'a> {
+    Recall(Option<&'a [f32]>),
+    Similar,
+}
+
 pub(super) fn can_recall(s: &Subject, question: &Event) -> bool {
     s.retrieve_for(question)
         && aionema_memory::learning::PersonalQuery::parse(&question.text).is_none()
@@ -39,6 +46,18 @@ fn cosine(bytes: &[u8], query: &[f32], length: f64) -> Option<f64> {
     }
     let score = dot / (squared.sqrt() * length);
     score.is_finite().then_some(score)
+}
+
+fn decode(bytes: &[u8]) -> Option<(Vec<f32>, f64)> {
+    let chunks = bytes.chunks_exact(4);
+    if !chunks.remainder().is_empty() || chunks.len() > 16_384 {
+        return None;
+    }
+    let vector: Vec<_> = chunks
+        .map(|part| f32::from_le_bytes(part.try_into().expect("four-byte chunk")))
+        .collect();
+    let length = norm(&vector)?;
+    Some((vector, length))
 }
 
 // Adjacent Han characters make useful local terms without requiring a
@@ -125,6 +144,8 @@ fn read_item(
         at: row.get(2)?,
         caption: event.text.clone(),
         picture,
+        match_kind: None,
+        similarity_milli: None,
     }))
 }
 
@@ -218,51 +239,117 @@ impl Ledger {
         id: &str,
         query: Option<&[f32]>,
     ) -> Result<Vec<VisualItem>> {
+        self.related_pictures(generation, scope, id, Related::Recall(query))
+    }
+
+    /// Compare a room's current pictures with an admitted original event.
+    /// This local operator search may include pictures that arrived later.
+    pub fn similar_pictures(
+        &self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+    ) -> Result<Vec<VisualItem>> {
+        self.related_pictures(generation, scope, id, Related::Similar)
+    }
+
+    fn related_pictures(
+        &self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        mode: Related<'_>,
+    ) -> Result<Vec<VisualItem>> {
         let tx = self.connection.unchecked_transaction()?;
         let s = Self::read(&tx)?;
         if !eligible(&tx, &s, generation, scope, id, s.committed_at)? {
             return Ok(vec![]);
         }
         let event = s.event(id).ok_or(StoreError::Stale)?;
-        let referenced = match &event.kind {
-            EventKind::Message {
-                reply_to: Some(link),
-                ..
-            } if !link.to_subject => link.event.as_deref(),
+        let EventKind::Message {
+            media, reply_to, ..
+        } = &event.kind
+        else {
+            return Ok(vec![]);
+        };
+        let similar = matches!(mode, Related::Similar);
+        let digest = media.as_ref().map(|m| m.digest.as_str());
+        if similar && digest.is_none() {
+            return Ok(vec![]);
+        }
+        let referenced = reply_to
+            .as_ref()
+            .filter(|link| !similar && !link.to_subject)
+            .and_then(|link| link.event.as_deref());
+        let recall = !similar && can_recall(&s.subject, event);
+        let text = event.text.trim().to_lowercase();
+        let lexical = recall && !text.is_empty();
+        let related = digest.is_some() && (similar || recall);
+        let keys = if lexical {
+            terms(&text)
+        } else {
+            BTreeSet::new()
+        };
+        let text_vector = match mode {
+            Related::Recall(Some(query)) if lexical => norm(query).map(|len| (query, len)),
             _ => None,
         };
-        let text = event.text.trim().to_lowercase();
-        let recall = can_recall(&s.subject, event) && !text.is_empty();
-        let keys = terms(&text);
-        let vector = query
-            .filter(|_| recall)
-            .and_then(|v| norm(v).map(|len| (v, len)));
+        let image_generation = if related {
+            image_index::generation(&tx, generation)?
+        } else {
+            None
+        };
+        let image_vector = if let Some(key) = &image_generation {
+            let bytes: Option<Vec<u8>> = tx.query_row(
+                "SELECT vector FROM image_embeddings WHERE event=?1 AND generation=?2 AND status='done'",
+                params![id, key],
+                |r| r.get(0),
+            ).optional()?;
+            bytes.as_deref().and_then(decode)
+        } else {
+            None
+        };
         let mut stmt = tx.prepare(
-            "SELECT event,digest,at,picture,CASE WHEN ?4 THEN embedding END
-             FROM visual_sources WHERE generation=?1 AND scope=?2 AND picture IS NOT NULL
-             AND (?5 OR event=?3 OR event=?6)
-             AND revision<=(SELECT revision FROM visual_sources WHERE event=?3)
-             ORDER BY revision DESC",
+            "SELECT s.event,s.digest,s.at,s.picture,CASE WHEN ?4 THEN s.embedding END,e.vector
+             FROM visual_sources s LEFT JOIN image_embeddings e ON e.event=s.event AND e.generation=?8
+             AND e.status='done'
+             WHERE s.generation=?1 AND s.scope=?2 AND s.picture IS NOT NULL
+             AND (?5 OR s.event=?3 OR s.event=?6 OR s.digest=?9 OR e.vector IS NOT NULL)
+             AND ((?7 AND s.event<>?3 AND EXISTS(
+                 SELECT 1 FROM visual_sources WHERE event=?3 AND picture IS NOT NULL))
+                 OR (NOT ?7 AND s.revision<=(
+                 SELECT revision FROM visual_sources WHERE event=?3)))
+             ORDER BY s.revision DESC",
         )?;
         let mut rows = stmt.query(params![
             generation,
             serde_json::to_string(scope)?,
             id,
-            vector.is_some(),
-            recall,
+            text_vector.is_some(),
+            lexical,
             referenced,
+            similar,
+            image_generation.as_ref().filter(|_| image_vector.is_some()),
+            digest.filter(|_| related),
         ])?;
         let mut selected = Vec::new();
         let sources = Sources::new(&s.subject);
         while let Some(row) = rows.next()? {
-            let Some(item) = read_item(row, &sources, scope)? else {
+            let Some(mut item) = read_item(row, &sources, scope)? else {
                 continue;
             };
-            let score = if item.event == id {
-                4.0
+            let (priority, score) = if item.event == id {
+                (5, 0.0)
             } else if Some(item.event.as_str()) == referenced {
-                3.0
-            } else if recall {
+                (4, 0.0)
+            } else if related && Some(item.digest.as_str()) == digest {
+                item.match_kind = Some("same_file".into());
+                (3, 0.0)
+            } else if let Some(score) = score_image(row, image_vector.as_ref())? {
+                item.match_kind = Some("visual_similarity".into());
+                item.similarity_milli = Some((score.clamp(0.0, 1.0) * 1000.0).round() as u16);
+                (2, score)
+            } else if lexical {
                 let source =
                     format!("{}\n{}", item.caption, item.picture.index_text()).to_lowercase();
                 let lexical = if source.contains(&text) {
@@ -274,23 +361,33 @@ impl Ledger {
                         .count();
                     count as f64 / keys.len().max(1) as f64
                 };
-                let similarity = match (vector, row.get_ref(4)?) {
+                let similarity = match (text_vector, row.get_ref(4)?) {
                     (Some((v, len)), rusqlite::types::ValueRef::Blob(b)) => {
                         cosine(b, v, len).filter(|d| *d >= 0.60).unwrap_or_default()
                     }
                     _ => 0.0,
                 };
-                lexical + similarity
+                let score = lexical + similarity;
+                if score <= 0.0 {
+                    continue;
+                }
+                (1, score)
             } else {
-                0.0
+                continue;
             };
-            if score > 0.0 {
-                // SQL returns newest first. Stable ties keep that order.
-                selected.push((score, item));
-                selected.sort_by(|a, b| b.0.total_cmp(&a.0));
-                selected.truncate(3);
-            }
+            // SQL returns newest first. Stable ties keep that order.
+            selected.push((priority, score, item));
+            selected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+            selected.truncate(if similar { 50 } else { 3 });
         }
-        Ok(selected.into_iter().map(|(_, item)| item).collect())
+        Ok(selected.into_iter().map(|(_, _, item)| item).collect())
     }
+}
+
+fn score_image(row: &rusqlite::Row<'_>, query: Option<&(Vec<f32>, f64)>) -> Result<Option<f64>> {
+    let (Some((vector, length)), rusqlite::types::ValueRef::Blob(bytes)) = (query, row.get_ref(5)?)
+    else {
+        return Ok(None);
+    };
+    Ok(cosine(bytes, vector, *length).filter(|score| *score >= IMAGE_SIMILARITY))
 }

@@ -257,6 +257,8 @@ pub struct TokenQuote {
 pub struct VisualBasis {
     pub generation: String,
     pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_generation: Option<String>,
 }
 
 pub trait Model {
@@ -387,4 +389,8 @@ pub struct Trace {
     pub personality_version: Option<i64>,
     /// Identifiers of the exact authorized observations used at this stage.
     pub evidence: Vec<String>,
+    /// A question and its delivered answer share an event id. Only these
+    /// answers were actually present in the decision's conversation history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_evidence: Vec<String>,
 }

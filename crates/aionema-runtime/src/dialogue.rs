@@ -219,6 +219,7 @@ impl Subject {
         // of the history window. Follow decision evidence in trace order, but
         // leave delivered messages intact in the operator's transcript.
         let mut restricted = std::collections::BTreeSet::new();
+        let mut hidden_answers = std::collections::BTreeSet::new();
         if before.is_some() {
             for id in hidden
                 .iter()
@@ -264,13 +265,16 @@ impl Subject {
                     media: media.clone(),
                 }),
                 Stage::Decision { choice, .. } => {
-                    if !restricted.is_empty()
-                        && row
-                            .evidence
+                    if row
+                        .evidence
+                        .iter()
+                        .any(|id| restricted.contains(id.as_str()))
+                        || row
+                            .reply_evidence
                             .iter()
-                            .any(|id| restricted.contains(id.as_str()))
+                            .any(|id| hidden_answers.contains(id.as_str()))
                     {
-                        restricted.insert(&row.event);
+                        hidden_answers.insert(row.event.as_str());
                         continue;
                     }
                     replies.insert(&e.id, choice);

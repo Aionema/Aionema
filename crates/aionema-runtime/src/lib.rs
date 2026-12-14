@@ -217,6 +217,7 @@ impl Subject {
         };
         self.trace.push(Trace {
             disabled_learning,
+            reply_evidence: Vec::new(),
             personality_version: if stage == Stage::Observed {
                 self.event(id)
                     .and_then(|event| self.observed_generation(event, at))
@@ -689,6 +690,14 @@ impl Subject {
                 },
             );
         }
+        let mut reply_evidence = Vec::new();
+        if let Some(chat) = &context.chat {
+            for line in chat.history.iter().chain(&chat.referenced) {
+                if line.from_subject && !reply_evidence.contains(&line.event) {
+                    reply_evidence.push(line.event.clone());
+                }
+            }
+        }
         self.log(
             at,
             id,
@@ -699,6 +708,9 @@ impl Subject {
             },
             evidence,
         );
+        if let Some(row) = self.trace.last_mut() {
+            row.reply_evidence = reply_evidence;
+        }
     }
 
     fn block_delivery(&self, queued: &Queued, at: i64) -> Option<(Stage, Vec<String>)> {

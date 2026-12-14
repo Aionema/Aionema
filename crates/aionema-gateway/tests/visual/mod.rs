@@ -1,4 +1,4 @@
-//! Synthetic image evidence through the console, with three loopback profiles.
+//! Synthetic image evidence through the console, with loopback model profiles.
 use super::*;
 use axum::{
     Json, Router,
@@ -12,12 +12,15 @@ use std::thread;
 const POLICY: &str = "/api/visual-memory";
 const SECRET: &str = "synthetic-visual-key";
 const QUERY: &str = "Which rendezvous venue?";
+const RELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNw2xIFRAwQCgAk7gVRYSKZ9gAAAABJRU5ErkJggg==";
+const UNRELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGM4IbcFiBggFAAtNgZpYjwCJAAAAABJRU5ErkJggg==";
 
 #[derive(Default)]
 struct Calls {
     contexts: Vec<Value>,
     images: usize,
     texts: Vec<String>,
+    image_embeddings: Vec<(String, String)>,
     pause: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
@@ -32,6 +35,34 @@ async fn respond(
     assert_eq!(headers["authorization"], format!("Bearer {SECRET}"));
     let mut calls = log.lock().unwrap();
     let model = body["model"].as_str().unwrap();
+    if matches!(model, "image-vectors" | "rotated-image-vectors") {
+        assert_eq!(uri.path(), "/v1/embeddings");
+        assert!(body.get("input").is_none());
+        assert_eq!(body["encoding_format"], "float");
+        let message = &body["messages"][0];
+        assert_eq!(message["role"], "user");
+        let content = &message["content"];
+        assert_eq!(content.as_array().unwrap().len(), 2);
+        assert_eq!(content[0]["type"], "image_url");
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], "Represent this image for retrieval.");
+        let image = content[0]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap();
+        calls.image_embeddings.push((model.into(), image.into()));
+        // The fixture supplies a cosine of 0.96 for distinct images.
+        let vector = match image {
+            PNG => [1, 0],
+            RELATED_PNG => [24, 7],
+            UNRELATED_PNG => [0, 1],
+            _ => [1, 1],
+        };
+        return Json(
+            json!({"model":format!("{model}-r1"),"data":[{"index":0,"embedding":vector}]}),
+        );
+    }
     if model == "vectors" {
         assert_eq!(uri.path(), "/v1/embeddings");
         let input = body["input"].as_str().unwrap();
@@ -70,7 +101,10 @@ async fn respond(
                    "tags":["sign"],"uncertain":["small print"]})
         }
         "planner" => {
-            assert!(!body.to_string().contains(PNG));
+            let request = body.to_string();
+            for image in [PNG, RELATED_PNG, UNRELATED_PNG] {
+                assert!(!request.contains(image));
+            }
             let context: Value = serde_json::from_str(input.as_str().unwrap()).unwrap();
             let answer = context["chat"]["pictures"][0]["picture"]["ocr"]
                 .as_str()
@@ -187,6 +221,19 @@ impl Models {
         let calls = self.calls.lock().unwrap();
         (calls.contexts.len(), calls.images, calls.texts.len())
     }
+
+    fn bind_image_embedding(&self, h: &Host, name: &str) {
+        self.register(h, name, name);
+        Models::bind(h, "image_embedding", name);
+        let mut calls = self.calls.lock().unwrap();
+        let (model, sample) = calls.image_embeddings.pop().unwrap();
+        assert_eq!(model, name);
+        assert!(![PNG, RELATED_PNG, UNRELATED_PNG].contains(&sample.as_str()));
+    }
+
+    fn image_embeddings(&self) -> Vec<(String, String)> {
+        self.calls.lock().unwrap().image_embeddings.clone()
+    }
 }
 
 fn state(response: Response) -> Value {
@@ -211,6 +258,10 @@ fn pictures(h: &Host, room: &str, query: &str) -> Value {
     state(h.get(&format!("/api/rooms/{room}/pictures?{query}")))["items"].clone()
 }
 
+fn similar(h: &Host, room: &str, event: &str) -> Value {
+    pictures(h, room, &format!("similar={event}"))
+}
+
 #[test]
 fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     let dir = tempfile::tempdir().unwrap();
@@ -221,6 +272,8 @@ fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     assert_eq!(policy["enabled"], false);
     assert_eq!(policy["vision"], "vision");
     assert_eq!(policy["embedding"], "vectors");
+    assert!(policy["image_embedding"].is_null());
+    assert_eq!(policy["image_semantic"], false);
     assert_eq!(policy["planner"], "planner");
     h.send(&group, "old", "Before consent", Some(PNG));
     assert_eq!(models.counts(), (1, 0, 0));
@@ -228,6 +281,7 @@ fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     let update = change(&policy, true);
     let enabled = state(h.post(POLICY, update.clone()));
     assert_eq!(enabled["enabled"], true);
+    assert_eq!(enabled["image_semantic"], false);
     assert_eq!(h.post(POLICY, update).status(), 409);
     h.send(&group, "old", "Before consent", Some(PNG));
     assert_eq!(models.counts(), (1, 0, 0));
@@ -245,6 +299,7 @@ fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     let stats = state(h.get(POLICY));
     assert_eq!(stats["stats"]["pictures"], 1);
     assert_eq!(stats["stats"]["indexed"], 1);
+    assert_eq!(stats["stats"]["image_indexed"], 0);
     assert_eq!(stats["stats"]["failed"], 0);
     assert_eq!(models.counts(), (2, 1, 1));
     h.send(&group, "board", "Posted schedule", Some(PNG));
@@ -282,6 +337,200 @@ fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
             .unwrap()
             .iter()
             .any(|r| r["event"] == original && r["text"] == "Posted schedule")
+    );
+}
+
+#[test]
+fn picture_recall_distinguishes_same_files_from_similarity_within_each_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = room(&h, "gallery", false);
+    let models = Models::install(&h, &group);
+    models.bind_image_embedding(&h, "image-vectors");
+    let mut grant = change(&state(h.get(POLICY)), true);
+    grant["semantic"] = json!(false);
+    grant["image_semantic"] = json!(true);
+    let active = state(h.post(POLICY, grant));
+    assert_eq!(active["image_embedding"], "image-vectors");
+    assert_eq!(active["image_semantic"], true);
+    assert_eq!(active["semantic"], false);
+
+    h.send(&group, "original", "First caption", Some(PNG));
+    h.send(&group, "nearby", "Related image", Some(RELATED_PNG));
+    h.send(&group, "unrelated", "Different image", Some(UNRELATED_PNG));
+    h.send(&group, "copy", "New caption", Some(PNG));
+    assert_eq!(models.counts(), (4, 3, 0));
+    assert_eq!(
+        models.image_embeddings(),
+        [PNG, RELATED_PNG, UNRELATED_PNG]
+            .map(|image| ("image-vectors".to_owned(), image.to_owned()))
+    );
+
+    let original = format!("chat/{group}/original");
+    let copy = format!("chat/{group}/copy");
+    let nearby = format!("chat/{group}/nearby");
+    let response = state(h.get(&format!("/api/rooms/{group}/pictures?similar={original}")));
+    assert_eq!(response["life"], active["life"]);
+    let items = response["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["event"], copy);
+    assert_eq!(items[0]["caption"], "New caption");
+    assert_eq!(items[0]["match_kind"], "same_file");
+    assert!(items[0]["similarity_milli"].is_null());
+    assert_eq!(items[1]["event"], nearby);
+    assert_eq!(items[1]["match_kind"], "visual_similarity");
+    assert_eq!(items[1]["similarity_milli"], 960);
+    let chat = models.last_chat();
+    let recalled = chat["pictures"].as_array().unwrap();
+    assert!(
+        recalled
+            .iter()
+            .any(|r| r["event"] == copy && r["caption"] == "New caption")
+    );
+    assert!(recalled.iter().any(|r| r["event"] == original
+        && r["match_kind"] == "same_file"
+        && r["caption"] == "First caption"));
+    assert!(recalled.iter().any(|r| r["event"] == nearby
+        && r["match_kind"] == "visual_similarity"
+        && r["similarity_milli"] == 960));
+
+    let other = room(&h, "other gallery", false);
+    h.send(&other, "foreign", "Other room caption", Some(PNG));
+    let foreign = format!("chat/{other}/foreign");
+    assert_eq!(similar(&h, &other, &foreign), json!([]));
+    assert_eq!(similar(&h, &other, &original), json!([]));
+    assert_eq!(similar(&h, &group, &foreign), json!([]));
+    assert_eq!(similar(&h, &group, &original), response["items"]);
+    assert_eq!(models.last_chat()["pictures"].as_array().unwrap().len(), 1);
+    assert_eq!(models.last_chat()["pictures"][0]["event"], foreign);
+    assert_eq!(
+        models.image_embeddings(),
+        [PNG, RELATED_PNG, UNRELATED_PNG, PNG]
+            .map(|image| ("image-vectors".to_owned(), image.to_owned()))
+    );
+
+    let current = state(h.get(POLICY));
+    let mut pause = change(&current, true);
+    pause["semantic"] = json!(false);
+    let paused = state(h.post(POLICY, pause));
+    assert_eq!(paused["image_semantic"], false);
+    assert_eq!(paused["stats"]["image_indexed"], 0);
+    assert_eq!(paused["stats"]["pictures"], current["stats"]["pictures"]);
+    assert_eq!(similar(&h, &group, &original), json!([items[0]]));
+}
+
+#[test]
+fn image_embedding_consent_starts_with_new_pictures_and_rotation_preserves_text_recall() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = room(&h, "gallery", false);
+    let models = Models::install(&h, &group);
+    let mut unbound = change(&state(h.get(POLICY)), true);
+    unbound["image_semantic"] = json!(true);
+    assert_eq!(h.post(POLICY, unbound).status(), 400);
+    models.bind_image_embedding(&h, "image-vectors");
+    let baseline = state(h.post(POLICY, change(&state(h.get(POLICY)), true)));
+    assert_eq!(baseline["image_embedding"], "image-vectors");
+    assert_eq!(baseline["image_semantic"], false);
+    h.send(&group, "legacy", "Old caption", Some(PNG));
+    let before = state(h.get(POLICY));
+    assert_eq!(before["stats"]["indexed"], 1);
+    assert_eq!(before["stats"]["image_indexed"], 0);
+    let mut grant = change(&before, true);
+    grant["image_semantic"] = json!(true);
+    let active = state(h.post(POLICY, grant));
+    assert_eq!(active["stats"], before["stats"]);
+    assert!(models.image_embeddings().is_empty());
+
+    h.send(&group, "new", "Fresh caption", Some(RELATED_PNG));
+    assert_eq!(
+        models.image_embeddings(),
+        [("image-vectors".to_owned(), RELATED_PNG.to_owned())]
+    );
+    let indexed = state(h.get(POLICY));
+    assert_eq!(indexed["stats"]["image_indexed"], 1);
+    assert_eq!(indexed["stats"]["indexed"], 2);
+    assert_eq!(indexed["stats"]["pictures"], 2);
+    let rows = pictures(&h, &group, "");
+    models.bind_image_embedding(&h, "rotated-image-vectors");
+    let rotated = state(h.get(POLICY));
+    assert_eq!(rotated["image_embedding"], "rotated-image-vectors");
+    assert_eq!(rotated["image_semantic"], false);
+    assert_eq!(rotated["enabled"], true);
+    assert_eq!(rotated["semantic"], true);
+    let mut retained = indexed["stats"].clone();
+    retained["image_indexed"] = json!(0);
+    assert_eq!(rotated["stats"], retained);
+    assert_eq!(pictures(&h, &group, ""), rows);
+    h.send(&group, "query", QUERY, None);
+    assert_eq!(
+        models.last_chat()["pictures"][0]["event"],
+        format!("chat/{group}/legacy")
+    );
+    h.send(
+        &group,
+        "unapproved",
+        "Before fresh consent",
+        Some(UNRELATED_PNG),
+    );
+    assert_eq!(models.image_embeddings().len(), 1);
+
+    let mut regrant = change(&state(h.get(POLICY)), true);
+    regrant["image_semantic"] = json!(true);
+    state(h.post(POLICY, regrant));
+    h.send(
+        &group,
+        "after-rotation",
+        "New service caption",
+        Some(RELATED_PNG),
+    );
+    assert_eq!(
+        models.image_embeddings(),
+        [
+            ("image-vectors".to_owned(), RELATED_PNG.to_owned()),
+            ("rotated-image-vectors".to_owned(), RELATED_PNG.to_owned()),
+        ]
+    );
+    assert_eq!(state(h.get(POLICY))["stats"]["image_indexed"], 1);
+}
+
+#[test]
+fn image_encoding_uses_the_same_daily_budget_as_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = room(&h, "gallery", false);
+    let models = Models::install(&h, &group);
+    models.bind_image_embedding(&h, "image-vectors");
+    let mut grant = change(&state(h.get(POLICY)), true);
+    grant["semantic"] = json!(false);
+    grant["image_semantic"] = json!(true);
+    grant["daily_limit"] = json!(1);
+    state(h.post(POLICY, grant));
+
+    h.send(&group, "limited", "Budget for one request", Some(PNG));
+    let limited = state(h.get(POLICY));
+    assert_eq!(limited["stats"]["today"], 1);
+    assert_eq!(limited["stats"]["pictures"], 1);
+    assert_eq!(limited["stats"]["image_indexed"], 0);
+    assert!(models.image_embeddings().is_empty());
+
+    let mut raise = change(&limited, true);
+    raise["semantic"] = json!(false);
+    raise["image_semantic"] = json!(true);
+    raise["daily_limit"] = json!(3);
+    state(h.post(POLICY, raise));
+    h.send(
+        &group,
+        "available",
+        "Budget for both requests",
+        Some(RELATED_PNG),
+    );
+    let used = state(h.get(POLICY));
+    assert_eq!(used["stats"]["today"], 3);
+    assert_eq!(used["stats"]["image_indexed"], 1);
+    assert_eq!(
+        models.image_embeddings(),
+        [("image-vectors".to_owned(), RELATED_PNG.to_owned())]
     );
 }
 

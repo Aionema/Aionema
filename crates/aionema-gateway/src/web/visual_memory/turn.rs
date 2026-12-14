@@ -51,6 +51,7 @@ struct Source {
     app: App,
     life: LifeId,
     generation: String,
+    image_generation: Option<String>,
     scope: Scope,
     id: String,
 }
@@ -83,6 +84,12 @@ impl Source {
         let prepared = self.authorized(|db, c, services, policy| {
             let (task, target) = match kind {
                 "describe" => (ModelTask::Vision, &services.vision),
+                "image"
+                    if self.image_generation.is_some()
+                        && self.image_generation.as_deref() == policy.image_generation() =>
+                {
+                    (ModelTask::ImageEmbedding, &services.image_embedding)
+                }
                 "embed" | "query" if policy.semantic => {
                     (ModelTask::TextEmbedding, &services.embedding)
                 }
@@ -100,7 +107,7 @@ impl Source {
             let snapshot = db.snapshot()?;
             let event = snapshot.event(&self.id).ok_or(StoreError::Stale)?;
             let sample = match kind {
-                "describe" => {
+                "describe" | "image" => {
                     let EventKind::Message {
                         media: Some(media), ..
                     } = &event.kind
@@ -134,14 +141,26 @@ impl Source {
                     Sample::Text(event.text.clone())
                 }
             };
-            if !db.claim_visual(
-                &self.generation,
-                &self.scope,
-                &self.id,
-                kind,
-                policy.daily_limit,
-                &WallClock,
-            )? {
+            let claimed = if kind == "image" {
+                db.claim_image_embedding(
+                    &self.generation,
+                    policy.image_generation().ok_or(StoreError::Stale)?,
+                    &self.scope,
+                    &self.id,
+                    policy.daily_limit,
+                    &WallClock,
+                )?
+            } else {
+                db.claim_visual(
+                    &self.generation,
+                    &self.scope,
+                    &self.id,
+                    kind,
+                    policy.daily_limit,
+                    &WallClock,
+                )?
+            };
+            if !claimed {
                 return Ok(None);
             }
             Ok(Some((model, probe.clone(), sample)))
@@ -150,11 +169,31 @@ impl Source {
             return Ok(None);
         };
         let input = match &sample {
+            Sample::Image(bytes) if kind == "image" => TaskInput::ImageEmbedding(bytes),
             Sample::Image(bytes) => TaskInput::Vision(bytes),
             Sample::Text(text) => TaskInput::TextEmbedding(text),
         };
         let outcome = model.run_task(&self.scope, &probe, input);
-        self.authorized(|db, _, _, _| {
+        self.authorized(|db, _, _, policy| {
+            if kind == "image" {
+                let generation = self.image_generation.as_deref().ok_or(StoreError::Stale)?;
+                if policy.image_generation() != Some(generation) {
+                    return Err(StoreError::Stale.into());
+                }
+                let values = match outcome.map(|response| response.output) {
+                    Ok(TaskOutput::Embedding(values)) => Some(values),
+                    _ => None,
+                };
+                db.finish_image_embedding(
+                    &self.generation,
+                    generation,
+                    &self.scope,
+                    &self.id,
+                    values.as_deref(),
+                    &WallClock,
+                )?;
+                return Ok(None);
+            }
             match outcome.map(|response| response.output) {
                 Ok(TaskOutput::Description(raw)) if kind == "describe" => {
                     if let Ok(picture) = Picture::parse(&raw) {
@@ -201,6 +240,11 @@ impl Source {
             if !reused {
                 self.perform("describe").ok()?;
             }
+            if self.image_generation.is_some() {
+                // Image vector failure must not discard a valid caption or
+                // prevent the independently authorized text index from running.
+                let _ = self.perform("image");
+            }
             if semantic {
                 self.perform("embed").ok()?;
             }
@@ -234,10 +278,21 @@ impl Source {
                 vector = rx.recv_timeout(Duration::from_millis(ms)).ok().flatten();
             }
         }
-        self.authorized(|db, _, _, _| {
-            Ok(db.recall_pictures(&self.generation, &self.scope, &self.id, vector.as_deref())?)
+        self.authorized(|db, _, _, policy| {
+            let mut rows =
+                db.recall_pictures(&self.generation, &self.scope, &self.id, vector.as_deref())?;
+            if self.image_generation.is_none()
+                || self.image_generation.as_deref() != policy.image_generation()
+            {
+                rows.retain(|p| !uses_image_vector(p));
+            }
+            Ok(rows)
         })
     }
+}
+
+fn uses_image_vector(item: &VisualItem) -> bool {
+    item.match_kind.as_deref() == Some("visual_similarity")
 }
 
 struct VisualPlanner {
@@ -254,14 +309,19 @@ impl VisualPlanner {
             return Err("visual source changed".into());
         }
         self.source
-            .authorized(|db, _, _, _| {
+            .authorized(|db, _, _, policy| {
+                if self.basis.image_generation.is_some()
+                    && policy.image_generation() != self.basis.image_generation.as_deref()
+                {
+                    return Err(StoreError::Stale.into());
+                }
                 for picture in &self.pictures {
                     let live = db.lookup_picture(
                         &self.source.generation,
                         &self.source.scope,
                         &picture.event,
                     )?;
-                    if live.as_ref() != Some(picture) {
+                    if live.is_none_or(|item| !item.same_observation(picture)) {
                         return Err(StoreError::Stale.into());
                     }
                 }
@@ -330,6 +390,7 @@ pub(in crate::web) fn plan(
                 app: app.clone(),
                 life,
                 generation,
+                image_generation: policy.image.map(|grant| grant.generation),
                 scope: scope.clone(),
                 id: id.to_owned(),
             };
@@ -340,6 +401,10 @@ pub(in crate::web) fn plan(
             if !pictures.is_empty() {
                 let basis = VisualBasis {
                     generation: source.generation.clone(),
+                    image_generation: source
+                        .image_generation
+                        .clone()
+                        .filter(|_| pictures.iter().any(uses_image_vector)),
                     sources: pictures.iter().map(|p| p.event.clone()).collect(),
                 };
                 return plugins::decide(

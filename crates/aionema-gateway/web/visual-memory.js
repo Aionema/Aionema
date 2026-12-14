@@ -54,7 +54,8 @@ window.visualMemory = (() => {
     const format = new Intl.NumberFormat(uiLocale());
     for (const [label, value] of [
       [uiText("图片", "Pictures"), stats.pictures],
-      [uiText("已建向量", "Embedded"), stats.indexed],
+      [uiText("已建文字向量", "Text vectors"), stats.indexed],
+      [uiText("已建图片向量", "Image vectors"), stats.image_indexed],
       [uiText("今日调用", "Calls today"), stats.today],
       [uiText("失败次数", "Failed calls"), stats.failed],
     ]) {
@@ -73,7 +74,7 @@ window.visualMemory = (() => {
     label.append(input, el("span", text));
     return { label, input };
   }
-  function services(data, semantic) {
+  function services(data, semantic, imageSemantic) {
     const list = el("dl", undefined, "visual-services");
     const add = (name, value, purpose) => {
       const description = el("dd");
@@ -88,12 +89,16 @@ window.visualMemory = (() => {
       "Receives the original image to describe it and read visible text.",
     ));
     add(uiText("规划与回答", "Planning and replies"), data.planner, uiText(
-      "结合图片描述、图中文字、分类、标签、不确定内容、配文和来源信息生成回复。",
-      "Uses descriptions, visible text, categories, tags, uncertain details, captions and source information to compose replies.",
+      "用本会话的图片描述、图中文字、分类、标签、不确定内容、配文和来源信息生成回复，可包含相似候选的记录。",
+      "Uses observations, captions and source information from this chat, including eligible similar-image records, to compose replies.",
     ));
     if (semantic) add(uiText("文字向量", "Text embeddings"), data.embedding, uiText(
       "接收图片描述、图中文字、分类、标签和配文，用同一会话的消息文本查询相关图片。",
       "Receives descriptions, visible text, categories, tags and captions. Message text from the same chat is sent as a search query.",
+    ));
+    if (imageSemantic) add(uiText("图片向量", "Image embeddings"), data.image_embedding, uiText(
+      "接收授权后新收到且已识别的原图，返回的向量保存在本机。",
+      "Receives new images after authorization and successful description. Aionema stores the returned vectors locally.",
     ));
     return list;
   }
@@ -103,7 +108,8 @@ window.visualMemory = (() => {
     form.autocomplete = "off";
     const enabled = check("enabled", uiText("启用图文记忆", "Enable visual memory"), data.enabled);
     const direct = check("allow-direct", uiText("包含私聊", "Include direct messages"), data.enabled && data.allow_direct);
-    const semantic = check("semantic", uiText("语义检索", "Semantic search"), data.enabled && data.semantic);
+    const semantic = check("semantic", uiText("文字语义检索", "Text semantic search"), data.enabled && data.semantic);
+    const imageSemantic = check("image-semantic", uiText("图片相似检索", "Similar image search"), data.enabled && data.image_semantic);
     const options = el("div", undefined, "visual-options");
     const controls = el("div", undefined, "visual-controls");
     const limitLabel = el("label", uiText("每日总调用上限", "Daily call limit"));
@@ -116,7 +122,7 @@ window.visualMemory = (() => {
     limit.inputMode = "numeric";
     limit.value = data.daily_limit ?? 100;
     limitLabel.append(limit, el("span", "1–10,000", "small"));
-    controls.append(direct.label, semantic.label, limitLabel);
+    controls.append(direct.label, semantic.label, imageSemantic.label, limitLabel);
     const recipients = el("div");
     const missing = el("p", undefined, "feedback");
     options.append(
@@ -127,15 +133,12 @@ window.visualMemory = (() => {
       ), "small"),
       recipients,
       el("p", uiText(
-        "更换规划模型，或让已授权的视觉、向量服务失效，会终止授权并清除索引。",
-        "Switching the planner or invalidating an authorized vision or embedding service revokes access and clears the index.",
+        "更换规划模型或让已授权的视觉、文字向量服务失效，会终止图文授权并清除索引。图片向量服务失效时仅撤销图片向量授权并清除图片向量。",
+        "Switching the planner or invalidating an authorized vision or text embedding service clears visual memory authorization and its index. An invalid image embedding service clears only its authorization and vectors.",
       ), "small"),
       missing,
     );
-    const consequences = el("p", uiText(
-      "停用、改变私聊范围或切换语义检索会清除现有索引，原图保留。",
-      "Disabling visual memory, changing direct message access or toggling semantic search clears the index. Original images remain.",
-    ));
+    const consequences = el("p");
     const confirm = check("confirm", "");
     const save = el("button", undefined, "primary");
     save.id = "visual-save";
@@ -157,23 +160,36 @@ window.visualMemory = (() => {
     );
     function sync() {
       const on = enabled.input.checked;
-      const useVectors = on && semantic.input.checked;
+      const useTextVectors = on && semantic.input.checked;
+      const useImageVectors = on && imageSemantic.input.checked;
       const privateChats = on && direct.input.checked;
       limit.disabled = !on;
       options.hidden = !on;
       const daily = on ? limit.valueAsNumber : data.daily_limit;
+      const textChanged = useTextVectors !== data.semantic;
+      const imageChanged = useImageVectors !== data.image_semantic;
+      const directChanged = privateChats !== data.allow_direct;
       const dirty = on !== data.enabled || (on && (
-        useVectors !== data.semantic || privateChats !== data.allow_direct ||
-        daily !== data.daily_limit
+        textChanged || imageChanged || directChanged || daily !== data.daily_limit
       ));
-      const ready = !on || (data.vision && data.planner && (!useVectors || data.embedding));
+      const ready = !on || (data.vision && data.planner &&
+        (!useTextVectors || data.embedding) && (!useImageVectors || data.image_embedding));
       missing.textContent = ready ? "" : uiText(
         "请先为缺少的任务应用模型服务。",
         "Assign the missing model services first.",
       );
       approval.hidden = !dirty;
-      consequences.hidden = !data.enabled ||
-        (on && privateChats === data.allow_direct && useVectors === data.semantic);
+      consequences.textContent = "";
+      if (data.enabled && (!on || directChanged || textChanged)) {
+        consequences.textContent = uiText(
+          "保存后将清除该主体的图文索引，聊天原图保留。",
+          "Saving clears this Life’s visual index. Original chat images remain.",
+        );
+      } else if (data.enabled && imageChanged) {
+        consequences.textContent = useImageVectors
+          ? uiText("只为授权后的新图建立图片向量。", "Image indexing starts with new images after authorization.")
+          : uiText("停用将清除图片向量，保留图片说明与文字向量。", "Disabling this option clears image vectors and keeps descriptions and text vectors.");
+      }
       confirm.label.lastChild.textContent = on
         ? uiText(
           "我授权向上述服务发送所列内容。调用可能产生费用。",
@@ -186,15 +202,16 @@ window.visualMemory = (() => {
       save.disabled = !dirty || !ready || (on && !limit.validity.valid) || !confirm.input.checked;
       return {
         life: data.life, version: data.version, token: data.token,
-        enabled: on, semantic: useVectors, allow_direct: privateChats,
+        enabled: on, semantic: useTextVectors, image_semantic: useImageVectors,
+        allow_direct: privateChats,
         daily_limit: daily, confirm: confirm.input.checked,
       };
     }
     form.oninput = (event) => {
       feedback.textContent = "";
       if (event.target !== confirm.input) confirm.input.checked = false;
-      if (event.target === semantic.input)
-        recipients.replaceChildren(services(data, semantic.input.checked));
+      if (event.target === semantic.input || event.target === imageSemantic.input)
+        recipients.replaceChildren(services(data, semantic.input.checked, imageSemantic.input.checked));
       sync();
     };
     form.onsubmit = (event) => {
@@ -203,7 +220,7 @@ window.visualMemory = (() => {
       const body = sync();
       if (!save.disabled && form.reportValidity()) update(s, body);
     };
-    recipients.append(services(data, semantic.input.checked));
+    recipients.append(services(data, semantic.input.checked, imageSemantic.input.checked));
     sync();
     s.content.replaceChildren(totals(data.stats), form);
   }
@@ -272,6 +289,29 @@ window.visualMemory = (() => {
       row.dataset.event === event && row.dataset.side === "message",
     );
   }
+  function select(s, kind, event) {
+    if (!viewing(s)) return;
+    s.query.value = "";
+    s.query.setCustomValidity("");
+    s.selection = kind ? { kind, event } : null;
+    search(s);
+    if (kind) s.filter.focus({ preventScroll: true });
+    else s.query.focus({ preventScroll: true });
+  }
+  function queryImage(item) {
+    const reference = el("div", undefined, "visual-query-source");
+    const image = el("img");
+    image.alt = item.picture.description;
+    image.onerror = () => {
+      image.replaceWith(el("p", uiText("原图不可用", "Image unavailable"), "small"));
+    };
+    image.src = mediaUrl({ digest: item.digest });
+    reference.append(
+      image,
+      el("p", item.caption || item.picture.description, "detail-text"),
+    );
+    return reference;
+  }
   function picture(s, item) {
     const data = item.picture;
     const card = el("article", undefined, "visual-picture");
@@ -301,6 +341,14 @@ window.visualMemory = (() => {
     });
     const heading = el("div", undefined, "rowhead");
     heading.append(el("strong", category), el("span", time, "small"));
+    if (item.match_kind === "same_file") {
+      heading.append(el("span", uiText("同一文件", "Same file"), "visual-match"));
+    } else if (item.match_kind === "visual_similarity") {
+      const score = (item.similarity_milli / 1000).toLocaleString(uiLocale(), {
+        minimumFractionDigits: 3, maximumFractionDigits: 3,
+      });
+      heading.append(el("span", uiText("视觉相似 · ", "Visual similarity · ") + score, "visual-match"));
+    }
     const details = el("dl");
     const field = (label, text) => {
       if (text) details.append(el("dt", label), el("dd", text, "detail-text"));
@@ -311,14 +359,12 @@ window.visualMemory = (() => {
     field(uiText("标签", "Tags"), data.tags.join(uiText("、", ", ")));
     field(uiText("不确定内容", "Uncertain details"), data.uncertain.join("\n"));
     const actions = el("div", undefined, "rowhead");
-    if (!s.event)
-      actions.append(button(uiText("只看这条消息", "Filter by message"), () => {
-        if (!viewing(s)) return;
-        s.query.value = "";
-        s.query.setCustomValidity("");
-        s.event = item.event;
-        search(s);
-      }, "source-link"));
+    if (s.selection?.kind !== "event") {
+      actions.append(button(uiText("只看这条消息", "Filter by message"), () =>
+        select(s, "event", item.event), "source-link"));
+    }
+    actions.append(button(uiText("查找相似图片", "Find similar images"), () =>
+      select(s, "similar", item.event), "source-link"));
     if (original(item.event))
       actions.append(button(uiText("定位原消息", "Go to original message"), () => {
         if (!viewing(s)) return;
@@ -340,17 +386,19 @@ window.visualMemory = (() => {
     const controller = new AbortController();
     s.controller = controller;
     const valid = () => viewing(s) && !controller.signal.aborted;
-    const params = new URLSearchParams();
     const q = s.query.value.trim();
-    if (q) {
-      s.event = null;
-      params.set("q", q);
-    } else if (s.event) params.set("event", s.event);
-    s.all.hidden = !q && !s.event;
-    s.filter.hidden = !s.event;
-    s.filter.textContent = s.event
-      ? uiText("来源消息 · ", "Source message · ") + s.event
-      : "";
+    if (q) s.selection = null;
+    const selection = s.selection;
+    const similar = selection?.kind === "similar";
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    else if (selection) params.set(selection.kind, selection.event);
+    s.all.hidden = !q && !selection;
+    s.filter.hidden = !selection;
+    s.filter.textContent = similar
+      ? uiText("查询图片", "Query image")
+      : selection ? uiText("来源消息 · ", "Source message · ") + selection.event : "";
+    s.reference.replaceChildren();
     s.results.replaceChildren();
     s.results.setAttribute("aria-busy", "true");
     s.note.className = "small";
@@ -358,24 +406,51 @@ window.visualMemory = (() => {
     dialog.scrollTop = 0;
     try {
       const url = "/api/rooms/" + encodeURIComponent(s.room.id) + "/pictures";
-      const response = await request(
-        params.size ? url + "?" + params : url, "GET", undefined, controller.signal,
-      );
-      const data = await response.json();
+      const get = async (query) => {
+        const response = await request(
+          query.size ? url + "?" + query : url, "GET", undefined, controller.signal,
+        );
+        return response.json();
+      };
+      const [data, source] = await Promise.all([
+        get(params),
+        similar ? get(new URLSearchParams({ event: selection.event })) : null,
+      ]);
       if (!valid()) return;
-      if (data.life !== s.life) return clearLibrary();
-      const items = data.items.filter((item) =>
-        sameScope(item.scope, s.room.scope) && (!s.event || item.event === s.event),
-      );
+      if (data.life !== s.life || (source && source.life !== s.life)) return clearLibrary();
+      const inRoom = (item) => sameScope(item.scope, s.room.scope);
+      let items = data.items.filter(inRoom);
+      if (similar) {
+        const origin = source.items.find((item) => inRoom(item) && item.event === selection.event);
+        if (!origin) {
+          s.note.textContent = uiText("查询图片已不可用。", "The query image is unavailable.");
+          return;
+        }
+        s.reference.append(queryImage(origin));
+        items = items.filter((item) => item.event !== selection.event && (
+          item.match_kind === "same_file" ||
+          (item.match_kind === "visual_similarity" && Number.isInteger(item.similarity_milli))
+        ));
+        if (items.some((item) => item.match_kind === "visual_similarity")) {
+          s.reference.append(el("p", uiText(
+            "视觉相似度为模型计算的余弦值。请对照原图确认。",
+            "Visual similarity is a model-based cosine score. Compare the originals to confirm the match.",
+          ), "small"));
+        }
+      } else if (selection) {
+        items = items.filter((item) => item.event === selection.event);
+      }
       s.results.replaceChildren(...items.map((item) => picture(s, item)));
       if (items.length === 50)
-        s.note.textContent = uiText("显示最近匹配的 50 张图片", "Showing the 50 most recent matches");
+        s.note.textContent = similar
+          ? uiText("显示前 50 个匹配结果", "Showing the first 50 matches")
+          : uiText("显示最近匹配的 50 张图片", "Showing the 50 most recent matches");
       else if (items.length)
         s.note.textContent = uiText(items.length + " 张图片", items.length === 1 ? "1 picture" : items.length + " pictures");
       else
-        s.note.textContent = q
+        s.note.textContent = q || similar
           ? uiText("没有匹配的图片。", "No matching pictures.")
-          : s.event
+          : selection
             ? uiText("这条消息暂无图文记录。", "No visual record for this message.")
             : uiText("本会话暂无图文记录。", "No visual records in this chat.");
     } catch (error) {
@@ -414,13 +489,7 @@ window.visualMemory = (() => {
     const submit = el("button", uiText("本地搜索", "Search locally"), "primary");
     submit.type = "submit";
     submit.id = "visual-search";
-    const all = button(uiText("清除筛选", "Clear filters"), () => {
-      if (!viewing(s)) return;
-      s.query.value = "";
-      s.query.setCustomValidity("");
-      s.event = null;
-      search(s);
-    });
+    const all = button(uiText("清除筛选", "Clear filters"), () => select(s, null));
     all.id = "visual-all";
     form.append(query, submit, all);
     const note = el("p", undefined, "small");
@@ -428,13 +497,15 @@ window.visualMemory = (() => {
     note.setAttribute("role", "status");
     const filter = el("p", undefined, "small");
     filter.id = "visual-filter";
+    filter.tabIndex = -1;
+    const reference = el("div");
     const results = el("div");
     results.id = "visual-results";
-    dialog.append(heading, el("p", roomLabel(room), "small"), form, filter, note, results);
+    dialog.append(heading, el("p", roomLabel(room), "small"), form, filter, reference, note, results);
     const s = {
       life: $("life-id").textContent, room, revision: store.request,
-      branch: store.research?.branch, event: eventId || null,
-      query, all, note, filter, results,
+      branch: store.research?.branch, selection: eventId ? { kind: "event", event: eventId } : null,
+      query, all, note, filter, reference, results,
     };
     library = s;
     form.onsubmit = (event) => {

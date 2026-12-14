@@ -4,6 +4,7 @@ use aionema_life::Grant;
 
 const NOW: Timestamp = Timestamp(50);
 const KEY: &str = "synthetic-generation";
+const IMAGE_KEY: &str = "synthetic-image-generation";
 
 fn room(name: &str) -> Scope {
     Scope {
@@ -85,6 +86,176 @@ fn describe(db: &mut Ledger, scope: &Scope, id: &str, caption: &str) {
             .unwrap()
     );
     db.record_picture(KEY, scope, id, picture(), &NOW).unwrap();
+}
+
+fn color_picture(
+    db: &mut Ledger,
+    scope: &Scope,
+    id: &str,
+    caption: &str,
+    red: u8,
+    reply: Option<&str>,
+) {
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(2, 2, image::Rgb([red, 0, 0]))
+        .write_to(&mut image, image::ImageFormat::Png)
+        .unwrap();
+    let mut message = input(scope, id, caption, false, reply);
+    message.attachment = Some(image.into_inner());
+    db.receive_chat(message, &NOW).unwrap();
+    if db
+        .claim_visual(KEY, scope, id, "describe", 20, &NOW)
+        .unwrap()
+    {
+        db.record_picture(KEY, scope, id, picture(), &NOW).unwrap();
+    }
+    assert!(db.lookup_picture(KEY, scope, id).unwrap().is_some());
+}
+
+fn image_embedding(db: &mut Ledger, scope: &Scope, id: &str, values: &[f32]) {
+    assert!(
+        db.claim_image_embedding(KEY, IMAGE_KEY, scope, id, 20, &NOW)
+            .unwrap()
+    );
+    db.finish_image_embedding(KEY, IMAGE_KEY, scope, id, Some(values), &NOW)
+        .unwrap();
+}
+
+#[test]
+fn image_grants_are_forward_only_and_same_room_reuse_is_free() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("life.db");
+    let mut db = start(&path);
+    let (a, b) = (room("alpha"), room("other"));
+    color_picture(&mut db, &a, "old", "before image grant", 1, None);
+    db.reset_image_index(KEY, Some(IMAGE_KEY), &NOW).unwrap();
+    assert!(
+        !db.claim_image_embedding(KEY, IMAGE_KEY, &a, "old", 20, &NOW)
+            .unwrap()
+    );
+    color_picture(&mut db, &a, "first", "first caption", 1, None);
+    image_embedding(&mut db, &a, "first", &[1.0, 0.0]);
+    color_picture(&mut db, &a, "copy", "unrelated caption", 1, None);
+    assert!(
+        !db.claim_image_embedding(KEY, IMAGE_KEY, &a, "copy", 1, &NOW)
+            .unwrap()
+    );
+    let stats = db.visual_stats(KEY, &NOW).unwrap();
+    assert_eq!((stats.image_indexed, stats.today), (2, 2));
+    color_picture(&mut db, &b, "foreign", "another room", 1, None);
+    assert!(
+        db.claim_image_embedding(KEY, IMAGE_KEY, &b, "foreign", 20, &NOW)
+            .unwrap()
+    );
+    drop(db);
+
+    let mut db = Ledger::open(&path).unwrap();
+    assert_eq!(
+        db.visual_generations().unwrap(),
+        (Some(KEY.into()), Some(IMAGE_KEY.into()))
+    );
+    let basis = crate::VisualBasis {
+        generation: KEY.into(),
+        sources: vec!["first".into(), "copy".into()],
+        image_generation: Some(IMAGE_KEY.into()),
+    };
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .visual_current(&db.connection, &a, Some(&basis))
+            .unwrap()
+    );
+    let next = "next-image-generation";
+    db.reset_image_index(KEY, Some(next), &NOW).unwrap();
+    assert!(
+        !db.snapshot()
+            .unwrap()
+            .visual_current(&db.connection, &a, Some(&basis))
+            .unwrap()
+    );
+    assert!(
+        db.finish_image_embedding(KEY, IMAGE_KEY, &b, "foreign", Some(&[1.0]), &NOW)
+            .is_err()
+    );
+    assert!(
+        !db.claim_image_embedding(KEY, next, &a, "copy", 20, &NOW)
+            .unwrap()
+    );
+    assert_eq!(db.visual_stats(KEY, &NOW).unwrap().image_indexed, 0);
+    color_picture(&mut db, &a, "fresh", "after rotation", 1, None);
+    assert!(
+        db.claim_image_embedding(KEY, next, &a, "fresh", 20, &NOW)
+            .unwrap()
+    );
+    db.finish_image_embedding(KEY, next, &a, "fresh", None, &NOW)
+        .unwrap();
+    assert_eq!(db.visual_stats(KEY, &NOW).unwrap().failed, 1);
+    assert_eq!(
+        db.similar_pictures(KEY, &a, "fresh").unwrap()[0]
+            .match_kind
+            .as_deref(),
+        Some("same_file")
+    );
+    db.reset_visual(None, &NOW).unwrap();
+    assert_eq!(db.visual_generations().unwrap(), (None, None));
+    assert_eq!(db.visual_stats(KEY, &NOW).unwrap().today, 5);
+}
+
+#[test]
+fn visual_matches_rank_by_evidence_kind_and_respect_the_turn_horizon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = start(&tmp.path().join("life.db"));
+    let sc = room("alpha");
+    db.reset_image_index(KEY, Some(IMAGE_KEY), &NOW).unwrap();
+    color_picture(&mut db, &sc, "near", "other wording", 1, None);
+    image_embedding(&mut db, &sc, "near", &[1.0, 0.0]);
+    color_picture(&mut db, &sc, "far", "summit", 2, None);
+    image_embedding(&mut db, &sc, "far", &[0.0, 1.0]);
+    color_picture(&mut db, &sc, "original", "trip", 3, None);
+    image_embedding(&mut db, &sc, "original", &[0.98, 0.1]);
+    for (id, reply) in [("turn", None), ("quote", Some("far")), ("future", None)] {
+        color_picture(&mut db, &sc, id, "summit", 3, reply);
+        assert!(
+            !db.claim_image_embedding(KEY, IMAGE_KEY, &sc, id, 20, &NOW)
+                .unwrap()
+        );
+    }
+    let hits = db.recall_pictures(KEY, &sc, "turn", None).unwrap();
+    assert_eq!(
+        hits.iter()
+            .map(|x| (x.event.as_str(), x.match_kind.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("turn", None),
+            ("original", Some("same_file")),
+            ("near", Some("visual_similarity")),
+        ]
+    );
+    assert!(hits[2].similarity_milli.unwrap() > 990);
+    assert!(hits[2].same_observation(&db.lookup_picture(KEY, &sc, "near").unwrap().unwrap()));
+    let quoted = db.recall_pictures(KEY, &sc, "quote", None).unwrap();
+    assert_eq!(quoted[1].event, "far");
+    assert_eq!(quoted[1].match_kind, None);
+    let related = db.similar_pictures(KEY, &sc, "turn").unwrap();
+    assert_eq!(
+        related.iter().map(|x| x.event.as_str()).collect::<Vec<_>>(),
+        ["future", "quote", "original", "near"]
+    );
+    assert!(
+        db.similar_pictures(KEY, &room("other"), "turn")
+            .unwrap()
+            .is_empty()
+    );
+    db.receive_chat(
+        input(&sc, "hold-near", "/knowledge hold near", false, None),
+        &NOW,
+    )
+    .unwrap();
+    let related = db.similar_pictures(KEY, &sc, "turn").unwrap();
+    assert!(related.iter().all(|x| x.event != "near"));
+    assert_eq!(db.visual_stats(KEY, &NOW).unwrap().image_indexed, 5);
+    db.reset_image_index(KEY, None, &NOW).unwrap();
+    assert_eq!(db.similar_pictures(KEY, &sc, "turn").unwrap().len(), 3);
 }
 
 #[test]
@@ -368,9 +539,12 @@ fn governance_retires_dependent_records_and_rejects_late_results() {
         basis_valid(
             &db.connection,
             &db.snapshot().unwrap(),
-            KEY,
             &sc,
-            &["image".into()],
+            &crate::VisualBasis {
+                generation: KEY.into(),
+                sources: vec!["image".into()],
+                image_generation: None,
+            },
         )
         .unwrap()
     };
@@ -469,6 +643,61 @@ impl crate::Sender for Sink {
 }
 
 #[test]
+fn filtering_old_replies_does_not_hide_unrelated_new_answers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = start(&tmp.path().join("life.db"));
+    let sc = room("alpha");
+    let lease = db.acquire(2000, &NOW).unwrap();
+    let mut sink = Sink::default();
+    color_picture(&mut db, &sc, "photo", "old schedule", 1, None);
+    for i in 0..14 {
+        db.receive_chat(input(&sc, &format!("note-{i}"), "hello", false, None), &NOW)
+            .unwrap();
+    }
+    color_picture(&mut db, &sc, "other", "independent", 2, None);
+    let mut planner = Planner(crate::VisualBasis {
+        generation: KEY.into(),
+        sources: vec!["photo".into()],
+        image_generation: None,
+    });
+    for (id, text) in [
+        ("asked", "What time?"),
+        ("continued", "And where?"),
+        ("hold", "/knowledge hold photo"),
+        ("fresh", "New topic"),
+        ("next", "Carry on"),
+    ] {
+        db.receive_chat(input(&sc, id, text, false, None), &NOW)
+            .unwrap();
+        if matches!(id, "hold" | "next") {
+            continue;
+        }
+        db.decide(id, &NOW, &mut planner).unwrap();
+        db.dispatch(id, &lease, &NOW, &mut sink).unwrap();
+        planner.0.sources = vec!["other".into()];
+    }
+    let history = db
+        .snapshot()
+        .unwrap()
+        .subject
+        .dialogue_history(&sc, Some("next"));
+    let offered = |id: &str| {
+        history
+            .iter()
+            .any(|line| line.from_subject && line.event == id)
+    };
+    assert_eq!(sink.0, 3);
+    assert!(!offered("asked"));
+    assert!(!offered("continued"));
+    assert!(
+        history
+            .iter()
+            .any(|line| !line.from_subject && line.event == "asked")
+    );
+    assert!(offered("fresh"));
+}
+
+#[test]
 fn quote_lineage_and_in_flight_delivery_follow_the_image_evidence() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("life.db");
@@ -484,6 +713,7 @@ fn quote_lineage_and_in_flight_delivery_follow_the_image_evidence() {
     let mut planner = Planner(crate::VisualBasis {
         generation: KEY.into(),
         sources: vec!["old-photo".into()],
+        image_generation: None,
     });
     db.receive_chat(input(&sc, "question", "Where?", false, None), &NOW)
         .unwrap();

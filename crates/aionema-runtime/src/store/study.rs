@@ -83,6 +83,9 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 18 {
         super::visual::migrate(tx)?;
     }
+    if version <= 19 {
+        super::visual::migrate_image_index(tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

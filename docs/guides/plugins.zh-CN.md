@@ -2,7 +2,7 @@
 
 [English](plugins.en.md) · [文档首页](../README.md) · [部署指南](deploy.zh-CN.md) · [聊天指南](chat.zh-CN.md)
 
-适用于 `main`、`0.1.0-alpha.22` 和原生 Python SDK `0.1.0-alpha.22`（Python 包版本 `0.1.0a22`）。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
+适用于 `main`、`0.1.0-alpha.23` 和原生 Python SDK `0.1.0-alpha.23`（Python 包版本 `0.1.0a23`）。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
 
 ## 安装和启用
 
@@ -16,7 +16,7 @@
 
 ## 用 Starlight 区分聊天和调试
 
-1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `0.1.0-alpha.22`。
+1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `0.1.0-alpha.23`。
 2. 点击「安装」。可调整问候语 `greeting`、每次增加的数量 `step` 和是否显示计数 `show_count`，再点「保存主体配置」。首次试用可保留默认值。
 3. 核对回复、读写插件数据和日志权限，勾选授权，点击「授权并启用」。
 4. 回到「会话」，在一个新的管理台聊天会话中发送下面的完整命令。

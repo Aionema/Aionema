@@ -3,13 +3,13 @@
 将下列请求复制给能在目标机器执行命令的部署助手。[部署指南](deploy.zh-CN.md) · [English](deploy-prompt.en.md)
 
 ```text
-请在本机从 GitHub 官方仓库 KohakuKirisame/Aionema 的 0.1.0-alpha.22 预览版安装并验证恒宇。
+请在本机从 GitHub 官方仓库 KohakuKirisame/Aionema 的 0.1.0-alpha.23 预览版安装并验证恒宇。
 
 先识别操作系统和 CPU 架构，检查已有服务、目录、端口和 Docker 项目。使用新的程序目录和独立的数据位置，不覆盖已有实例，也不沿用其他实例的凭据。默认使用回环监听，公开服务需要我明确指定。
 
-本地安装时，从同一 Release 下载匹配的压缩包和 SHA256SUMS，验证 SHA-256，完整解压并运行随包的 Start Aionema 启动器。未设置 AIONEMA_DATA 时，启动器默认使用 0.1.0-alpha.22 子目录。若已指向其他实例，改用独立空目录。端口冲突时用 AIONEMA_LISTEN 指定空闲的回环地址。
+本地安装时，从同一 Release 下载匹配的压缩包和 SHA256SUMS，验证 SHA-256，完整解压并运行随包的 Start Aionema 启动器。未设置 AIONEMA_DATA 时，启动器默认使用 0.1.0-alpha.23 子目录。若已指向其他实例，改用独立空目录。端口冲突时用 AIONEMA_LISTEN 指定空闲的回环地址。
 
-如果我指定 Docker，签出 v0.1.0-alpha.22，确认默认项目名 aionema-alpha22 未被占用，并检查 COMPOSE_PROJECT_NAME 是否覆盖默认值。必要时另选项目名和 AIONEMA_PORT。运行 docker compose up --build -d。同版本重启时保留该项目名和数据卷。
+如果我指定 Docker，签出 v0.1.0-alpha.23，确认默认项目名 aionema-alpha23 未被占用，并检查 COMPOSE_PROJECT_NAME 是否覆盖默认值。必要时另选项目名和 AIONEMA_PORT。运行 docker compose up --build -d。同版本重启时保留该项目名和数据卷。
 
 模型、学习、人格和插件设置应用于整个 LifeId，覆盖所有现有及未来群聊和私聊。插件代码以宿主系统账号运行。未经我明确指定，不要下载、安装、启用或调试外部插件。
 
@@ -24,4 +24,4 @@
 只在独立测试实例用测试管理员登录，发送一句“星门就是集合地点”，验证黑话及对应来源。用同版本和同一数据目录或卷重启，确认 LifeId 和条目仍在。最后报告压缩包文件名及校验值，或 Docker 镜像 ID，并列出健康检查、重启结果和需要我决定的问题。
 ```
 
-[官方预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.22)
+[官方预览版](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23)

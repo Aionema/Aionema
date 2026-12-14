@@ -39,6 +39,12 @@ cargo test -p aionema-runtime --locked --lib store::visual::
 
 The fixtures supply fixed text and vectors to test how evidence reaches the planner. For a live model study, record service versions, task fingerprints, vector dimensions, calls, recognition errors and retrieval hits separately. Distinguish evidence available during planning from records indexed later. Visual permissions and derived indexes stay on the daily host. Research branches, model comparisons and Life archives do not automatically include them. [Console tests](../../crates/aionema-gateway/tests/visual/mod.rs) · [Ledger tests](../../crates/aionema-runtime/src/store/visual/tests.rs) · [Service scope and waiting times](providers.en.md#visual-memory)
 
+### Check similar image results
+
+Use synthetic images in two chats. In one chat, send the same file twice with different captions, plus a distinct file. In the other chat, send a copy of the first file. Select **Find similar images** on the first record. Compare the event IDs and captions in the response to `GET /api/rooms/{room}/pictures?similar=<event>`. The repeated file in the same chat returns `same_file`. The selected event and the other chat’s copy are excluded.
+
+With **Similar image search** authorized, use preset image vectors above and below the 0.85 cosine threshold. Inspect `visual_similarity` and `similarity_milli` for a distinct file above the threshold and verify that searching leaves the provider call count unchanged. Disable the image option and repeat the query. The same-file result, descriptions and text vectors remain. This checks provenance, thresholds and authorization. Estimating retrieval quality requires labeled pairs and a separate evaluation.
+
 <a id="personality-study"></a>
 
 ## Compare two personality states on the same invitation

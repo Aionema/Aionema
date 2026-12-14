@@ -15,10 +15,18 @@ use serde::Serialize;
 pub(super) use turn::{ImageJobs, plan};
 
 #[derive(Serialize, Deserialize)]
+struct ImageGrant {
+    generation: String,
+    services: String,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Policy {
     version: i64,
     generation: Option<String>,
     services: String,
+    #[serde(default)]
+    image: Option<ImageGrant>,
     semantic: bool,
     allow_direct: bool,
     daily_limit: u32,
@@ -30,6 +38,7 @@ impl Default for Policy {
             version: 0,
             generation: None,
             services: String::new(),
+            image: None,
             semantic: false,
             allow_direct: false,
             daily_limit: 100,
@@ -62,6 +71,17 @@ impl Policy {
     fn permits(&self, scope: &Scope) -> bool {
         self.generation.is_some() && (self.allow_direct || scope.audience == Audience::Group)
     }
+    fn image_generation(&self) -> Option<&str> {
+        self.image.as_ref().map(|grant| grant.generation.as_str())
+    }
+
+    fn clear(&mut self) {
+        self.generation = None;
+        self.services.clear();
+        self.image = None;
+        self.semantic = false;
+        self.allow_direct = false;
+    }
 }
 
 type Target = (ModelRef, TaskProbe);
@@ -72,6 +92,7 @@ struct Services {
     planner_version: i64,
     vision: Option<Target>,
     embedding: Option<Target>,
+    image_embedding: Option<Target>,
 }
 
 impl Services {
@@ -95,9 +116,10 @@ impl Services {
             planner_version: binding.version,
             vision: target(ModelTask::Vision),
             embedding: target(ModelTask::TextEmbedding),
+            image_embedding: target(ModelTask::ImageEmbedding),
         })
     }
-    fn token(&self, semantic: bool) -> Result<String, HostError> {
+    fn token(&self, semantic: bool, image: bool) -> Result<String, HostError> {
         // Exclude the preview, request time and usage: re-testing an unchanged
         // service does not change the approved recipients.
         let key = |target: &Target| {
@@ -115,7 +137,8 @@ impl Services {
                 self.planner,
                 self.planner_version,
                 self.vision.as_ref().map(key),
-                semantic.then(|| self.embedding.as_ref().map(key))
+                semantic.then(|| self.embedding.as_ref().map(key)),
+                image.then(|| self.image_embedding.as_ref().map(key))
             ]))?)
         ))
     }
@@ -123,15 +146,17 @@ impl Services {
         Ok(self.planner.is_some()
             && self.vision.is_some()
             && (!policy.semantic || self.embedding.is_some())
-            && self.token(policy.semantic)? == policy.services)
+            && self.token(policy.semantic, false)? == policy.services)
     }
     fn view(&self, db: &Ledger, policy: &Policy) -> Result<Json<Value>, HostError> {
         let stats = db.visual_stats(policy.generation.as_deref().unwrap_or(""), &WallClock)?;
         Ok(Json(
-            json!({"life":self.life,"version":policy.version,"token":self.token(true)?,
+            json!({"life":self.life,"version":policy.version,"token":self.token(true,true)?,
             "enabled":policy.generation.is_some(),"semantic":policy.semantic,"allow_direct":policy.allow_direct,
             "daily_limit":policy.daily_limit,"vision":self.vision.as_ref().map(|t|&t.0.name),
             "embedding":self.embedding.as_ref().map(|t|&t.0.name),
+            "image_embedding":self.image_embedding.as_ref().map(|t|&t.0.name),
+            "image_semantic":policy.image.is_some(),
             "planner":self.planner.as_ref().map(|p|&p.name),"stats":stats}),
         ))
     }
@@ -143,10 +168,26 @@ fn resolve_policy(
     services: &Services,
 ) -> Result<Policy, HostError> {
     let mut policy = Policy::read(c, services.life)?;
-    if policy.generation.is_some() && !services.current(&policy)? {
+    // Settings and the ledger can be interrupted between local commits.
+    // Resolve mismatches by retiring the narrower permission where possible.
+    let (active, image) = db.visual_generations()?;
+    if active != policy.generation || (active.is_some() && !services.current(&policy)?) {
         db.reset_visual(None, &WallClock)?;
-        policy.generation = None;
-        policy.services.clear();
+        policy.clear();
+        policy.save(c, services.life)?;
+    } else if let Some(generation) = active.filter(|_| image.is_some() || policy.image.is_some()) {
+        let token = services.token(false, true)?;
+        if image.as_deref() == policy.image_generation()
+            && services.image_embedding.is_some()
+            && policy
+                .image
+                .as_ref()
+                .is_some_and(|grant| grant.services == token)
+        {
+            return Ok(policy);
+        }
+        db.reset_image_index(&generation, None, &WallClock)?;
+        policy.image = None;
         policy.save(c, services.life)?;
     }
     Ok(policy)
@@ -168,6 +209,8 @@ struct Update {
     token: String,
     enabled: bool,
     semantic: bool,
+    #[serde(default)]
+    image_semantic: bool,
     allow_direct: bool,
     daily_limit: u32,
     confirm: bool,
@@ -191,7 +234,7 @@ fn policy_view(
         let services = Services::read(c, &db)?;
         let mut policy = resolve_policy(c, &mut db, &services)?;
         if let Some(x) = update {
-            if x.version != policy.version || x.token != services.token(true)? {
+            if x.version != policy.version || x.token != services.token(true, true)? {
                 return Err(StoreError::Stale.into());
             }
             if !x.confirm {
@@ -201,33 +244,54 @@ fn policy_view(
                 return Err(HostError::Bad("每日调用上限应为 1 至 10000。"));
             }
             let enabled = policy.generation.is_some();
-            if enabled == x.enabled
-                && (!enabled
-                    || (x.semantic == policy.semantic && x.allow_direct == policy.allow_direct))
-            {
-                if enabled && policy.daily_limit != x.daily_limit {
-                    policy.daily_limit = x.daily_limit;
-                    policy.save(c, services.life)?;
-                }
+            let reset = enabled != x.enabled
+                || (enabled
+                    && (x.semantic != policy.semantic || x.allow_direct != policy.allow_direct));
+            let image_changed = x.image_semantic != policy.image.is_some();
+            if !reset && (!enabled || (!image_changed && policy.daily_limit == x.daily_limit)) {
                 return services.view(&db, &policy);
+            }
+            if x.enabled && x.image_semantic && services.image_embedding.is_none() {
+                return Err(HostError::Bad("请先试测并应用图片向量服务。"));
             }
             policy.semantic = x.enabled && x.semantic;
             policy.allow_direct = x.enabled && x.allow_direct;
             policy.daily_limit = x.daily_limit;
-            policy.services = services.token(policy.semantic)?;
+            policy.services = services.token(policy.semantic, false)?;
             if x.enabled && !services.current(&policy)? {
                 return Err(HostError::Bad(
                     "请先绑定规划模型，并试测和应用所需的视觉或文字向量服务。",
                 ));
             }
-            policy.generation = x.enabled.then(|| {
-                format!(
-                    "{}{}",
-                    if policy.allow_direct { "" } else { "groups:" },
-                    uuid::Uuid::new_v4()
-                )
-            });
-            db.reset_visual(policy.generation.as_deref(), &WallClock)?;
+            if reset {
+                policy.generation = x.enabled.then(|| {
+                    format!(
+                        "{}{}",
+                        if policy.allow_direct { "" } else { "groups:" },
+                        uuid::Uuid::new_v4()
+                    )
+                });
+                db.reset_visual(policy.generation.as_deref(), &WallClock)?;
+            }
+            if !x.enabled {
+                policy.clear();
+            } else if reset || image_changed {
+                policy.image = if x.image_semantic {
+                    Some(ImageGrant {
+                        services: services.token(false, true)?,
+                        generation: uuid::Uuid::new_v4().to_string(),
+                    })
+                } else {
+                    None
+                };
+                if image_changed || policy.image.is_some() {
+                    db.reset_image_index(
+                        policy.generation.as_deref().ok_or(StoreError::Stale)?,
+                        policy.image_generation(),
+                        &WallClock,
+                    )?;
+                }
+            }
             policy.save(c, services.life)?;
         }
         services.view(&db, &policy)
@@ -252,6 +316,7 @@ async fn update(
 struct Search {
     q: Option<String>,
     event: Option<String>,
+    similar: Option<String>,
 }
 async fn pictures(
     State(app): State<App>,
@@ -263,8 +328,18 @@ async fn pictures(
         let mut db = app.ledger()?;
         let scope = resolve(&db, &room)?;
         let search = query.q.unwrap_or_default();
-        if search.len() > 512 || query.event.as_ref().is_some_and(|s| s.len() > 512) {
+        if search.len() > 512
+            || query.event.as_ref().is_some_and(|s| s.len() > 512)
+            || query.similar.as_ref().is_some_and(|s| s.len() > 512)
+        {
             return Err(HostError::Bad("图片检索条件过长。"));
+        }
+        if query
+            .similar
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || query.event.is_some() || !search.is_empty())
+        {
+            return Err(HostError::Bad("请单独选择一张图片进行检索。"));
         }
         app.settings()?.with_login(&who, |c| {
             let services = Services::read(c, &db)?;
@@ -275,7 +350,9 @@ async fn pictures(
                 .as_deref()
                 .filter(|_| policy.permits(&scope))
             {
-                rows = if let Some(id) = query.event.as_deref().filter(|s| !s.is_empty()) {
+                rows = if let Some(id) = query.similar.as_deref() {
+                    db.similar_pictures(g, &scope, id)?
+                } else if let Some(id) = query.event.as_deref().filter(|s| !s.is_empty()) {
                     db.lookup_picture(g, &scope, id)?.into_iter().collect()
                 } else {
                     db.list_pictures(g, &scope, &search)?

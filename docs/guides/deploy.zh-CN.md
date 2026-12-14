@@ -4,7 +4,7 @@
 
 **独立安装。** 试用新版本时请解压到新目录，并使用独立的数据目录或 Docker Compose 项目。不要覆盖已有实例或共用数据卷。
 
-**同版本恢复。** 在另一台运行 alpha.22 的机器上，凭一个 `.lifebundle` 文件即可恢复同一主体。默认导出 v1。勾选「附带 Ethos5M 延续信息」且有合规观察时，导出 v2。目标机需重新授权。[单文件恢复与可选人格延续](import.zh-CN.md#personality-continuation)
+**同版本恢复。** 在另一台运行 alpha.23 的机器上，凭一个 `.lifebundle` 文件即可恢复同一主体。默认导出 v1。勾选「附带 Ethos5M 延续信息」且有合规观察时，导出 v2。目标机需重新授权。[单文件恢复与可选人格延续](import.zh-CN.md#personality-continuation)
 
 **日常对话需要绑定外部模型。** QQ、Telegram 和聊天桥接在未绑定时仅收件和本地学习。绑定后，即使没有点名，获准的普通群消息也会交给该模型判断是否回复，可能产生费用。调用失败不使用本地话术代答。[人格与规划分工](ethos.zh-CN.md#live-personality)
 
@@ -14,14 +14,14 @@
 
 ## 一键启动包
 
-从官方预览版下载适配本机的压缩包及 `SHA256SUMS`。完整解压后运行启动器。每个包都包含聊天管理台、离线研究命令、AGPL 许可证、依赖声明和对应源码入口。[预览版下载](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.22)
+从官方预览版下载适配本机的压缩包及 `SHA256SUMS`。完整解压后运行启动器。每个包都包含聊天管理台、离线研究命令、AGPL 许可证、依赖声明和对应源码入口。[预览版下载](https://github.com/KohakuKirisame/Aionema/releases/tag/v0.1.0-alpha.23)
 
-| 系统 | 0.1.0-alpha.22 文件名 | 启动器 | 默认数据目录 |
+| 系统 | 0.1.0-alpha.23 文件名 | 启动器 | 默认数据目录 |
 | --- | --- | --- | --- |
-| Windows x64 | `aionema-0.1.0-alpha.22-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema\0.1.0-alpha.22` |
-| Apple 芯片 Mac | `aionema-0.1.0-alpha.22-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema/0.1.0-alpha.22` |
-| Intel Mac | `aionema-0.1.0-alpha.22-macos-x86_64.zip` | `Start Aionema.command` | 同上 |
-| Linux x64 / ARM64 | `aionema-0.1.0-alpha.22-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.22-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema/0.1.0-alpha.22` 或 `~/.local/share/aionema/0.1.0-alpha.22` |
+| Windows x64 | `aionema-0.1.0-alpha.23-windows-x86_64.zip` | `Start Aionema.cmd` | `%LOCALAPPDATA%\Aionema\0.1.0-alpha.23` |
+| Apple 芯片 Mac | `aionema-0.1.0-alpha.23-macos-arm64.zip` | `Start Aionema.command` | `~/Library/Application Support/Aionema/0.1.0-alpha.23` |
+| Intel Mac | `aionema-0.1.0-alpha.23-macos-x86_64.zip` | `Start Aionema.command` | 同上 |
+| Linux x64 / ARM64 | `aionema-0.1.0-alpha.23-linux-x86_64.tar.gz` / `aionema-0.1.0-alpha.23-linux-arm64.tar.gz` | `./Start\ Aionema.sh` | `$XDG_DATA_HOME/aionema/0.1.0-alpha.23` 或 `~/.local/share/aionema/0.1.0-alpha.23` |
 
 Windows PowerShell 使用 `Get-FileHash -Algorithm SHA256 <压缩包>`，macOS 使用 `shasum -a 256 <压缩包>`，Linux 使用 `sha256sum <压缩包>`，对照 `SHA256SUMS` 中同名文件的值。这批桌面预览包提供 SHA-256 完整性校验，尚未使用发行者证书签名或 Apple 公证。
 
@@ -31,11 +31,11 @@ Windows PowerShell 使用 `Get-FileHash -Algorithm SHA256 <压缩包>`，macOS �
 
 ## Docker Compose
 
-准备 Docker、Compose 和 Git。默认项目名为 `aionema-alpha22`，环境变量 `COMPOSE_PROJECT_NAME` 可以覆盖它。若实际项目名已被其他实例占用，请用该变量另选新名称，并在后续命令中沿用。端口 8787 已被占用时，启动前用 `AIONEMA_PORT` 指定其他端口。
+准备 Docker、Compose 和 Git。默认项目名为 `aionema-alpha23`，环境变量 `COMPOSE_PROJECT_NAME` 可以覆盖它。若实际项目名已被其他实例占用，请用该变量另选新名称，并在后续命令中沿用。端口 8787 已被占用时，启动前用 `AIONEMA_PORT` 指定其他端口。
 
 ```sh
-git clone --branch v0.1.0-alpha.22 https://github.com/KohakuKirisame/Aionema.git Aionema-alpha22
-cd Aionema-alpha22
+git clone --branch v0.1.0-alpha.23 https://github.com/KohakuKirisame/Aionema.git Aionema-alpha23
+cd Aionema-alpha23
 docker compose up --build -d
 docker compose exec -T aionema aionema health
 ```
@@ -46,7 +46,7 @@ docker compose exec -T aionema aionema health
 
 ## 源码构建与数据
 
-下载包 `aionema-0.1.0-alpha.22-source.tar.gz` 包含对应提交、Cargo 锁文件、依赖源码和离线构建配置。安装 Rust 1.85 或更新版本与 C 编译器，解压进入源码根目录后运行以下命令。
+下载包 `aionema-0.1.0-alpha.23-source.tar.gz` 包含对应提交、Cargo 锁文件、依赖源码和离线构建配置。安装 Rust 1.85 或更新版本与 C 编译器，解压进入源码根目录后运行以下命令。
 
 ```sh
 cargo build --offline --locked --release --workspace --bins --features aionema-gateway/ethos5m,aionema-research/ethos5m,aionema-research/wasm-controller

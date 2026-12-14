@@ -6,9 +6,11 @@ use crate::{EventKind, Receipt, Stage, provider::tasks::Picture};
 use aionema_life::{Audience, Scope};
 use std::collections::BTreeSet;
 
+mod image_index;
 mod search;
 #[cfg(test)]
 mod tests;
+pub(super) use image_index::migrate as migrate_image_index;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct VisualItem {
@@ -18,12 +20,29 @@ pub struct VisualItem {
     pub at: i64,
     pub caption: String,
     pub picture: Picture,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity_milli: Option<u16>,
+}
+
+impl VisualItem {
+    /// Compare the underlying evidence regardless of how it was retrieved.
+    pub fn same_observation(&self, other: &Self) -> bool {
+        self.event == other.event
+            && self.scope == other.scope
+            && self.digest == other.digest
+            && self.at == other.at
+            && self.caption == other.caption
+            && self.picture == other.picture
+    }
 }
 
 #[derive(Serialize)]
 pub struct VisualStats {
     pub pictures: usize,
     pub indexed: usize,
+    pub image_indexed: usize,
     pub today: u32,
     pub failed: usize,
 }
@@ -91,16 +110,20 @@ impl<'a> Sources<'a> {
                     match &row.stage {
                         Stage::Decision { .. } => {
                             let scope = s.event(&row.event).map(|e| &e.scope);
-                            if row.evidence.iter().any(|id| {
-                                invalid.contains(id.as_str())
-                                    || self.withdrawn.contains(id.as_str())
-                                    || s.social.holds.contains_key(id)
-                                    || s.social.superseded.contains_key(id)
-                                    || s.event(id).is_none_or(|e| {
-                                        Some(&e.scope) != scope
-                                            || aionema_memory::knowledge::confidential(&e.text)
-                                    })
-                            }) {
+                            if row
+                                .reply_evidence
+                                .iter()
+                                .any(|id| invalid.contains(id.as_str()))
+                                || row.evidence.iter().any(|id| {
+                                    self.withdrawn.contains(id.as_str())
+                                        || s.social.holds.contains_key(id)
+                                        || s.social.superseded.contains_key(id)
+                                        || s.event(id).is_none_or(|e| {
+                                            Some(&e.scope) != scope
+                                                || aionema_memory::knowledge::confidential(&e.text)
+                                        })
+                                })
+                            {
                                 invalid.insert(row.event.as_str());
                             }
                         }
@@ -179,6 +202,7 @@ pub(super) fn retire(
     if state.lifecycle != Lifecycle::Active {
         tx.execute_batch(
             "UPDATE visual_calls SET status='cancelled' WHERE status='pending';
+             UPDATE image_embeddings SET status='cancelled' WHERE status='pending';
              UPDATE visual_sources SET waiting_for=NULL WHERE waiting_for IS NOT NULL;",
         )?;
     }
@@ -257,6 +281,14 @@ fn day(at: i64) -> i64 {
     at.div_euclid(86_400_000)
 }
 
+fn charge(tx: &Transaction<'_>, at: i64, limit: u32) -> Result<bool> {
+    Ok(tx.execute(
+        "INSERT INTO visual_usage VALUES(?1,1)
+         ON CONFLICT(day) DO UPDATE SET used=used+1 WHERE used<?2",
+        params![day(at), limit],
+    )? == 1)
+}
+
 fn scope_permitted(generation: &str, scope: &Scope) -> bool {
     scope.is_complete() && (scope.audience == Audience::Group || !generation.starts_with("groups:"))
 }
@@ -312,12 +344,18 @@ fn eligible(
 pub(super) fn basis_valid(
     db: &Connection,
     s: &Snapshot,
-    generation: &str,
     scope: &Scope,
-    ids: &[String],
+    basis: &crate::VisualBasis,
 ) -> Result<bool> {
+    let generation = &basis.generation;
+    let ids = &basis.sources;
     if ids.len() > 3 || !room_allowed(db, s, generation, scope, s.committed_at)? {
         return Ok(false);
+    }
+    if let Some(image_generation) = &basis.image_generation {
+        if image_index::generation(db, generation)?.as_ref() != Some(image_generation) {
+            return Ok(false);
+        }
     }
     let sources = Sources::new(&s.subject);
     let room = serde_json::to_string(scope)?;
@@ -381,7 +419,11 @@ impl Ledger {
             "SELECT count(picture),count(embedding),
              COALESCE((SELECT used FROM visual_usage WHERE day=?2),0),
              (SELECT count(*) FROM visual_calls c JOIN visual_sources s USING(event)
-                 WHERE s.generation=?1 AND c.status='failed')
+                 WHERE s.generation=?1 AND c.status='failed') +
+             (SELECT count(*) FROM image_embeddings e JOIN image_access a USING(generation)
+                 WHERE a.visual_generation=?1 AND e.status='failed'),
+             (SELECT count(vector) FROM image_embeddings e JOIN image_access a USING(generation)
+                 WHERE a.visual_generation=?1)
              FROM visual_sources WHERE generation=?1",
             params![generation, day(clock.now())],
             |r| {
@@ -390,6 +432,7 @@ impl Ledger {
                     indexed: r.get::<_, isize>(1)? as usize,
                     today: r.get(2)?,
                     failed: r.get::<_, isize>(3)? as usize,
+                    image_indexed: r.get::<_, isize>(4)? as usize,
                 })
             },
         )?)
@@ -466,12 +509,7 @@ impl Ledger {
         if claimed != 1 {
             return Ok(false);
         }
-        let charged = tx.execute(
-            "INSERT INTO visual_usage VALUES(?1,1)
-             ON CONFLICT(day) DO UPDATE SET used=used+1 WHERE used<?2",
-            params![day(at), limit],
-        )?;
-        if charged != 1 {
+        if !charge(&tx, at, limit)? {
             return Ok(false);
         }
         tx.commit()?;
