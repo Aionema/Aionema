@@ -1,0 +1,162 @@
+.thread-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+
+.thread-reference,
+.thread-quote {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  border-inline-start: 2px solid var(--line-hover);
+  border-radius: 6px;
+  background: var(--paper);
+}
+
+.thread-reference {
+  max-width: 28rem;
+  margin-bottom: 4px;
+  padding-inline-end: 8px;
+}
+
+.thread-quote {
+  margin-bottom: 6px;
+  padding: 2px 6px 2px 10px;
+}
+
+.thread-reference-jump,
+#thread-quote-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-reference-jump {
+  display: block;
+  align-self: stretch;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  text-align: start;
+}
+
+.thread-reference .source-link,
+#thread-quote-cancel {
+  flex: none;
+}
+
+.thread-reference strong,
+.thread-quote strong,
+.thread-preview-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-reference strong,
+.thread-quote strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.thread-preview-text {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+#thread-quote-content .meta {
+  margin: 0;
+}
+
+#thread-quote-cancel {
+  min-height: 44px;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+
+#thread-dialog {
+  width: min(660px, calc(100vw - 24px));
+  max-height: 86svh;
+}
+
+#thread-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.thread-dialog-head,
+.thread-line-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.thread-dialog-head {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.thread-dialog-head .dialog-close button {
+  min-height: 44px;
+}
+
+#thread-title:focus-visible,
+#thread-feedback:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+#thread-feedback:empty,
+.thread-lines:empty {
+  display: none;
+}
+
+.thread-lines {
+  min-height: 0;
+  margin: 8px 0 0;
+  padding: 2px 6px 2px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.thread-line {
+  padding: 8px 10px 0;
+  border-block-start: 1px solid var(--line);
+  border-inline-start: 3px solid transparent;
+}
+
+.thread-line[aria-current="true"] {
+  border-inline-start-color: var(--action);
+  background: var(--pale);
+}
+
+.thread-line-title .meta {
+  margin: 0;
+}
+
+.thread-line-text {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+}
+
+.thread-anchor {
+  color: var(--action);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+@media (max-width: 570px) {
+  #thread-dialog {
+    padding: 16px;
+  }
+
+  .thread-line .source-link,
+  .thread-reference .source-link {
+    min-height: 44px;
+  }
+}

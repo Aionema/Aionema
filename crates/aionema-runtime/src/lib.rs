@@ -219,6 +219,7 @@ impl Subject {
             disabled_learning,
             participation_revision: 0,
             reconciled: false,
+            context_evidence_count: None,
             reply_evidence: Vec::new(),
             picture_evidence: Vec::new(),
             outdated_picture: false,
@@ -416,44 +417,44 @@ impl Subject {
         let personal = matches!(question.kind, EventKind::Message { .. })
             .then(|| aionema_memory::learning::PersonalQuery::parse(&question.text))
             .flatten();
-        let chat = matches!(question.kind, EventKind::Message { .. }).then(|| {
-            let mut history = self.dialogue_history(&question.scope, Some(id));
+        let transcript = matches!(question.kind, EventKind::Message { .. })
+            .then(|| dialogue::Transcript::new(self, &question.scope, Some(id)));
+        let permits_item = |item: &Learned| {
+            transcript
+                .as_ref()
+                .is_none_or(|view| view.permits_item(item, question))
+        };
+        let chat = transcript.as_ref().map(|view| {
             let recall_target = personal
                 .as_ref()
-                .map(|query| Self::resolve_person(query, question, &history));
-            let referenced = match &question.kind {
-                EventKind::Message {
-                    reply_to: Some(link),
-                    ..
-                } => {
-                    link.event
-                        .as_ref()
-                        .and_then(|id| {
-                            history.iter().rev().find(|line| {
-                                line.event == *id && line.from_subject == link.to_subject
-                            })
-                        })
-                        .cloned()
-                }
-                _ => None,
+                .map(|query| Self::resolve_person(query, question, view));
+            let EventKind::Message { reply_to, .. } = &question.kind else {
+                unreachable!()
             };
-            if history.len() > 12 {
-                history.drain(..history.len() - 12);
-            }
+            let (history, referenced, thread) = view.context(reply_to.as_ref());
             let learned = if !lookup {
                 Vec::new()
             } else if let Some((query, target)) = personal.as_ref().zip(recall_target.as_ref()) {
                 target
                     .speaker(&question.speaker)
                     .map_or_else(Vec::new, |speaker| {
-                        self.library
-                            .personal_recall(&question.scope, speaker, query)
+                        self.library.personal_recall_where(
+                            &question.scope,
+                            speaker,
+                            query,
+                            &permits_item,
+                        )
                     })
             } else {
-                self.library
-                    .recall(&question.scope, &question.speaker, &question.text)
+                self.library.recall_where(
+                    &question.scope,
+                    &question.speaker,
+                    &question.text,
+                    &permits_item,
+                )
             };
             ChatView {
+                thread,
                 pictures: Vec::new(),
                 plugin_hints: Vec::new(),
                 recall_target,
@@ -472,13 +473,13 @@ impl Subject {
                 .speaker(&question.speaker)
                 .map_or_else(Vec::new, |speaker| {
                     self.matching_extracts(&question.scope, &question.text, |item| {
-                        query.matches(item, speaker)
+                        query.matches(item, speaker) && permits_item(item)
                     })
                 });
             (extracts, Vec::new())
         } else {
             (
-                self.recall_extracts(&question.scope, &question.text),
+                self.matching_extracts(&question.scope, &question.text, permits_item),
                 self.consider_knowledge(question, at)
                     .into_iter()
                     .filter(|v| v.permit.decision.permits())
@@ -486,6 +487,12 @@ impl Subject {
                     .collect(),
             )
         };
+        let mut question = question.clone();
+        if chat.as_ref().is_some_and(|view| view.referenced.is_none()) {
+            if let EventKind::Message { reply_to, .. } = &mut question.kind {
+                *reply_to = None;
+            }
+        }
         Context {
             persona: self
                 .persona
@@ -496,7 +503,7 @@ impl Subject {
             chat,
             related: vec![],
             dispositions,
-            question: question.clone(),
+            question,
             fact,
         }
     }
@@ -590,7 +597,7 @@ impl Subject {
         }
         let turn = turn.ok_or(Error::InvalidEvent)?;
         let evidence = turn.context.evidence();
-        if self.context(id, at).evidence() != evidence {
+        if self.context(id, at) != turn.context {
             self.log(at, id, Stage::EvidenceChanged, evidence);
             return Ok(());
         }
@@ -640,6 +647,8 @@ impl Subject {
         }
         let personality_sources = self.personality_sources(&context.question);
         let mut evidence = context.evidence();
+        let context_evidence_count = (!personality_sources.is_empty()).then_some(evidence.len());
+        let reply_evidence = context.reply_evidence();
         if !personality_sources.is_empty() {
             let known: BTreeSet<_> = evidence.iter().cloned().collect();
             evidence.extend(
@@ -694,14 +703,6 @@ impl Subject {
                 },
             );
         }
-        let mut reply_evidence = Vec::new();
-        if let Some(chat) = &context.chat {
-            for line in chat.history.iter().chain(&chat.referenced) {
-                if line.from_subject && !reply_evidence.contains(&line.event) {
-                    reply_evidence.push(line.event.clone());
-                }
-            }
-        }
         self.log(
             at,
             id,
@@ -713,18 +714,19 @@ impl Subject {
             evidence,
         );
         if let Some(row) = self.trace.last_mut() {
+            row.context_evidence_count = context_evidence_count;
             row.reply_evidence = reply_evidence;
         }
     }
 
     fn block_delivery(&self, queued: &Queued, at: i64) -> Option<(Stage, Vec<String>)> {
         let id = &queued.action.question;
-        if self
+        let decision = self
             .trace
             .iter()
             .rev()
-            .any(|row| row.event == *id && row.outdated_picture)
-        {
+            .find(|row| row.event == *id && matches!(row.stage, Stage::Decision { .. }));
+        if decision.is_some_and(|row| row.outdated_picture) {
             return Some((Stage::EvidenceChanged, queued.evidence.clone()));
         }
         if !store::plugins::sources_valid(self, queued) {
@@ -787,6 +789,7 @@ impl Subject {
                 .expected_evidence
                 .as_deref()
                 .unwrap_or(&queued.evidence)
+            || decision.is_some_and(|row| row.reply_evidence != context.reply_evidence())
             || context
                 .knowledge
                 .iter()

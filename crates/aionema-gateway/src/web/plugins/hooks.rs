@@ -106,12 +106,27 @@ impl Chain<'_> {
             let result = self.invoke(revision, owner, c, "", &roles, None)?;
             for index in result.omit.into_iter().rev() {
                 let omitted = chat.history.remove(index);
-                if chat
-                    .referenced
-                    .as_ref()
-                    .is_some_and(|r| r.from_subject && r.event == omitted.event)
-                {
+                let points_to_omitted = |link: &aionema_runtime::LineRef| {
+                    link.from_subject == omitted.from_subject && link.event == omitted.event
+                };
+                for line in chat.history.iter_mut().chain(&mut chat.referenced) {
+                    if line.reply_to.as_ref().is_some_and(points_to_omitted) {
+                        line.reply_to = None;
+                    }
+                }
+                if let Some(thread) = &mut chat.thread {
+                    thread.truncated = true;
+                }
+                if chat.referenced.as_ref().is_some_and(|r| {
+                    r.from_subject == omitted.from_subject && r.event == omitted.event
+                }) {
                     chat.referenced = None;
+                    if let Some(thread) = &mut chat.thread {
+                        thread.resolution = "unavailable".into();
+                    }
+                    if let EventKind::Message { reply_to, .. } = &mut request.question.kind {
+                        *reply_to = None;
+                    }
                 }
             }
         }

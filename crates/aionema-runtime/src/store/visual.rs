@@ -3,7 +3,7 @@
 //! nor derivatives travel in portable archives. A research branch references
 //! the exact local picture revisions admitted at its checkpoint.
 use super::*;
-use crate::{EventKind, Receipt, Stage, provider::tasks::Picture};
+use crate::{EventKind, Stage, dialogue::Transcript, provider::tasks::Picture};
 use aionema_life::{Audience, Scope};
 use std::collections::BTreeSet;
 
@@ -94,7 +94,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 pub(in crate::store) struct Sources<'a> {
     subject: &'a Subject,
     withdrawn: BTreeSet<&'a str>,
-    replies: std::cell::OnceCell<BTreeSet<&'a str>>,
+    replies: std::cell::RefCell<std::collections::HashMap<Scope, BTreeSet<&'a str>>>,
 }
 
 impl<'a> Sources<'a> {
@@ -113,47 +113,16 @@ impl<'a> Sources<'a> {
         }
     }
 
-    fn local_reply(&self, id: &str) -> bool {
+    fn local_reply(&self, parent: &Event) -> bool {
+        // Image observations and text replies must agree on which delivered
+        // answers can be quoted, including after a recall or a correction.
         self.replies
-            .get_or_init(|| {
-                let s = self.subject;
-                let mut invalid = BTreeSet::new();
-                let mut delivered = BTreeSet::new();
-                // Trace order preserves transitive dependencies between answers.
-                // A suppressed answer does not taint its independent inbound text.
-                for row in s.trace() {
-                    match &row.stage {
-                        Stage::Decision { .. } => {
-                            let scope = s.event(&row.event).map(|e| &e.scope);
-                            if row.outdated_picture
-                                || row
-                                    .reply_evidence
-                                    .iter()
-                                    .any(|id| invalid.contains(id.as_str()))
-                                || row.evidence.iter().any(|id| {
-                                    self.withdrawn.contains(id.as_str())
-                                        || s.social.holds.contains_key(id)
-                                        || s.social.superseded.contains_key(id)
-                                        || s.event(id).is_none_or(|e| {
-                                            Some(&e.scope) != scope
-                                                || aionema_memory::knowledge::confidential(&e.text)
-                                        })
-                                })
-                            {
-                                invalid.insert(row.event.as_str());
-                            }
-                        }
-                        Stage::Receipt(Receipt::Delivered(_))
-                            if !invalid.contains(row.event.as_str()) =>
-                        {
-                            delivered.insert(row.event.as_str());
-                        }
-                        _ => {}
-                    }
-                }
-                delivered
+            .borrow_mut()
+            .entry(parent.scope.clone())
+            .or_insert_with(|| {
+                Transcript::new(self.subject, &parent.scope, None).quotable_answers()
             })
-            .contains(id)
+            .contains(parent.id.as_str())
     }
 
     // Also used during suspended platform recalls, when an active-life check
@@ -197,7 +166,7 @@ impl<'a> Sources<'a> {
                     .superseded
                     .get(&parent.id)
                     .is_some_and(|id| id != &cursor.id)
-                || (link.to_subject && !self.local_reply(&parent.id))
+                || (link.to_subject && !self.local_reply(parent))
             {
                 return false;
             }

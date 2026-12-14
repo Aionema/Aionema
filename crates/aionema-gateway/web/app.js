@@ -25,15 +25,26 @@ const store = {
 // Consume the handoff immediately, before asking who owns the session.
 let resumeView = history.state?.aionemaLocale;
 if (resumeView) history.replaceState(null, "");
+let pending = null;
+let composerEpoch = 0;
+
+function composerInput(text, file, reply) {
+  return JSON.stringify([
+    $("life-id").textContent, store.room, text, file?.name, file?.size,
+    file?.type, file?.lastModified, reply?.event, reply?.from_subject,
+  ]);
+}
+
 window.prepareLocaleChange = () => {
   const draft = $("message").value;
   const file = $("attachment").files[0];
-  const current = [store.room, draft.trim(), file?.name, file?.size, file?.lastModified].join("\u0000");
+  const quote = window.chatThreads.draft();
+  const current = composerInput(draft.trim(), file, quote?.target);
   history.replaceState({
     aionemaLocale: {
       at: Date.now(), view: store.view, room: store.room,
       life: $("life-id").textContent, operator: $("operator").textContent,
-      draft, file, retry: pending?.input === current ? pending : null,
+      draft, file, quote, retry: pending?.input === current ? pending : null,
     },
   }, "");
 };
@@ -45,7 +56,12 @@ function resumeAfterSwitch() {
     return;
   if (["chat","library","models","platforms","plugins","continuity"].includes(saved.view))
     store.view = saved.view;
-  if (!store.room || store.room !== saved.room || store.continuity) return;
+  if (store.room && store.room === saved.room && !store.continuity) return saved;
+}
+function restoreComposer(saved) {
+  if (!saved || !window.chatThreads.canCompose() ||
+      saved.life !== $("life-id").textContent || saved.room !== store.room ||
+      saved.operator !== $("operator").textContent) return;
   $("message").value = saved.draft;
   if (saved.file instanceof File) {
     const files = new DataTransfer();
@@ -53,7 +69,23 @@ function resumeAfterSwitch() {
     $("attachment").files = files.files;
     $("attachment").onchange();
   }
-  pending = saved.retry;
+  window.chatThreads.restore(saved.quote);
+  const input = composerInput(saved.draft.trim(), $("attachment").files[0], window.chatThreads.draft()?.target);
+  if (saved.retry?.input === input) pending = saved.retry;
+}
+function setComposerBusy(busy) {
+  store.busy = busy;
+  $("send").textContent = busy ? uiText("发送中…", "Sending…") : uiText("发送 ↗", "Send ↗");
+  window.chatThreads.drawComposer();
+}
+function resetComposer() {
+  composerEpoch++;
+  pending = null;
+  $("message").value = "";
+  clearFile();
+  window.chatThreads.close();
+  window.chatThreads.clear();
+  setComposerBusy(false);
 }
 function lifeLabel() {
   return $("life-name").textContent + " · LifeId " + $("life-id").textContent.slice(0, 8);
@@ -105,7 +137,7 @@ function loginView() {
   store.profiles = { items: [], global_model: null, global_version: 0 };
   store.request++;
   repair = null;
-  pending = null;
+  resetComposer();
   store.research = null;
   if (store.continuity) store.view = "chat";
   store.continuity = null;
@@ -146,7 +178,6 @@ function loginView() {
     "ethos-result",
   ])
     $(id).replaceChildren();
-  $("message").value = "";
   $("ethos-file").value = "";
   $("skip").href = "#token";
   $("skip").textContent = uiText("跳到登录表单", "Skip to sign-in");
@@ -211,6 +242,10 @@ async function api(path, method = "GET", body) {
 }
 async function initialize() {
   const data = await api("/api/state");
+  const previousRoom = store.room;
+  const previousLife = $("life-id").textContent;
+  const previousOperator = $("operator").textContent;
+  const wasShadow = !!store.continuity;
   store.ethosProbe = data.ethos_probe;
   store.ethosTextProbe = data.ethos_text_probe;
   store.localSimulation = data.local_simulation === true;
@@ -247,6 +282,12 @@ async function initialize() {
   const preferred = store.room || sessionStorage.getItem("aionema.room");
   store.room =
     data.rooms.find((r) => r.id === preferred)?.id || data.rooms[0]?.id;
+  if (previousRoom !== store.room || previousLife !== String(data.life) ||
+      previousOperator !== data.operator.name || wasShadow !== !!store.continuity) {
+    store.messages = [];
+    replace("timeline");
+    resetComposer();
+  }
   replace(
     "room",
     ...data.rooms.map((r) => {
@@ -262,7 +303,7 @@ async function initialize() {
     }),
   );
   $("room").value = store.room || "";
-  resumeAfterSwitch();
+  const saved = resumeAfterSwitch();
   const shadow = !!store.continuity;
   $("workspace").classList.toggle("offline-shadow", shadow);
   for (const b of $("nav").querySelectorAll("[data-view]"))
@@ -281,7 +322,7 @@ async function initialize() {
   $("login-view").hidden = true;
   $("workspace").hidden = false;
   if (shadow) navigate(store.view);
-  await reload();
+  await reload(saved);
   if (!shadow) navigate(store.view);
 }
 function renderContinuity(name) {
@@ -388,12 +429,13 @@ function media(m, alt, branch = false) {
   img.loading = "lazy";
   return img;
 }
-async function reload() {
+async function reload(savedComposer = null) {
   window.modelTasks.reset();
   window.visualMemory.reset();
   window.modelTuning.reset();
   $("chat-tuning").disabled = true;
   store.dailyReady = false;
+  window.chatThreads.close();
   $("add-model").disabled = true;
   $("profile-list").inert = $("binding-history").inert = true;
   document.dispatchEvent(new Event("aionema-plugins-context"));
@@ -464,15 +506,19 @@ async function reload() {
     room.scope.platform +
     " / " +
     (room.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"));
-  $("composer").hidden = !!store.research || room.scope.platform !== "console";
+  $("composer").hidden = !!store.research || room.scope.platform !== "console" || !room.can_send;
   $("readonly-room").textContent = store.research
     ? uiText("当前为研究分支，使用分支预览进行模拟。", "You’re on a research branch. Use the branch preview to simulate a conversation.")
-    : uiText("平台会话由聊天适配器接收和投递。", "The platform adapter receives and sends messages for this chat.");
+    : room.scope.platform === "console"
+      ? uiText("本会话仅供查阅。", "This chat is read-only.")
+      : uiText("平台会话由聊天适配器接收和投递。", "The platform adapter receives and sends messages for this chat.");
   $("readonly-room").hidden = !$("composer").hidden;
+  store.dailyReady = true;
+  if (!window.chatThreads.canCompose()) resetComposer();
+  else restoreComposer(savedComposer);
   renderTimeline();
   renderCatalog();
   renderCounts();
-  store.dailyReady = true;
   const locked = !canManageLife();
   $("chat-learning-settings").disabled = $("library-learning-settings").disabled = locked;
   document.dispatchEvent(new Event("aionema-participation-context"));
@@ -490,6 +536,7 @@ function pictureButton(id) {
   return b;
 }
 function renderTimeline() {
+  const decorate = window.chatThreads.timeline(store.messages);
   const nodes = store.messages.map((line) => {
     const row = el(
       "article",
@@ -504,10 +551,12 @@ function renderTimeline() {
     avatar.setAttribute("aria-hidden", "true");
     const bubble = el("div", undefined, "bubble");
     bubble.append(el("div", line.display + " · " + date(line.at), "meta"));
+    const [reference, actions] = decorate(line);
+    if (reference) bubble.append(reference);
     if (line.text) bubble.append(el("div", line.text, "bodytext"));
     if (line.media) {
       bubble.append(media(line.media, line.text));
-      if (!line.from_subject && !store.continuity) bubble.append(pictureButton(line.event));
+      if (!line.from_subject && !store.continuity) actions.prepend(pictureButton(line.event));
     }
     row.dataset.event = line.event;
     row.dataset.side = line.from_subject ? "reply" : "message";
@@ -518,8 +567,9 @@ function renderTimeline() {
         () => showSources(line),
         "source-link",
       );
-      bubble.append(sources);
+      actions.prepend(sources);
     }
+    if (actions.childElementCount) bubble.append(actions);
     row.append(avatar, bubble);
     return row;
   });
@@ -534,6 +584,7 @@ function renderTimeline() {
   }
   replace("timeline", ...nodes);
   $("timeline").scrollTop = $("timeline").scrollHeight;
+  window.chatThreads.drawComposer();
 }
 function renderCounts() {
   replace(
@@ -569,9 +620,9 @@ function renderCounts() {
       : []),
   );
 }
-function focusChatMessage(event) {
+function focusChatMessage(event, fromSubject = false) {
   const origin = [...$("timeline").children].find(
-    (row) => row.dataset.event === event && row.dataset.side === "message",
+    (row) => row.dataset.event === event && row.dataset.side === (fromSubject ? "reply" : "message"),
   );
   if (!origin) return false;
   navigate("chat");
@@ -2183,13 +2234,12 @@ async function switchRoom(id) {
   store.research = null;
   store.items = [];
   store.messages = [];
+  resetComposer();
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   $("search").value = "";
   $("kind").value = "";
-  $("message").value = "";
   $("research-bar").hidden = true;
   $("composer").hidden = true;
-  clearFile();
   renderCounts();
   renderCatalog();
   replace("timeline");
@@ -2225,10 +2275,9 @@ $("message").addEventListener("keydown", (e) => {
     $("composer").requestSubmit();
   }
 });
-let pending = null;
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (store.busy) return;
+  if (store.busy || !window.chatThreads.canCompose() || !window.chatThreads.quoteAvailable()) return;
   const text = $("message").value.trim(),
     file = $("attachment").files[0];
   if (!text && !file) {
@@ -2236,43 +2285,49 @@ $("composer").addEventListener("submit", async (e) => {
     return;
   }
   const room = store.room;
-  const input = [room, text, file?.name, file?.size, file?.lastModified].join(
-    "\u0000",
-  );
+  const epoch = composerEpoch;
+  const replyTo = window.chatThreads.draft()?.target;
+  const input = composerInput(text, file, replyTo);
   if (!pending || pending.input !== input)
     pending = { input, id: crypto.randomUUID() };
-  store.busy = true;
-  $("send").disabled = true;
-  $("send").textContent = uiText("发送中…", "Sending…");
+  const id = pending.id;
+  setComposerBusy(true);
   status("");
   try {
+    const attachment = file ? await attachmentData(file) : null;
+    if (epoch !== composerEpoch || !window.chatThreads.canCompose()) return;
     const result = await api(
       "/api/rooms/" + encodeURIComponent(room) + "/messages",
       "POST",
       {
-        id: pending.id,
-        text,
-        attachment: file ? await attachmentData(file) : null,
+        id, text, attachment,
+        ...(replyTo ? { reply_to: replyTo } : {}),
       },
     );
-    if (store.room === room) {
+    if (epoch !== composerEpoch) return;
+    const currentText = $("message").value.trim();
+    const currentFile = $("attachment").files[0];
+    if (composerInput(currentText, currentFile, window.chatThreads.draft()?.target) === input) {
       $("message").value = "";
       clearFile();
-      await reload();
-      if (typeof result.decision === "string") {
-        status(
-          {
-            silence: uiText("Aster 选择了沉默。", "Aster chose to stay silent."),
-            decline: uiText("Aster 谢绝了这次邀请。", "Aster declined the invitation."),
-            rest: uiText("Aster 选择休息。", "Aster chose to rest."),
-            wait: uiText("Aster 决定再等等。", "Aster decided to wait."),
-          }[result.decision] || "",
-        );
-      }
+      window.chatThreads.clear();
     }
     pending = null;
+    await reload();
+    if (epoch === composerEpoch && typeof result.decision === "string") {
+      status(
+        {
+          silence: uiText("Aster 选择了沉默。", "Aster chose to stay silent."),
+          decline: uiText("Aster 谢绝了这次邀请。", "Aster declined the invitation."),
+          rest: uiText("Aster 选择休息。", "Aster chose to rest."),
+          wait: uiText("Aster 决定再等等。", "Aster decided to wait."),
+        }[result.decision] || "",
+      );
+    }
   } catch (err) {
-    if (store.room === room)
+    if (epoch === composerEpoch) {
+      if (err.status === 400 && err.message === window.chatThreads.unavailableError)
+        window.chatThreads.invalidate(replyTo);
       status(
         err.status === 502
           ? uiText(
@@ -2281,10 +2336,9 @@ $("composer").addEventListener("submit", async (e) => {
           )
           : err.message,
       );
+    }
   } finally {
-    store.busy = false;
-    $("send").disabled = false;
-    $("send").textContent = uiText("发送 ↗", "Send ↗");
+    if (epoch === composerEpoch) setComposerBusy(false);
   }
 });
 $("add-room").onclick = () => $("room-dialog").showModal();

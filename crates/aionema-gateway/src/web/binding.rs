@@ -152,6 +152,7 @@ impl StudyModel for Backend {
             related: vec![],
             knowledge: vec![],
             chat: Some(ChatView {
+                thread: None,
                 pictures: Vec::new(),
                 plugin_hints: Vec::new(),
                 recall_target: None,

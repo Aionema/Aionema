@@ -280,6 +280,30 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
         .map(|l| l["text"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(replies, ["Assistant: Sky live", "Sky live"]);
+
+    // The text filter must also cover the directly quoted copy of an
+    // assistant line. Its inbound counterpart remains a distinct source.
+    command("enable");
+    let target = format!("chat/{room}/first");
+    let quote = |id: &str, from_subject: bool| {
+        host.post(
+            &format!("/api/rooms/{room}/messages"),
+            json!({"id":id,"text":"Which message?",
+                   "reply_to":{"event":target,"from_subject":from_subject}}),
+        )
+        .error_for_status()
+        .unwrap();
+        model.last_chat_context()
+    };
+    let filtered = quote("filtered-quote", true);
+    assert!(filtered["chat"]["referenced"].is_null());
+    assert_eq!(filtered["chat"]["thread"]["resolution"], "unavailable");
+    assert!(filtered["question"]["kind"]["reply_to"].is_null());
+    assert!(!filtered.to_string().contains("Assistant: Sky live"));
+    let member = quote("member-quote", false);
+    assert_eq!(member["chat"]["referenced"]["text"], "First?");
+    assert_eq!(member["chat"]["referenced"]["from_subject"], false);
+    assert!(!member.to_string().contains("Assistant: Sky live"));
 }
 
 fn observer(host: &Host) -> Value {

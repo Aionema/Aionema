@@ -3,6 +3,7 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["这条消息已无法引用，请重新选择。", "This message is no longer available to quote. Choose another message."],
     ["请填写模拟问题，最多 2048 个 UTF-8 字节。", "Enter a sample question of up to 2,048 UTF-8 bytes."],
     ["请选择一条图片消息。", "Select one picture message."],
     ["请选择最近 1 至 1000 张图片。", "Choose between 1 and 1,000 recent pictures."],

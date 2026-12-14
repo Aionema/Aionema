@@ -1,10 +1,12 @@
 //! Native chat ingestion, scoped media and the operator's read-only catalog.
 
 use super::*;
-use crate::{DialogueLine, EventKind, Learned, LearnedKind, MediaRef};
+use crate::dialogue::Transcript;
+use crate::{DialogueLine, EventKind, Learned, LearnedKind, LineRef, MediaRef, ReplyThread};
 use crate::{Receipt, Stage};
 use aionema_life::{Grant, Scope};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::Cursor;
 
 pub const MAX_MEDIA: usize = 2 * 1024 * 1024;
@@ -120,6 +122,40 @@ impl Snapshot {
     pub fn dialogue(&self, scope: &Scope) -> Vec<DialogueLine> {
         self.subject.dialogue_history(scope, None)
     }
+    /// Resolve a current, quotable line, including delivery confirmation for answers.
+    pub fn can_quote(&self, scope: &Scope, anchor: &LineRef) -> bool {
+        self.subject.grant(scope).is_some_and(|g| g.can_send)
+            && Transcript::new(&self.subject, scope, None).contains(anchor)
+    }
+
+    /// Rebuild a bounded same-room thread using the current source boundaries.
+    pub fn reply_thread(&self, scope: &Scope, anchor: &LineRef) -> Option<ReplyThread> {
+        self.subject.grant(scope)?;
+        Transcript::new(&self.subject, scope, None).review(anchor)
+    }
+
+    /// Only inbound image observations in the planner's window may be recalled
+    /// through a quote. An unresolved quote has an empty allowlist.
+    pub(in crate::store) fn reply_context_ids(&self, id: &str) -> Option<BTreeSet<String>> {
+        let e = self.event(id)?;
+        let EventKind::Message {
+            reply_to: Some(link),
+            ..
+        } = &e.kind
+        else {
+            return None;
+        };
+        let view = Transcript::new(&self.subject, &e.scope, Some(id));
+        let (history, _, _) = view.context(Some(link));
+        Some(
+            history
+                .into_iter()
+                .filter(|line| !line.from_subject && line.media.is_some())
+                .map(|line| line.event)
+                .collect(),
+        )
+    }
+
     pub fn reply_sources(&self, scope: &Scope, question: &str) -> Option<Vec<ReplySource>> {
         let subject = &self.subject;
         subject.grant(scope)?;
@@ -129,19 +165,8 @@ impl Snapshot {
         {
             return None;
         }
-        let hidden: std::collections::BTreeSet<_> = subject
-            .events
-            .values()
-            .filter(|e| e.scope == *scope)
-            .filter_map(|e| {
-                if let EventKind::Withdraw { question } = &e.kind {
-                    Some(question.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if hidden.contains(question) {
+        let view = Transcript::new(subject, scope, None);
+        if !view.has_source(question) {
             return None;
         }
         let trace = subject.trace();
@@ -153,17 +178,7 @@ impl Snapshot {
                 && matches!(&r.stage,Stage::Decision{choice,..} if choice.message().is_some())
         })?;
         let mut sources = vec![];
-        let mut displayed = std::collections::BTreeSet::new();
-        for id in &decision.evidence {
-            let Some(e) = subject
-                .event(id)
-                .filter(|e| e.scope == *scope && !hidden.contains(e.id.as_str()))
-            else {
-                continue;
-            };
-            if !displayed.insert(id) {
-                continue;
-            }
+        for e in view.display_sources(decision) {
             let (kind, display, message) = match &e.kind {
                 EventKind::Message { display, .. } => ("message", display.as_str(), true),
                 EventKind::Inherited { category, .. } | EventKind::Continued { category, .. } => {
@@ -172,7 +187,7 @@ impl Snapshot {
                 _ => continue,
             };
             sources.push(ReplySource {
-                event: id.clone(),
+                event: e.id.clone(),
                 speaker: display.into(),
                 kind: kind.into(),
                 text: e.text.clone(),
@@ -180,7 +195,7 @@ impl Snapshot {
                 picture_version: decision
                     .picture_evidence
                     .iter()
-                    .find(|p| &p.event == id)
+                    .find(|p| p.event == e.id)
                     .map(|p| p.version),
             });
         }
@@ -302,6 +317,17 @@ impl Ledger {
             }
             if let Some(link)=&input.reply_to {
                 if link.platform_message.len()>200 || link.event.as_ref().is_some_and(|id|s.event(id).is_none_or(|e|e.scope!=input.scope)){
+                    return Err(Error::InvalidEvent.into());
+                }
+                // Close the gap between the local quote picker and ingestion.
+                // Identical retries still use the original event comparison.
+                if matches!(input.scope.platform.as_str(), "console" | "bridge")
+                    && link.platform_message.starts_with("line:")
+                    && s.event(&input.id).is_none()
+                    && !link.event.as_ref().is_some_and(|event| s.can_quote(&input.scope, &LineRef {
+                        event: event.clone(), from_subject: link.to_subject,
+                    }))
+                {
                     return Err(Error::InvalidEvent.into());
                 }
             }

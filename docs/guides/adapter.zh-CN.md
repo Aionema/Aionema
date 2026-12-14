@@ -25,3 +25,27 @@
 重复投递同一入站消息只会交接一次出站行动。遇到未知回执，应通过平台确认后对账。原文、附件、学习证据和插件业务数据仍按账号、群聊或私聊及具体来源核对权限。群聊适配器凭据只能用于聊天与回执，管理台的资料目录、模型设置和研究控制另行授权。跨机器连接使用 TLS。
 
 [原生 QQ 与 Telegram 接入](platforms.zh-CN.md)
+
+<a id="reply-threads"></a>
+
+## 通过桥接提交显式引用
+
+`reply_to` 适用于源码开发版 `0.1.0-alpha.25`。当前公开下载版本为 `0.1.0-alpha.24`。
+
+在 `POST /gateway/messages` 中可选传入 `reply_to`。引用成员原话时，用该原话的 `/gateway/messages` 响应给出的完整 `event`，并设置 `from_subject: false`。引用主体回复时，使用产生该回复的入站消息的同一个完整 `event`，待原会话的平台投递经 `/gateway/receipts` 确认后设置 `from_subject: true`。适配器需要保留平台消息 ID 与恒宇事件及发言方的对应关系。
+
+```json
+{
+  "room": "ROOM_ID",
+  "id": "message-43",
+  "speaker": "user-18",
+  "display": "Mira",
+  "text": "今晚几点出发？",
+  "addressed": false,
+  "reply_to": {"event": "chat/ROOM_ID/message-42", "from_subject": false}
+}
+```
+
+引用只可指向同一已登记来源的可用消息。跨会话、未知、待确认或已撤回等不可用目标会返回 HTTP 4xx。没有可核验的引用目标时，可仅提交当前消息。原请求重投时保留同一个 `id` 和引用，宿主沿用原记录。复用已接收消息的 `id` 并指向另一个可用目标时，返回 HTTP 409。需要修改引用并发送新消息时，用新的平台消息编号。
+
+获准的外部规划使用当前消息和可用引用。同一来源内沿引用关系查找上文。引用主体已确认的回复可以触发点名规则，投递仍需通过现行授权和聊天节奏检查。[管理台查看话题](chat.zh-CN.md#reply-threads) · [原生平台引用与撤回](platforms.zh-CN.md#reply-threads)

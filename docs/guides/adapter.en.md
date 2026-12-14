@@ -25,3 +25,27 @@ When `action` is present, deliver its text and optional attachment to that conve
 Repeated ingress does not issue the same outbound action twice. Reconcile a lost acknowledgment using the platform's receipt. Access to original messages, attachments, learning evidence and plugin data still depends on the account, group or private conversation, and source. The adapter credential has no access to the learning catalog, model configuration or research controls. Use TLS when connecting across hosts.
 
 [Native QQ and Telegram adapters](platforms.en.md)
+
+<a id="reply-threads"></a>
+
+## Send an explicit reply through the bridge
+
+The `reply_to` field is available in the `0.1.0-alpha.25` development source. The current public download is `0.1.0-alpha.24`.
+
+Include optional `reply_to` in `POST /gateway/messages`. To quote a member’s message, use the full `event` returned by `/gateway/messages` for that message and set `from_subject: false`. To quote the Life’s reply, use the same full `event` for the inbound message that produced it. Set `from_subject: true` after confirming the reply’s platform delivery through `/gateway/receipts` for the original chat. Maintain the mapping from platform message IDs to Aionema events and their speaker side.
+
+```json
+{
+  "room": "ROOM_ID",
+  "id": "message-43",
+  "speaker": "user-18",
+  "display": "Mira",
+  "text": "What time are we leaving?",
+  "addressed": false,
+  "reply_to": {"event": "chat/ROOM_ID/message-42", "from_subject": false}
+}
+```
+
+The target must be an available message in the same registered source. An unavailable target, including a foreign, unknown, unconfirmed or withdrawn message, returns HTTP 4xx. If there is no verified target, the adapter can submit the current message on its own. Retry an unchanged request with the same `id` and quote to preserve the original record. Changing to another available quote on an accepted `id` returns HTTP 409. Use a new platform message ID for a new message or a different quote.
+
+The authorized external planner can use the current message and its quote. The direct target and history linked to the same root stay within that source. Quoting the Life’s confirmed reply can count as addressing it. Delivery remains subject to send authorization and chat pacing. [View threads in the console](chat.en.md#reply-threads) · [Native platform replies and recalls](platforms.en.md#reply-threads)

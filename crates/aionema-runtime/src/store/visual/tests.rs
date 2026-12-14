@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ReplyRef, store::chat::ChatInput};
+use crate::{Receipt, ReplyRef, store::chat::ChatInput};
 use aionema_life::Grant;
 
 mod rebuild;
@@ -249,6 +249,7 @@ fn visual_matches_rank_by_evidence_kind_and_respect_the_turn_horizon() {
     assert!(hits[2].similarity_milli.unwrap() > 990);
     assert!(hits[2].same_observation(&db.lookup_picture(KEY, &sc, "near").unwrap().unwrap()));
     let quoted = db.recall_pictures(KEY, &sc, "quote", None).unwrap();
+    assert_eq!(quoted.len(), 2);
     assert_eq!(quoted[1].event, "far");
     assert_eq!(quoted[1].match_kind, None);
     let related = db.similar_pictures(KEY, &sc, "turn").unwrap();
@@ -538,7 +539,7 @@ fn recall_uses_the_authorized_event_caption_and_never_looks_ahead() {
     let items = db.recall_pictures(KEY, &a, "q2", None).unwrap();
     assert_eq!(
         items.iter().map(|x| x.event.as_str()).collect::<Vec<_>>(),
-        ["q2", "photo", "again"]
+        ["q2", "photo"]
     );
     let snapshot = serde_json::to_string(&db.checkpoint().unwrap()).unwrap();
     assert!(!snapshot.contains("violet") && !snapshot.contains(KEY));

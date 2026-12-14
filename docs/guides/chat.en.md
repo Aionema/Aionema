@@ -60,6 +60,18 @@ Sign in as an authorized administrator. Select a group, direct chat or topic in 
 
 Authorized ordinary messages can still reach learning and external planning while replies are held or paused, so they can incur charges. Planning attempts include failures. **Known tokens** totals usage available from provider reports, and calls without complete usage are counted separately. After a source is withdrawn, the reply log and its usage totals exclude that message. Requests already sent and any charges follow the provider’s terms. [Platform receipts](platforms.en.md#participation) · [Synthetic verification](research.en.md#participation)
 
+<a id="reply-threads"></a>
+
+## Quote a message and view its reply thread
+
+These controls are available in the `0.1.0-alpha.25` development source. The current public download is `0.1.0-alpha.24`.
+
+1. In a local console chat, select **Quote** beside a member’s message or an Aster reply with confirmed delivery. Check the preview above the composer. **Remove quote** clears the reference and keeps your draft.
+2. Select **Send**. The target must still be available in the selected chat or topic. If it has been recalled, corrected, marked confidential or erased, select an available message or clear the quote before sending. In QQ and Telegram, use the reply action in the messaging client.
+3. Select the quote preview in the timeline to jump to the original message. Open **Related conversation** beside a related message or **Thread** beside its quote to see the **Selected message** and related messages in recorded order, up to 50 entries. Select **Find in chat** to return to a message in the current timeline.
+
+With an explicit reply, the authorized external planner can read its direct target and up to 12 related history lines. The host gives priority to the chain leading to the target, then fills remaining places with recent messages linked to the same root. Other discussions stay in the chat timeline. The planner’s input marks a missing or truncated thread. To identify a member who shares a display name, quote one of that member’s own messages. [Platform replies and recalls](platforms.en.md#reply-threads) · [Synthetic verification](research.en.md#reply-threads)
+
 <a id="visual-memory"></a>
 
 ## Ask Aster about a picture and find the original caption

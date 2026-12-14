@@ -122,6 +122,10 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
                     || personality::ordinary_message(e))
                 && row.at >= last
                 && row.at <= s.committed_at
+                && row.context_evidence_count.is_none_or(|n| {
+                    (1..=row.evidence.len()).contains(&n)
+                        && matches!(row.stage, Stage::Decision { .. } | Stage::Cancelled)
+                })
                 && row.picture_evidence.len() <= 3
                 && row.picture_evidence.iter().all(|p| {
                     p.version > 0

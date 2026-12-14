@@ -36,6 +36,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ![弦月和 Aster 的学习目录 · The two lives side by side](assets/screens/life-branches.png)
 
+**「那我们就在那里见吧。」** 群里已经聊起了天气，你引用 Aster 说的「去北坡观测站」，就能接着聊集合安排。在 `alpha.25` 源码版，点「相关话题」可以回看这段对话，随时跳回原话。[引用与话题](docs/guides/chat.zh-CN.md#reply-threads)
+
+**“See you there, then.”** The group has moved on to the weather. Quote Aster’s suggestion to meet at the North Ridge Observatory to pick up the plan again. In the `alpha.25` source build, open **Related conversation** to follow the exchange or jump back to the original message. [Replies and threads](docs/guides/chat.en.md#reply-threads)
+
 **「刚才那句怎么没回？」** 在 `alpha.25` 源码版，打开「发言记录」就能分清 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。你可以为整个人格设置聊天节奏，也能让眼前的会话暂时安静下来。[聊天节奏与发言记录](docs/guides/chat.zh-CN.md#participation)
 
 **“Why didn’t Aster reply?”** The `alpha.25` source build shows whether Aster chose silence, quiet hours held a reply or the platform has yet to confirm delivery. Set one pace for the whole life, or pause auto-replies in the current chat. [Chat pacing and reply logs](docs/guides/chat.en.md#participation)

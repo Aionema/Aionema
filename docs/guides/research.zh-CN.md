@@ -36,6 +36,23 @@ cargo test --locked -p aionema-gateway --test console participation::
 
 验证写权限时，分别检查同一个 LifeId 的版本、已撤销的登录、活动研究分支和模型在途期间的设置变更。研究会话仍在使用对应授权时，切换到另一个会话也无法修改日常全局节奏。关闭研究模式并刷新后再修改。[管理台用法](chat.zh-CN.md#participation) · [HTTP 合成用例](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="reply-threads"></a>
+
+## 核验显式引用与话题上下文
+
+在 `0.1.0-alpha.25` 开发源码运行以下用例。当前公开下载版本为 `0.1.0-alpha.24`。测试使用临时主体、回环模型和签名 OneBot 模拟事件。
+
+```sh
+cargo test --locked -p aionema-runtime --lib dialogue::
+cargo test --locked -p aionema-gateway --test console threads::
+```
+
+外部模型收到的 `chat.referenced` 是直接引用。`chat.history` 最多 12 条，在插入无关讨论后仍应保有引用链的可用上文。核对完整 `event`、`from_subject` 和原发言者 `speaker`。同一事件可有成员原话与已确认投递的主体回复两种记录。相同显示名的成员仍有各自的发言者 ID。
+
+`chat.thread.resolution` 为 `linked` 时引用链可用，`partial` 表示目标可用但上文有缺口，`unavailable` 表示目标不可用。`truncated` 标记超过历史上限。维护者也可通过管理员会话请求 `GET /api/rooms/{room}/thread?event=<event>&from_subject=<true|false>`，核对锚点和最多 50 条话题记录。
+
+用例复核跨会话、未知、待确认或已经擦除的目标被拒。同一请求重投沿用原记录，修改引用后复用原消息编号会冲突。签名 OneBot 撤回后的新消息仍可收件，外部上下文排除已撤回原文。[HTTP 合成用例](../../crates/aionema-gateway/tests/threads/mod.rs)
+
 <a id="visual-memory"></a>
 
 ## 复核图文回忆的来源和授权

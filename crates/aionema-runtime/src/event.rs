@@ -93,6 +93,14 @@ pub enum Gate {
     Relevant,
 }
 
+/// A member's message and its delivered answer share an event id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineRef {
+    pub event: String,
+    pub from_subject: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DialogueLine {
     pub event: String,
@@ -101,8 +109,28 @@ pub struct DialogueLine {
     pub display: String,
     pub at: i64,
     pub from_subject: bool,
+    /// Explicit quote, only when the target is visible in this view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<LineRef>,
+    /// The operator may inspect this historical line but cannot quote it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quote_unavailable: bool,
     pub text: String,
     pub media: Option<MediaRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyThread {
+    pub anchor: LineRef,
+    pub lines: Vec<DialogueLine>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadView {
+    /// "linked", "partial" (an earlier link is missing), or "unavailable".
+    pub resolution: String,
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +146,8 @@ pub struct ChatView {
     pub recall_target: Option<RecallTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referenced: Option<DialogueLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadView>,
     pub history: Vec<DialogueLine>,
     pub learned: Vec<Learned>,
 }
@@ -146,6 +176,19 @@ pub struct Context {
 }
 
 impl Context {
+    /// Keep direction separate from event-level erasure dependencies.
+    pub(crate) fn reply_evidence(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        if let Some(chat) = &self.chat {
+            for line in chat.history.iter().chain(&chat.referenced) {
+                if line.from_subject && !ids.contains(&line.event) {
+                    ids.push(line.event.clone());
+                }
+            }
+        }
+        ids
+    }
+
     pub fn evidence(&self) -> Vec<String> {
         let mut ids = vec![self.question.id.clone()];
         if let Some(persona) = &self.persona {
@@ -404,6 +447,10 @@ pub struct Trace {
     pub reconciled: bool,
     /// Identifiers of the exact authorized observations used at this stage.
     pub evidence: Vec<String>,
+    /// Length of the decision's original context before personality state
+    /// dependencies were appended. Images are checked separately at settlement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_evidence_count: Option<usize>,
     /// A question and its delivered answer share an event id. Only these
     /// answers were actually present in the decision's conversation history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

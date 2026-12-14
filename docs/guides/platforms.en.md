@@ -50,6 +50,16 @@ Recognized platform mentions and replies directed at the bot count as addressed 
 
 A signed OneBot recall withdraws the source message and its derived evidence and removes the associated reply-log entry. Model requests already sent and any charges follow the provider’s terms. The receipt for a previously sent reply establishes its own delivery status.
 
+<a id="reply-threads"></a>
+
+## Quote a message in QQ or Telegram
+
+Explicit reply-thread context is available in the `0.1.0-alpha.25` development source. The current public download is `0.1.0-alpha.24`.
+
+Use the reply action in the messaging client to select a message. The host reads the platform message ID from a OneBot `reply` segment or Telegram’s `reply_to_message`. Within the same registered account, chat and topic, it resolves member quotes against received messages and Life replies against confirmed platform receipts. A reply to the Life can count as addressing it. Open **Related conversation** in the console to inspect resolved quotes.
+
+If the quoted message never reached the host, was recalled, or is no longer accessible, the new platform message can still be received. The planner can read the new message and receives an unavailable status for the quote. Redelivery preserves the original message and send outcome. A signed OneBot recall withdraws the target and its derived evidence, so existing quotes can no longer expose the withdrawn text. [Console reply controls](chat.en.md#reply-threads) · [Generic bridge quote field](adapter.en.md#reply-threads)
+
 ## Verify without accounts
 
 ```sh

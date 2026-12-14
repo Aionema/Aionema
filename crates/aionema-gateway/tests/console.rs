@@ -866,6 +866,7 @@ mod life_archive;
 mod participation;
 mod platforms;
 mod speaker;
+mod threads;
 
 #[test]
 fn operator_jobs_show_separate_layers_and_governance_erases_sticker_data() {

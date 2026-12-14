@@ -21,6 +21,7 @@
     <link rel="stylesheet" href="/visual-memory.css" />
     <link rel="stylesheet" href="/visual-edits.css" />
     <link rel="stylesheet" href="/participation.css" />
+    <link rel="stylesheet" href="/threads.css" />
     <link rel="stylesheet" href="/appearance.css" />
     <script defer src="/locale.js"></script>
     <script defer src="/errors.js"></script>
@@ -29,6 +30,7 @@
     <script defer src="/visual-edits.js"></script>
     <script defer src="/visual-memory.js"></script>
     <script defer src="/model-tasks.js"></script>
+    <script defer src="/threads.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/plugins.js"></script>
     <script defer src="/archive-review.js"></script>
@@ -226,6 +228,10 @@
                 aria-live="polite"
               ></div>
               <form id="composer" class="composer">
+                <div id="thread-quote" class="thread-quote" hidden>
+                  <div id="thread-quote-content" aria-live="polite"></div>
+                  <button type="button" class="quiet" id="thread-quote-cancel">取消引用</button>
+                </div>
                 <label class="sr" for="message">聊天消息</label
                 ><textarea
                   id="message"
@@ -789,6 +795,18 @@
       <h2 id="sources-title">这条回答的依据</h2>
       <p id="sources-scope" class="meta"></p>
       <div id="sources-list"></div>
+    </dialog>
+    <dialog id="thread-dialog" aria-labelledby="thread-title">
+      <header class="thread-dialog-head">
+        <h2 id="thread-title" tabindex="-1">相关话题</h2>
+        <form method="dialog" class="dialog-close">
+          <button aria-label="关闭话题">×</button>
+        </form>
+      </header>
+      <p class="meta" id="thread-room"></p>
+      <p class="meta" id="thread-feedback" role="status" tabindex="-1"></p>
+      <p class="meta" id="thread-truncated" hidden>为便于查看，此处显示所选消息和最近的相关消息。</p>
+      <ol id="thread-lines" class="thread-lines"></ol>
     </dialog>
     <dialog
       id="learning-settings-dialog"

@@ -20,6 +20,7 @@ mod plugins;
 mod reflection;
 mod research;
 mod social;
+mod threads;
 mod visual_memory;
 use aionema_runtime::store::chat::{ChatInput, MAX_MEDIA};
 use aionema_runtime::store::editor::EditorIdentity;
@@ -392,6 +393,7 @@ struct SendMessage {
     id: String,
     text: String,
     attachment: Option<String>,
+    reply_to: Option<aionema_runtime::LineRef>,
 }
 async fn conversation(
     State(app): State<App>,
@@ -636,7 +638,7 @@ async fn send(
         let id = event_id(&scope, &x.id)?;
         let input = ChatInput {
             platform_fingerprint: None,
-            reply_to: None,
+            reply_to: threads::quote(&ledger, &scope, &id, x.reply_to)?,
             platform_media: None,
             id: id.clone(),
             scope: scope.clone(),
@@ -766,6 +768,7 @@ struct BridgeMessage {
     addressed: bool,
     platform_time: Option<i64>,
     attachment: Option<String>,
+    reply_to: Option<aionema_runtime::LineRef>,
 }
 #[derive(Default)]
 struct Handoff(Option<Action>);
@@ -791,18 +794,23 @@ async fn ingress(
         }
         let id = event_id(&scope, &x.id)?;
         let source_request = matches!(x.text.trim(), "/source" | "/源码");
+        let reply_to = threads::quote(&ledger, &scope, &id, x.reply_to)?;
+        let addressed = x.addressed
+            || scope.audience == Audience::Direct
+            || source_request
+            || reply_to.as_ref().is_some_and(|link| link.to_subject);
         let listeners = plugins::Batch::incoming(&app, &ledger);
         let inserted = ledger.receive_chat(
             ChatInput {
                 platform_fingerprint: None,
-                reply_to: None,
+                reply_to,
                 platform_media: None,
                 id: id.clone(),
                 scope: scope.clone(),
                 speaker: x.speaker,
                 display: x.display,
                 text: x.text,
-                addressed: x.addressed || scope.audience == Audience::Direct || source_request,
+                addressed,
                 platform_time: x.platform_time,
                 attachment: decode(x.attachment)?,
             },
@@ -913,6 +921,7 @@ pub fn router(app: App) -> Router {
             .merge(model_tasks::routes())
             .merge(model_tuning::routes())
             .merge(participation::routes())
+            .merge(threads::routes())
             .merge(visual_memory::routes())
             .merge(personality::routes())
             .merge(plugins::routes())
@@ -987,6 +996,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/model-tuning.js"),
+                )
+            }),
+        )
+        .route(
+            "/threads.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/threads.css"),
+                )
+            }),
+        )
+        .route(
+            "/threads.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/threads.js"),
                 )
             }),
         )

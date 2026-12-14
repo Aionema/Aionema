@@ -936,6 +936,64 @@ mod enabled {
     }
 
     #[test]
+    fn a_recalled_parent_does_not_hide_unrelated_replies_via_state_only_dependencies() {
+        struct Delivered;
+        impl Sender for Delivered {
+            fn send(&mut self, _: &Action) -> Receipt {
+                Receipt::Delivered("synthetic-answer".into())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(&dir.path().join("life"), false);
+        configure(&mut db, 0, Some(HASH)).unwrap();
+        observe(&mut db, "root", "The old plan.");
+        let mut comment = message(&room(), "comment", "That sounds good.");
+        if let EventKind::Message { reply_to, .. } = &mut comment.kind {
+            *reply_to = Some(ReplyRef {
+                platform_message: "1".into(),
+                event: Some("root".into()),
+                to_subject: false,
+            });
+        }
+        db.observe(comment, &NOW).unwrap();
+        db.recall_chat(
+            Event {
+                kind: EventKind::Withdraw {
+                    question: "root".into(),
+                },
+                ..message(&room(), "recall", "cancel")
+            },
+            &NOW,
+        )
+        .unwrap();
+        observe(&mut db, "next", "What time is it?");
+        let mut remote = planner(&db, "next");
+        db.decide_with_binding("next", Some(1), &NOW, &mut remote)
+            .unwrap();
+        let lease = db.acquire(100, &NOW).unwrap();
+        db.dispatch("next", &lease, &NOW, &mut Delivered).unwrap();
+        let state = db.snapshot().unwrap();
+        let line = |event: &str, from_subject| crate::LineRef {
+            event: event.into(),
+            from_subject,
+        };
+        assert!(!state.can_quote(&room(), &line("comment", false)));
+        assert!(state.can_quote(&room(), &line("next", true)));
+        let sources = state.reply_sources(&room(), "next").unwrap();
+        assert_eq!(
+            sources.iter().map(|s| s.event.as_str()).collect::<Vec<_>>(),
+            ["next"]
+        );
+        let decision = state
+            .trace()
+            .iter()
+            .find(|r| r.event == "next" && matches!(r.stage, Stage::Decision { .. }))
+            .unwrap();
+        assert_eq!(decision.context_evidence_count, Some(1));
+        assert_eq!(decision.evidence, ["next", "comment"]);
+    }
+
+    #[test]
     fn source_corrections_withdrawals_and_holds_rebuild_the_allowed_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = start(&dir.path().join("life"), false);

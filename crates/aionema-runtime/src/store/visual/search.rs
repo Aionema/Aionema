@@ -279,6 +279,14 @@ impl Ledger {
         if similar && digest.is_none() {
             return Ok(vec![]);
         }
+        // A lexical match, shared image digest or cosine hit must not bring
+        // an unrelated conversation back into a deliberately quoted thread.
+        // The operator's independent picture search keeps its room-wide scope.
+        let thread = if !similar && reply_to.is_some() {
+            s.reply_context_ids(id)
+        } else {
+            None
+        };
         let referenced = reply_to
             .as_ref()
             .filter(|link| !similar && !link.to_subject)
@@ -337,6 +345,12 @@ impl Ledger {
         let mut selected = Vec::new();
         let sources = Sources::new(&s.subject);
         while let Some(row) = rows.next()? {
+            if let Some(allowed) = &thread {
+                let candidate: String = row.get(0)?;
+                if candidate != id && !allowed.contains(&candidate) {
+                    continue;
+                }
+            }
             let Some(mut item) = read_item(row, &sources, scope)? else {
                 continue;
             };

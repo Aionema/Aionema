@@ -433,22 +433,46 @@ impl Library {
         speaker: &str,
         query: &PersonalQuery,
     ) -> Vec<Learned> {
+        self.personal_recall_where(scope, speaker, query, |_| true)
+    }
+
+    /// Apply a source filter before ranking and limiting personal recall.
+    pub fn personal_recall_where(
+        &self,
+        scope: &Scope,
+        speaker: &str,
+        query: &PersonalQuery,
+        allowed: impl Fn(&Learned) -> bool,
+    ) -> Vec<Learned> {
         if !self.settings().category(query.kind).use_catalog {
             return vec![];
         }
         let mut rows = self.all(scope);
-        rows.retain(|v| query.matches(v, speaker));
+        rows.retain(|v| query.matches(v, speaker) && allowed(v));
         rows.sort_by_key(|v| (std::cmp::Reverse(v.at), &v.id));
         rows.into_iter().take(6).cloned().collect()
     }
 
     pub fn recall(&self, scope: &Scope, speaker: &str, text: &str) -> Vec<Learned> {
+        self.recall_where(scope, speaker, text, |_| true)
+    }
+
+    /// Apply a source filter before ranking and limiting catalog recall.
+    pub fn recall_where(
+        &self,
+        scope: &Scope,
+        speaker: &str,
+        text: &str,
+        allowed: impl Fn(&Learned) -> bool,
+    ) -> Vec<Learned> {
         if let Some(personal) = PersonalQuery::parse(text) {
             // A standalone catalog has no authenticated display-name history.
             return personal
                 .resolve([])
                 .speaker(speaker)
-                .map_or_else(Vec::new, |id| self.personal_recall(scope, id, &personal));
+                .map_or_else(Vec::new, |id| {
+                    self.personal_recall_where(scope, id, &personal, allowed)
+                });
         }
         let query = text.to_lowercase();
         let matches = |v: &Learned| {
@@ -492,7 +516,7 @@ impl Library {
         };
         let mut known = self.all(scope);
         let settings = self.settings();
-        known.retain(|v| settings.category(v.kind).use_catalog && matches(v) > 0);
+        known.retain(|v| settings.category(v.kind).use_catalog && allowed(v) && matches(v) > 0);
         known.sort_by_key(|v| {
             (
                 std::cmp::Reverse(matches(v)),

@@ -36,6 +36,23 @@ Distinguish a planner’s decline, a platform rejection and an uncertain receipt
 
 Check write authorization against the LifeId, policy version, revoked logins, and active research session. Also test a policy change while a model request is in flight. Moving to a different chat while the research grant is active still blocks writes to the daily Life-wide policy. Close research mode and refresh before changing it. [Console controls](chat.en.md#participation) · [Synthetic HTTP tests](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="reply-threads"></a>
+
+## Verify explicit replies and thread context
+
+Run these tests in the `0.1.0-alpha.25` development source. The current public download is `0.1.0-alpha.24`. The fixtures use temporary Lives, a loopback model, and signed mock OneBot events.
+
+```sh
+cargo test --locked -p aionema-runtime --lib dialogue::
+cargo test --locked -p aionema-gateway --test console threads::
+```
+
+In the external planner payload, inspect `chat.referenced` for the direct target. `chat.history` contains up to 12 lines and should retain available ancestors when unrelated discussion intervenes. Compare the full `event`, `from_subject` and original `speaker`. A member’s message and the Life’s confirmed reply can share one event ID. Members with the same display name have separate speaker IDs.
+
+`chat.thread.resolution` is `linked` for a resolved chain, `partial` for an available target with a gap in its ancestry, or `unavailable` when the target cannot be used. `truncated` indicates that the history limit was reached. With an administrator session, request `GET /api/rooms/{room}/thread?event=<event>&from_subject=<true|false>` to verify the anchor and up to 50 thread entries.
+
+The fixtures check rejection of foreign, unknown, unconfirmed and erased targets. An unchanged retry preserves the original record. Reusing the message ID with a different anchor conflicts. A new OneBot message can still be received after a signed recall, and the planner context excludes the withdrawn source. [Synthetic HTTP tests](../../crates/aionema-gateway/tests/threads/mod.rs)
+
 <a id="visual-memory"></a>
 
 ## Check visual recall and source permissions

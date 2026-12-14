@@ -1,3 +1,6 @@
+mod thread;
+pub(crate) use thread::Transcript;
+
 use super::*;
 use aionema_memory::learning::{Basis, Observation, PersonalQuery};
 
@@ -7,7 +10,7 @@ impl Subject {
     pub(super) fn resolve_person(
         query: &PersonalQuery,
         e: &Event,
-        history: &[DialogueLine],
+        history: &Transcript<'_>,
     ) -> RecallTarget {
         let EventKind::Message {
             display, reply_to, ..
@@ -22,12 +25,9 @@ impl Subject {
             .filter(|r| !r.to_subject)
             .and_then(|r| r.event.as_ref())
         {
-            if let Some(line) = history
-                .iter()
-                .find(|line| !line.from_subject && line.scope == e.scope && line.event == *id)
-            {
+            if let Some((line, name)) = history.speakers().find(|(line, _)| line.id == *id) {
                 if let named @ RecallTarget::Named { .. } =
-                    query.resolve([(line.speaker.as_str(), line.display.as_str())])
+                    query.resolve([(line.speaker.as_str(), name)])
                 {
                     return named;
                 }
@@ -35,16 +35,15 @@ impl Subject {
         }
         query.resolve(
             history
-                .iter()
-                .filter(|line| !line.from_subject && line.scope == e.scope)
-                .map(|line| (line.speaker.as_str(), line.display.as_str()))
+                .speakers()
+                .map(|(line, name)| (line.speaker.as_str(), name))
                 .chain(std::iter::once((e.speaker.as_str(), display.as_str()))),
         )
     }
 
     pub(super) fn chat_invitation(&self, e: &Event, at: i64) -> bool {
         if let Some(query) = PersonalQuery::parse(&e.text) {
-            let history = self.dialogue_history(&e.scope, Some(&e.id));
+            let history = Transcript::new(self, &e.scope, Some(&e.id));
             let target = Self::resolve_person(&query, e, &history);
             return target.speaker(&e.speaker).is_some_and(|speaker| {
                 !self
@@ -205,114 +204,7 @@ impl Subject {
 
     /// The transcript contains observed messages and replies with a delivery receipt.
     pub fn dialogue_history(&self, scope: &Scope, before: Option<&str>) -> Vec<DialogueLine> {
-        let mut lines = vec![];
-        let mut replies = BTreeMap::new();
-        let hidden: std::collections::BTreeSet<_> = self
-            .events
-            .values()
-            .filter_map(|e| match &e.kind {
-                EventKind::Withdraw { question } if e.scope == *scope => Some(question.as_str()),
-                _ => None,
-            })
-            .collect();
-        // A later reply may quote OCR long after its source has fallen out
-        // of the history window. Follow decision evidence in trace order, but
-        // leave delivered messages intact in the operator's transcript.
-        let mut restricted = std::collections::BTreeSet::new();
-        let mut hidden_answers = std::collections::BTreeSet::new();
-        if before.is_some() {
-            for id in hidden
-                .iter()
-                .copied()
-                .chain(self.social.holds.keys().map(String::as_str))
-                .chain(self.social.superseded.keys().map(String::as_str))
-            {
-                if self.event(id).is_some_and(|e| {
-                    e.scope == *scope && matches!(e.kind, EventKind::Message { media: Some(_), .. })
-                }) {
-                    restricted.insert(id);
-                }
-            }
-        }
-        for row in &self.trace {
-            if before == Some(&row.event) && row.stage == Stage::Observed {
-                break;
-            }
-            if hidden.contains(row.event.as_str()) || restricted.contains(row.event.as_str()) {
-                continue;
-            }
-            let Some(e) = self.event(&row.event).filter(|e| e.scope == *scope) else {
-                continue;
-            };
-            let EventKind::Message { display, media, .. } = &e.kind else {
-                continue;
-            };
-            if before.is_some()
-                && (crate::social::is_knowledge_command(&e.text)
-                    || crate::store::plugins::command(&e.text).is_some())
-            {
-                continue;
-            }
-            match &row.stage {
-                Stage::Observed => lines.push(DialogueLine {
-                    event: e.id.clone(),
-                    scope: scope.clone(),
-                    speaker: e.speaker.clone(),
-                    display: display.clone(),
-                    at: row.at,
-                    from_subject: false,
-                    text: e.text.clone(),
-                    media: media.clone(),
-                }),
-                Stage::Decision { choice, .. } => {
-                    if (before.is_some() && row.outdated_picture)
-                        || row
-                            .evidence
-                            .iter()
-                            .any(|id| restricted.contains(id.as_str()))
-                        || row
-                            .reply_evidence
-                            .iter()
-                            .any(|id| hidden_answers.contains(id.as_str()))
-                    {
-                        hidden_answers.insert(row.event.as_str());
-                        continue;
-                    }
-                    replies.insert(&e.id, choice);
-                }
-                Stage::Receipt(Receipt::Delivered(_)) => {
-                    if before.is_some() && self.used_elsewhere(&e.id) {
-                        continue;
-                    }
-                    if let Some(choice) = replies.remove(&e.id) {
-                        if let Some(text) = choice.message() {
-                            let media = match choice {
-                                Choice::Sticker { digest, .. } => self
-                                    .library
-                                    .all(scope)
-                                    .into_iter()
-                                    .filter_map(|x| x.media.as_ref())
-                                    .find(|m| m.digest == *digest)
-                                    .cloned(),
-                                _ => None,
-                            };
-                            lines.push(DialogueLine {
-                                event: e.id.clone(),
-                                scope: scope.clone(),
-                                speaker: self.birth.life_id.to_string(),
-                                display: self.birth.profile.name.clone(),
-                                at: row.at,
-                                from_subject: true,
-                                text: text.into(),
-                                media,
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        lines
+        Transcript::new(self, scope, before).all(before.is_none())
     }
 }
 

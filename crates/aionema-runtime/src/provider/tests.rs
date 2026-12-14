@@ -406,6 +406,7 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
             history: vec![],
             learned: vec![],
             referenced: None,
+            thread: None,
             recall_target: None,
         }),
     };
