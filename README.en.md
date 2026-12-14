@@ -12,6 +12,8 @@
 
 **Preview 0.1.0-alpha.24** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [Deployment guide](docs/guides/deploy.en.md)
 
+**“Why didn’t Aster reply?”** The `alpha.25` source build shows whether Aster chose silence, quiet hours held a reply or the platform has yet to confirm delivery. Set one pace for the whole life, or pause auto-replies in the current chat. [Chat pacing and reply logs](docs/guides/chat.en.md#participation)
+
 **Changed models and want to find old pictures?** Choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
 
 **“The poster said seven. Why did Aster remember nine?”** Correct the text on a research branch and preview what Aster would see. Review the changes before applying them to daily chat. The original picture and caption stay intact. [Correct visual memory](docs/guides/chat.en.md#visual-corrections)
@@ -26,7 +28,7 @@
 
 **One life across conversations.** A good moment in a private chat can shape Aster’s mood in a group. One personality state spans the conversations, while access to their original messages follows source permissions. Choose models, learning settings and plugins once per LifeId.
 
-**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.24 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.25 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
 
 ## A conversation that leaves a record
 

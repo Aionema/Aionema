@@ -728,7 +728,7 @@ impl Ledger {
         }
         let personality = base.subject.personality_version(&topic.scope);
         let basis = model.personality_basis().cloned();
-        base.check_personality_basis(id, expected, basis.as_ref())?;
+        base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
         let ctx = Attention::context(&base.subject, topic, at);
         super::editor::writable(&self.connection, &ctx.question.scope, at)?;
         let control = base.subject.control_feedback(id);
@@ -743,8 +743,11 @@ impl Ledger {
             self.change(clock, "claim_hooks", |tx, state, at| {
                 super::editor::writable(tx, &topic.scope, at)?;
                 state.active()?;
-                state.check_personality_basis(id, expected, model.personality_basis())?;
-                if state.revision != base.revision || model.personality_basis() != basis.as_ref() {
+                state.check_planning_basis(tx, id, expected, model.personality_basis())?;
+                if (state.revision != base.revision
+                    && !Self::participation_only(tx, base.revision)?)
+                    || model.personality_basis() != basis.as_ref()
+                {
                     return Err(StoreError::Stale);
                 }
                 let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
@@ -780,12 +783,14 @@ impl Ledger {
             super::editor::writable(tx, &ctx.question.scope, at)?;
             state.active()?;
             if hooks {
-                // The verified basis predates our claim by exactly one revision.
-                if state.revision != quote_revision {
+                // Only delivery restrictions may change between claim and reservation.
+                if state.revision != quote_revision
+                    && !Self::participation_only(tx, quote_revision)?
+                {
                     return Err(StoreError::Stale);
                 }
             } else {
-                state.check_personality_basis(id, expected, model.personality_basis())?;
+                state.check_planning_basis(tx, id, expected, model.personality_basis())?;
             }
             if model.personality_basis() != basis.as_ref() {
                 return Err(StoreError::Stale);
@@ -836,7 +841,8 @@ impl Ledger {
         // reservation before sending any context to the generation endpoint.
         let allowed = if basis.is_some() {
             let snapshot = self.snapshot()?;
-            snapshot.revision == reserved_revision
+            (snapshot.revision == reserved_revision
+                || Self::participation_only(&self.connection, reserved_revision)?)
                 && model.personality_basis() == basis.as_ref()
                 && snapshot.lifecycle == Lifecycle::Active
                 && clock.now() < topic.deadline

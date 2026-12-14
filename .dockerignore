@@ -30,6 +30,8 @@
 !crates/aionema-gateway/web/life-archive.js
 !crates/aionema-gateway/web/life-branches.js
 !crates/aionema-gateway/web/learning-settings.js
+!crates/aionema-gateway/web/participation.js
+!crates/aionema-gateway/web/participation.css
 !crates/aionema-gateway/web/plugins.js
 !sdk/
 !sdk/maibot/

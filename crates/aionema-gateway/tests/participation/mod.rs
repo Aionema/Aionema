@@ -1,0 +1,635 @@
+//! Daily participation through the console, an authenticated bridge, and local OneBot HTTP.
+use super::bindings::{Endpoint, activate_initial};
+use super::platforms::{qq, signed_qq};
+use super::*;
+use axum::{Json, Router, extract::State, routing::post};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
+use tokio::sync::oneshot;
+
+const MODEL: &str = "participation-fixture";
+
+fn accepted(response: Response) -> Value {
+    let status = response.status();
+    let body = response.text().unwrap();
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn bridge_room(host: &Host, name: &str, topic: Option<&str>, direct: bool) -> String {
+    accepted(host.post(
+        "/api/rooms",
+        json!({
+            "platform":"bridge","account":"rhythm","conversation":name,"topic":topic,"direct":direct
+        }),
+    ))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn path(room: &str) -> String {
+    format!("/api/rooms/{room}/participation")
+}
+
+fn read(host: &Host, room: &str) -> Value {
+    accepted(host.get(&path(room)))
+}
+
+fn configure(view: &Value, policy: &Value) -> Value {
+    json!({"action":"configure","life":view["life"],"version":view["version"],"policy":policy})
+}
+
+fn pause(view: &Value, minutes: u32) -> Value {
+    json!({"action":"pause","life":view["life"],"version":view["status"]["pause_version"],"minutes":minutes})
+}
+
+fn ingress(host: &Host, room: &str, id: &str, content: &str, addressed: bool) -> Value {
+    host.bridge(
+        "/gateway/messages",
+        json!({"room":room,"id":id,"speaker":"001","display":"Mira","text":content,"addressed":addressed}),
+    )
+}
+
+fn confirm(host: &Host, room: &str, id: &str) -> Value {
+    host.bridge(
+        "/gateway/receipts",
+        json!({"room":room,"id":id,"receipt":format!("accepted-{id}")}),
+    )
+}
+
+fn delivered(host: &Host, room: &str, id: &str, content: &str, addressed: bool) -> Value {
+    let response = ingress(host, room, id, content, addressed);
+    assert_eq!(response["status"], "uncertain", "{response}");
+    assert_eq!(response["action"]["text"], format!("{MODEL} live"));
+    assert_eq!(
+        confirm(host, room, id)["status"]["delivered"],
+        format!("accepted-{id}")
+    );
+    response["event"].clone()
+}
+
+fn record<'a>(view: &'a Value, event: &Value) -> &'a Value {
+    let mut matching = view["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["event"] == *event);
+    let row = matching
+        .next()
+        .unwrap_or_else(|| panic!("missing {event} in {view}"));
+    assert!(matching.next().is_none(), "multiple records for {event}");
+    row
+}
+
+fn held(view: &Value, event: &Value, reason: &str) {
+    let row = record(view, event);
+    assert_eq!(row["kind"], "chat");
+    assert_eq!(row["planner"], "external");
+    assert_eq!(row["decision"], "reply");
+    assert_eq!(row["outcome"], "held");
+    assert_eq!(row["reason"], reason);
+    assert_eq!(row["tokens"], 16);
+}
+
+fn transcript(host: &Host, room: &str) -> Value {
+    accepted(host.get(&format!("/api/rooms/{room}/messages")))["messages"].clone()
+}
+
+fn external(host: &Host, room: &str) -> Endpoint {
+    let model = Endpoint::with_learning(MODEL, vec![]);
+    model.install(host, MODEL);
+    activate_initial(host, room, MODEL);
+    model
+}
+
+#[test]
+fn group_cooldown_preserves_planning_and_inbox_and_exempts_explicit_mentions() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let group = bridge_room(&host, "star-club", None, false);
+    let direct = bridge_room(&host, "star-club", None, true);
+    let model = external(&host, &group);
+    let initial = read(&host, &group);
+    assert_eq!(initial["life"], host.info()["life"]);
+    assert_eq!(initial["room"], group);
+    assert_eq!(
+        initial["policy"],
+        json!({
+            "group_mode":"open","group_interval_seconds":0,"direct_interval_seconds":0,
+            "group_daily_limit":0,"quiet":null
+        })
+    );
+    let mut policy = initial["policy"].clone();
+    policy["group_interval_seconds"] = json!(3600);
+    policy["direct_interval_seconds"] = json!(3600);
+    accepted(host.post(&path(&group), configure(&initial, &policy)));
+
+    delivered(&host, &group, "opening", "The telescope is ready.", false);
+    let text = "The observing log is on the table.";
+    let response = ingress(&host, &group, "held", text, false);
+    assert!(response["action"].is_null(), "{response}");
+    assert_eq!(model.count(), 2);
+    assert_eq!(model.last_chat_context()["question"]["text"], text);
+    let event = response["event"].clone();
+    let group_view = read(&host, &group);
+    held(&group_view, &event, "cooldown");
+    assert_eq!(record(&group_view, &event)["addressed"], false);
+    assert!(
+        transcript(&host, &group)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| { line["event"] == event && line["text"] == text })
+    );
+
+    let duplicate = ingress(&host, &group, "held", text, false);
+    assert_eq!(duplicate["event"], event);
+    assert!(duplicate["action"].is_null());
+    assert_eq!(model.count(), 2);
+    assert_eq!(read(&host, &group)["records"], group_view["records"]);
+    let mention = delivered(&host, &group, "mention", "Could you check the chart?", true);
+    let mention_input = model.last_chat_context();
+    let history = mention_input["chat"]["history"].as_array().unwrap();
+    assert!(history.iter().any(|line| line["text"] == text));
+
+    let first_dm = delivered(
+        &host,
+        &direct,
+        "opening",
+        "My private observing note.",
+        false,
+    );
+    let second_dm = ingress(&host, &direct, "held", "A second private note.", false);
+    assert!(second_dm["action"].is_null());
+    assert_eq!(model.count(), 5);
+
+    let group_view = read(&host, &group);
+    assert_eq!(record(&group_view, &mention)["addressed"], true);
+    assert_eq!(record(&group_view, &mention)["outcome"], "delivered");
+    assert_eq!(group_view["status"]["today_unaddressed"], 1);
+    assert_eq!(
+        group_view["today"],
+        json!({"messages":3,"planning":3,"delivered":2,"held":1,"uncertain":0,"known_tokens":48,"unmetered":0})
+    );
+    let direct_view = read(&host, &direct);
+    held(&direct_view, &second_dm["event"], "cooldown");
+    assert_eq!(record(&direct_view, &first_dm)["addressed"], true);
+    assert_eq!(
+        direct_view["today"],
+        json!({"messages":2,"planning":2,"delivered":1,"held":1,"uncertain":0,"known_tokens":32,"unmetered":0})
+    );
+    assert!(
+        group_view["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["event"] != first_dm)
+    );
+    assert!(
+        direct_view["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["event"] != event)
+    );
+}
+
+#[test]
+fn life_policy_covers_future_rooms_and_daily_quota_spans_only_topics_in_the_same_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let room = bridge_room(&host, "sky-survey", Some("north"), false);
+    let model = external(&host, &room);
+    let initial = read(&host, &room);
+    let mut policy = initial["policy"].clone();
+    policy["group_daily_limit"] = json!(1);
+    let request = configure(&initial, &policy);
+    let saved = accepted(host.post(&path(&room), request.clone()));
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["operator"], "deployer");
+    assert!(saved["updated_at"].as_i64().unwrap() > 0);
+
+    let sibling = bridge_room(&host, "sky-survey", Some("south"), false);
+    let other = bridge_room(&host, "another-survey", Some("south"), false);
+    for candidate in [&sibling, &other] {
+        let view = read(&host, candidate);
+        assert_eq!(view["life"], saved["life"]);
+        assert_eq!(view["version"], saved["version"]);
+        assert_eq!(view["policy"], policy);
+        assert_eq!(view["records"], json!([]));
+    }
+    assert_eq!(host.post(&path(&sibling), request).status(), 409);
+
+    let first = delivered(&host, &room, "same-id", "The north field is clear.", false);
+    let blocked = ingress(
+        &host,
+        &sibling,
+        "same-id",
+        "The south field is clear.",
+        false,
+    );
+    assert!(blocked["action"].is_null());
+    let mention = delivered(
+        &host,
+        &sibling,
+        "mention",
+        "Check the southern chart?",
+        true,
+    );
+    let allowed = delivered(&host, &other, "same-id", "Another group is ready.", false);
+    assert_eq!(model.count(), 4);
+
+    let north = read(&host, &room);
+    assert_eq!(record(&north, &first)["outcome"], "delivered");
+    assert_eq!(north["records"].as_array().unwrap().len(), 1);
+    assert_eq!(north["today"]["planning"], 1);
+    assert_eq!(north["today"]["delivered"], 1);
+    assert_eq!(north["today"]["known_tokens"], 16);
+    let south = read(&host, &sibling);
+    held(&south, &blocked["event"], "daily_limit");
+    assert_eq!(record(&south, &mention)["outcome"], "delivered");
+    assert_eq!(south["records"].as_array().unwrap().len(), 2);
+    assert_eq!(south["today"]["planning"], 2);
+    assert_eq!(south["today"]["delivered"], 1);
+    assert_eq!(south["today"]["known_tokens"], 32);
+    assert_eq!(south["status"]["today_unaddressed"], 1);
+    let other = read(&host, &other);
+    assert_eq!(record(&other, &allowed)["outcome"], "delivered");
+    assert_eq!(other["records"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn pause_is_durable_and_scoped_and_reconciles_an_already_handed_off_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let room = bridge_room(&host, "paused-room", None, false);
+    let other = bridge_room(&host, "open-room", None, false);
+    let model = external(&host, &room);
+    let pending = ingress(
+        &host,
+        &room,
+        "pending",
+        "An answer may already be on its way.",
+        true,
+    );
+    assert_eq!(pending["status"], "uncertain");
+    assert_eq!(pending["action"]["text"], format!("{MODEL} live"));
+    let before = read(&host, &room);
+    assert_eq!(record(&before, &pending["event"])["outcome"], "uncertain");
+    assert_eq!(before["today"]["uncertain"], 1);
+    assert_eq!(before["today"]["delivered"], 0);
+    let paused = accepted(host.post(&path(&room), pause(&before, 10)));
+    assert_eq!(paused["status"]["reason"], "paused");
+    assert_ne!(
+        paused["status"]["pause_version"],
+        before["status"]["pause_version"]
+    );
+    assert!(paused["status"]["paused_until"].as_i64().unwrap() > paused["now"].as_i64().unwrap());
+    assert_eq!(host.post(&path(&room), pause(&before, 0)).status(), 409);
+    assert!(read(&host, &other)["status"]["paused_until"].is_null());
+
+    drop(host);
+    let host = Host::start(dir.path());
+    let restored = read(&host, &room);
+    assert_eq!(restored["life"], before["life"]);
+    assert_eq!(
+        restored["status"]["paused_until"],
+        paused["status"]["paused_until"]
+    );
+    assert_eq!(restored["records"], paused["records"]);
+    assert_eq!(
+        confirm(&host, &room, "pending")["status"]["delivered"],
+        "accepted-pending"
+    );
+    assert_eq!(
+        confirm(&host, &room, "pending")["status"]["delivered"],
+        "accepted-pending"
+    );
+    let duplicate = ingress(
+        &host,
+        &room,
+        "pending",
+        "An answer may already be on its way.",
+        true,
+    );
+    assert!(duplicate["action"].is_null());
+    assert_eq!(model.count(), 1);
+
+    let blocked = ingress(&host, &room, "paused", "A new invitation.", true);
+    assert!(blocked["action"].is_null());
+    delivered(
+        &host,
+        &other,
+        "paused",
+        "This source can still speak.",
+        false,
+    );
+    assert_eq!(model.count(), 3);
+    let current = read(&host, &room);
+    held(&current, &blocked["event"], "paused");
+    assert_eq!(current["today"]["uncertain"], 0);
+    assert_eq!(current["today"]["delivered"], 1);
+    assert_eq!(record(&current, &pending["event"])["outcome"], "delivered");
+    let resumed = accepted(host.post(&path(&room), pause(&current, 0)));
+    assert!(resumed["status"]["paused_until"].is_null());
+    delivered(&host, &room, "resumed", "The source has resumed.", false);
+    assert_eq!(model.count(), 4);
+}
+
+#[test]
+fn participation_writes_require_current_daily_admin_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let state = host.info();
+    let room = state["rooms"][0]["id"].as_str().unwrap();
+    let other = bridge_room(&host, "separate-source", None, false);
+    let current = read(&host, &other);
+    let mut policy = current["policy"].clone();
+    policy["group_mode"] = json!("addressed");
+    let update = configure(&current, &policy);
+    assert_eq!(
+        host.client
+            .post(format!("{}{}", host.url, path(&other)))
+            .bearer_auth(BRIDGE)
+            .header("x-aionema-request", "console")
+            .json(&update)
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    host.send(room, "research-source", "我会把蓝色星图带到集合点", None);
+    accepted(host.post(
+        &format!("/api/rooms/{room}/research/start"),
+        json!({"experiment":"participation-contrast"}),
+    ));
+    assert_eq!(host.post(&path(&other), update.clone()).status(), 409);
+    let research = read(&host, room);
+    assert_eq!(host.post(&path(room), pause(&research, 10)).status(), 409);
+    assert_eq!(
+        host.post(&format!("/api/rooms/{room}/research/close"), json!({}))
+            .status(),
+        204
+    );
+
+    let rotated = accepted(host.post(&path(&other), update));
+    let issued = Command::new(env!("CARGO_BIN_EXE_aionema"))
+        .args(["admin", "add", "rhythm-editor"])
+        .env("AIONEMA_DATA", dir.path())
+        .output()
+        .unwrap();
+    assert!(issued.status.success());
+    let token = String::from_utf8(issued.stdout).unwrap();
+    let cookie = host.login(token.split_whitespace().last().unwrap());
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_aionema"))
+            .args(["admin", "revoke", "rhythm-editor"])
+            .env("AIONEMA_DATA", dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        host.client
+            .post(format!("{}{}", host.url, path(&other)))
+            .header("cookie", cookie)
+            .header("x-aionema-request", "console")
+            .json(&configure(&rotated, &current["policy"]))
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(read(&host, room)["policy"], policy);
+}
+
+struct Gate {
+    entered: mpsc::Sender<()>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+#[derive(Clone, Default)]
+struct Script {
+    planned: Arc<AtomicUsize>,
+    attempted: Arc<AtomicUsize>,
+    gate: Option<Arc<Gate>>,
+}
+
+async fn reply(State(script): State<Script>, Json(body): Json<Value>) -> Json<Value> {
+    script.planned.fetch_add(1, Ordering::Relaxed);
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    if let Some(gate) = &script.gate {
+        let release = gate.release.lock().unwrap().take();
+        if let Some(release) = release {
+            gate.entered.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(6), release)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+    let result = if input["question"]["text"] == "Decline this invitation." {
+        json!({"choice":"decline"})
+    } else {
+        json!({"choice":"reply","text":format!("{MODEL} live")})
+    };
+    Json(json!({
+        "model":MODEL,
+        "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":result.to_string()}}],
+        "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}
+    }))
+}
+
+async fn send_group(State(script): State<Script>, Json(body): Json<Value>) -> Json<Value> {
+    script.attempted.fetch_add(1, Ordering::Relaxed);
+    match body["message"][0]["data"]["id"].as_str() {
+        Some("2") => Json(json!({"status":"failed","retcode":100,"data":null})),
+        Some("3") => Json(json!({"status":"ok","retcode":0,"data":{}})),
+        other => panic!("unexpected OneBot send for {other:?}"),
+    }
+}
+
+struct Service {
+    url: String,
+    script: Script,
+    stop: Option<oneshot::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Service {
+    fn start(gate: Option<Gate>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let script = Script {
+            gate: gate.map(Arc::new),
+            ..Script::default()
+        };
+        let routes = Router::new()
+            .route("/v1/chat/completions", post(reply))
+            .route("/send_group_msg", post(send_group))
+            .with_state(script.clone());
+        let (stop, closed) = oneshot::channel();
+        let worker = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, routes)
+                        .with_graceful_shutdown(async {
+                            let _ = closed.await;
+                        })
+                        .await
+                        .unwrap();
+                });
+        });
+        Self {
+            url,
+            script,
+            stop: Some(stop),
+            worker: Some(worker),
+        }
+    }
+
+    fn install(&self, host: &Host, room: &str) {
+        accepted(host.post(
+            "/api/profiles",
+            json!({"name":MODEL,"config":{"provider":"openai_compatible","model":MODEL,
+                "base_url":format!("{}/v1",self.url),"max_output_tokens":768},"key":"synthetic-private-key"}),
+        ));
+        activate_initial(host, room, MODEL);
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.stop.take().unwrap().send(());
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+#[test]
+fn model_decline_and_platform_rejection_and_uncertainty_are_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::start(None);
+    let host = Host::with_env(
+        dir.path(),
+        &[
+            ("AIONEMA_ONEBOT_API_BASE", service.url.clone()),
+            ("AIONEMA_ONEBOT_SELF_ID", "42".into()),
+            (
+                "AIONEMA_ONEBOT_SECRET",
+                "synthetic-onebot-signing-secret".into(),
+            ),
+        ],
+    );
+    let room = accepted(host.post(
+        "/api/rooms",
+        json!({"platform":"onebot","account":"42","conversation":"77"}),
+    ));
+    let room = room["id"].as_str().unwrap();
+    service.install(&host, room);
+
+    let decline = accepted(signed_qq(&host, qq(1, json!("Decline this invitation."))));
+    assert!(decline["accepted"].as_bool().unwrap());
+    assert_eq!(service.script.attempted.load(Ordering::Relaxed), 0);
+    let rejected = accepted(signed_qq(&host, qq(2, json!("Try the rejected send."))));
+    assert!(rejected["status"]["rejected"].is_string());
+    let update = qq(3, json!("Try the unconfirmed send."));
+    let unknown = accepted(signed_qq(&host, update.clone()));
+    assert_eq!(unknown["status"], "uncertain");
+    assert_eq!(accepted(signed_qq(&host, update))["media"], "redelivery");
+    assert_eq!(service.script.planned.load(Ordering::Relaxed), 3);
+    assert_eq!(service.script.attempted.load(Ordering::Relaxed), 2);
+    let view = read(&host, room);
+    let declined = record(&view, &decline["event"]);
+    assert_eq!(declined["planner"], "external");
+    assert_eq!(declined["decision"], "decline");
+    assert_eq!(record(&view, &rejected["event"])["outcome"], "rejected");
+    assert_eq!(record(&view, &unknown["event"])["outcome"], "uncertain");
+    assert_eq!(
+        view["today"],
+        json!({"messages":3,"planning":3,"delivered":0,"held":0,"uncertain":1,"known_tokens":48,"unmetered":0})
+    );
+}
+
+#[test]
+fn permission_change_while_external_planning_is_in_flight_vetoes_handoff() {
+    change_during_planning(false);
+}
+
+#[test]
+fn participation_change_does_not_invalidate_the_active_text_hook_pipeline() {
+    change_during_planning(true);
+}
+
+fn change_during_planning(with_hooks: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let room = bridge_room(&host, "race-room", None, false);
+    let (entered, waiting) = mpsc::channel();
+    let (release, blocked) = oneshot::channel();
+    let service = Service::start(Some(Gate {
+        entered,
+        release: Mutex::new(Some(blocked)),
+    }));
+    service.install(&host, &room);
+
+    if with_hooks {
+        let list = || accepted(host.get("/api/plugins?q=demo.hooks"));
+        if list()["python"] != true {
+            return;
+        }
+        let demo = json!({
+            "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/hooks/manifest.json")).unwrap(),
+            "code":include_str!("../../../../sdk/python/examples/hooks/plugin.py"),
+        });
+        assert_eq!(host.post("/api/plugins/import", demo).status(), 204);
+        for action in ["install", "enable"] {
+            let item = &list()["items"][0];
+            let update = json!({"action":action,"key":item["key"],"version_token":item["version_token"],"confirm":true});
+            assert_eq!(host.post("/api/plugins/manage", update).status(), 204);
+        }
+    }
+
+    let view = read(&host, &room);
+    let content = "A live proposal while group participation is being changed.";
+    std::thread::scope(|thread| {
+        let turn = thread.spawn(|| ingress(&host, &room, "racing", content, false));
+        waiting.recv_timeout(Duration::from_secs(4)).unwrap();
+        let mut policy = view["policy"].clone();
+        policy["group_mode"] = json!("silent");
+        let saved = host.post(&path(&room), configure(&view, &policy));
+        release.send(()).unwrap();
+        assert_eq!(accepted(saved)["policy"], policy);
+        let response = turn.join().unwrap();
+        assert!(response["action"].is_null(), "{response}");
+        let live = read(&host, &room);
+        let row = record(&live, &response["event"]);
+        let reason = row["reason"].as_str().unwrap();
+        assert!(
+            matches!(reason, "settings_changed" | "group_silent"),
+            "{row}"
+        );
+        held(&live, &response["event"], reason);
+        assert_eq!(live["today"]["planning"], 1);
+        assert_eq!(live["today"]["delivered"], 0);
+        assert_eq!(live["today"]["uncertain"], 0);
+        assert!(
+            transcript(&host, &room)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|line| line["text"] == content)
+        );
+    });
+    assert_eq!(service.script.planned.load(Ordering::Relaxed), 1);
+}

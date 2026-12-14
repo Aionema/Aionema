@@ -371,6 +371,8 @@ pub enum Stage {
     Answered,
     EvidenceChanged,
     SendDenied,
+    /// A completed plan was withheld at an automatic reply boundary.
+    ParticipationHeld(crate::store::participation::Reason),
     Decision {
         choice: Choice,
         input_bytes: usize,
@@ -394,6 +396,12 @@ pub struct Trace {
     /// Generation of the local room consent at observation time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personality_version: Option<i64>,
+    /// Last relevant participation change at message observation. Zero is the original policy.
+    #[serde(default, skip_serializing_if = "crate::is_zero_version")]
+    pub participation_revision: i64,
+    /// A lookup resolved an earlier attempt without another handoff.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconciled: bool,
     /// Identifiers of the exact authorized observations used at this stage.
     pub evidence: Vec<String>,
     /// A question and its delivered answer share an event id. Only these

@@ -79,6 +79,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
         }
     }
     validation::scopes(&serde_json::to_value(&s.subject)?, s.grants())?;
+    s.verify_participation(db, head)?;
     let (at, retired): (i64, bool) = db.query_row(
         "SELECT j.at,EXISTS(SELECT 1 FROM journal WHERE operation='terminate' AND revision<=?1)
         FROM journal j JOIN native_history h ON j.revision=h.revision WHERE j.revision=?1",
@@ -110,6 +111,15 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
         let e = s.event(&row.event).ok_or(StoreError::Format)?;
         require(
             row.personality_version.is_none()
+                && (row.participation_revision == 0
+                    || (row.stage == Stage::Observed
+                        && personality::ordinary_message(e)
+                        && (2..=s.participation.observation_revision(e))
+                            .contains(&row.participation_revision)))
+                && (!row.reconciled
+                    || matches!(row.stage, Stage::Receipt(crate::Receipt::Delivered(_))))
+                && (!matches!(row.stage, Stage::ParticipationHeld(_))
+                    || personality::ordinary_message(e))
                 && row.at >= last
                 && row.at <= s.committed_at
                 && row.picture_evidence.len() <= 3

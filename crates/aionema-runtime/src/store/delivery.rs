@@ -158,6 +158,13 @@ impl Ledger {
                 Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
                 return Ok((None, true));
             }
+            if let Some(reason) = state.participation_hold(id, at) {
+                state
+                    .subject
+                    .log(at, id, Stage::ParticipationHeld(reason), queued.evidence);
+                Self::record_delivery(tx, id, &DeliveryStatus::Suppressed)?;
+                return Ok((None, true));
+            }
             Self::record_delivery(tx, id, &DeliveryStatus::Uncertain)?;
             state
                 .subject
@@ -197,6 +204,11 @@ impl Ledger {
             let status = if let Some((stage, evidence)) = state.subject.block_delivery(&queued, at)
             {
                 state.subject.log(at, id, stage, evidence);
+                DeliveryStatus::Suppressed
+            } else if let Some(reason) = state.participation_hold(id, at) {
+                state
+                    .subject
+                    .log(at, id, Stage::ParticipationHeld(reason), queued.evidence);
                 DeliveryStatus::Suppressed
             } else {
                 let receipt = sender.send(&queued.action);
@@ -243,6 +255,7 @@ impl Ledger {
                 Stage::Receipt(Receipt::Delivered(reference.clone())),
                 evidence,
             );
+            state.subject.trace.last_mut().unwrap().reconciled = true;
             let status = DeliveryStatus::Delivered(reference);
             Self::record_delivery(tx, id, &status)?;
             Ok((Some(status), true))

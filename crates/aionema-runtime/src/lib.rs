@@ -217,6 +217,8 @@ impl Subject {
         };
         self.trace.push(Trace {
             disabled_learning,
+            participation_revision: 0,
+            reconciled: false,
             reply_evidence: Vec::new(),
             picture_evidence: Vec::new(),
             outdated_picture: false,

@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="/model-tuning.css" />
     <link rel="stylesheet" href="/visual-memory.css" />
     <link rel="stylesheet" href="/visual-edits.css" />
+    <link rel="stylesheet" href="/participation.css" />
     <link rel="stylesheet" href="/appearance.css" />
     <script defer src="/locale.js"></script>
     <script defer src="/errors.js"></script>
@@ -34,6 +35,7 @@
     <script defer src="/life-archive.js"></script>
     <script defer src="/life-branches.js"></script>
     <script defer src="/learning-settings.js"></script>
+    <script defer src="/participation.js"></script>
   </head>
   <body>
     <a class="skip" id="skip" href="#token">跳到登录表单</a>
@@ -204,6 +206,12 @@
               </button>
               <button id="chat-learning-settings" type="button" hidden>
                 学习设置
+              </button>
+              <button id="chat-participation-settings" type="button" aria-haspopup="dialog" hidden>
+                聊天节奏
+              </button>
+              <button id="chat-participation-records" type="button" aria-haspopup="dialog" hidden>
+                发言记录
               </button>
               <button id="model-shortcut" class="pill"></button>
             </div>
@@ -839,6 +847,121 @@
           </button>
         </div>
       </form>
+    </dialog>
+    <dialog id="participation-dialog" aria-labelledby="participation-title">
+      <form method="dialog" class="dialog-close">
+        <button aria-label="关闭聊天参与">×</button>
+      </form>
+      <h2 id="participation-title" tabindex="-1">聊天参与</h2>
+      <p class="meta" id="participation-scope"></p>
+      <div class="participation-toolbar">
+        <div class="participation-sections" role="group" aria-label="聊天参与页面">
+          <button type="button" id="participation-open-settings" aria-controls="participation-settings" aria-pressed="true">聊天节奏</button>
+          <button type="button" id="participation-open-records" aria-controls="participation-records" aria-pressed="false">发言记录</button>
+        </div>
+        <button type="button" id="participation-refresh">刷新</button>
+      </div>
+      <p id="participation-feedback" class="meta participation-feedback" role="status" tabindex="-1"></p>
+      <section id="participation-settings" aria-labelledby="participation-current-title" hidden>
+        <div class="participation-current">
+          <div class="participation-section-head">
+            <h3 id="participation-current-title">本会话当前状态</h3>
+            <p class="participation-badge" id="participation-availability"></p>
+          </div>
+          <dl id="participation-current-detail" class="participation-facts"></dl>
+          <form id="participation-pause-form" class="participation-actions">
+            <label for="participation-pause-duration">暂停时长</label>
+            <select id="participation-pause-duration">
+              <option value="15">15 分钟</option>
+              <option value="60" selected>1 小时</option>
+              <option value="240">4 小时</option>
+              <option value="1440">24 小时</option>
+            </select>
+            <button type="submit" id="participation-pause">暂停自动回复</button>
+          </form>
+          <button type="button" id="participation-resume" hidden>提前恢复</button>
+        </div>
+        <p class="meta participation-note">
+          节奏和暂停只限制普通自动回复。获准的新消息仍可用于学习和模型规划，模型调用可能产生费用。跳过的回复不会补发。
+        </p>
+        <form id="participation-policy-form">
+          <div class="participation-section-head">
+            <h3>主体聊天节奏</h3>
+            <p class="meta" id="participation-version"></p>
+          </div>
+          <p class="meta">保存后，所有现有和未来的会话共用这套设置。显式插件命令和系统命令照常处理。</p>
+          <p id="participation-readonly" class="meta" hidden>主体已暂停，当前可查看设置和发言记录。</p>
+          <fieldset id="participation-policy-controls" class="participation-policy-controls">
+            <legend class="sr">聊天节奏设置</legend>
+            <div class="participation-policy-grid">
+              <fieldset class="participation-fieldset">
+                <legend>群聊节奏</legend>
+                <label>自动回复方式
+                  <select name="groupMode">
+                    <option value="open">可主动接话</option>
+                    <option value="addressed">仅被点名时回复</option>
+                    <option value="silent">暂停普通群聊自动回复</option>
+                  </select>
+                </label>
+                <label>主动接话间隔（秒）
+                  <input name="groupInterval" type="number" min="0" max="3600" step="1" required />
+                </label>
+                <label>每天主动接话上限
+                  <input name="groupLimit" type="number" min="0" max="10000" step="1" required />
+                </label>
+                <p class="meta">同一群的各话题合计，按 UTC 日计数。填 0 表示不限。</p>
+              </fieldset>
+              <fieldset class="participation-fieldset">
+                <legend>私聊节奏</legend>
+                <label>自动回复间隔（秒）
+                  <input name="directInterval" type="number" min="0" max="3600" step="1" required />
+                </label>
+                <p class="meta">填 0 表示不限。</p>
+              </fieldset>
+            </div>
+            <fieldset class="participation-fieldset">
+              <legend>免打扰时段</legend>
+              <label class="participation-check">
+                <input name="quietEnabled" type="checkbox" aria-controls="participation-quiet-fields" />启用免打扰
+              </label>
+              <div id="participation-quiet-fields" hidden>
+                <div class="participation-quiet-times">
+                  <label>开始
+                    <input name="quietStart" type="time" required />
+                  </label>
+                  <label>结束
+                    <input name="quietEnd" type="time" required />
+                  </label>
+                  <label>固定 UTC 偏移
+                    <select name="quietOffset"></select>
+                  </label>
+                </div>
+                <p class="meta">结束早于开始时，时段延续到次日。固定偏移全年适用。</p>
+                <div class="participation-actions">
+                  <label class="participation-check">
+                    <input name="quietGroups" type="checkbox" />仅群聊
+                  </label>
+                  <label class="participation-check">
+                    <input name="quietMentions" type="checkbox" />群内被点名时可回复
+                  </label>
+                </div>
+              </div>
+            </fieldset>
+            <div class="participation-actions participation-policy-actions">
+              <button type="button" id="participation-defaults">恢复内置默认</button>
+              <button type="submit" id="participation-save" class="primary">保存设置</button>
+            </div>
+          </fieldset>
+        </form>
+      </section>
+      <section id="participation-records" aria-labelledby="participation-today-title" hidden>
+        <h3 id="participation-today-title">本会话今日用量 · UTC</h3>
+        <dl id="participation-today" class="participation-today"></dl>
+        <p class="meta">规划次数包含未成功发出的请求。仅汇总服务已报告的 Token 用量。</p>
+        <h3>最近 50 条决策与回执</h3>
+        <ol id="participation-record-list" class="participation-record-list"></ol>
+        <p class="meta" id="participation-record-empty" hidden>本会话还没有发言记录。</p>
+      </section>
     </dialog>
     <dialog id="archive-review-dialog" aria-labelledby="archive-review-title">
       <form method="dialog" class="dialog-close">

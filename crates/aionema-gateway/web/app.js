@@ -397,6 +397,7 @@ async function reload() {
   $("add-model").disabled = true;
   $("profile-list").inert = $("binding-history").inert = true;
   document.dispatchEvent(new Event("aionema-plugins-context"));
+  document.dispatchEvent(new Event("aionema-participation-context"));
   if ($("ethos-dialog").open) $("ethos-dialog").close();
   personality.reset();
   $("life-branches-open").hidden = true;
@@ -474,6 +475,7 @@ async function reload() {
   store.dailyReady = true;
   const locked = !canManageLife();
   $("chat-learning-settings").disabled = $("library-learning-settings").disabled = locked;
+  document.dispatchEvent(new Event("aionema-participation-context"));
   $("add-model").disabled = locked;
   $("profile-list").inert = $("binding-history").inert = locked;
   if (store.view === "plugins")
@@ -566,6 +568,16 @@ function renderCounts() {
         ]
       : []),
   );
+}
+function focusChatMessage(event) {
+  const origin = [...$("timeline").children].find(
+    (row) => row.dataset.event === event && row.dataset.side === "message",
+  );
+  if (!origin) return false;
+  navigate("chat");
+  origin.focus({ preventScroll: true });
+  origin.scrollIntoView({ block: "center", behavior: "instant" });
+  return true;
 }
 function renderCatalog() {
   const query = $("search").value.trim().toLocaleLowerCase();
@@ -3837,15 +3849,7 @@ async function showSources(line) {
             uiText("定位原消息", "Go to original message"),
             () => {
               $("sources-dialog").close();
-              navigate("chat");
-              const origin = [...$("timeline").children].find(
-                (v) =>
-                  v.dataset.event === s.event && v.dataset.side === "message",
-              );
-              if (origin) {
-                origin.focus({ preventScroll: true });
-                origin.scrollIntoView({ block: "center", behavior: "instant" });
-              }
+              if (!focusChatMessage(s.event)) navigate("chat");
             },
             "source-link",
           ),

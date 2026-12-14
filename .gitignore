@@ -57,6 +57,8 @@
 !/crates/aionema-gateway/web/life-archive.js
 !/crates/aionema-gateway/web/life-branches.js
 !/crates/aionema-gateway/web/learning-settings.js
+!/crates/aionema-gateway/web/participation.js
+!/crates/aionema-gateway/web/participation.css
 !/crates/aionema-gateway/web/plugins.js
 !/sdk/
 !/sdk/maibot/
@@ -84,6 +86,8 @@
 !/docs/guides/plugins.zh-CN.md
 !/crates/aionema-gateway/tests/
 !/crates/aionema-gateway/tests/console.rs
+!/crates/aionema-gateway/tests/participation/
+!/crates/aionema-gateway/tests/participation/mod.rs
 !/crates/aionema-gateway/tests/visual/
 !/crates/aionema-gateway/tests/visual/mod.rs
 !/crates/aionema-gateway/tests/visual/rebuild.rs

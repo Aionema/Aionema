@@ -211,6 +211,8 @@
     ["the operator login is revoked", "当前登录授权已被撤销，请重新登录。"],
     ["close this room's research session before modifying mainline state", "请先关闭此会话的研究分支，再修改主线。"],
     ["invalid research authorization", "研究授权无效。"],
+    ["invalid participation policy", "请检查聊天间隔、每日上限和免打扰时段。"],
+    ["invalid reply pause", "暂停时间可设为 1 至 1440 分钟，设为 0 可提前恢复。"],
     ["close the open experiment before switching", "请先关闭当前实验，再切换。"],
     ["the conversation has no catalog items to edit", "该会话暂无可编辑的学习条目。"],
     ["the conversation has no catalog items or pictures to edit", "该会话暂无可编辑的学习条目或图片。"],

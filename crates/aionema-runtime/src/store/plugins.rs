@@ -16,6 +16,27 @@ pub struct Observation {
 }
 
 impl Ledger {
+    /// Validate a reserved chat hook against a single read snapshot. Pacing
+    /// controls only constrain handoff and do not change the hook's inputs.
+    pub fn chat_hook_current(
+        &self,
+        life: LifeId,
+        id: &str,
+        revision: i64,
+        clock: &impl Clock,
+    ) -> Result<bool> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        if state.birth().life_id != life
+            || !state.allows_chat_hooks(id)
+            || (state.revision() != revision && !Self::participation_only(&tx, revision)?)
+        {
+            return Ok(false);
+        }
+        let event = state.event(id).ok_or(StoreError::Stale)?;
+        Ok(!editor::locked(&tx, &event.scope, clock.now())?)
+    }
+
     /// Resolve a queued reference only while the original observation is
     /// still usable. Re-enabling a source cannot revive an earlier grant.
     pub fn plugin_observation(
@@ -306,7 +327,7 @@ impl Ledger {
         self.change_in_room(clock, "plugin_result", &scope, |tx, state, at| {
             state.active()?;
             editor::writable(tx, &scope, at)?;
-            if state.revision != claim.revision
+            if (state.revision != claim.revision && !Self::participation_only(tx, claim.revision)?)
                 || state.birth().life_id != claim.life
                 || !allowed(&state.subject, &scope, id, &claim.plugin)
                 || claim

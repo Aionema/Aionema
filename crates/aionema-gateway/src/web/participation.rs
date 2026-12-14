@@ -1,0 +1,320 @@
+//! Life-wide reply policy and a single-room projection of the native trace.
+//! No message text, draft, adapter handle or provider response is returned here.
+use super::*;
+use aionema_life::LifeId;
+use aionema_runtime::{
+    Stage, TokenUsage,
+    store::{
+        Snapshot,
+        participation::{Policy, Reason},
+        plugins::command,
+    },
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Change {
+    Configure {
+        life: LifeId,
+        version: i64,
+        policy: Policy,
+    },
+    Pause {
+        life: LifeId,
+        version: i64,
+        minutes: u32,
+    },
+}
+
+#[derive(Default, Serialize)]
+struct Today {
+    messages: u64,
+    planning: u64,
+    delivered: u64,
+    held: u64,
+    uncertain: u64,
+    known_tokens: u64,
+    unmetered: u64,
+}
+
+#[derive(Serialize)]
+struct Record<'a> {
+    event: &'a str,
+    at: i64,
+    addressed: bool,
+    kind: &'static str,
+    planner: &'static str,
+    decision: Option<&'static str>,
+    outcome: &'static str,
+    reason: Option<Reason>,
+    tokens: Option<u64>,
+    #[serde(skip)]
+    request_at: Option<i64>,
+    #[serde(skip)]
+    outcome_at: i64,
+}
+
+fn day(at: i64) -> i64 {
+    at.div_euclid(86_400_000)
+}
+
+fn usage(usage: &TokenUsage) -> Option<u64> {
+    usage
+        .total
+        .or_else(|| usage.input?.checked_add(usage.output?))
+}
+
+impl Record<'_> {
+    fn observe(&mut self, stage: &Stage, at: i64) {
+        let outcome = match stage {
+            Stage::Observed
+            | Stage::Imported
+            | Stage::Nominated
+            | Stage::Topic { .. }
+            | Stage::Coalesced => return,
+            Stage::ModelRequested => {
+                self.planner = "external";
+                self.request_at = Some(at);
+                "planning"
+            }
+            Stage::PluginRequested => {
+                self.planner = "plugin";
+                "planning"
+            }
+            Stage::Decision {
+                choice, model_call, ..
+            } => {
+                if let Some(call) = model_call {
+                    self.planner = "external";
+                    self.request_at.get_or_insert(at);
+                    self.tokens = usage(&call.usage);
+                } else if self.planner == "none" {
+                    self.planner = match self.kind {
+                        "plugin" => "plugin",
+                        "control" => "control",
+                        _ => "local",
+                    };
+                }
+                self.decision = Some(match choice {
+                    Choice::Reply(_) => "reply",
+                    Choice::Sticker { .. } => "sticker",
+                    Choice::Decline => "decline",
+                    Choice::Silence => "silence",
+                    Choice::Rest => "rest",
+                    Choice::Wait => "wait",
+                });
+                if choice.message().is_some() {
+                    "queued"
+                } else {
+                    "no_decision"
+                }
+            }
+            Stage::DiscardedModelCall(call) => {
+                self.planner = "external";
+                self.request_at.get_or_insert(at);
+                self.tokens = usage(&call.usage);
+                "changed"
+            }
+            Stage::ParticipationHeld(reason) => {
+                self.reason = Some(*reason);
+                "held"
+            }
+            Stage::Dispatching | Stage::Receipt(Receipt::Unknown) => "uncertain",
+            Stage::Receipt(Receipt::Delivered(_)) => "delivered",
+            Stage::Receipt(Receipt::Rejected(_)) => "rejected",
+            Stage::DecisionUnavailable => "unavailable",
+            Stage::Gated => "gated",
+            Stage::Expired => "expired",
+            Stage::Answered => "answered",
+            Stage::EvidenceChanged => "changed",
+            Stage::Cancelled | Stage::Withdrawn => "cancelled",
+            Stage::Budget(_) => "budget",
+            Stage::SendDenied => "suppressed",
+        };
+        self.outcome_at = at;
+        self.outcome = outcome;
+    }
+
+    fn count(&self, today: &mut Today, now: i64) {
+        if day(self.at) == day(now) {
+            today.messages += 1;
+        }
+        // An unknown receipt can later be reconciled. Count only the current
+        // outcome for an event, never both the handoff and its confirmation.
+        if day(self.outcome_at) == day(now) {
+            match self.outcome {
+                "delivered" => today.delivered += 1,
+                "held" => today.held += 1,
+                "uncertain" => today.uncertain += 1,
+                _ => {}
+            }
+        }
+        if self.request_at.is_some_and(|at| day(at) == day(now)) {
+            today.planning += 1;
+            if let Some(tokens) = self.tokens {
+                today.known_tokens = today.known_tokens.saturating_add(tokens);
+            } else {
+                today.unmetered += 1;
+            }
+        }
+    }
+}
+
+fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'a>>) {
+    let withdrawn: BTreeSet<_> = s
+        .trace()
+        .iter()
+        .filter_map(|row| {
+            if row.stage != Stage::Observed {
+                return None;
+            }
+            let event = s.event(&row.event)?;
+            match &event.kind {
+                EventKind::Withdraw { question } if event.scope == *scope => {
+                    Some(question.as_str())
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let mut records: Vec<Record<'_>> = Vec::new();
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in s.trace() {
+        let id = row.event.as_str();
+        if let Some(&i) = index.get(id) {
+            // A later receipt resolves the original handoff. Its accounting
+            // date stays with that attempt even if confirmation came tomorrow.
+            let at = if row.reconciled {
+                records[i].outcome_at
+            } else {
+                row.at
+            };
+            records[i].observe(&row.stage, at);
+            continue;
+        }
+        if row.stage != Stage::Observed || withdrawn.contains(id) {
+            continue;
+        }
+        let Some(event) = s.event(id).filter(|e| e.scope == *scope) else {
+            continue;
+        };
+        let EventKind::Message {
+            addressed,
+            reply_to,
+            ..
+        } = &event.kind
+        else {
+            continue;
+        };
+        let kind = if matches!(event.text.trim(), "/source" | "/源码")
+            || event.text.split_whitespace().next() == Some("/knowledge")
+        {
+            "control"
+        } else if command(&event.text).is_some() {
+            "plugin"
+        } else {
+            "chat"
+        };
+        index.insert(id, records.len());
+        records.push(Record {
+            event: id,
+            at: row.at,
+            addressed: *addressed || reply_to.as_ref().is_some_and(|link| link.to_subject),
+            kind,
+            planner: "none",
+            decision: None,
+            outcome: "observed",
+            reason: None,
+            tokens: None,
+            request_at: None,
+            outcome_at: row.at,
+        });
+    }
+    let mut today = Today::default();
+    for record in &mut records {
+        if record.outcome == "queued" && !s.queued_reply(record.event) {
+            record.outcome = "suppressed";
+        }
+        record.count(&mut today, now);
+    }
+    // Trace insertion order is authoritative, even at identical timestamps.
+    records.reverse();
+    records.truncate(50);
+    (today, records)
+}
+
+fn view(app: &App, s: &Snapshot, scope: &Scope, now: i64) -> Result<Json<Value>, HostError> {
+    let settings = s.participation()?;
+    let status = s.participation_status(scope, now)?;
+    let (today, records) = history(s, scope, now);
+    let planning_mode = if s.global_model_binding().target.is_some() {
+        "external"
+    } else if (scope.platform == "console" || app.local_simulation)
+        && !s.personality(scope)?.enabled
+    {
+        "local"
+    } else {
+        "unbound"
+    };
+    Ok(Json(json!({
+        "life":settings.life, "room":room_id(scope), "now":now,
+        "planning_mode":planning_mode,
+        "version":settings.version, "operator":settings.operator, "updated_at":settings.updated_at,
+        "policy":settings.policy,"status":status,"today":today,"records":records,
+    })))
+}
+
+async fn get_policy(
+    State(app): State<App>,
+    Route(room): Route<String>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || {
+        let db = app.ledger()?;
+        let scope = resolve(&db, &room)?;
+        view(&app, &db.snapshot()?, &scope, WallClock.now())
+    })
+    .await
+}
+
+async fn update(
+    State(app): State<App>,
+    Route(room): Route<String>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(change): Json<Change>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || {
+        let mut db = app.ledger()?;
+        let scope = resolve(&db, &room)?;
+        // Do not wait on the ingress mutex. An operator must be able to
+        // pause a conversation while a model is preparing its answer.
+        app.settings()?.with_login(&who, |_| {
+            match change {
+                Change::Configure {
+                    life,
+                    version,
+                    policy,
+                } => {
+                    db.set_participation(&who, life, version, policy, &WallClock)?;
+                }
+                Change::Pause {
+                    life,
+                    version,
+                    minutes,
+                } => {
+                    db.pause_replies(&who, life, &scope, version, minutes, &WallClock)?;
+                }
+            }
+            view(&app, &db.snapshot()?, &scope, WallClock.now())
+        })
+    })
+    .await
+}
+
+pub(super) fn routes() -> Router<App> {
+    Router::new().route(
+        "/api/rooms/{room}/participation",
+        get(get_policy).post(update),
+    )
+}

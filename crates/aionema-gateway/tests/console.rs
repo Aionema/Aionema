@@ -863,6 +863,7 @@ mod bindings;
 mod branches;
 mod learning_settings;
 mod life_archive;
+mod participation;
 mod platforms;
 mod speaker;
 

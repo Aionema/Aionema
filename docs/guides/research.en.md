@@ -19,6 +19,23 @@ A research branch keeps the same LifeId and grants temporary access to compare m
 
 To continue from the parent checkpoint, the parent’s entire eligible personality history must come from the selected local conversation. The creator’s own selected entries must cover every observation. An observation from another conversation or another participant prevents continuation from that checkpoint. **Ethos5M 初态** lets the child start from the model’s initial state without those inheritance requirements. [Choose a starting state](chat.en.md#branch-personality)
 
+<a id="participation"></a>
+
+## Verify daily pacing and delivery receipts
+
+Run the synthetic tests from the repository root in the `0.1.0-alpha.25` development source. The fixtures use temporary Lives, a loopback model endpoint and mock platform credentials.
+
+```sh
+cargo test --locked -p aionema-runtime --lib store::participation::
+cargo test --locked -p aionema-gateway --test console participation::
+```
+
+Use **Chat → Reply log** to connect each source message with the planner’s choice and the delivery outcome. For ordinary unaddressed messages held by the interval or daily limit, verify that the host retains the message and counts the external planning attempt. Compare addressed replies, the quota shared across topics in one group, and the separate direct-chat interval. Redelivery of an inbound message preserves the original record and leaves the model and sender call counts unchanged.
+
+Distinguish a planner’s decline, a platform rejection and an uncertain receipt. **Reply held** shows that the model chose to reply and the host stopped delivery. After a bridge handoff, the trusted adapter can confirm the original action even if the chat has since been paused. The same record moves from uncertain to delivered. Compare usage within the same UTC day and track planning attempts with incomplete token reports separately.
+
+Check write authorization against the LifeId, policy version, revoked logins, and active research session. Also test a policy change while a model request is in flight. Moving to a different chat while the research grant is active still blocks writes to the daily Life-wide policy. Close research mode and refresh before changing it. [Console controls](chat.en.md#participation) · [Synthetic HTTP tests](../../crates/aionema-gateway/tests/participation/mod.rs)
+
 <a id="visual-memory"></a>
 
 ## Check visual recall and source permissions

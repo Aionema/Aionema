@@ -12,6 +12,7 @@ pub mod editor;
 pub mod governance;
 pub mod learning;
 pub mod life_archive;
+pub mod participation;
 pub mod personality;
 pub mod personality_cache;
 pub mod personality_study;
@@ -97,6 +98,8 @@ pub struct Snapshot {
     activity: activity::ActivityState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attention: Option<attention::Attention>,
+    #[serde(default, skip_serializing_if = "participation::Control::empty")]
+    participation: participation::Control,
 }
 
 impl Snapshot {
@@ -270,6 +273,7 @@ impl Ledger {
             subject,
             activity: activity::ActivityState::default(),
             attention: None,
+            participation: participation::Control::default(),
         };
         tx.execute(
             "INSERT INTO life (singleton, snapshot, wall_floor) VALUES (1, ?1, ?2)",
@@ -348,6 +352,7 @@ impl Ledger {
         if snapshot.format != FORMAT {
             return Err(StoreError::Format);
         }
+        snapshot.validate_participation()?;
         Ok(snapshot)
     }
 
@@ -629,12 +634,16 @@ impl Ledger {
             super::EventKind::Withdraw { question } => Some(question.clone()),
             _ => None,
         };
+        let revision = state.participation.observation_revision(&event);
+        let cursor = state.subject.trace.len();
         let changed = if let Some(a) = &mut state.attention {
             a.observe(&mut state.subject, event, at)?
         } else {
             state.subject.observe(event, &Timestamp(at))?
         };
         if changed {
+            // Both the scheduler and the immediate path append Observed first.
+            state.subject.trace[cursor].participation_revision = revision;
             if let Some(old) = superseded {
                 reflection::invalidate(tx, &old)?;
                 study::invalidate(tx, &old)?;
@@ -658,12 +667,12 @@ impl Ledger {
         self.decide_with_binding(id, None, clock, model)
     }
 
-    // Both settings versions are checked separately at settlement. A policy
-    // change invalidates every turn that used the earlier learning version.
+    // Learning and personality versions are checked at settlement. Participation
+    // only affects delivery, so it cannot invalidate a planner's authorization.
     fn independent_settings_only(tx: &Transaction<'_>, revision: i64) -> Result<bool> {
         Ok(tx.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3))",
-            params![revision,learning::OPERATION,personality::OPERATION],
+            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5))",
+            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE],
             |r| r.get(0),
         )?)
     }
@@ -691,7 +700,7 @@ impl Ledger {
             return Err(StoreError::Stale);
         }
         let basis = model.personality_basis().cloned();
-        base.check_personality_basis(id, expected, basis.as_ref())?;
+        base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
         editor::writable(&self.connection, &scope, started)?;
         let external =
             personality::ordinary_message(event) && base.subject.external_profile(&scope).is_some();
@@ -705,10 +714,13 @@ impl Ledger {
                 }
                 state.active()?;
                 editor::writable(tx, &scope, at)?;
-                if state.revision != base.revision || model.personality_basis() != basis.as_ref() {
+                if (state.revision != base.revision
+                    && !Self::participation_only(tx, base.revision)?)
+                    || model.personality_basis() != basis.as_ref()
+                {
                     return Err(StoreError::Stale);
                 }
-                state.check_personality_basis(id, expected, basis.as_ref())?;
+                state.check_planning_basis(tx, id, expected, basis.as_ref())?;
                 state.subject.pending.remove(id);
                 if let Some((stage, evidence)) = state.subject.closed(id, at) {
                     state.subject.log(at, id, stage, evidence);

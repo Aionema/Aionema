@@ -225,7 +225,8 @@ impl Ledger {
         let settings = state.personality(scope)?;
         let binding = &bundle.descriptor.binding_sha256;
         if !state.needs_plan(id)
-            || state.revision() != expected_revision
+            || (state.revision() != expected_revision
+                && !Self::participation_only(&self.connection, expected_revision)?)
             || settings.binding_sha256.as_ref() != Some(binding)
         {
             return Err(StoreError::Stale);
@@ -256,7 +257,8 @@ impl Ledger {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let live = Self::read(&tx)?;
-        if live.revision() != state.revision()
+        if (live.revision() != state.revision()
+            && !Self::participation_only(&tx, state.revision())?)
             || live.birth().life_id != settings.life
             || !live.needs_plan(id)
         {
@@ -276,7 +278,7 @@ impl Ledger {
             life: settings.life,
             scope: scope.clone(),
             event: id.to_owned(),
-            revision: expected_revision,
+            revision: live.revision(),
             version: settings.version,
             binding_sha256: binding.clone(),
         };

@@ -38,6 +38,18 @@ Choose **Telegram Bot API** in the new-conversation form. Register the numeric a
 
 The host accepts delivered private, group and supergroup messages, including UTF-16 mention offsets, replies, photos and static stickers. It downloads bounded media through `getFile` on the configured service. Known sticker file IDs can be reused in their own scope. Animated and video sticker files are outside this image contract. Telegram privacy settings determine which events arrive. [Telegram webhooks](https://core.telegram.org/bots/api#setwebhook) · [File access](https://core.telegram.org/bots/api#getfile)
 
+<a id="participation"></a>
+
+## Group pacing and platform receipts
+
+In the `0.1.0-alpha.25` development console, sign in as an authorized administrator and select the registered chat or topic. Open **Chat pacing** or **Reply log**. The Life-wide policy applies to all of its chats. **Pause auto-replies** affects the selected source. Check that the platform delivered the incoming message to Aionema and that sending is authorized for the selected chat. [Set quiet hours, group limits and direct-chat intervals](chat.en.md#participation)
+
+Recognized platform mentions and replies directed at the bot count as addressed messages for pacing. Ordinary unaddressed messages can reach the authorized external planner, including those whose replies the host later holds. The interval and UTC daily quota for unprompted group replies are shared by all topics in that group under the same account. The reply log shows the selected chat or topic.
+
+**Delivery rejected** means the platform explicitly refused the send. **Delivery uncertain** means the host handed off the reply and lacks confirmation. The platform may already have sent it, and the attempt can count toward the group’s unprompted reply quota. A webhook retry preserves the original send attempt. A generic bridge can confirm that original action through `/gateway/receipts` even after pausing the chat. [Generic bridge contract](adapter.en.md)
+
+A signed OneBot recall withdraws the source message and its derived evidence and removes the associated reply-log entry. Model requests already sent and any charges follow the provider’s terms. The receipt for a previously sent reply establishes its own delivery status.
+
 ## Verify without accounts
 
 ```sh

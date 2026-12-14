@@ -41,6 +41,25 @@ The first command prints a new administrator token. Revocation also invalidates 
 
 Administrators can open an isolated editing branch from the catalog. [Research editing and mainline repairs](research.en.md)
 
+<a id="participation"></a>
+
+## Set chat pacing and inspect the reply log
+
+These controls are available in the `0.1.0-alpha.25` development source. The current public download is `0.1.0-alpha.24`.
+
+Sign in as an authorized administrator. Select a group, direct chat or topic in **Chat**, then open **Chat pacing** or **Reply log**. You can save the pacing policy or pause the selected chat while the Life is active and you are in daily mode. Settings and logs are available to view while the Life is paused. Close research mode before editing. If the policy or pause status has changed, select **Refresh** and review the current values before saving.
+
+- **Group chats.** Choose **May chime in**, **Reply when addressed** or **Mute ordinary group auto-replies**. The unprompted reply interval and daily limit apply to ordinary group messages without a mention. Topics in the same group share the interval and quota. The quota resets at midnight UTC. Addressed replies bypass these two limits and still require permission, an unpaused source and eligibility under quiet hours.
+- **Direct chats.** Set a separate auto-reply interval. Enter 0 for no limit on the corresponding interval or quota. Saving the Life’s pacing policy applies it to all current and future chats under that LifeId.
+- **Quiet hours.** Set a start time, end time and fixed UTC offset. For example, 22:00 to 08:00 at UTC+01:00 runs into the next day and keeps that offset year-round. Choose **Group chats only** or **Allow replies when addressed in a group** as needed.
+- **Pause the selected chat.** Choose 15 minutes, 1 hour, 4 hours or 24 hours and select **Pause auto-replies**. The pause survives a host restart and ends when the timer expires or you select **Resume now**. Other sources keep their own status. During pauses and pacing holds, system commands such as source requests and knowledge controls, and explicit plugin commands, continue under their own permissions. The host skips held ordinary replies.
+
+**Current chat status** evaluates ordinary unaddressed messages in a group and ordinary messages in a direct chat. Check the read time, active restriction and earliest eligible reply time. **Eligible to auto-reply** means pacing allows delivery. The model still decides whether to reply, and the host checks send authorization.
+
+**Reply log** shows today’s UTC usage and the latest 50 decisions and receipts for the selected chat or topic. Use **Go to original message** to find a source in the timeline. **Decline** and **Stay silent** are model choices. **Reply held** shows the pacing reason. **Delivery rejected** means the platform refused the send. **Delivery uncertain** means the host lacks a confirming receipt and keeps the original attempt available for reconciliation without retrying it.
+
+Authorized ordinary messages can still reach learning and external planning while replies are held or paused, so they can incur charges. Planning attempts include failures. **Known tokens** totals usage available from provider reports, and calls without complete usage are counted separately. After a source is withdrawn, the reply log and its usage totals exclude that message. Requests already sent and any charges follow the provider’s terms. [Platform receipts](platforms.en.md#participation) · [Synthetic verification](research.en.md#participation)
+
 <a id="visual-memory"></a>
 
 ## Ask Aster about a picture and find the original caption

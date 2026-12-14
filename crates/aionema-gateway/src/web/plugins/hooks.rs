@@ -20,7 +20,7 @@ pub(super) fn generation(items: &[Install]) -> Option<String> {
 
 struct Chain<'a> {
     app: &'a App,
-    life: String,
+    life: aionema_life::LifeId,
     id: &'a str,
     generation: String,
     items: Vec<Install>,
@@ -48,11 +48,10 @@ impl Chain<'_> {
 
     fn check(&self, revision: i64) -> Result<(), HostError> {
         self.app.settings()?.with_plugin_host(|conn| {
-            let state = Ledger::open_read_only(life_path(&self.app.data))?.snapshot()?;
-            if !state.allows_chat_hooks(self.id)
-                || state.revision() != revision
-                || state.birth().life_id.to_string() != self.life
-                || generation(&market::hooks(conn, &self.life)?).as_ref() != Some(&self.generation)
+            let db = Ledger::open_read_only(life_path(&self.app.data))?;
+            if !db.chat_hook_current(self.life, self.id, revision, &WallClock)?
+                || generation(&market::hooks(conn, &self.life.to_string())?).as_ref()
+                    != Some(&self.generation)
             {
                 return Err(StoreError::Stale.into());
             }
@@ -234,10 +233,10 @@ pub(in crate::web) fn decide(
     external: bool,
 ) -> Result<(), HostError> {
     let snap = db.snapshot()?;
-    let life = snap.birth().life_id.to_string();
+    let life = snap.birth().life_id;
     let items = if snap.allows_chat_hooks(id) {
         app.settings()?
-            .with_plugin_host(|c| market::hooks(c, &life))?
+            .with_plugin_host(|c| market::hooks(c, &life.to_string()))?
     } else {
         Vec::new()
     };

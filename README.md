@@ -36,6 +36,10 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ![弦月和 Aster 的学习目录 · The two lives side by side](assets/screens/life-branches.png)
 
+**「刚才那句怎么没回？」** 在 `alpha.25` 源码版，打开「发言记录」就能分清 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。你可以为整个人格设置聊天节奏，也能让眼前的会话暂时安静下来。[聊天节奏与发言记录](docs/guides/chat.zh-CN.md#participation)
+
+**“Why didn’t Aster reply?”** The `alpha.25` source build shows whether Aster chose silence, quiet hours held a reply or the platform has yet to confirm delivery. Set one pace for the whole life, or pause auto-replies in the current chat. [Chat pacing and reply logs](docs/guides/chat.en.md#participation)
+
 **换了模型，还能找到以前的图吗？** 部署者可以选择一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
 
 **Changed models and want to find old pictures?** Choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
@@ -78,9 +82,9 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ## 插件市场 · Plugin marketplace
 
-**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。用 SDK 0.1.0-alpha.24 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。在管理台预览，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
+**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK 筛选历史、补充规划提示、润色回复、拦截未完成的草稿。用 SDK 0.1.0-alpha.25 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。在管理台预览，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
 
-**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.24 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to filter history, suggest context, edit replies and hold unfinished drafts. Use [SDK 0.1.0-alpha.25 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Preview each step in the console and enable it once for the life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
 
 ![恒宇插件市场 · Aionema marketplace](assets/screens/plugins.png)
 

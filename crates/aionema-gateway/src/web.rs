@@ -13,6 +13,7 @@ mod learning_settings;
 mod life_archive;
 mod model_tasks;
 mod model_tuning;
+mod participation;
 mod personality;
 mod platforms;
 mod plugins;
@@ -911,6 +912,7 @@ pub fn router(app: App) -> Router {
             .merge(learning_settings::routes())
             .merge(model_tasks::routes())
             .merge(model_tuning::routes())
+            .merge(participation::routes())
             .merge(visual_memory::routes())
             .merge(personality::routes())
             .merge(plugins::routes())
@@ -985,6 +987,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/model-tuning.js"),
+                )
+            }),
+        )
+        .route(
+            "/participation.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/participation.css"),
+                )
+            }),
+        )
+        .route(
+            "/participation.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/participation.js"),
                 )
             }),
         )
