@@ -88,6 +88,8 @@
 !/docs/guides/plugins.zh-CN.md
 !/crates/aionema-gateway/tests/
 !/crates/aionema-gateway/tests/console.rs
+!/crates/aionema-gateway/tests/initiative/
+!/crates/aionema-gateway/tests/initiative/mod.rs
 !/crates/aionema-gateway/tests/participation/
 !/crates/aionema-gateway/tests/participation/mod.rs
 !/crates/aionema-gateway/tests/threads/

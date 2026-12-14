@@ -53,6 +53,9 @@ fn dependencies(subject: &mut Subject, id: &str) -> (BTreeSet<String>, BTreeSet<
         }
         for event in subject.events.values() {
             let refers = match &event.kind {
+                EventKind::Initiative { anchor, .. } => {
+                    roots.contains(anchor) || tainted.contains(&event.id)
+                }
                 EventKind::Inherited { parents, .. } | EventKind::Continued { parents, .. } => {
                     parents.iter().any(|id| tainted.contains(id))
                 }

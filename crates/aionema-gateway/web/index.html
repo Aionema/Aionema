@@ -877,6 +877,7 @@
         <div class="participation-sections" role="group" aria-label="聊天参与页面">
           <button type="button" id="participation-open-settings" aria-controls="participation-settings" aria-pressed="true">聊天节奏</button>
           <button type="button" id="participation-open-records" aria-controls="participation-records" aria-pressed="false">发言记录</button>
+          <button type="button" id="participation-open-initiative" aria-controls="participation-initiative" aria-pressed="false">主动发言</button>
         </div>
         <button type="button" id="participation-refresh">刷新</button>
       </div>
@@ -901,7 +902,7 @@
           <button type="button" id="participation-resume" hidden>提前恢复</button>
         </div>
         <p class="meta participation-note">
-          节奏和暂停只限制普通自动回复。获准的新消息仍可用于学习和模型规划，模型调用可能产生费用。跳过的回复不会补发。
+          聊天节奏和暂停适用于普通自动回复与主动发言。获准的新消息仍可用于学习和模型规划，模型调用可能产生费用。跳过的回复不会补发。
         </p>
         <form id="participation-policy-form">
           <div class="participation-section-head">
@@ -987,6 +988,51 @@
         <h3>最近 50 条决策与回执</h3>
         <ol id="participation-record-list" class="participation-record-list"></ol>
         <p class="meta" id="participation-record-empty" hidden>本会话还没有发言记录。</p>
+      </section>
+      <section id="participation-initiative" aria-labelledby="participation-initiative-title" hidden>
+        <div class="participation-current">
+          <div class="participation-section-head">
+            <h3 id="participation-initiative-title">当前会话授权</h3>
+            <p class="participation-badge" id="participation-initiative-authorization"></p>
+          </div>
+          <dl id="participation-initiative-status" class="participation-facts"></dl>
+          <p class="meta">授权仅限当前会话。恒宇可调用外部模型并向该会话发言，模型调用可能产生费用。</p>
+          <p class="meta" id="participation-initiative-readonly" hidden>当前仅可查看主动发言设置。</p>
+          <div class="participation-actions">
+            <button type="button" id="participation-initiative-authorize"></button>
+            <button type="button" id="participation-initiative-anchor" hidden>定位原消息</button>
+            <button type="button" class="quiet" id="participation-initiative-pacing">管理临时暂停</button>
+          </div>
+        </div>
+        <form id="participation-initiative-form" class="participation-initiative-form">
+          <div class="participation-section-head">
+            <h3>主体主动发言规则</h3>
+            <p class="meta" id="participation-initiative-usage"></p>
+          </div>
+          <p class="meta">规则对保存后收到的新消息生效。已授权会话共用每日规划上限，失败与沉默也计入。</p>
+          <fieldset id="participation-initiative-controls" class="participation-fieldset">
+            <legend>跟进与开场</legend>
+            <div class="participation-policy-grid">
+              <label>等待后跟进（秒）
+                <input name="follow_up_seconds" type="number" min="0" max="604800" step="1" required />
+              </label>
+              <label>闲置后开场（秒）
+                <input name="opening_seconds" type="number" min="0" max="604800" step="1" required />
+              </label>
+              <label>机会有效期（秒）
+                <input name="window_seconds" type="number" min="1" max="3600" step="1" required />
+              </label>
+              <label>每日规划上限（UTC）
+                <input name="daily_limit" type="number" min="1" max="100" step="1" required />
+              </label>
+            </div>
+            <p class="meta">跟进与开场填 0 关闭，最长等待 7 天。外部模型选择等待后可跟进一次。已确认回复或选择沉默的会话闲置后可考虑开场一次。收到新消息后，恒宇改为处理新消息。</p>
+            <div class="participation-actions participation-policy-actions">
+              <button type="button" id="participation-initiative-default">恢复内置默认</button>
+              <button type="submit" class="primary" id="participation-initiative-save">保存设置</button>
+            </div>
+          </fieldset>
+        </form>
       </section>
     </dialog>
     <dialog id="archive-review-dialog" aria-labelledby="archive-review-title">

@@ -5,6 +5,7 @@
   const dialog = field("dialog");
   const form = field("policy-form");
   const input = form.elements;
+  const initiativeForm = field("initiative-form");
   const refresh = field("refresh");
   const save = field("save");
   const defaults = field("defaults");
@@ -15,6 +16,7 @@
     settings: $("chat-participation-settings"),
     records: $("chat-participation-records"),
   };
+  const panels = ["settings", "records", "initiative"];
   const defaultsPolicy = {
     group_mode: "open",
     group_interval_seconds: 0,
@@ -23,10 +25,21 @@
     burst_wait_ms: 0,
     quiet: null,
   };
+  const initiativeDefaults = {
+    follow_up_seconds: 0,
+    opening_seconds: 0,
+    window_seconds: 300,
+    daily_limit: 3,
+  };
+  const initiativeKeys = Object.keys(initiativeDefaults);
   const quietFields = [input.quietStart, input.quietEnd, input.quietOffset, input.quietGroups, input.quietMentions];
   const count = new Intl.NumberFormat(uiLocale());
   const timestamp = new Intl.DateTimeFormat(uiLocale(), {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+  });
+  const opportunityTime = new Intl.DateTimeFormat(uiLocale(), {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    second: "2-digit", timeZoneName: "short",
   });
   const reasons = {
     paused: uiText("本会话已暂停", "Paused for this chat"),
@@ -38,6 +51,22 @@
     settings_changed: uiText("节奏设置已更新", "Pacing settings updated"),
     send_denied: uiText("当前会话无发送权限", "Sending is disabled in this chat"),
     continued: uiText("同一人接着说了下一句", "The same speaker continued"),
+  };
+  const initiativeReasons = {
+    ...reasons,
+    disabled: uiText("跟进与开场均已关闭", "Follow-ups and openings are off"),
+    unauthorized: uiText("待授权当前会话", "This chat needs permission"),
+    inactive: uiText("主体已暂停", "Life paused"),
+    no_model: uiText("待绑定外部规划模型", "No external planner assigned"),
+    research_locked: uiText("主线修订期间暂停主动发言", "Proactive messaging is paused during a mainline repair"),
+    no_candidate: uiText("暂无发言机会", "No opportunity yet"),
+    not_due: uiText("等待计划时间", "Waiting until the scheduled time"),
+    expired: uiText("发言机会已过期", "The opportunity expired"),
+    claimed: uiText("本次机会已计入规划额度", "This opportunity counts toward today’s limit"),
+    daily_limit: uiText("已达主体每日规划上限", "This Life reached its daily planning limit"),
+    group_daily_limit: reasons.daily_limit,
+    settings_changed: uiText("发言规则已更新", "Messaging rules changed"),
+    adapter_unavailable: uiText("平台适配器暂不可用", "Platform adapter unavailable"),
   };
   const outcomes = {
     observed: uiText("已收件", "Received"),
@@ -68,6 +97,8 @@
   const kinds = {
     plugin: uiText("插件命令", "Plugin command"),
     control: uiText("系统命令", "System command"),
+    follow_up: uiText("到期跟进", "Scheduled follow-up"),
+    opening: uiText("自主开场", "Proactive opening"),
   };
   const planners = {
     external: uiText("外部规划", "External planning"),
@@ -92,7 +123,8 @@
 
   function isCurrent(session) {
     return !!session && current === session && dialog.open && canRead() &&
-      store.room === session.room.id && $("life-id").textContent === session.life;
+      store.room === session.room.id && $("life-id").textContent === session.life &&
+      $("operator").textContent === session.operator;
   }
 
   function setFeedback(message, error = false) {
@@ -102,9 +134,15 @@
 
   function show(panel) {
     current.panel = panel;
-    for (const name of Object.keys(entry)) {
+    const room = current.room;
+    field("scope").textContent = panel === "initiative" ? roomLabel(room)
+      : [room.scope.conversation, room.scope.topic,
+        room.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
+      ].filter(Boolean).join(" · ");
+    for (const name of panels) {
       field("open-" + name).setAttribute("aria-pressed", String(name === panel));
-      field(name).hidden = current.saved === null || name !== panel;
+      const loaded = name === "initiative" ? current.initiative : current.saved;
+      field(name).hidden = !loaded || name !== panel;
     }
   }
 
@@ -175,6 +213,7 @@
     const paused = !!saved && saved.status.paused_until > saved.now;
     const quiet = input.quietEnabled.checked;
     refresh.disabled = busy;
+    for (const panel of panels) field("open-" + panel).setAttribute("aria-disabled", String(busy));
     field("readonly").hidden = editable;
     field("policy-controls").disabled = locked;
     field("quiet-fields").hidden = !quiet;
@@ -188,12 +227,90 @@
     resume.disabled = locked;
     defaults.disabled = locked || matchesPolicy(defaultsPolicy);
     save.disabled = locked || matchesPolicy(saved.policy);
+    updateInitiativeControls();
   }
 
   function fact(label, value) {
     const item = el("div");
     item.append(el("dt", label), el("dd", value));
     return item;
+  }
+
+  function initiativeDraft() {
+    return Object.fromEntries(initiativeKeys.map((key) => [key, initiativeForm.elements[key].valueAsNumber]));
+  }
+
+  function writeInitiativeDraft(policy) {
+    for (const key of initiativeKeys) initiativeForm.elements[key].value = policy[key];
+  }
+
+  function sameInitiativePolicy(a, b) {
+    return initiativeKeys.every((key) => a[key] === b[key]);
+  }
+
+  function canEditInitiative(session) {
+    return !!session.initiative && canManageLife() && session.room.can_send === true &&
+      !["inactive", "send_denied", "research_locked"].includes(session.initiative.blocked);
+  }
+
+  function updateInitiativeControls() {
+    const editable = canEditInitiative(current);
+    const locked = !editable || current.busy || current.initiativeStale;
+    const policy = initiativeDraft();
+    field("initiative-readonly").hidden = editable;
+    field("initiative-controls").disabled = locked;
+    field("initiative-authorize").hidden = !editable;
+    field("initiative-authorize").disabled = locked;
+    field("initiative-pacing").hidden = !editable;
+    field("initiative-pacing").disabled = current.busy;
+    field("initiative-anchor").disabled = current.busy;
+    field("initiative-default").disabled = locked || sameInitiativePolicy(policy, initiativeDefaults);
+    field("initiative-save").disabled = locked || sameInitiativePolicy(policy, current.initiative.policy);
+  }
+
+  function drawInitiative() {
+    const { policy, authorized, used_today, candidate, blocked, now } = current.initiative;
+    const authorization = field("initiative-authorization");
+    authorization.textContent = authorized ? uiText("已授权", "Authorized") : uiText("未授权", "Not authorized");
+    authorization.classList.toggle("limited", !authorized);
+    field("initiative-authorize").textContent = authorized
+      ? uiText("撤销本会话授权", "Revoke permission for this chat")
+      : uiText("授权本会话主动发言", "Allow proactive messages in this chat");
+    field("initiative-usage").textContent = uiText("今日主动规划 · UTC", "Proactive plans today · UTC") +
+      " · " + count.format(used_today) + " / " + count.format(policy.daily_limit);
+    const detail = [
+      fact(uiText("当前状态", "Current status"), blocked === null
+        ? uiText("当前可主动规划", "Eligible for proactive planning")
+        : initiativeReasons[blocked] ?? uiText("主动发言暂不可用", "Proactive messaging is unavailable")),
+    ];
+    if (candidate) detail.push(
+      fact(uiText("发言机会", "Opportunity"), kinds[candidate.reason]),
+      fact(uiText("计划时间", "Scheduled for"), opportunityTime.format(candidate.due_at)),
+      fact(uiText("有效至", "Expires at"), opportunityTime.format(candidate.expires_at)),
+    );
+    if (current.room.scope.platform === "bridge") detail.push(
+      fact(uiText("投递方式", "Delivery"), uiText("桥接适配器轮询领取", "The bridge adapter polls for messages")),
+    );
+    if (Number.isFinite(now))
+      detail.push(fact(uiText("状态读取于", "Read at"), opportunityTime.format(now)));
+    field("initiative-anchor").hidden = !candidate?.anchor;
+    replace("participation-initiative-status", ...detail);
+  }
+
+  function acceptInitiative(session, response, savedPolicy = false) {
+    if (!matchesScope(session, response) || !Number.isSafeInteger(response.version)) {
+      throw new Error(uiText("主体、会话或设置版本已变化。请重新读取。", "The Life, chat or settings version has changed. Refresh to continue."));
+    }
+    const previous = session.initiative;
+    const policyChanged = previous && !sameInitiativePolicy(previous.policy, response.policy);
+    const replacedDraft = !savedPolicy && policyChanged &&
+      !sameInitiativePolicy(initiativeDraft(), previous.policy);
+    if (!previous || savedPolicy || policyChanged) writeInitiativeDraft(response.policy);
+    session.initiative = response;
+    session.initiativeStale = false;
+    drawInitiative();
+    show(session.panel);
+    return replacedDraft;
   }
 
   function drawStatus() {
@@ -239,9 +356,13 @@
 
   function drawRecords() {
     const { saved, room } = current;
-    replace("participation-today", ...Object.entries(totals).map(([key, label]) =>
+    const facts = Object.entries(totals).map(([key, label]) =>
       fact(label, count.format(saved.today[key])),
-    ));
+    );
+    if (saved.today.initiatives > 0) {
+      facts.push(fact(uiText("主动规划次数", "Proactive planning attempts"), count.format(saved.today.initiatives)));
+    }
+    replace("participation-today", ...facts);
     field("record-empty").hidden = saved.records.length > 0;
     replace("participation-record-list", ...saved.records.map((record) => {
       const row = el("li");
@@ -256,22 +377,27 @@
         : "";
       const metadata = [
         kinds[record.kind], mention, planners[record.planner], decisions[record.decision],
-        reasons[record.reason],
+        (record.kind === "follow_up" || record.kind === "opening" ? initiativeReasons : reasons)[record.reason],
         record.tokens != null ? count.format(record.tokens) + " tokens" : "",
       ].filter(Boolean);
       if (metadata.length) summary.append(el("p", metadata.join(" · "), "meta"));
       row.append(summary);
-      if (record.event && (record.kind === "chat" || store.messages.some((item) =>
-        !item.from_subject && item.event === record.event))) {
+      const original = record.anchor || (record.kind === "chat" || store.messages.some((item) =>
+        !item.from_subject && item.event === record.event) ? record.event : null);
+      if (original) {
         row.append(button(uiText("定位原消息", "Go to original message"),
-          () => goToOriginal(record.event), "quiet participation-origin"));
+          () => goToOriginal(original), "quiet participation-origin"));
       }
       return row;
     }));
   }
 
+  function matchesScope(session, response) {
+    return response.life === session.life && response.room === session.room.id;
+  }
+
   function accept(session, response, savedPolicy = false) {
-    if (response.life !== session.life || response.room !== session.room.id ||
+    if (!matchesScope(session, response) ||
         !Number.isSafeInteger(response.version) || !Number.isSafeInteger(response.status.pause_version)) {
       throw new Error(uiText("主体、会话或设置版本已变化。请重新读取。", "The Life, chat or settings version has changed. Refresh to continue."));
     }
@@ -290,6 +416,8 @@
   async function invoke(session, waitMessage, operation) {
     if (!isCurrent(session) || session.busy) return;
     session.busy = true;
+    session.revision++;
+    const initiative = session.panel === "initiative";
     updateControls();
     setFeedback(waitMessage);
     try {
@@ -297,9 +425,12 @@
     } catch (error) {
       if (!isCurrent(session)) return;
       const conflicted = error.status === 409;
-      session.stale ||= conflicted;
+      if (initiative) session.initiativeStale ||= conflicted;
+      else session.stale ||= conflicted;
       setFeedback(conflicted
-        ? uiText("节奏或暂停状态有更新。请刷新后核对再保存。", "Pacing or pause status has changed. Refresh and review before saving.")
+        ? initiative
+          ? uiText("主动发言规则或授权已更新。请刷新后核对。", "Proactive messaging rules or permissions have changed. Refresh to review them.")
+          : uiText("节奏或暂停状态有更新。请刷新后核对再保存。", "Pacing or pause status has changed. Refresh and review before saving.")
         : error.message, true);
       feedback.focus();
     } finally {
@@ -318,11 +449,12 @@
 
   function load() {
     const session = current;
-    const reread = !!session?.saved;
+    const initiative = session?.panel === "initiative";
+    const reread = !!(initiative ? session.initiative : session?.saved);
     return invoke(session, uiText("正在读取聊天参与状态…", "Loading chat participation…"), async () => {
-      const result = await api(session.path);
+      const result = await api(initiative ? session.base + "/initiative" : session.path);
       if (!isCurrent(session)) return;
-      const changed = accept(session, result);
+      const changed = initiative ? acceptInitiative(session, result) : accept(session, result);
       setFeedback(currentMessage(reread ? uiText("已刷新。", "Refreshed.") : "", changed));
       if (reread) feedback.focus();
     });
@@ -341,6 +473,20 @@
     });
   }
 
+  function writeInitiative(action, payload, confirmation) {
+    const session = current;
+    if (!isCurrent(session) || !canEditInitiative(session) || session.initiativeStale) return;
+    return invoke(session, uiText("正在保存…", "Saving…"), async () => {
+      const result = await api(session.base + "/initiative", "POST", {
+        action, life: session.life, version: session.initiative.version, ...payload,
+      });
+      if (!isCurrent(session)) return;
+      const changed = acceptInitiative(session, result, action === "configure");
+      setFeedback(currentMessage(confirmation, changed));
+      feedback.focus();
+    });
+  }
+
   function changePause(minutes) {
     write("pause", { version: current.saved.status.pause_version, minutes }, minutes
       ? uiText("本会话已暂停自动回复。", "Auto-replies paused for this chat.")
@@ -350,7 +496,7 @@
   async function goToOriginal(event) {
     const session = current;
     await invoke(session, uiText("正在定位原消息…", "Locating the original message…"), async () => {
-      const result = await api(session.base + "/messages");
+      const result = await api(session.base + "/messages?after=");
       if (!isCurrent(session)) return;
       acceptDialogue(result);
       renderTimeline();
@@ -364,24 +510,77 @@
     });
   }
 
+  async function selectPanel(panel, reread = false) {
+    const session = current;
+    if (!isCurrent(session) || session.busy || session.panel === panel) return;
+    session.revision++;
+    setFeedback("");
+    show(panel);
+    if (reread || !(panel === "initiative" ? session.initiative : session.saved)) await load();
+  }
+
+  async function poll(session) {
+    if (!isCurrent(session) || session.busy || session.polling || document.hidden ||
+        session.panel === "settings") return;
+    const initiative = session.panel === "initiative";
+    if (initiative) {
+      if (!session.initiative || session.initiativeStale ||
+          !sameInitiativePolicy(initiativeDraft(), session.initiative.policy) ||
+          document.activeElement === field("initiative-anchor")) return;
+    } else if (!session.saved || field("record-list").contains(document.activeElement)) return;
+
+    session.polling = true;
+    const revision = session.revision;
+    const messageRevision = dialogueRead;
+    try {
+      const [response, dialogue] = await Promise.all([
+        api(initiative ? session.base + "/initiative" : session.path),
+        api(session.base + "/messages?after="),
+      ]);
+      if (!isCurrent(session) || session.revision !== revision || !matchesScope(session, response)) return;
+      if (initiative) {
+        if (!sameInitiativePolicy(initiativeDraft(), session.initiative.policy) ||
+            document.activeElement === field("initiative-anchor")) return;
+        acceptInitiative(session, response);
+        updateControls();
+      } else if (!field("record-list").contains(document.activeElement) &&
+          (JSON.stringify(response.records) !== JSON.stringify(session.saved.records) ||
+           JSON.stringify(response.today) !== JSON.stringify(session.saved.today))) {
+        session.saved = { ...session.saved, records: response.records, today: response.today };
+        drawRecords();
+      }
+      if (messageRevision === dialogueRead &&
+          (dialogue.burst_wait_ms !== store.burstWaitMs ||
+           JSON.stringify(dialogue.messages) !== JSON.stringify(store.messages))) {
+        acceptDialogue(dialogue);
+        renderTimeline();
+      }
+    } catch {
+      // The visible snapshot and manual refresh remain available.
+    } finally {
+      session.polling = false;
+    }
+  }
+
   function open(panel) {
     if (!canRead() || dialog.open) return;
     const room = store.rooms.find((value) => value.id === store.room);
     if (!room) return;
+    clear();
     const base = "/api/rooms/" + encodeURIComponent(room.id);
-    current = {
-      room, life: $("life-id").textContent, base, path: base + "/participation",
-      panel, saved: null, busy: false, stale: false,
+    const session = {
+      room, life: $("life-id").textContent, operator: $("operator").textContent, base,
+      path: base + "/participation", panel, saved: null, initiative: null,
+      busy: false, stale: false, initiativeStale: false, revision: 0, polling: false,
     };
-    field("scope").textContent = [room.scope.conversation, room.scope.topic,
-      room.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
-    ].filter(Boolean).join(" · ");
+    current = session;
     field("pause-duration").value = "60";
     show(panel);
     dialog.showModal();
     dialog.scrollTop = 0;
     field("title").focus();
     load();
+    session.timer = setInterval(() => poll(session), 20000);
   }
 
   function syncContext() {
@@ -390,23 +589,22 @@
   }
 
   function clear() {
+    if (current?.timer) clearInterval(current.timer);
     current = null;
     form.reset();
+    initiativeForm.reset();
     input.quietOffset.replaceChildren();
     field("scope").textContent = "";
     field("availability").textContent = "";
     field("version").textContent = "";
-    for (const id of ["current-detail", "today", "record-list"]) replace("participation-" + id);
-    for (const name of Object.keys(entry)) field(name).hidden = true;
+    for (const id of ["current-detail", "today", "record-list", "initiative-status",
+      "initiative-authorization", "initiative-usage", "initiative-authorize"]) replace("participation-" + id);
+    for (const name of panels) field(name).hidden = true;
     setFeedback("");
   }
 
-  for (const [panel, control] of Object.entries(entry)) {
-    control.onclick = () => open(panel);
-    field("open-" + panel).onclick = () => {
-      if (isCurrent(current)) show(panel);
-    };
-  }
+  for (const [panel, control] of Object.entries(entry)) control.onclick = () => open(panel);
+  for (const panel of panels) field("open-" + panel).onclick = () => selectPanel(panel);
   refresh.onclick = load;
   form.oninput = () => {
     if (!isCurrent(current) || !current.saved) return;
@@ -432,6 +630,40 @@
   };
   resume.onclick = () => {
     if (isCurrent(current) && !resume.disabled) changePause(0);
+  };
+  initiativeForm.oninput = () => {
+    if (!isCurrent(current) || !current.initiative) return;
+    if (!current.initiativeStale) setFeedback("");
+    updateControls();
+  };
+  initiativeForm.onsubmit = (event) => {
+    event.preventDefault();
+    if (!isCurrent(current) || field("initiative-save").disabled || !initiativeForm.reportValidity()) return;
+    writeInitiative("configure", { policy: initiativeDraft() },
+      uiText("已保存主体主动发言规则。", "Proactive messaging rules saved for this Life."));
+  };
+  field("initiative-default").onclick = () => {
+    if (!isCurrent(current) || field("initiative-default").disabled) return;
+    writeInitiativeDraft(initiativeDefaults);
+    setFeedback(uiText("已选择内置默认。保存后生效。", "Defaults selected. Save to apply."));
+    updateControls();
+    feedback.focus();
+  };
+  field("initiative-authorize").onclick = () => {
+    if (!isCurrent(current) || field("initiative-authorize").disabled) return;
+    const enabled = !current.initiative.authorized;
+    writeInitiative("authorize", { enabled }, enabled
+      ? uiText("已授权本会话主动发言。", "Proactive messages are authorized for this chat.")
+      : uiText("已撤销本会话主动发言授权。", "Proactive messaging permission was revoked for this chat."));
+  };
+  field("initiative-anchor").onclick = () => {
+    if (isCurrent(current) && current.initiative?.candidate?.anchor)
+      goToOriginal(current.initiative.candidate.anchor);
+  };
+  field("initiative-pacing").onclick = async () => {
+    await selectPanel("settings", true);
+    if (!isCurrent(current) || current.panel !== "settings") return;
+    (field("pause-form").hidden ? resume : field("pause-duration")).focus();
   };
   dialog.addEventListener("close", () => {
     if (!dialog.open) clear();

@@ -87,6 +87,7 @@ pub struct PersonalityEvent {
     pub reply_to_self: bool,
 }
 
+#[cfg(feature = "ethos5m")]
 impl PersonalityEvent {
     pub(super) fn from_observation((event, at): (&Event, i64)) -> Self {
         Self {
@@ -116,13 +117,17 @@ pub(crate) fn ordinary_message(event: &Event) -> bool {
         && plugins::command(&event.text).is_none()
 }
 
+pub(crate) fn model_turn(event: &Event) -> bool {
+    ordinary_message(event) || matches!(event.kind, EventKind::Initiative { .. })
+}
+
 impl Subject {
     pub(crate) fn admission_failure(&self, event: &Event) -> Option<Stage> {
         if !self.grant(&event.scope).is_some_and(|g| g.can_send) {
             return Some(Stage::SendDenied);
         }
-        if ordinary_message(event)
-            && self.personality_enabled(&event.scope)
+        if (matches!(event.kind, EventKind::Initiative { .. })
+            || ordinary_message(event) && self.personality_enabled(&event.scope))
             && self.external_profile(&event.scope).is_none()
         {
             return Some(Stage::DecisionUnavailable);
@@ -131,10 +136,11 @@ impl Subject {
     }
 
     pub(crate) fn personality_sources(&self, event: &Event) -> Vec<String> {
-        if !ordinary_message(event) || !self.personality_enabled(&event.scope) {
+        if !model_turn(event) || !self.personality_enabled(&event.scope) {
             return Vec::new();
         }
-        self.life_rows(Some(&event.id))
+        let through = ordinary_message(event).then_some(event.id.as_str());
+        self.life_rows(through)
             .into_iter()
             .map(|(e, _)| e.id.clone())
             .collect()
@@ -145,7 +151,7 @@ impl Subject {
         event: &Event,
         plan: &DecisionPlan,
     ) -> std::result::Result<(), Error> {
-        if ordinary_message(event) {
+        if model_turn(event) {
             if let Some(target) = self.external_profile(&event.scope) {
                 if !plan.model.as_ref().is_some_and(|call| {
                     call.profile == target.name
@@ -156,7 +162,9 @@ impl Subject {
                         "the decision lacks a matching provider call".into(),
                     ));
                 }
-            } else if self.personality_enabled(&event.scope) {
+            } else if matches!(event.kind, EventKind::Initiative { .. })
+                || self.personality_enabled(&event.scope)
+            {
                 return Err(Error::Scope);
             }
         }
@@ -291,7 +299,7 @@ impl Snapshot {
         if self.subject.admission_failure(event).is_some() {
             return Err(Error::Scope.into());
         }
-        if !ordinary_message(event) || !self.subject.personality_enabled(scope) {
+        if !model_turn(event) || !self.subject.personality_enabled(scope) {
             return if basis.is_none() {
                 Ok(())
             } else {
@@ -313,11 +321,12 @@ impl Snapshot {
                 row.version == basis.version
                     && row.binding_sha256.as_ref() == Some(&basis.binding_sha256)
             })
-            || self
-                .subject
-                .personality_rows(scope, Some(id))
-                .last()
-                .is_none_or(|(e, _)| e.id != id)
+            || ordinary_message(event)
+                && self
+                    .subject
+                    .personality_rows(scope, Some(id))
+                    .last()
+                    .is_none_or(|(e, _)| e.id != id)
         {
             return Err(StoreError::Stale);
         }
@@ -352,7 +361,9 @@ impl Snapshot {
         })
     }
 
-    /// Return the authorized prefix through one exact input, never a later observation.
+    /// Return the authorized prefix for a message or the current trajectory
+    /// for an initiative. Initiatives never enter the observation stream.
+    #[cfg(feature = "ethos5m")]
     pub(super) fn personality_events(
         &self,
         scope: &Scope,
@@ -365,11 +376,13 @@ impl Snapshot {
         {
             return Err(Error::Scope.into());
         }
-        let rows = self.subject.life_rows(Some(through_event));
-        if rows
-            .last()
-            .is_none_or(|(e, _)| e.id != through_event || e.scope != *scope)
-        {
+        let event = self.event(through_event).ok_or(StoreError::Stale)?;
+        if event.scope != *scope || !model_turn(event) {
+            return Err(StoreError::Stale);
+        }
+        let through = ordinary_message(event).then_some(through_event);
+        let rows = self.subject.life_rows(through);
+        if through.is_some() && rows.last().is_none_or(|(e, _)| e.id != through_event) {
             return Err(StoreError::Stale);
         }
         Ok(rows
@@ -409,7 +422,7 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<bool> {
         self.change(clock, "verify_planner", |tx, state, at| {
-            let Some(event) = state.event(id).filter(|e| ordinary_message(e)) else {
+            let Some(event) = state.event(id).filter(|e| model_turn(e)) else {
                 return Ok((false, false));
             };
             if !state.subject.outbox.contains_key(id) {
@@ -422,7 +435,9 @@ impl Ledger {
                 .and_then(|r| r.binding_sha256.as_deref());
             let missing = pin.is_some() && pin != installed_personality;
             let unbound = state.subject.external_profile(scope).is_none()
-                && (pin.is_some() || (scope.platform != "console" && !local_simulation));
+                && (matches!(event.kind, EventKind::Initiative { .. })
+                    || pin.is_some()
+                    || (scope.platform != "console" && !local_simulation));
             if !(missing || unbound) {
                 return Ok((false, false));
             }
@@ -446,10 +461,13 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<()> {
         self.change_in_room(clock, "skip_chat_decision", scope, |_, state, at| {
-            if !state
-                .event(id)
-                .is_some_and(|e| e.scope == *scope && matches!(e.kind, EventKind::Message { .. }))
-            {
+            if !state.event(id).is_some_and(|e| {
+                e.scope == *scope
+                    && matches!(
+                        e.kind,
+                        EventKind::Message { .. } | EventKind::Initiative { .. }
+                    )
+            }) {
                 return Err(Error::Scope.into());
             }
             if state.subject.pending.remove(id) {
@@ -539,6 +557,7 @@ impl Ledger {
             for grant in state.grants().to_vec() {
                 state.cancel_room_decisions(&grant.scope, at);
             }
+            state.invalidate_initiatives(None);
             state.subject.personality = Some(Control {
                 version,
                 binding_sha256: binding.map(str::to_owned),

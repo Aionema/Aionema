@@ -8,6 +8,7 @@ mod branches;
 mod ethos;
 #[cfg(feature = "ethos5m")]
 mod hub;
+mod initiative;
 mod intake;
 mod learning_settings;
 mod life_archive;
@@ -56,6 +57,7 @@ pub struct App {
     vision_slots: Arc<tokio::sync::Semaphore>,
     vision_jobs: Arc<visual_memory::ImageJobs>,
     rebuild_ready: Arc<tokio::sync::Notify>,
+    initiative_ready: Arc<tokio::sync::Notify>,
     #[cfg(feature = "ethos5m")]
     ethos: Arc<ethos::Backend>,
 }
@@ -79,6 +81,7 @@ impl App {
             vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
             vision_jobs: Default::default(),
             rebuild_ready: Default::default(),
+            initiative_ready: Default::default(),
             archive_slots: Arc::new(tokio::sync::Semaphore::new(1)),
             serial: Default::default(),
             waiters: Default::default(),
@@ -400,17 +403,43 @@ struct SendMessage {
     expected_life: Option<aionema_life::LifeId>,
     expected_operator: Option<String>,
 }
+#[derive(Deserialize)]
+struct DialogueQuery {
+    after: Option<String>,
+}
+
 async fn conversation(
     State(app): State<App>,
+    Extension(operator): Extension<config::Operator>,
     Route(id): Route<String>,
-) -> Result<Json<Value>, HostError> {
+    Query(query): Query<DialogueQuery>,
+) -> Result<Response, HostError> {
     blocking(move || {
-        let ledger = app.ledger()?;
+        let ledger = Ledger::open_read_only(life_path(&app.data))?;
+        let cursor = |revision: i64| {
+            let key = (&app.instance_marker, &operator.name, &id, revision);
+            serde_json::to_vec(&key).map(|data| format!("{:x}", Sha256::digest(data)))
+        };
+        if let Some(after) = query.after.as_deref() {
+            if !after.is_empty() && after == cursor(ledger.head_revision()?)? {
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+        }
         let state = ledger.snapshot()?;
         let scope = resolve_state(&state, &id)?;
-        Ok(Json(
-            json!({"messages":state.dialogue(&scope), "burst_wait_ms":state.participation()?.policy.burst_wait_ms}),
-        ))
+        let mut dialogue = json!({
+            "messages":state.dialogue(&scope),
+            "burst_wait_ms":state.participation()?.policy.burst_wait_ms
+        });
+        // Keep the ordinary room representation independent of unrelated
+        // ledger writes. Only live observers need an invalidation cursor.
+        if query.after.is_some() {
+            dialogue["cursor"] = json!(cursor(state.revision())?);
+            dialogue["life"] = json!(state.birth().life_id);
+            dialogue["operator"] = json!(operator.name);
+            dialogue["room"] = json!(id);
+        }
+        Ok(Json(dialogue).into_response())
     })
     .await
 }
@@ -812,7 +841,8 @@ async fn ingress(
 #[derive(Deserialize)]
 struct Confirmation {
     room: String,
-    id: String,
+    id: Option<String>,
+    initiative: Option<String>,
     receipt: String,
 }
 async fn confirm(
@@ -829,7 +859,17 @@ async fn confirm(
         if scope.platform != "bridge" {
             return Err(HostError::Forbidden);
         }
-        let id = event_id(&scope, &x.id)?;
+        let id = match (x.id, x.initiative) {
+            (Some(id), None) => event_id(&scope, &id)?,
+            (None, Some(id))
+                if ledger.snapshot()?.event(&id).is_some_and(|e| {
+                    e.scope == scope && matches!(e.kind, EventKind::Initiative { .. })
+                }) =>
+            {
+                id
+            }
+            _ => return Err(HostError::Bad("invalid bridge receipt target")),
+        };
         if x.receipt.trim().is_empty() || x.receipt.len() > 512 {
             return Err(HostError::Bad("invalid delivery receipt"));
         }
@@ -897,6 +937,7 @@ pub fn router(app: App) -> Router {
             .merge(model_tasks::routes())
             .merge(model_tuning::routes())
             .merge(participation::routes())
+            .merge(initiative::routes())
             .merge(threads::routes())
             .merge(visual_memory::routes())
             .merge(personality::routes())
@@ -914,6 +955,7 @@ pub fn router(app: App) -> Router {
     } else {
         platforms::routes()
             .route("/gateway/messages", post(ingress))
+            .route("/gateway/initiative", post(initiative::poll))
             .route("/gateway/receipts", post(confirm))
     };
     Router::new()

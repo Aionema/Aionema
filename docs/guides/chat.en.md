@@ -60,6 +60,27 @@ Sign in as an authorized administrator. Select a group, direct chat or topic in 
 
 Authorized ordinary messages can still reach learning and external planning while replies are held or paused, so they can incur charges. Planning attempts include failures. **Known tokens** totals usage available from provider reports, and calls without complete usage are counted separately. After a source is withdrawn, the reply log and its usage totals exclude that message. Requests already sent and any charges follow the provider’s terms. [Platform receipts](platforms.en.md#participation) · [Synthetic verification](research.en.md#participation)
 
+<a id="initiative"></a>
+
+## Let Aster speak without a new message
+
+Available in the `0.1.0-alpha.25` source build. Both timers start off and no destination is authorized by default. Once enabled, the external planner can receive eligible chat context and incur charges even when nobody has sent a new message.
+
+1. Bind the daily planning model. In daily mode, open **Chat → Chat pacing → Proactive messages**. Authorized administrators can set timing and limits for the whole Life.
+2. For example, set **Follow-up delay** to `600` seconds, leave **Idle time before opening** at `0` and save. When the model chooses to wait on a new message, it can reconsider once after ten minutes. To allow new conversation starters instead, set the idle time. That timer starts when a text reply is confirmed delivered or the model chooses silence.
+3. Check the account, chat and topic at the top. Select **Allow proactive messages in this chat**. The destination needs both sending permission and this separate authorization. To stop, select **Revoke permission for this chat**. New rules and grants apply only to subsequent incoming messages.
+4. The panel shows when the opportunity becomes available and when it expires. Select **Go to original message** to check its source. **Reply log** separates scheduled follow-ups and proactive openings from incoming messages. Confirmed replies appear automatically in the chat without clearing your draft.
+
+| Setting | Default | Range and behavior |
+| --- | --- | --- |
+| Follow-up delay and idle time | Both 0 | 0–604800 seconds each. Zero disables that timer |
+| Opportunity window | 300 seconds | 1–3600 seconds from the scheduled time. An expired opportunity is discarded |
+| Daily planning limit | 3 attempts | 1–100 across all authorized chats. Resets at midnight UTC. A claim consumes one attempt, including failures and silence |
+
+Only the latest ordinary message in a source can start a timer. New input, an answer, recall, correction or loss of permission can cancel the earlier opportunity. Group initiatives follow the unaddressed rules. Direct chats use their own interval. Pauses and quiet hours apply to both. A restart can pick up an unclaimed opportunity within its window. A proactive decision cannot start another timer. Restored archives require fresh authorization.
+
+[QQ and Telegram](platforms.en.md#initiative) · [Generic bridge](adapter.en.md#initiative) · [Research checks](research.en.md#initiative)
+
 <a id="message-bursts"></a>
 
 ## Give someone time to finish a thought

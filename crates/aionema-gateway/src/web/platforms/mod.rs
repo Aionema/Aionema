@@ -17,6 +17,20 @@ pub(super) struct Platforms {
     telegram: Option<telegram::Telegram>,
 }
 impl Platforms {
+    pub(super) fn ready_for(&self, scope: &Scope) -> bool {
+        match scope.platform.as_str() {
+            "onebot" => self
+                .onebot
+                .as_ref()
+                .is_some_and(|d| d.account == scope.account),
+            "telegram" => self
+                .telegram
+                .as_ref()
+                .is_some_and(|d| d.account == scope.account),
+            _ => false,
+        }
+    }
+
     pub(super) fn accounts(&self) -> Value {
         json!({"onebot":self.onebot.as_ref().map(|d|&d.account),"telegram":self.telegram.as_ref().map(|d|&d.account)})
     }
@@ -123,14 +137,14 @@ trait Driver {
         &self,
         http: &Client,
         a: &Action,
-        original: &str,
+        original: Option<&str>,
         image: Option<&OutboundImage>,
     ) -> Receipt;
 }
 struct Deliver<'a> {
     driver: &'a dyn Driver,
     http: &'a Client,
-    original: &'a str,
+    original: Option<&'a str>,
     image: Option<OutboundImage>,
 }
 impl Sender for Deliver<'_> {
@@ -264,8 +278,11 @@ pub(super) fn deliver(
     app: &App,
     ledger: &mut Ledger,
     action: &Action,
-    original: &str,
+    original: Option<&str>,
 ) -> Result<Option<DeliveryStatus>, HostError> {
+    if !app.platforms.ready_for(&action.scope) {
+        return Err(HostError::Forbidden);
+    }
     let data = if let Some(media) = &action.media {
         let (mime, content) = ledger
             .chat_media(&action.scope, &media.digest)?

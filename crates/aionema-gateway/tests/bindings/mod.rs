@@ -20,6 +20,10 @@ impl Endpoint {
         Self::with_learning(name, vec![])
     }
     pub(super) fn with_learning(name: &'static str, learning: Vec<Value>) -> Self {
+        Self::scripted(name, learning, vec![])
+    }
+
+    pub(super) fn scripted(name: &'static str, learning: Vec<Value>, choices: Vec<Value>) -> Self {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let address = socket.local_addr().unwrap();
@@ -72,7 +76,11 @@ impl Endpoint {
                     .as_str()
                     .unwrap()
                     .starts_with("Respond as the same subject");
-                log.lock().unwrap().push(body);
+                let index = {
+                    let mut log = log.lock().unwrap();
+                    log.push(body);
+                    log.len() - 1
+                };
                 let deadline = Instant::now() + Duration::from_secs(6);
                 while wait.load(Ordering::Acquire)
                     && !stop.load(Ordering::Acquire)
@@ -80,7 +88,9 @@ impl Endpoint {
                 {
                     thread::sleep(Duration::from_millis(4));
                 }
-                let choice = if study {
+                let choice = if let Some(selected) = choices.get(index) {
+                    selected.clone()
+                } else if study {
                     json!({"choice":"alternative","text":format!("{name} shadow")})
                 } else {
                     json!({"choice":"reply","text":format!("{name} live"),"learn":learning})
@@ -108,6 +118,9 @@ impl Endpoint {
     }
     pub(super) fn count(&self) -> usize {
         self.calls.lock().unwrap().len()
+    }
+    pub(super) fn set_hold(&self, hold: bool) {
+        self.hold.store(hold, Ordering::Release);
     }
     pub(super) fn last_chat_context(&self) -> Value {
         let calls = self.calls.lock().unwrap();

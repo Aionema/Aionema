@@ -250,16 +250,15 @@ impl Driver for Telegram {
         &self,
         http: &Client,
         a: &Action,
-        original: &str,
+        original: Option<&str>,
         image: Option<&OutboundImage>,
     ) -> Receipt {
         let Ok(chat) = a.scope.conversation.parse::<i64>() else {
             return Receipt::Rejected("invalid conversation".into());
         };
-        let Ok(message) = original.parse::<i64>() else {
+        let Ok(message) = original.map(str::parse::<i64>).transpose() else {
             return Receipt::Rejected("invalid reply target".into());
         };
-        let reply = json!({"message_id":message});
         let thread = match a.scope.topic.as_ref().map(|t| t.parse::<i64>()).transpose() {
             Ok(t) => t,
             Err(_) => return Receipt::Rejected("invalid Telegram topic".into()),
@@ -275,13 +274,19 @@ impl Driver for Telegram {
             if a.text.encode_utf16().count() > 4096 {
                 return Receipt::Rejected("message exceeds Telegram text limit".into());
             }
+            let mut body = json!({"chat_id":chat,"text":a.text});
+            if let Some(id) = message {
+                body["reply_parameters"] = json!({"message_id":id});
+            }
             return self.result(
-                http.post(self.method("sendMessage")).json(&payload(
-                    json!({"chat_id":chat,"text":a.text,"reply_parameters":reply}),
-                )),
+                http.post(self.method("sendMessage")).json(&payload(body)),
                 &a.scope,
             );
         };
+        let Some(message) = message else {
+            return Receipt::Rejected("an opening requires a text message".into());
+        };
+        let reply = json!({"message_id":message});
         if a.text.encode_utf16().count() > 1024 {
             return Receipt::Rejected("caption exceeds Telegram limit".into());
         }

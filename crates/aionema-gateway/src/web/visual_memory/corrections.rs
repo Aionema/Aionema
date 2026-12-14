@@ -147,6 +147,7 @@ async fn context(
                     },
                 },
                 chat: Some(ChatView {
+                    follow_up_seconds: None,
                     thread: None,
                     pictures: vec![revision.item],
                     plugin_hints: vec![],

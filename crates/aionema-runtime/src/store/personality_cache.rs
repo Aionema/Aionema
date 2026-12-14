@@ -212,8 +212,8 @@ impl Ledger {
         Ok(view)
     }
 
-    /// Advance exactly the approved prefix through this message. Only an
-    /// immutable digest-bound prefix can be reused. No network calls are made.
+    /// Read the approved prefix through a message or the latest approved
+    /// state for a timer. Only an immutable digest-bound prefix can be reused.
     pub fn personality_readout(
         &mut self,
         bundle: &aionema_life::ethos::e5::Bundle,
@@ -233,24 +233,26 @@ impl Ledger {
         }
         let events = state.personality_events(scope, id)?;
         let life = settings.life.to_string();
-        let count = events.len() as i64;
-        let old: Option<Vec<u8>> = if events.len() > 1 {
-            let previous = &events[events.len() - 2].id;
-            self.connection
-                .query_row(
-                    "SELECT payload FROM personality_cache WHERE life=?1 AND generation=?2
-                AND binding=?3 AND last_event=?4 AND frame_count=?5 AND typeof(payload)='blob'
-                AND length(payload) BETWEEN 1 AND 33554432",
-                    params![life, settings.version, binding, previous, count - 1],
-                    |row| row.get(0),
-                )
-                .optional()?
+        let current = if state
+            .event(id)
+            .is_some_and(|event| matches!(event.kind, crate::EventKind::Initiative { .. }))
+        {
+            let cache = load_checkpoint(&self.connection, &settings, &events)?;
+            crate::ethos::daily::current_readout(bundle, scope, &events, cache.as_deref())
+                .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?
         } else {
             None
         };
-        let (signal, checkpoint) =
-            crate::ethos::daily::advance(bundle, scope, &events, old.as_deref())
-                .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?;
+        let (signal, checkpoint) = if let Some(signal) = current {
+            (signal, None)
+        } else {
+            let (_, prefix) = events.split_last().ok_or(StoreError::Stale)?;
+            let old = load_checkpoint(&self.connection, &settings, prefix)?;
+            let (signal, bytes) =
+                crate::ethos::daily::advance(bundle, scope, &events, old.as_deref())
+                    .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?;
+            (signal, Some(bytes))
+        };
         // Never keep a derivative of a one-turn confidential observation.
         // Another connection can revoke permission while the encoder works.
         let tx = self
@@ -266,11 +268,14 @@ impl Ledger {
         }
         // A confidential turn cannot replace the last valid checkpoint.
         // retire() already removed it if the hold affected an earlier source.
-        if !state.subject.social.holds.contains_key(id) {
+        if let Some(checkpoint) =
+            checkpoint.filter(|_| !state.subject.social.holds.contains_key(id))
+        {
             if checkpoint.is_empty() {
                 tx.execute("DELETE FROM personality_cache WHERE life=?1", [&life])?;
             } else {
-                save_checkpoint(&tx, &settings, id, events.len(), &checkpoint)?;
+                let last = events.last().ok_or(StoreError::Stale)?;
+                save_checkpoint(&tx, &settings, &last.id, events.len(), &checkpoint)?;
             }
         }
         tx.commit()?;
@@ -284,6 +289,32 @@ impl Ledger {
         };
         Ok((basis, signal))
     }
+}
+
+#[cfg(feature = "ethos5m")]
+fn load_checkpoint(
+    connection: &Connection,
+    settings: &personality::PersonalitySettings,
+    events: &[personality::PersonalityEvent],
+) -> Result<Option<Vec<u8>>> {
+    let Some(last) = events.last() else {
+        return Ok(None);
+    };
+    Ok(connection
+        .query_row(
+            "SELECT payload FROM personality_cache WHERE life=?1 AND generation=?2
+             AND binding=?3 AND last_event=?4 AND frame_count=?5 AND typeof(payload)='blob'
+             AND length(payload) BETWEEN 1 AND 33554432",
+            params![
+                settings.life.to_string(),
+                settings.version,
+                settings.binding_sha256,
+                last.id,
+                events.len() as i64
+            ],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 #[cfg(feature = "ethos5m")]

@@ -299,7 +299,7 @@ pub(super) fn suppressed(c: &Connection, db: &mut Ledger, id: &str) -> Result<bo
         return Ok(false);
     };
     let Some((plugin, name, _)) = commands::command(&event.text) else {
-        let generation = if snap.allows_chat_hooks(id) {
+        let generation = if snap.allows_planning_hooks(id) {
             hooks::generation(&market::hooks(c, &snap.birth().life_id.to_string())?)
         } else {
             None

@@ -50,6 +50,20 @@
 
 获准的外部规划使用当前消息和可用引用。同一来源内沿引用关系查找上文。引用主体已确认的回复可以触发点名规则，投递仍需通过现行授权和聊天节奏检查。[管理台查看话题](chat.zh-CN.md#reply-threads) · [原生平台引用与撤回](platforms.zh-CN.md#reply-threads)
 
+<a id="initiative"></a>
+
+## 轮询主动发言
+
+`alpha.25` 源码版的自建桥接可在[管理员授权](chat.zh-CN.md#initiative)后，用已有适配器的 Bearer 凭据向 `POST /gateway/initiative` 提交 `{"room":"ROOM_ID"}`。每次只检查这一个桥接来源，选择短于机会有效期的轮询间隔。没有机会时 `event`、`action` 和 `status` 均为空；选择沉默也不会返回行动。
+
+只有 `action` 非空时才投递一次。`reason` 为 `follow_up` 时按 `anchor` 找到原平台消息并回复，`opening` 时在原会话和话题中直接发文字。保存响应中的完整 `event`。平台确认后，向 `POST /gateway/receipts` 提交以下结构，用 `initiative` 代替普通入站的 `id`。
+
+```json
+{"room":"ROOM_ID","initiative":"initiative/00000000-0000-4000-8000-000000000001","receipt":"platform-message-102"}
+```
+
+同一机会只领取一次。若平台回执不确定，先对账。后续引用已确认的主动消息时，使用该 `event` 和 `from_subject: true`。
+
 <a id="message-bursts"></a>
 
 ## 连续消息与在途重投

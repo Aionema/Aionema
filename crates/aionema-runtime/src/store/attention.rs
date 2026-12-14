@@ -242,6 +242,7 @@ impl Attention {
                 }
                 return Ok(true);
             }
+            EventKind::Initiative { .. } => return Err(Error::InvalidEvent.into()),
             EventKind::Statement { .. }
             | EventKind::ResearchRevision { .. }
             | EventKind::Inherited { .. }
@@ -297,9 +298,10 @@ impl Attention {
                     && e.scope.topic.is_some()
                     && e.scope == topic.scope
                     && !subject.event(&topic.root).is_some_and(|v| {
-                        matches!(v.kind, EventKind::Message { .. })
-                            && (!personality::ordinary_message(v)
-                                || subject.external_profile(&v.scope).is_some())
+                        matches!(v.kind, EventKind::Initiative { .. })
+                            || matches!(v.kind, EventKind::Message { .. })
+                                && (!personality::ordinary_message(v)
+                                    || subject.external_profile(&v.scope).is_some())
                     })
             }
         });
@@ -560,6 +562,38 @@ pub(super) fn checkpoint_bytes(connection: &Connection) -> Result<u64> {
 }
 
 impl Snapshot {
+    /// An admitted wake is independent of ordinary batch nominations. A
+    /// scheduled life still pays its normal storage, token and reply budgets.
+    pub(super) fn schedule_initiative(&mut self, id: &str, at: i64) -> Result<()> {
+        let Some(a) = self.attention.as_mut() else {
+            self.subject.pending.insert(id.to_owned());
+            return Ok(());
+        };
+        // A quiet chat may be the first wake since another topic expired.
+        // Free its reservation before charging this opportunity.
+        a.expire(&mut self.subject, at);
+        let event = self.subject.event(id).ok_or(StoreError::Format)?;
+        let EventKind::Initiative { deadline, .. } = event.kind else {
+            return Err(StoreError::Format);
+        };
+        a.storage(event)?;
+        a.topics.push(Topic {
+            root: id.into(),
+            scope: event.scope.clone(),
+            members: vec![],
+            version: 1,
+            ready_at: at,
+            deadline,
+            addressed: false,
+            pending: true,
+            claim: None,
+        });
+        if a.hot_reservation()? > a.limits.hot_bytes {
+            return Err(StoreError::Budget("initiative topic capacity"));
+        }
+        Ok(())
+    }
+
     pub fn retrieval_controller(&self) -> Option<&Controller> {
         self.subject.retrieval.as_ref()
     }
@@ -721,6 +755,13 @@ impl Ledger {
         let Some(topic) = base.attention.as_ref().and_then(|a| a.runnable(id, at)) else {
             return Ok(());
         };
+        let initiative = matches!(
+            base.event(id).map(|e| &e.kind),
+            Some(EventKind::Initiative { .. })
+        );
+        if initiative && !base.initiative_valid(id, at) {
+            return Err(StoreError::Stale);
+        }
         let binding = base.subject.model_version(&topic.scope);
         let learning = base.subject.learning_version();
         if expected.is_some_and(|v| v != binding) {
@@ -782,6 +823,9 @@ impl Ledger {
         let reservation = self.change(clock, "reserve_model", |tx, state, at| {
             super::editor::writable(tx, &ctx.question.scope, at)?;
             state.active()?;
+            if initiative && !state.initiative_valid(id, at) {
+                return Err(StoreError::Stale);
+            }
             if hooks {
                 // Only delivery restrictions may change between claim and reservation.
                 if state.revision != quote_revision
@@ -829,6 +873,11 @@ impl Ledger {
             };
             let current = a.topics.iter_mut().find(|t| t.root == id).unwrap();
             current.claim = Some(nonce.clone());
+            if initiative {
+                state
+                    .subject
+                    .log(at, id, Stage::ModelRequested, ctx.evidence());
+            }
             Ok((Some((day(at), amount, state.revision + 1)), true))
         });
         if hooks && reservation.is_err() {
@@ -839,12 +888,13 @@ impl Ledger {
         };
         // A quote can perform network I/O. Check once more after the committed
         // reservation before sending any context to the generation endpoint.
-        let allowed = if basis.is_some() {
+        let allowed = if basis.is_some() || initiative {
             let snapshot = self.snapshot()?;
             (snapshot.revision == reserved_revision
                 || Self::participation_only(&self.connection, reserved_revision)?)
                 && model.personality_basis() == basis.as_ref()
                 && snapshot.lifecycle == Lifecycle::Active
+                && (!initiative || snapshot.initiative_valid(id, clock.now()))
                 && clock.now() < topic.deadline
                 && !super::editor::locked(&self.connection, &topic.scope, clock.now())?
         } else {
@@ -880,6 +930,7 @@ impl Ledger {
         let failed = generated.as_ref().err().cloned();
         self.change_in_room(clock, "settle_model", &topic.scope, |tx, state, at| {
             let visual_current = state.visual_current(tx, &topic.scope, model.visual_basis())?;
+            let current_wake = !initiative || state.initiative_valid(id, at);
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
             let usage = meter.as_ref();
             let actual = usage.and_then(|m| m.total);
@@ -914,7 +965,8 @@ impl Ledger {
             else {
                 return Ok(((), true));
             };
-            if !visual_current
+            if !current_wake
+                || !visual_current
                 || state.subject.learning_version() != learning
                 || state.subject.model_version(&ctx.question.scope) != binding
                 || state.subject.personality_version(&ctx.question.scope) != personality

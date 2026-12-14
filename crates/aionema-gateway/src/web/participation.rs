@@ -31,6 +31,8 @@ enum Change {
 #[derive(Default, Serialize)]
 struct Today {
     messages: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    initiatives: u64,
     planning: u64,
     delivered: u64,
     held: u64,
@@ -38,10 +40,15 @@ struct Today {
     known_tokens: u64,
     unmetered: u64,
 }
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
 
 #[derive(Serialize)]
 struct Record<'a> {
     event: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anchor: Option<&'a str>,
     at: i64,
     addressed: bool,
     kind: &'static str,
@@ -139,7 +146,11 @@ impl Record<'_> {
 
     fn count(&self, today: &mut Today, now: i64) {
         if day(self.at) == day(now) {
-            today.messages += 1;
+            if self.anchor.is_some() {
+                today.initiatives += 1;
+            } else {
+                today.messages += 1;
+            }
         }
         // An unknown receipt can later be reconciled. Count only the current
         // outcome for an event, never both the handoff and its confirmation.
@@ -200,28 +211,44 @@ fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'
         let Some(event) = s.event(id).filter(|e| e.scope == *scope) else {
             continue;
         };
-        let EventKind::Message {
-            addressed,
-            reply_to,
-            ..
-        } = &event.kind
-        else {
-            continue;
-        };
-        let kind = if matches!(event.text.trim(), "/source" | "/源码")
-            || event.text.split_whitespace().next() == Some("/knowledge")
-        {
-            "control"
-        } else if command(&event.text).is_some() {
-            "plugin"
-        } else {
-            "chat"
+        let (kind, addressed, anchor) = match &event.kind {
+            EventKind::Initiative { anchor, reason, .. }
+                if !withdrawn.contains(anchor.as_str()) =>
+            {
+                let kind = match reason {
+                    aionema_runtime::InitiativeKind::FollowUp => "follow_up",
+                    aionema_runtime::InitiativeKind::Opening => "opening",
+                };
+                (kind, false, Some(anchor.as_str()))
+            }
+            EventKind::Message {
+                addressed,
+                reply_to,
+                ..
+            } => {
+                let kind = if matches!(event.text.trim(), "/source" | "/源码")
+                    || event.text.split_whitespace().next() == Some("/knowledge")
+                {
+                    "control"
+                } else if command(&event.text).is_some() {
+                    "plugin"
+                } else {
+                    "chat"
+                };
+                (
+                    kind,
+                    *addressed || reply_to.as_ref().is_some_and(|link| link.to_subject),
+                    None,
+                )
+            }
+            _ => continue,
         };
         index.insert(id, records.len());
         records.push(Record {
             event: id,
             at: row.at,
-            addressed: *addressed || reply_to.as_ref().is_some_and(|link| link.to_subject),
+            addressed,
+            anchor,
             kind,
             planner: "none",
             decision: None,

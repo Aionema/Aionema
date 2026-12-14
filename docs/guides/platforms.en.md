@@ -50,6 +50,12 @@ Recognized platform mentions and replies directed at the bot count as addressed 
 
 A signed OneBot recall withdraws the source message and its derived evidence and removes the associated reply-log entry. Model requests already sent and any charges follow the provider’s terms. The receipt for a previously sent reply establishes its own delivery status.
 
+<a id="initiative"></a>
+
+## Follow-ups and openings on a platform
+
+Check the destination account and chat under [Proactive messages](chat.en.md#initiative). The host checks connected QQ OneBot and Telegram chats without waiting for a second webhook. A follow-up quotes the original message. An opening sends plain text and stays in the same Telegram forum topic. A missing adapter or a different configured account prevents delivery. Proactive group messages count against the unaddressed reply allowance. An uncertain handoff is never resent automatically.
+
 <a id="message-bursts"></a>
 
 ## Consecutive messages on a platform

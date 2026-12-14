@@ -195,7 +195,7 @@ window.chatThreads = (() => {
       session.jumping = true;
       setFeedback(uiText("正在定位消息…", "Locating message…"));
       try {
-        const result = await request(session.base + "/messages", "GET", undefined, session.controller.signal);
+        const result = await request(session.base + "/messages?after=", "GET", undefined, session.controller.signal);
         const dialogue = await result.json();
         if (!isCurrent(session)) return;
         acceptDialogue(dialogue);

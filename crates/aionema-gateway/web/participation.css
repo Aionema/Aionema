@@ -50,8 +50,16 @@
   font-weight: 620;
 }
 
+.participation-sections button[aria-disabled="true"] {
+  cursor: progress;
+}
+
 .participation-feedback:empty {
   display: none;
+}
+
+.participation-feedback {
+  scroll-margin-block-start: 16rem;
 }
 
 .participation-current {
@@ -102,6 +110,14 @@
 
 .participation-note {
   margin-block: 10px 22px;
+}
+
+.participation-initiative-form {
+  margin-block-start: 20px;
+}
+
+.participation-initiative-form .participation-fieldset {
+  margin-block-start: 8px;
 }
 
 .participation-section-head > p {
@@ -243,7 +259,13 @@
   }
 
   .participation-toolbar button {
-    padding-inline: 10px;
+    padding-inline: 7px;
+    font-size: 14px;
+  }
+
+  .participation-toolbar,
+  .participation-sections {
+    gap: 5px;
   }
 
   .participation-policy-grid {

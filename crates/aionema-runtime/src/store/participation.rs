@@ -109,7 +109,18 @@ enum Kind {
 }
 
 impl Kind {
+    fn unsolicited(scope: &Scope) -> Self {
+        if scope.audience == Audience::Direct {
+            Self::Direct
+        } else {
+            Self::Group
+        }
+    }
+
     fn of(event: &Event) -> Option<Self> {
+        if matches!(event.kind, EventKind::Initiative { .. }) {
+            return Some(Self::unsolicited(&event.scope));
+        }
         if !personality::ordinary_message(event) {
             return None;
         }
@@ -214,6 +225,21 @@ impl Control {
         };
         self.changed[kind as usize].max(self.pause(&event.scope).map_or(0, |p| p.revision))
     }
+
+    pub(super) fn initiative_revision(&self, scope: &Scope) -> i64 {
+        self.changed[Kind::unsolicited(scope) as usize]
+            .max(self.pause(scope).map_or(0, |p| p.revision))
+    }
+
+    pub(super) fn timers_allowed(&self, scope: &Scope, at: i64) -> bool {
+        let rules = self.policy().rules(Kind::unsolicited(scope));
+        rules.blocked.is_none()
+            && rules.quiet_until(at).is_none()
+            && self
+                .pause(scope)
+                .and_then(|p| p.until)
+                .is_none_or(|end| at >= end)
+    }
 }
 
 #[derive(Default)]
@@ -310,14 +336,20 @@ impl Snapshot {
     }
 
     fn source_status(&self, scope: &Scope, now: i64) -> Result<Status> {
+        self.unsolicited_status(scope, now, None)
+    }
+
+    /// Omit this call's own reservation during the final handoff.
+    pub(super) fn unsolicited_status(
+        &self,
+        scope: &Scope,
+        now: i64,
+        current: Option<&str>,
+    ) -> Result<Status> {
         let grant = self.subject.grant(scope).ok_or(Error::Scope)?;
         let policy = self.participation.policy();
-        let kind = match scope.audience {
-            Audience::Group => Kind::Group,
-            Audience::Direct => Kind::Direct,
-        };
-        let rules = policy.rules(kind);
-        let usage = self.reply_usage(scope, now, None);
+        let rules = policy.rules(Kind::unsolicited(scope));
+        let usage = self.reply_usage(scope, now, current);
         let mut status = self.reply_status(scope, now, rules, usage);
         if !grant.can_send {
             status.reason = Some(Reason::SendDenied);
@@ -420,8 +452,8 @@ impl Ledger {
     pub(super) fn participation_only(db: &Connection, revision: i64) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM journal WHERE revision=?1) AND
-             NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3))",
-            params![revision, OPERATION, PAUSE],
+             NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5))",
+            params![revision, OPERATION, PAUSE, initiative::SETTINGS, initiative::AUTHORIZE],
             |r| r.get(0),
         )?)
     }

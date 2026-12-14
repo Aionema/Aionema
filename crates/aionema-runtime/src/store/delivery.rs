@@ -151,7 +151,9 @@ impl Ledger {
             if let Some(a) = &mut state.attention {
                 a.claimed_for_delivery(id);
             }
-            if !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())? {
+            if !state.initiative_valid(id, at)
+                || !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())?
+            {
                 state
                     .subject
                     .log(at, id, Stage::EvidenceChanged, queued.evidence);
@@ -198,6 +200,7 @@ impl Ledger {
                 Err(error) => return Err(error),
             }
             if super::editor::locked(tx, &queued.action.scope, at)?
+                || !state.initiative_valid(id, at)
                 || !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())?
             {
                 state

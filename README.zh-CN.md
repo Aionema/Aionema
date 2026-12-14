@@ -12,11 +12,9 @@
 
 **0.1.0-alpha.24 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [部署指南](docs/guides/deploy.zh-CN.md)
 
-**「周六见」「改到七点」「还是在北坡」** 在 `alpha.25` 源码版，给 Aster 留一小段等待时间。你接着说时，它会收起还没发出的草稿，听完再答。[设置连续消息等待](docs/guides/chat.zh-CN.md#message-bursts)
+**「北坡的云散了吗？」** 你说要去看看天气，Aster 决定再等等。如果你一直没回来，它可以过一会儿再问一句。聊天安静下来后，它也可以自己开个话题，或继续保持沉默。
 
-**「那我们就在那里见吧。」** 群里已经聊起了天气，你引用 Aster 说的「去北坡观测站」，就能接着聊集合安排。在 `alpha.25` 源码版，点「相关话题」可以回看这段对话，随时跳回原话。[引用与话题](docs/guides/chat.zh-CN.md#reply-threads)
-
-**「刚才那句怎么没回？」** 在 `alpha.25` 源码版，打开「发言记录」就能分清 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。你可以为整个人格设置聊天节奏，也能让眼前的会话暂时安静下来。[聊天节奏与发言记录](docs/guides/chat.zh-CN.md#participation)
+`alpha.25` 源码版支持[主动发言](docs/guides/chat.zh-CN.md#initiative)、[等你说完再回](docs/guides/chat.zh-CN.md#message-bursts)和[引用旧消息接着聊](docs/guides/chat.zh-CN.md#reply-threads)。打开[发言记录](docs/guides/chat.zh-CN.md#participation)，可以看出 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。
 
 **换了模型，还能找到以前的图吗？** 部署者可以选择一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
 

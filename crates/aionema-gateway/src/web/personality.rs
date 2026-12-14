@@ -299,7 +299,13 @@ pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Resul
         return Ok(());
     }
     let settings = state.personality(scope)?;
+    let initiative = state
+        .event(id)
+        .is_some_and(|e| matches!(e.kind, EventKind::Initiative { .. }));
     let Some(model) = model else {
+        if initiative {
+            return Err(HostError::Forbidden);
+        }
         if settings.enabled {
             return Err(HostError::Bad(
                 "当前人格需要外部模型。未调用模拟回复，请重新绑定模型。",
@@ -319,6 +325,10 @@ pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Resul
     } else {
         model
     };
+    if initiative {
+        // A timer never re-submits a previous attachment to another service.
+        return plugins::decide(app, db, id, version, planner, true);
+    }
     visual_memory::plan(app, db, scope, id, version, planner)
 }
 

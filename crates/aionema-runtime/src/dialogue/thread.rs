@@ -75,6 +75,13 @@ impl<'a> Transcript<'a> {
                     let mut usable = !subject.social.holds.contains_key(id)
                         && !subject.social.superseded.contains_key(id)
                         && !aionema_memory::knowledge::confidential(&e.text);
+                    if let EventKind::Initiative { anchor, .. } = &e.kind {
+                        usable &= view.find(anchor, false).is_some();
+                        // The timer is not an extra personality observation.
+                        if let Some(version) = personality.get(anchor.as_str()).copied() {
+                            personality.insert(id, version);
+                        }
+                    }
                     if let EventKind::Message { reply_to, .. } = &e.kind {
                         usable &= store::personality::ordinary_message(e);
                         let mut parent = None;
@@ -128,10 +135,18 @@ impl<'a> Transcript<'a> {
                     replies.insert(id, (choice, usable));
                 }
                 Stage::Receipt(Receipt::Delivered(_)) => {
-                    if let (Some((choice, usable)), Some(&parent)) =
-                        (replies.remove(id), view.positions.get(&(id, false)))
-                    {
-                        view.push(e, row.at, Some(choice), usable, Some(parent), false);
+                    if let Some((choice, usable)) = replies.remove(id) {
+                        let parent = match &e.kind {
+                            EventKind::Initiative {
+                                anchor,
+                                reason: InitiativeKind::FollowUp,
+                                ..
+                            } => view.positions.get(&(anchor.as_str(), false)).copied(),
+                            EventKind::Initiative { .. } => None,
+                            EventKind::Message { .. } => view.positions.get(&(id, false)).copied(),
+                            _ => continue,
+                        };
+                        view.push(e, row.at, Some(choice), usable, parent, false);
                     }
                 }
                 _ => {}
@@ -226,16 +241,18 @@ impl<'a> Transcript<'a> {
     fn line(&self, index: usize, selected: Option<&BTreeSet<usize>>) -> DialogueLine {
         let row = &self.lines[index];
         let event = row.event;
-        let EventKind::Message { display, media, .. } = &event.kind else {
-            unreachable!()
-        };
         let (speaker, display, text, media) = match row.answer {
-            None => (
-                event.speaker.clone(),
-                display.clone(),
-                event.text.as_str(),
-                media.clone(),
-            ),
+            None => {
+                let EventKind::Message { display, media, .. } = &event.kind else {
+                    unreachable!()
+                };
+                (
+                    event.speaker.clone(),
+                    display.clone(),
+                    event.text.as_str(),
+                    media.clone(),
+                )
+            }
             Some(choice) => {
                 let media = match choice {
                     Choice::Sticker { digest, .. } => self
@@ -259,7 +276,9 @@ impl<'a> Transcript<'a> {
         let reply_to = row
             .parent
             .filter(|p| {
-                row.usable && row.answer.is_none() && selected.is_none_or(|s| s.contains(p))
+                row.usable
+                    && (row.answer.is_none() || matches!(event.kind, EventKind::Initiative { .. }))
+                    && selected.is_none_or(|s| s.contains(p))
             })
             .map(|i| LineRef {
                 event: self.lines[i].event.id.clone(),
@@ -267,6 +286,10 @@ impl<'a> Transcript<'a> {
             });
         DialogueLine {
             event: event.id.clone(),
+            initiative: match event.kind {
+                EventKind::Initiative { reason, .. } => Some(reason),
+                _ => None,
+            },
             scope: event.scope.clone(),
             speaker,
             display,

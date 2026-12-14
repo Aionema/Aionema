@@ -159,10 +159,13 @@ impl Snapshot {
     pub fn reply_sources(&self, scope: &Scope, question: &str) -> Option<Vec<ReplySource>> {
         let subject = &self.subject;
         subject.grant(scope)?;
-        if !subject
-            .event(question)
-            .is_some_and(|e| e.scope == *scope && matches!(e.kind, EventKind::Message { .. }))
-        {
+        if !subject.event(question).is_some_and(|e| {
+            e.scope == *scope
+                && matches!(
+                    e.kind,
+                    EventKind::Message { .. } | EventKind::Initiative { .. }
+                )
+        }) {
             return None;
         }
         let view = Transcript::new(subject, scope, None);
@@ -261,6 +264,7 @@ impl Ledger {
                         return Ok(((), false));
                     }
                     s.cancel_room_decisions(&grant.scope, at);
+                    s.invalidate_initiatives(Some(&grant.scope));
                     *existing = grant;
                 } else {
                     grants.push(grant);

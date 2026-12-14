@@ -220,6 +220,8 @@ impl Subject {
         self.trace.push(Trace {
             disabled_learning,
             participation_revision: 0,
+            initiative_revision: 0,
+            follow_up_seconds: None,
             reconciled: false,
             context_evidence_count: None,
             reply_evidence: Vec::new(),
@@ -261,7 +263,8 @@ impl Subject {
             };
         }
         let empty_ref = match &event.kind {
-            EventKind::ResearchRevision { .. }
+            EventKind::Initiative { .. }
+            | EventKind::ResearchRevision { .. }
             | EventKind::Inherited { .. }
             | EventKind::Continued { .. } => {
                 return Err(Error::InvalidEvent);
@@ -404,6 +407,9 @@ impl Subject {
 
     fn context(&self, id: &str, at: i64) -> Context {
         let question = &self.events[id];
+        if let EventKind::Initiative { anchor, reason, .. } = &question.kind {
+            return self.initiative_context(question, anchor, *reason);
+        }
         let key = match &question.kind {
             EventKind::Question { key, .. } => key.as_ref(),
             _ => None,
@@ -456,6 +462,12 @@ impl Subject {
                 )
             };
             ChatView {
+                follow_up_seconds: self
+                    .trace
+                    .iter()
+                    .rev()
+                    .find(|row| row.event == id && row.stage == Stage::Observed)
+                    .and_then(|row| row.follow_up_seconds),
                 thread,
                 pictures: Vec::new(),
                 plugin_hints: Vec::new(),
@@ -527,7 +539,7 @@ impl Subject {
         }) {
             return Some((Stage::Answered, vec![id.to_owned(), answer.id.clone()]));
         }
-        if matches!(event.kind, EventKind::Question { deadline, .. }|EventKind::Message{deadline,..} if at >= deadline)
+        if matches!(event.kind, EventKind::Question { deadline, .. }|EventKind::Message{deadline,..}|EventKind::Initiative{deadline,..} if at >= deadline)
         {
             return Some((Stage::Expired, vec![id.to_owned()]));
         }
@@ -548,7 +560,9 @@ impl Subject {
         // Only a live ledger can attest an enabled personality's revision.
         if model.personality_basis().is_some()
             || self.event(id).is_some_and(|e| {
-                store::personality::ordinary_message(e) && self.personality_enabled(&e.scope)
+                matches!(e.kind, EventKind::Initiative { .. })
+                    || (store::personality::ordinary_message(e)
+                        && self.personality_enabled(&e.scope))
             })
         {
             return Err(Error::Scope);
@@ -627,12 +641,17 @@ impl Subject {
             .chat
             .as_ref()
             .is_some_and(|v| v.recall_target.is_some());
-        if !personal && context.knowledge.is_empty() && self.control_feedback(id).is_none() {
+        let initiative = matches!(context.question.kind, EventKind::Initiative { .. });
+        if !initiative
+            && !personal
+            && context.knowledge.is_empty()
+            && self.control_feedback(id).is_none()
+        {
             self.apply_hints(&context.question, &learning, at);
             self.save_candidate(&context.question, knowledge);
         }
         let mut allowed = 0;
-        let considered = if !personal && self.retrieve_for(&context.question) {
+        let considered = if !initiative && !personal && self.retrieve_for(&context.question) {
             self.consider_knowledge(&context.question, at)
         } else {
             Vec::new()

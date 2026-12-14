@@ -72,14 +72,18 @@ pub(super) async fn run(
             app.settings()?.with_login(who, |_| Ok(()))?;
         }
         // Never re-run planning, even after a policy change or a failed model.
-        pending.target.finish(
+        let result = pending.target.finish(
             &app,
             &mut ledger,
             &pending.scope,
             id,
             state.queued_action(id),
             false,
-        )
+        );
+        if state.initiative_enabled() {
+            app.initiative_ready.notify_one();
+        }
+        result
     })
     .await
 }
@@ -117,9 +121,13 @@ pub(super) fn plan(
             })));
         }
     }
-    target
-        .finish(app, ledger, &scope, &id, action, false)
-        .map(Step::Complete)
+    let result = target.finish(app, ledger, &scope, &id, action, false);
+    // An opening is armed by a confirmed receipt. A notification before
+    // handoff could let the worker see an empty queue and go back to sleep.
+    if state.initiative_enabled() {
+        app.initiative_ready.notify_one();
+    }
+    result.map(Step::Complete)
 }
 
 impl Target {
@@ -179,7 +187,7 @@ impl Target {
             }
             Self::Platform { remote, media } => {
                 let status = if let Some(action) = action {
-                    platforms::deliver(app, ledger, action, &remote)?
+                    platforms::deliver(app, ledger, action, Some(&remote))?
                 } else {
                     ledger.delivery_status(id)?
                 };

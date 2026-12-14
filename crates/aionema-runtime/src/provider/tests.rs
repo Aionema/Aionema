@@ -352,33 +352,18 @@ fn budget_quotes_count_the_authorized_full_payload_with_the_selected_protocol() 
     }
 }
 
-#[cfg(feature = "ethos5m")]
-#[test]
-fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
-    use crate::{ChatView, ethos::daily::Readout, store::personality::PersonalityBasis};
-    let scope = Scope {
+fn chat_scope() -> Scope {
+    Scope {
         platform: "bridge".into(),
         account: "qa".into(),
         audience: Audience::Group,
         conversation: "club".into(),
         topic: None,
-    };
-    let basis = PersonalityBasis {
-        life: serde_json::from_str("\"00000000-0000-4000-8000-000000000001\"").unwrap(),
-        scope: scope.clone(),
-        event: "question".into(),
-        version: 1,
-        revision: 7,
-        binding_sha256: "secret-asset-pin".into(),
-    };
-    let signal = Readout {
-        affect: [0.5, -0.5, 0.2, 0., 0.1, -0.2, 0.8, -0.3],
-        change: [0.25; 8],
-        observations: 3,
-        recalled: 2,
-        state_sha256: "secret-state-hash".into(),
-    };
-    let c = Context {
+    }
+}
+
+fn chat_context(scope: &Scope) -> Context {
+    Context {
         persona: None,
         knowledge: vec![],
         consolidated: vec![],
@@ -400,7 +385,7 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
                 media: None,
             },
         },
-        chat: Some(ChatView {
+        chat: Some(crate::ChatView {
             pictures: Vec::new(),
             plugin_hints: Vec::new(),
             history: vec![],
@@ -408,8 +393,85 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
             referenced: None,
             thread: None,
             recall_target: None,
+            follow_up_seconds: None,
         }),
+    }
+}
+
+#[test]
+fn timers_have_dedicated_prompts_and_ordinary_wait_guidance_is_opt_in() {
+    use crate::InitiativeKind::{FollowUp, Opening};
+    let scope = chat_scope();
+    let mut profile = profile("openai_compatible");
+    profile.base_url = Some("http://127.0.0.1:1/v1".into());
+    let model = ApiModel::connect("service", profile, vec![scope.clone()], |_| None).unwrap();
+    let mut c = chat_context(&scope);
+    let (tag, system, data) = model.chat_payload(&c).unwrap();
+    assert_eq!(tag, "conversation-v4");
+    assert!(!data.contains("follow_up_seconds"));
+    assert!(!system.contains("follow-up planning opportunity"));
+    c.chat.as_mut().unwrap().follow_up_seconds = Some(120);
+    let (_, system, data) = model.chat_payload(&c).unwrap();
+    assert!(data.contains(r#""follow_up_seconds":120"#));
+    assert!(system.contains("follow-up planning opportunity after 120 seconds"));
+    c.chat.as_mut().unwrap().follow_up_seconds = None;
+    c.chat.as_mut().unwrap().thread = Some(crate::ThreadView {
+        resolution: "linked".into(),
+        truncated: false,
+    });
+    c.question.speaker = "00000000-0000-4000-8000-000000000001".into();
+    c.question.text.clear();
+    for (reason, expected_tag, guidance) in [
+        (
+            FollowUp,
+            "initiative-follow-up-v1",
+            "previously chose to wait",
+        ),
+        (
+            Opening,
+            "initiative-opening-v1",
+            "conversation has been quiet",
+        ),
+    ] {
+        c.question.kind = EventKind::Initiative {
+            anchor: "earlier".into(),
+            reason,
+            deadline: 120,
+        };
+        let (tag, system, data) = model.chat_payload(&c).unwrap();
+        assert_eq!(tag, expected_tag);
+        assert!(system.contains(guidance));
+        assert!(
+            system.contains("internal host timer") && system.contains("Do not invent messages")
+        );
+        assert!(system.contains("The other choices end this opportunity"));
+        assert!(!system.contains("The incoming message is a reply"));
+        let payload: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(payload["question"]["text"], "");
+    }
+}
+
+#[cfg(feature = "ethos5m")]
+#[test]
+fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
+    use crate::{ethos::daily::Readout, store::personality::PersonalityBasis};
+    let scope = chat_scope();
+    let basis = PersonalityBasis {
+        life: serde_json::from_str("\"00000000-0000-4000-8000-000000000001\"").unwrap(),
+        scope: scope.clone(),
+        event: "question".into(),
+        version: 1,
+        revision: 7,
+        binding_sha256: "secret-asset-pin".into(),
     };
+    let signal = Readout {
+        affect: [0.5, -0.5, 0.2, 0., 0.1, -0.2, 0.8, -0.3],
+        change: [0.25; 8],
+        observations: 3,
+        recalled: 2,
+        state_sha256: "secret-state-hash".into(),
+    };
+    let c = chat_context(&scope);
     for provider in ["openai", "openai_compatible", "deepseek", "qwen", "gemini"] {
         let mut p = profile(provider);
         p.api_key_env = Some("TEST_TOKEN".into());
@@ -446,6 +508,20 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
             model.chat_payload(&other),
             Err(ProviderError::Scope)
         ));
+        let mut scheduled = c.clone();
+        scheduled.question.speaker = basis.life.to_string();
+        scheduled.question.text.clear();
+        scheduled.question.kind = EventKind::Initiative {
+            anchor: "earlier".into(),
+            reason: crate::InitiativeKind::FollowUp,
+            deadline: 120,
+        };
+        let (tag, system, data) = model.chat_payload(&scheduled).unwrap();
+        assert_eq!(tag, "initiative-follow-up-ethos-v1");
+        assert!(system.contains("previously chose to wait"));
+        let doc: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(doc["personality"]["affect"]["positive_affect"], 0.5);
+        assert!(!data.contains("secret-state-hash") && !data.contains("secret-asset-pin"));
         other.question.id = "question".into();
         other.question.scope.audience = Audience::Direct;
         assert!(matches!(

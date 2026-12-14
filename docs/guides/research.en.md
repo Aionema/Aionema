@@ -36,6 +36,19 @@ Distinguish a planner’s decline, a platform rejection and an uncertain receipt
 
 Check write authorization against the LifeId, policy version, revoked logins, and active research session. Also test a policy change while a model request is in flight. Moving to a different chat while the research grant is active still blocks writes to the daily Life-wide policy. Close research mode and refresh before changing it. [Console controls](chat.en.md#participation) · [Synthetic HTTP tests](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="initiative"></a>
+
+## Check proactive timing and evidence
+
+Compare two synthetic trajectories locally. Begin with `wait`, restart the host and verify a single follow-up on the same input. Then begin with a confirmed text reply or `silence` and allow one opening after inactivity. Either planning opportunity can end in silence.
+
+```sh
+cargo test --locked -p aionema-runtime --features ethos5m --lib initiative
+cargo test --locked -p aionema-gateway --features ethos5m --test console initiative
+```
+
+Inspect `question.kind.type = initiative`, its source `anchor`, `reason` and deadline. A timer has no new member text and adds no Ethos5M observation. The planner uses the current authorized personality state. A follow-up uses the quoted conversation, while an opening uses recent eligible lines in the same chat. Compare recall, revocation, an explicit answer from another member, midnight UTC, competing writers and archive restoration. The local platform fixtures do not measure disruption in a real group. [Proactive settings](chat.en.md#initiative)
+
 <a id="message-bursts"></a>
 
 ## Verify consecutive messages and delivery

@@ -36,17 +36,13 @@ Aster and Crescent both remember your promise to bring a star chart on Saturday.
 
 ![弦月和 Aster 的学习目录 · The two lives side by side](assets/screens/life-branches.png)
 
-**「周六见」「改到七点」「还是在北坡」** 在 `alpha.25` 源码版，给 Aster 留一小段等待时间。你接着说时，它会收起还没发出的草稿，听完再答。[设置连续消息等待](docs/guides/chat.zh-CN.md#message-bursts)
+**「北坡的云散了吗？」** 你说要去看看天气，Aster 决定再等等。如果你一直没回来，它可以过一会儿再问一句。聊天安静下来后，它也可以自己开个话题，或继续保持沉默。
 
-**“See you Saturday.” “Make it seven.” “Still at North Ridge.”** In the `alpha.25` source build, give Aster a moment to listen. When you continue, Aster sets aside the unsent draft and can answer the whole thought. [Set the follow-up wait](docs/guides/chat.en.md#message-bursts)
+`alpha.25` 源码版支持[主动发言](docs/guides/chat.zh-CN.md#initiative)、[等你说完再回](docs/guides/chat.zh-CN.md#message-bursts)和[引用旧消息接着聊](docs/guides/chat.zh-CN.md#reply-threads)。打开[发言记录](docs/guides/chat.zh-CN.md#participation)，可以看出 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。
 
-**「那我们就在那里见吧。」** 群里已经聊起了天气，你引用 Aster 说的「去北坡观测站」，就能接着聊集合安排。在 `alpha.25` 源码版，点「相关话题」可以回看这段对话，随时跳回原话。[引用与话题](docs/guides/chat.zh-CN.md#reply-threads)
+**“Did the clouds clear over North Ridge?”** You stepped out to check the sky. Aster chose to wait. If you haven’t come back, Aster can check in later. When the chat goes quiet, Aster can start a new conversation or leave the moment undisturbed.
 
-**“See you there, then.”** The group has moved on to the weather. Quote Aster’s suggestion to meet at the North Ridge Observatory to pick up the plan again. In the `alpha.25` source build, open **Related conversation** to follow the exchange or jump back to the original message. [Replies and threads](docs/guides/chat.en.md#reply-threads)
-
-**「刚才那句怎么没回？」** 在 `alpha.25` 源码版，打开「发言记录」就能分清 Aster 选择了沉默、赶上免打扰，还是平台尚未确认送达。你可以为整个人格设置聊天节奏，也能让眼前的会话暂时安静下来。[聊天节奏与发言记录](docs/guides/chat.zh-CN.md#participation)
-
-**“Why didn’t Aster reply?”** The `alpha.25` source build shows whether Aster chose silence, quiet hours held a reply or the platform has yet to confirm delivery. Set one pace for the whole life, or pause auto-replies in the current chat. [Chat pacing and reply logs](docs/guides/chat.en.md#participation)
+In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.md#initiative), [give people time to finish](docs/guides/chat.en.md#message-bursts) or [pick up an earlier thread](docs/guides/chat.en.md#reply-threads). The [reply log](docs/guides/chat.en.md#participation) distinguishes a choice to stay silent from quiet hours or an unconfirmed delivery.
 
 **换了模型，还能找到以前的图吗？** 部署者可以选择一个会话，先在本机查看哪些服务会收到多少张图、最多调用几次，再决定要不要补建。任务能暂停，图片撤回后也会从待处理列表移除。[重建历史索引](docs/guides/chat.zh-CN.md#visual-rebuild)
 

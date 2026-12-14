@@ -12,11 +12,9 @@
 
 **Preview 0.1.0-alpha.24** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [Deployment guide](docs/guides/deploy.en.md)
 
-**“See you Saturday.” “Make it seven.” “Still at North Ridge.”** In the `alpha.25` source build, give Aster a moment to listen. When you continue, Aster sets aside the unsent draft and can answer the whole thought. [Set the follow-up wait](docs/guides/chat.en.md#message-bursts)
+**“Did the clouds clear over North Ridge?”** You stepped out to check the sky. Aster chose to wait. If you haven’t come back, Aster can check in later. When the chat goes quiet, Aster can start a new conversation or leave the moment undisturbed.
 
-**“See you there, then.”** The group has moved on to the weather. Quote Aster’s suggestion to meet at the North Ridge Observatory to pick up the plan again. In the `alpha.25` source build, open **Related conversation** to follow the exchange or jump back to the original message. [Replies and threads](docs/guides/chat.en.md#reply-threads)
-
-**“Why didn’t Aster reply?”** The `alpha.25` source build shows whether Aster chose silence, quiet hours held a reply or the platform has yet to confirm delivery. Set one pace for the whole life, or pause auto-replies in the current chat. [Chat pacing and reply logs](docs/guides/chat.en.md#participation)
+In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.md#initiative), [give people time to finish](docs/guides/chat.en.md#message-bursts) or [pick up an earlier thread](docs/guides/chat.en.md#reply-threads). The [reply log](docs/guides/chat.en.md#participation) distinguishes a choice to stay silent from quiet hours or an unconfirmed delivery.
 
 **Changed models and want to find old pictures?** Choose a chat and check how many pictures or captions each service would receive before approving the batch. You can pause the job. Withdrawn images leave the queue. [Rebuild the index](docs/guides/chat.en.md#visual-rebuild)
 

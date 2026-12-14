@@ -152,6 +152,7 @@ fn write(
         "UPDATE research_sessions SET active=0 WHERE id IN (SELECT session FROM model_reviews)",
         [],
     )?;
+    state.invalidate_initiatives(None);
     state.subject.model_binding = Some(new);
     if let Some(attention) = &mut state.attention {
         attention.stop(&mut state.subject, at);

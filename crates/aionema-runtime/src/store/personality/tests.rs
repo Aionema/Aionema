@@ -616,6 +616,83 @@ mod enabled {
     }
 
     #[test]
+    fn initiative_uses_the_latest_life_prefix_but_never_becomes_an_observation() {
+        struct Wait(Planner);
+
+        impl Model for Wait {
+            fn personality_basis(&self) -> Option<&PersonalityBasis> {
+                self.0.personality_basis()
+            }
+
+            fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+                Ok(Choice::Wait)
+            }
+
+            fn decide_with_metadata(
+                &mut self,
+                context: &Context,
+            ) -> std::result::Result<(Choice, Option<ModelCall>), String> {
+                self.0
+                    .decide_with_metadata(context)
+                    .map(|(_, metadata)| (Choice::Wait, metadata))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(&dir.path().join("life"), false);
+        let settings = configure(&mut db, 0, Some(HASH)).unwrap();
+        db.set_initiative(
+            &operator(),
+            settings.life,
+            0,
+            crate::store::initiative::Policy {
+                follow_up_seconds: 1,
+                opening_seconds: 0,
+                window_seconds: 3,
+                daily_limit: 2,
+            },
+            &NOW,
+        )
+        .unwrap();
+        db.authorize_initiative(&operator(), settings.life, 1, &room(), true, &NOW)
+            .unwrap();
+        observe(&mut db, "anchor", "A note to revisit.");
+        let mut wait = Wait(planner(&db, "anchor"));
+        db.decide_with_binding("anchor", Some(1), &NOW, &mut wait)
+            .unwrap();
+        db.observe(
+            message(&other(), "elsewhere", "A separate real observation."),
+            &Timestamp(100),
+        )
+        .unwrap();
+        let due = Timestamp(1_050);
+        let id = db.claim_initiative(&room(), &due).unwrap().unwrap();
+        assert_eq!(ids(&db, "anchor"), ["anchor"]);
+        assert_eq!(ids(&db, &id), ["anchor", "elsewhere"]);
+        let state = db.snapshot().unwrap();
+        assert_eq!(state.personality(&room()).unwrap().observations, 2);
+        let event = state.event(&id).unwrap();
+        assert_eq!(
+            state.subject.personality_sources(event),
+            ["anchor", "elsewhere"]
+        );
+        assert!(!ordinary_message(event));
+        let payload = serde_json::to_string(&state.subject.context(&id, due.0)).unwrap();
+        assert!(!payload.contains("elsewhere") && !payload.contains("separate real observation"));
+        let mut unverified = Planner::default();
+        assert!(
+            db.decide_with_binding(&id, Some(1), &due, &mut unverified)
+                .is_err()
+        );
+        assert_eq!(unverified.calls, 0);
+        let mut verified = planner(&db, &id);
+        db.decide_with_binding(&id, Some(1), &due, &mut verified)
+            .unwrap();
+        assert_eq!(verified.calls, 1);
+        assert!(db.suppress_unavailable_chat(&id, true, None, &due).unwrap());
+    }
+
+    #[test]
     fn restart_without_matching_local_weights_retires_an_unsent_reply() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("life");

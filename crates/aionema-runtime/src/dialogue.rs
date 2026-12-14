@@ -5,6 +5,45 @@ use super::*;
 use aionema_memory::learning::{Basis, Observation, PersonalQuery};
 
 impl Subject {
+    /// A wake has no new author, source text or learning proposals. Show the
+    /// deferred exchange for follow-ups, recent visible lines for openings.
+    pub(super) fn initiative_context(
+        &self,
+        event: &Event,
+        anchor: &str,
+        reason: InitiativeKind,
+    ) -> Context {
+        let view = Transcript::new(self, &event.scope, Some(&event.id));
+        let link = (reason == InitiativeKind::FollowUp).then(|| ReplyRef {
+            event: Some(anchor.to_owned()),
+            platform_message: String::new(),
+            to_subject: false,
+        });
+        let (history, referenced, thread) = view.context(link.as_ref());
+        Context {
+            question: event.clone(),
+            persona: self
+                .persona
+                .as_ref()
+                .map(|(id, p)| p.view(&event.scope.audience, id)),
+            chat: Some(ChatView {
+                follow_up_seconds: None,
+                history,
+                referenced,
+                thread,
+                pictures: vec![],
+                learned: vec![],
+                plugin_hints: vec![],
+                recall_target: None,
+            }),
+            knowledge: vec![],
+            consolidated: vec![],
+            related: vec![],
+            dispositions: vec![],
+            fact: None,
+        }
+    }
+
     /// Resolve mentions using the full visible conversation before applying
     /// the short context window. A name is never an account identifier.
     pub(super) fn resolve_person(
@@ -155,6 +194,15 @@ impl Subject {
     }
 
     pub(super) fn validate_plan(&self, p: &DecisionPlan, c: &Context) -> Result<(), Error> {
+        if matches!(c.question.kind, EventKind::Initiative { .. })
+            && (!p.learning.is_empty()
+                || p.knowledge.is_some()
+                || matches!(p.choice, Choice::Sticker { .. }))
+        {
+            return Err(Error::Model(
+                "an initiative can only propose text or a non-sending action".into(),
+            ));
+        }
         if let Choice::Sticker { .. } = &p.choice {
             if self.chosen_media(&p.choice, c).is_none() {
                 return Err(Error::Model("unknown sticker in this conversation".into()));

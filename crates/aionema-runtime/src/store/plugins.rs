@@ -28,7 +28,8 @@ impl Ledger {
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
         if state.birth().life_id != life
-            || !state.allows_chat_hooks(id)
+            || !state.allows_planning_hooks(id)
+            || !state.initiative_valid(id, clock.now())
             || (state.revision() != revision && !Self::participation_only(&tx, revision)?)
         {
             return Ok(false);
@@ -77,6 +78,14 @@ impl Ledger {
 }
 
 impl Snapshot {
+    /// Apply installed history and output filters on authorized timer turns
+    /// without presenting a timer as an incoming message to subscribers.
+    pub fn allows_planning_hooks(&self, id: &str) -> bool {
+        self.allows_chat_hooks(id) || self.event(id).is_some_and(|event| {
+            matches!(&event.kind, EventKind::Initiative { anchor, .. } if self.allows_chat_hooks(anchor))
+        })
+    }
+
     /// Never expose control messages, withdrawn evidence or confidential turns
     /// to an installed handler, even when the owner has enabled it globally.
     pub fn allows_chat_hooks(&self, id: &str) -> bool {

@@ -80,6 +80,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
     }
     validation::scopes(&serde_json::to_value(&s.subject)?, s.grants())?;
     s.verify_participation(db, head)?;
+    s.verify_initiative(db, head)?;
     let (at, retired): (i64, bool) = db.query_row(
         "SELECT j.at,EXISTS(SELECT 1 FROM journal WHERE operation='terminate' AND revision<=?1)
         FROM journal j JOIN native_history h ON j.revision=h.revision WHERE j.revision=?1",
@@ -106,20 +107,30 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
 fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
     let mut observed = BTreeSet::new();
     let mut attempts = BTreeSet::new();
+    let mut awakened = BTreeSet::new();
+    let mut inputs = BTreeMap::new();
     let mut last = s.birth().at;
     for row in s.trace() {
         let e = s.event(&row.event).ok_or(StoreError::Format)?;
+        let ordinary = personality::ordinary_message(e);
+        let initiative = matches!(e.kind, EventKind::Initiative { .. });
         require(
             row.personality_version.is_none()
+                && row.follow_up_seconds.is_none_or(|seconds| {
+                    ordinary && row.stage == Stage::Observed && (1..=604_800).contains(&seconds)
+                })
+                && (row.initiative_revision == 0
+                    || (row.stage == Stage::Observed
+                        && (ordinary || initiative)
+                        && (2..=s.revision).contains(&row.initiative_revision)))
                 && (row.participation_revision == 0
                     || (row.stage == Stage::Observed
-                        && personality::ordinary_message(e)
+                        && (ordinary || initiative)
                         && (2..=s.participation.observation_revision(e))
                             .contains(&row.participation_revision)))
                 && (!row.reconciled
                     || matches!(row.stage, Stage::Receipt(crate::Receipt::Delivered(_))))
-                && (!matches!(row.stage, Stage::ParticipationHeld(_))
-                    || personality::ordinary_message(e))
+                && (!matches!(row.stage, Stage::ParticipationHeld(_)) || ordinary || initiative)
                 && row.at >= last
                 && row.at <= s.committed_at
                 && row.context_evidence_count.is_none_or(|n| {
@@ -140,6 +151,28 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
         )?;
         last = row.at;
         if matches!(row.stage, Stage::Imported | Stage::Observed) {
+            if ordinary && row.initiative_revision != 0 {
+                require(inputs.insert(row.initiative_revision, &e.id).is_none())?;
+            }
+            if let EventKind::Initiative {
+                anchor, deadline, ..
+            } = &e.kind
+            {
+                require(
+                    awakened.insert(anchor)
+                        && inputs.get(&row.initiative_revision) == Some(&anchor)
+                        && row.evidence == [e.id.clone(), anchor.clone()]
+                        && s.event(anchor)
+                            .is_some_and(|source| source.scope == e.scope)
+                        && e.id
+                            .strip_prefix("initiative/")
+                            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+                        && e.text.is_empty()
+                        && e.platform_time.is_none()
+                        && e.speaker == s.birth().life_id.to_string()
+                        && row.at < *deadline,
+                )?;
+            }
             require(
                 observed.insert(&e.id)
                     && row.evidence.first() == Some(&e.id)

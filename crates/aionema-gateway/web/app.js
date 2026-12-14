@@ -30,6 +30,8 @@ let pending = null;
 let composerEpoch = 0;
 const submittedChats = new Map();
 let dialogueRead = 0;
+let dialogueCursor = null;
+let refreshingChat = false;
 
 function composerInput(text, file, reply) {
   return JSON.stringify([
@@ -117,6 +119,7 @@ function setComposerBusy(busy) {
 }
 function resetComposer() {
   composerEpoch++;
+  dialogueCursor = null;
   pending = null;
   store.burstWaitMs = 0;
   $("message").value = "";
@@ -154,6 +157,7 @@ function replace(id, ...nodes) {
   $(id).replaceChildren(...nodes);
 }
 function status(text) {
+  delete $("status").dataset.decision;
   $("status").textContent = text;
   $("status").hidden = !text;
 }
@@ -512,7 +516,7 @@ async function reload(savedComposer = null) {
   }
   $("archive-review-open").textContent = uiText("旧档核实", "Verify archived messages");
   const [dialogue, mode] = await Promise.all([
-    api(base + "/messages"),
+    api(base + "/messages?after="),
     api(base + "/research"),
   ]);
   const catalog = await api(
@@ -538,7 +542,6 @@ async function reload(savedComposer = null) {
   $("experiment-name").textContent = mode.session
     ? mode.session.experiment + uiText(" · 检查点 ", " · Checkpoint ") + mode.session.checkpoint
     : "";
-  acceptDialogue(dialogue);
   store.items = catalog.items;
   $("room-title").textContent =
     room.scope.conversation +
@@ -557,7 +560,8 @@ async function reload(savedComposer = null) {
   $("readonly-room").hidden = !$("composer").hidden;
   store.dailyReady = true;
   if (!window.chatThreads.canCompose()) resetComposer();
-  else restoreComposer(savedComposer);
+  acceptDialogue(dialogue);
+  if (window.chatThreads.canCompose()) restoreComposer(savedComposer);
   renderTimeline();
   renderCatalog();
   renderCounts();
@@ -578,6 +582,7 @@ function pictureButton(id) {
   return b;
 }
 function renderTimeline() {
+  if ($("status").dataset.decision && store.messages.at(-1)?.initiative) status("");
   const decorate = window.chatThreads.timeline(store.messages);
   const nodes = store.messages.map((line) => {
     const row = el(
@@ -592,7 +597,10 @@ function renderTimeline() {
     );
     avatar.setAttribute("aria-hidden", "true");
     const bubble = el("div", undefined, "bubble");
-    bubble.append(el("div", line.display + " · " + date(line.at), "meta"));
+    const wake = line.initiative === "follow_up"
+      ? uiText("到期跟进", "Scheduled follow-up")
+      : line.initiative === "opening" ? uiText("自主开场", "Proactive opening") : null;
+    bubble.append(el("div", [line.display, wake, date(line.at)].filter(Boolean).join(" · "), "meta"));
     const [reference, actions] = decorate(line);
     if (reference) bubble.append(reference);
     if (line.text) bubble.append(el("div", line.text, "bodytext"));
@@ -2344,9 +2352,52 @@ function updateBurstWait(value) {
 
 function acceptDialogue(dialogue) {
   dialogueRead++;
+  dialogueCursor = dialogue.cursor;
   store.messages = dialogue.messages;
   updateBurstWait(dialogue.burst_wait_ms);
 }
+
+// Timed replies can arrive without a local send. An unchanged chat costs
+// one indexed revision check. Keep the current draft and reading position.
+function watchingChat() {
+  return store.view === "chat" && store.dailyReady && !store.continuity &&
+    !store.research && !store.busy && !sendsInProgress() && !document.hidden &&
+    !$("workspace").hidden && !document.querySelector("dialog[open]");
+}
+
+async function checkChatUpdates() {
+  if (refreshingChat || !dialogueCursor || !watchingChat()) return;
+  const generation = store.request;
+  const revision = dialogueRead;
+  const scope = sendScope();
+  refreshingChat = true;
+  try {
+    const path = "/api/rooms/" + encodeURIComponent(store.room) + "/messages?after=";
+    const fresh = await api(path + encodeURIComponent(dialogueCursor));
+    if (!fresh || generation !== store.request || revision !== dialogueRead ||
+        scope !== sendScope() || !watchingChat()) return;
+    if (fresh.room !== store.room || fresh.life !== $("life-id").textContent ||
+        fresh.operator !== $("operator").textContent) {
+      loginView();
+      return;
+    }
+    const timeline = $("timeline");
+    const top = timeline.scrollTop;
+    const reading = timeline.scrollHeight - timeline.clientHeight - top > 40;
+    const changed = JSON.stringify(store.messages) !== JSON.stringify(fresh.messages);
+    acceptDialogue(fresh);
+    if (changed) {
+      renderTimeline();
+      if (reading) timeline.scrollTop = top;
+    } else updateComposerSend();
+  } catch {
+    // Keep an unsent draft through a transient connection failure.
+  } finally {
+    refreshingChat = false;
+  }
+}
+setInterval(checkChatUpdates, 4000);
+document.addEventListener("visibilitychange", checkChatUpdates);
 
 function applyBurstSetting(value) {
   dialogueRead++;
@@ -2421,6 +2472,7 @@ function showSendDecision(decision) {
       wait: uiText("Aster 决定再等等。", "Aster decided to wait."),
     }[decision] || "",
   );
+  $("status").dataset.decision = decision;
 }
 
 async function refreshSubmittedChat(scope, base) {
@@ -2430,7 +2482,7 @@ async function refreshSubmittedChat(scope, base) {
     ![...(submittedChats.get(scope)?.values() ?? [])].some((entry) => entry.state === "waiting");
   try {
     const [dialogue, catalog] = await Promise.all([
-      api(base + "/messages"),
+      api(base + "/messages?after="),
       settled ? api(base + "/catalog").catch(() => null) : null,
     ]);
     if (revision !== dialogueRead || generation !== store.request ||

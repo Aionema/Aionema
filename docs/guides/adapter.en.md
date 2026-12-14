@@ -50,6 +50,20 @@ The target must be an available message in the same registered source. An unavai
 
 The authorized external planner can use the current message and its quote. The direct target and history linked to the same root stay within that source. Quoting the Life’s confirmed reply can count as addressing it. Delivery remains subject to send authorization and chat pacing. [View threads in the console](chat.en.md#reply-threads) · [Native platform replies and recalls](platforms.en.md#reply-threads)
 
+<a id="initiative"></a>
+
+## Poll for proactive messages
+
+With [administrator authorization](chat.en.md#initiative) in the `alpha.25` source build, send `{"room":"ROOM_ID"}` to `POST /gateway/initiative` using the adapter’s existing Bearer credential. Poll each authorized bridge room separately, at an interval shorter than the opportunity window. With no opportunity, `event`, `action` and `status` are null. Silence also produces no action.
+
+Deliver only a non-null `action`, once. For `reason: "follow_up"`, map `anchor` to the original platform message and reply to it. For `opening`, send plain text in the original conversation and topic. Retain the full returned `event`. After platform confirmation, post to `/gateway/receipts` using `initiative` in place of the ordinary inbound `id`.
+
+```json
+{"room":"ROOM_ID","initiative":"initiative/00000000-0000-4000-8000-000000000001","receipt":"platform-message-102"}
+```
+
+Each opportunity is claimed once. Reconcile an uncertain handoff before taking further action. To quote a confirmed proactive message, use its `event` with `from_subject: true`.
+
 <a id="message-bursts"></a>
 
 ## Consecutive messages and concurrent retries

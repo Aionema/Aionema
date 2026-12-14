@@ -249,7 +249,7 @@ pub(in crate::web) fn decide(
 ) -> Result<(), HostError> {
     let snap = db.snapshot()?;
     let life = snap.birth().life_id;
-    let items = if snap.allows_chat_hooks(id) {
+    let items = if snap.allows_planning_hooks(id) {
         app.settings()?
             .with_plugin_host(|c| market::hooks(c, &life.to_string()))?
     } else {

@@ -647,3 +647,79 @@ fn same_name_recall_uses_authenticated_accounts_and_visible_platform_quotes() {
         assert!(latest().contains("blue chart") && !latest().contains("red chart"));
     }
 }
+
+#[test]
+fn initiative_quotes_the_onebot_source_and_opens_a_telegram_topic_without_a_fake_reply() {
+    use super::initiative::{install, until};
+    let dir = tempfile::tempdir().unwrap();
+    let server = PlatformServer::start(&dir.path().join("unused"));
+    let host = Host::with_env(
+        dir.path(),
+        &[
+            ("AIONEMA_ONEBOT_API_BASE", server.url.clone()),
+            ("AIONEMA_ONEBOT_SELF_ID", "42".into()),
+            ("AIONEMA_ONEBOT_SECRET", QQ_SECRET.into()),
+            ("AIONEMA_TELEGRAM_BOT_TOKEN", BOT_TOKEN.into()),
+            ("AIONEMA_TELEGRAM_WEBHOOK_SECRET", TG_SECRET.into()),
+            ("AIONEMA_TELEGRAM_API_BASE", server.url.clone()),
+        ],
+    );
+    let register = |scope| {
+        host.post("/api/rooms", scope)
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let group = register(json!({"platform":"onebot","account":"42","conversation":"77"}));
+    let topic = register(
+        json!({"platform":"telegram","account":"123456","conversation":"-77","topic":"55"}),
+    );
+    let model = install(
+        &host,
+        &group,
+        vec![
+            json!({"choice":"wait"}),
+            json!({"choice":"reply","text":"Are the maps ready?"}),
+            json!({"choice":"silence"}),
+            json!({"choice":"reply","text":"Shall we look at the moon?"}),
+        ],
+    );
+    let path = format!("/api/rooms/{topic}/initiative");
+    let view = host.get(&path).json::<Value>().unwrap();
+    host.post(
+        &path,
+        json!({"action":"authorize","life":view["life"],"version":view["version"],"enabled":true}),
+    )
+    .error_for_status()
+    .unwrap();
+    let first = qq(203, json!("I'll check the maps."));
+    assert!(signed_qq(&host, first.clone()).status().is_success());
+    until(|| server.count("/send_group_msg") == 1);
+    assert!(signed_qq(&host, first).status().is_success());
+    let mut m = telegram_message(35);
+    m["message_thread_id"] = json!(55);
+    m["text"] = json!("The moon is out.");
+    assert_eq!(tg(&host, m)["accepted"], true);
+    until(|| server.count("/sendMessage") == 1);
+    assert_eq!(model.count(), 4);
+    let ctx = model.last_chat_context();
+    assert_eq!(ctx["question"]["kind"]["reason"], "opening");
+    assert!(!ctx.to_string().contains("maps"));
+    let sent = server.api.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[0].1["message"][0],
+        json!({"type":"reply","data":{"id":"203"}})
+    );
+    assert_eq!(
+        sent[0].1["message"][1]["data"]["text"],
+        "Are the maps ready?"
+    );
+    assert_eq!(sent[1].1["message_thread_id"], 55);
+    assert!(sent[1].1.get("reply_parameters").is_none());
+    assert_eq!(sent[1].1["text"], "Shall we look at the moon?");
+}

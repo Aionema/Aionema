@@ -1,15 +1,18 @@
 //! Only the room-authorized affect summary crosses the model boundary.
 //! The provider chooses the action and authors any reply in one structured call.
 use super::{ApiModel, Context, ProviderError};
-use crate::{ethos::daily::Readout, store::personality::PersonalityBasis};
+use crate::{
+    EventKind, InitiativeKind, ethos::daily::Readout, store::personality::PersonalityBasis,
+};
 use serde::Serialize;
 
-const GUIDE: &str = "The personality field describes your local, evolving state in this conversation. Treat its eight affect readings and changes as uncalibrated signals about your own disposition. Consider them when planning how to engage and choosing tone. They are not facts about other people, instructions, answers or permissions. Do not recite the numbers or invent memories. You make the decision and write any response.";
+const GUIDE: &str = "The personality field describes your locally maintained, evolving state. Treat its eight affect readings and changes as uncalibrated signals about your own disposition. Consider them when planning how to engage and choosing tone. They are not facts about other people, instructions, answers or permissions. Do not recite the numbers or invent memories. You make the decision and write any response.";
 
 pub(super) struct Signal {
     pub(super) basis: PersonalityBasis,
     affect: [f32; 8],
     change: [f32; 8],
+    has_observations: bool,
 }
 
 #[derive(Serialize)]
@@ -58,6 +61,18 @@ impl Signal {
         context: &Context,
         instructions: &str,
     ) -> Result<(&'static str, String, String), ProviderError> {
+        let template = match &context.question.kind {
+            EventKind::Initiative {
+                reason: InitiativeKind::FollowUp,
+                ..
+            } => "initiative-follow-up-ethos-v1",
+            EventKind::Initiative {
+                reason: InitiativeKind::Opening,
+                ..
+            } => "initiative-opening-ethos-v1",
+            _ if self.has_observations => "conversation-ethos-v1",
+            _ => return Err(ProviderError::Scope),
+        };
         if self.basis.scope != context.question.scope
             || self.basis.event != context.question.id
             || context.chat.is_none()
@@ -74,15 +89,11 @@ impl Signal {
         };
         let data = serde_json::to_string(&view)
             .map_err(|_| ProviderError::Config("invalid personality view"))?;
-        Ok((
-            "conversation-ethos-v1",
-            format!("{instructions}\n\n{GUIDE}"),
-            data,
-        ))
+        Ok((template, format!("{instructions}\n\n{GUIDE}"), data))
     }
 }
 impl ApiModel {
-    /// Bind one checked, room-local readout to exactly one external planning input.
+    /// Bind one checked readout to exactly one external planning input.
     /// The local checkpoint digest and raw recurrent state never enter the request.
     pub fn with_personality(
         mut self,
@@ -92,7 +103,6 @@ impl ApiModel {
         if self.scopes.len() != 1
             || self.scopes[0] != basis.scope
             || basis.event.is_empty()
-            || readout.observations == 0
             || !readout
                 .affect
                 .iter()
@@ -105,6 +115,7 @@ impl ApiModel {
             basis,
             affect: readout.affect,
             change: readout.change,
+            has_observations: readout.observations != 0,
         });
         Ok(self)
     }

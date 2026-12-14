@@ -162,6 +162,50 @@ pub(crate) fn cached_signal(
     )
 }
 
+/// Read an unchanged trajectory for a host timer. A cache miss with
+/// observations requires a replay of real inputs before returning a signal.
+pub(crate) fn current_readout(
+    bundle: &Bundle,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    bytes: Option<&[u8]>,
+) -> Result<Option<Readout>> {
+    current_signal(
+        bundle.core.model(),
+        &bundle.descriptor.binding_sha256,
+        scope,
+        events,
+        bytes,
+    )
+}
+
+fn current_signal(
+    model: &Ethos5M,
+    binding: &str,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    bytes: Option<&[u8]>,
+) -> Result<Option<Readout>> {
+    require(scope.is_complete(), "incomplete personality scope")?;
+    let (state, change, recalled) = if events.is_empty() {
+        (State::initial(), [0.; 8], 0)
+    } else {
+        let Some(snapshot) =
+            bytes.and_then(|bytes| checked_snapshot(model, binding, scope, events, bytes))
+        else {
+            return Ok(None);
+        };
+        (snapshot.state, snapshot.change, snapshot.recalled)
+    };
+    Ok(Some(Readout {
+        affect: affect(model, &model.readout(&state)?)?,
+        change,
+        observations: events.len(),
+        state_sha256: state_hash(&state),
+        recalled,
+    }))
+}
+
 fn signal(
     model: &Ethos5M,
     binding: &str,
@@ -169,13 +213,23 @@ fn signal(
     events: &[PersonalityEvent],
     bytes: &[u8],
 ) -> Option<([f32; 8], [f32; 8])> {
+    let snapshot = checked_snapshot(model, binding, scope, events, bytes)?;
+    let current = affect(model, &model.readout(&snapshot.state).ok()?).ok()?;
+    Some((current, snapshot.change))
+}
+
+fn checked_snapshot(
+    model: &Ethos5M,
+    binding: &str,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    bytes: &[u8],
+) -> Option<Snapshot> {
     if events.is_empty() || !scope.is_complete() {
         return None;
     }
     let prefix = prefix_hash(binding, scope, events).ok()?.finalize();
-    let snapshot = Snapshot::decode(bytes, model, events, &prefix)?;
-    let current = affect(model, &model.readout(&snapshot.state).ok()?).ok()?;
-    Some((current, snapshot.change))
+    Snapshot::decode(bytes, model, events, &prefix)
 }
 
 fn incremental(
@@ -219,15 +273,17 @@ fn hash_event(sha: &mut Sha256, event: &PersonalityEvent) {
     sha.update([u8::from(event.reply_to_self)]);
 }
 
-// Binary v2: magic, prefix hash, observation count, five little-endian FP32
-// tensors, zero or more (sequence, unit vector) rows, eight changes and a SHA-256 checksum.
+// Binary v3: magic, prefix hash, observation count, five little-endian FP32
+// tensors, zero or more (sequence, unit vector) rows, eight changes, the last
+// recall count and a SHA-256 checksum.
 // The checksum detects corruption. Ownership and authorization remain ledger checks.
-const MAGIC: &[u8; 8] = b"AE5DAY\0\x02";
+const MAGIC: &[u8; 8] = b"AE5DAY\0\x03";
 const HEADER: usize = MAGIC.len() + 32 + 8;
 const STATE_BYTES: usize = (384 + 128 + 320 + 192 + 128 * 128) * 4;
 const ROW_BYTES: usize = 8 + 384 * 4;
 const CHANGE_BYTES: usize = 8 * 4;
-const BASE: usize = HEADER + STATE_BYTES + CHANGE_BYTES + 32;
+const RECALL_BYTES: usize = 8;
+const BASE: usize = HEADER + STATE_BYTES + CHANGE_BYTES + RECALL_BYTES + 32;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ROWS: usize = (MAX_BYTES - BASE) / ROW_BYTES;
 
@@ -235,6 +291,7 @@ struct Snapshot {
     state: State,
     history: History,
     change: [f32; 8],
+    recalled: usize,
 }
 
 impl Snapshot {
@@ -262,6 +319,7 @@ impl Snapshot {
         for value in self.change {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
+        bytes.extend_from_slice(&(self.recalled as u64).to_le_bytes());
         bytes.extend_from_slice(&Sha256::digest(&bytes));
         bytes
     }
@@ -283,6 +341,11 @@ impl Snapshot {
         }
         let (body, checksum) = bytes.split_at(bytes.len() - 32);
         if Sha256::digest(body)[..] != *checksum {
+            return None;
+        }
+        let (body, recalled) = body.split_at(body.len() - RECALL_BYTES);
+        let recalled = usize::try_from(u64::from_le_bytes(recalled.try_into().ok()?)).ok()?;
+        if recalled > events.len().saturating_sub(1).min(4) {
             return None;
         }
         let (body, delta) = body.split_at(body.len() - CHANGE_BYTES);
@@ -343,6 +406,7 @@ impl Snapshot {
             state,
             history,
             change,
+            recalled,
         })
     }
 }
@@ -415,6 +479,7 @@ fn run(
             state,
             history,
             change,
+            recalled,
         },
     ))
 }
@@ -816,6 +881,7 @@ mod tests {
             state,
             history,
             change,
+            recalled,
         };
         assert_eq!(
             cache,
@@ -895,15 +961,60 @@ mod tests {
             (start + 8, f32::INFINITY.to_le_bytes().to_vec()),
             (start + 8, 0.1f32.to_le_bytes().to_vec()),
             (
-                cache.len() - 32 - CHANGE_BYTES,
+                cache.len() - 32 - RECALL_BYTES - CHANGE_BYTES,
                 f32::NAN.to_le_bytes().to_vec(),
             ),
+            (cache.len() - 32 - RECALL_BYTES, 2u64.to_le_bytes().to_vec()),
         ] {
             let mut invalid = cache[..cache.len() - 32].to_vec();
             invalid[offset..offset + replacement.len()].copy_from_slice(&replacement);
             invalid.extend_from_slice(&Sha256::digest(&invalid));
             assert!(Snapshot::decode(&invalid, &model, &events[..1], prefix).is_none());
         }
+    }
+
+    #[test]
+    fn timer_reads_initial_or_exact_life_state_without_a_transition() {
+        let model = synthetic_model();
+        let room = room();
+        let mut events = [event(0, "mint"), event(1, "basil")];
+        events[1].scope.conversation = "another room".into();
+        let initial = current_signal(&model, "fixture", &room, &[], None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(initial.observations, 0);
+        assert_eq!(initial.change, [0.; 8]);
+        assert_eq!(initial.state_sha256, state_hash(&State::initial()));
+
+        let (_, prior) = incremental(
+            &model,
+            projection(),
+            "fixture",
+            &room,
+            &events[..1],
+            None,
+            encode,
+        )
+        .unwrap();
+        assert!(
+            current_signal(&model, "fixture", &room, &events, Some(&prior))
+                .unwrap()
+                .is_none()
+        );
+        let (expected, cache) = incremental(
+            &model,
+            projection(),
+            "fixture",
+            &room,
+            &events,
+            Some(&prior),
+            encode,
+        )
+        .unwrap();
+        assert_eq!(
+            current_signal(&model, "fixture", &room, &events, Some(&cache)).unwrap(),
+            Some(expected)
+        );
     }
 
     #[test]
@@ -917,6 +1028,7 @@ mod tests {
             state: State::initial(),
             history,
             change: [0.; 8],
+            recalled: 0,
         };
         assert!(snapshot.encode(MAX_ROWS + 1, &[0; 32]).is_empty());
     }

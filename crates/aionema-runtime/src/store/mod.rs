@@ -10,6 +10,7 @@ pub mod continuity;
 mod delivery;
 pub mod editor;
 pub mod governance;
+pub mod initiative;
 pub mod learning;
 pub mod life_archive;
 pub mod participation;
@@ -100,6 +101,8 @@ pub struct Snapshot {
     attention: Option<attention::Attention>,
     #[serde(default, skip_serializing_if = "participation::Control::empty")]
     participation: participation::Control,
+    #[serde(default, skip_serializing_if = "initiative::Control::empty")]
+    initiative: initiative::Control,
 }
 
 impl Snapshot {
@@ -274,6 +277,7 @@ impl Ledger {
             activity: activity::ActivityState::default(),
             attention: None,
             participation: participation::Control::default(),
+            initiative: initiative::Control::default(),
         };
         tx.execute(
             "INSERT INTO life (singleton, snapshot, wall_floor) VALUES (1, ?1, ?2)",
@@ -353,6 +357,7 @@ impl Ledger {
             return Err(StoreError::Format);
         }
         snapshot.validate_participation()?;
+        snapshot.validate_initiative()?;
         Ok(snapshot)
     }
 
@@ -366,6 +371,13 @@ impl Ledger {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         Self::read(&self.connection)
+    }
+
+    /// Read the indexed journal head without decoding the conversation history.
+    pub fn head_revision(&self) -> Result<i64> {
+        Ok(self
+            .connection
+            .query_row("SELECT max(revision) FROM journal", [], |row| row.get(0))?)
     }
 
     pub fn journal(&self) -> Result<Vec<JournalEntry>> {
@@ -584,6 +596,7 @@ impl Ledger {
             tx.execute("UPDATE reflections SET phase='cancelled',ticket=NULL,report=NULL WHERE phase IN ('queued','running')",[])?;
         }
         if next != Active {
+            state.invalidate_initiatives(None);
             if let Some(attention) = &mut state.attention {
                 attention.stop(&mut state.subject, at);
             }
@@ -635,6 +648,9 @@ impl Ledger {
             _ => None,
         };
         let revision = state.participation.observation_revision(&event);
+        let wait = personality::ordinary_message(&event)
+            .then(|| state.initiative.follow_up_seconds(&event.scope))
+            .flatten();
         let cursor = state.subject.trace.len();
         let changed = if let Some(a) = &mut state.attention {
             a.observe(&mut state.subject, event, at)?
@@ -644,7 +660,9 @@ impl Ledger {
         if changed {
             // Both the scheduler and the immediate path append Observed first.
             state.subject.trace[cursor].participation_revision = revision;
+            state.subject.trace[cursor].follow_up_seconds = wait;
             state.observe_continuation(cursor);
+            state.observe_initiative_input(cursor);
             if let Some(old) = superseded {
                 reflection::invalidate(tx, &old)?;
                 study::invalidate(tx, &old)?;
@@ -668,12 +686,12 @@ impl Ledger {
         self.decide_with_binding(id, None, clock, model)
     }
 
-    // Learning and personality versions are checked at settlement. Participation
-    // only affects delivery, so it cannot invalidate a planner's authorization.
+    // Learning and personality versions are checked at settlement. Timer
+    // edits invalidate the affected wake, not a regular chat already in flight.
     fn independent_settings_only(tx: &Transaction<'_>, revision: i64) -> Result<bool> {
         Ok(tx.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5))",
-            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE],
+            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7))",
+            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE, initiative::SETTINGS, initiative::AUTHORIZE],
             |r| r.get(0),
         )?)
     }
@@ -697,14 +715,16 @@ impl Ledger {
         }
         let event = base.event(id).ok_or(Error::InvalidEvent)?;
         let scope = event.scope.clone();
+        let initiative = matches!(event.kind, crate::EventKind::Initiative { .. });
         if expected.is_some_and(|n| n != base.subject.model_version(&scope)) {
             return Err(StoreError::Stale);
         }
         let basis = model.personality_basis().cloned();
         base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
         editor::writable(&self.connection, &scope, started)?;
-        let external =
-            personality::ordinary_message(event) && base.subject.external_profile(&scope).is_some();
+        let external = initiative
+            || (personality::ordinary_message(event)
+                && base.subject.external_profile(&scope).is_some());
         let reserved = external || model.hook_generation().is_some();
         let (revision, started) = if reserved {
             // Consume the opportunity before calling a model or a hook. Only this
@@ -715,6 +735,9 @@ impl Ledger {
                 }
                 state.active()?;
                 editor::writable(tx, &scope, at)?;
+                if initiative && !state.initiative_valid(id, at) {
+                    return Err(StoreError::Stale);
+                }
                 if (state.revision != base.revision
                     && !Self::participation_only(tx, base.revision)?)
                     || model.personality_basis() != basis.as_ref()
@@ -765,7 +788,8 @@ impl Ledger {
             if at < started {
                 return Err(Error::Clock.into());
             }
-            if state.subject.learning_version() != base.subject.learning_version()
+            if (initiative && !state.initiative_valid(id, at))
+                || state.subject.learning_version() != base.subject.learning_version()
                 || !state.visual_current(tx, &scope, model.visual_basis())?
                 || state.subject.personality_version(&scope)
                     != base.subject.personality_version(&scope)

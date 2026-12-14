@@ -278,11 +278,14 @@ impl Driver for Onebot {
         &self,
         http: &Client,
         a: &Action,
-        original: &str,
+        original: Option<&str>,
         image: Option<&OutboundImage>,
     ) -> Receipt {
         let group = a.scope.audience == Audience::Group;
-        let mut segments = vec![json!({"type":"reply","data":{"id":original}})];
+        let mut segments = Vec::new();
+        if let Some(original) = original {
+            segments.push(json!({"type":"reply","data":{"id":original}}));
+        }
         if !a.text.is_empty() {
             segments.push(json!({"type":"text","data":{"text":a.text}}));
         }

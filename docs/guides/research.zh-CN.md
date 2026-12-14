@@ -36,6 +36,19 @@ cargo test --locked -p aionema-gateway --test console participation::
 
 验证写权限时，分别检查同一个 LifeId 的版本、已撤销的登录、活动研究分支和模型在途期间的设置变更。研究会话仍在使用对应授权时，切换到另一个会话也无法修改日常全局节奏。关闭研究模式并刷新后再修改。[管理台用法](chat.zh-CN.md#participation) · [HTTP 合成用例](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="initiative"></a>
+
+## 复核主动发言的时机与依据
+
+用本机合成对话对照两条轨迹。第一条从 `wait` 开始，重启后仍可针对同一条原话跟进。第二条从已确认的文字回复或 `silence` 开始，闲置后可以开场。两条轨迹的下一次规划都允许沉默。
+
+```sh
+cargo test --locked -p aionema-runtime --features ethos5m --lib initiative
+cargo test --locked -p aionema-gateway --features ethos5m --test console initiative
+```
+
+核对 `question.kind.type = initiative`、原事件 `anchor`、`reason` 及截止时间。定时事件没有新成员原文，也不会新增 Ethos5M 观察。模型使用当前获准的人格状态。跟进只看引用话题，开场读取同一会话的近期可用发言。对照撤回、撤权、其他成员已回答、UTC 日界、双进程竞争和档案恢复。平台样本均使用本机模拟账号，不能据此推断真实群的打扰程度。 [主动发言设置](chat.zh-CN.md#initiative)
+
 <a id="message-bursts"></a>
 
 ## 复核连续消息与投递

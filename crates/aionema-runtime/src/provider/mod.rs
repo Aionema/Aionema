@@ -424,9 +424,16 @@ impl ApiModel {
         context: &Context,
     ) -> Result<(&'static str, String, String), ProviderError> {
         self.authorize_context(context)?;
+        let initiative = matches!(context.question.kind, crate::EventKind::Initiative { .. });
+        if initiative && (context.chat.is_none() || !context.question.text.is_empty()) {
+            return Err(ProviderError::Scope);
+        }
         let (template, instructions) = wire::template(context);
         let threaded;
-        let (template, instructions) = if context
+        let (template, instructions) = if initiative {
+            threaded = format!("{instructions}\n\n{}", wire::INITIATIVE_RULES);
+            (template, threaded.as_str())
+        } else if context
             .chat
             .as_ref()
             .is_some_and(|chat| chat.thread.is_some())
@@ -437,6 +444,20 @@ impl ApiModel {
             ("conversation-thread-v1", threaded.as_str())
         } else {
             (template, instructions)
+        };
+        let waiting;
+        let instructions = if let Some(seconds) = context
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.follow_up_seconds)
+            .filter(|_| !initiative)
+        {
+            waiting = format!(
+                "{instructions}\n\nChoosing wait sends nothing now. The host may offer one follow-up planning opportunity after {seconds} seconds if the conversation and permissions still allow it. Do not promise to follow up."
+            );
+            &waiting
+        } else {
+            instructions
         };
         let visual;
         let instructions = if context
@@ -480,7 +501,9 @@ impl ApiModel {
         let (template, instructions, data) = self.chat_payload(context)?;
         let (answer, call) =
             self.generate(&context.question.scope, template, &instructions, &data)?;
-        let (choice, learning, knowledge) = if context.chat.is_some() {
+        let (choice, learning, knowledge) = if context.chat.is_some()
+            && !matches!(context.question.kind, crate::EventKind::Initiative { .. })
+        {
             wire::chat_candidate(&answer)?
         } else {
             (wire::candidate(&answer)?, vec![], None)
