@@ -34,10 +34,26 @@ fn append(out: &mut Intake, keys: &mut BTreeSet<String>, child: Intake, name: &s
 }
 
 pub(super) fn scan(
+    archive: Archive<'_>,
+    hash: String,
+    manifest: &Value,
+    max_rows: usize,
+) -> Result<Intake> {
+    scan_parts(archive, hash, manifest, max_rows, true)
+}
+
+/// The setup wizard selects only the current persona itself and never
+/// recursively imports third-party memory bundles from the data folder.
+pub(super) fn scan_birth(archive: Archive<'_>, hash: String, manifest: &Value) -> Result<Intake> {
+    scan_parts(archive, hash, manifest, 50_000, false)
+}
+
+fn scan_parts(
     mut archive: Archive<'_>,
     hash: String,
     manifest: &Value,
     max_rows: usize,
+    include_exchanges: bool,
 ) -> Result<Intake> {
     if manifest["format_version"] != 1 {
         return Err(bad("unsupported WebUI backup version"));
@@ -88,7 +104,7 @@ pub(super) fn scan(
             .ok_or_else(|| bad("undeclared backup part"))?;
         stats.0 += 1;
         stats.1 += size;
-        if name == instance::DATABASE || resources.contains(&name) {
+        if name == instance::DATABASE || resources.contains(&name) || !include_exchanges {
             continue;
         }
         let kind = if name == "config/bot_config.toml" {

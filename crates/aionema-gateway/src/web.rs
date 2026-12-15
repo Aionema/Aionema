@@ -254,7 +254,15 @@ async fn admin(
     }
     let expected_branch = if bound { requested } else { None };
     let login_id = format!("{:x}", Sha256::digest(token.as_bytes()));
-    let setup_route = matches!(path, "/api/state" | "/api/logout" | "/api/setup/life");
+    let setup_route = matches!(
+        path,
+        "/api/state"
+            | "/api/logout"
+            | "/api/setup/life"
+            | "/api/setup/maibot/inspect"
+            | "/api/setup/maibot/create"
+            | "/api/setup/maibot/cancel"
+    );
     let op = blocking({
         let app = app.clone();
         move || app.settings()?.session(&token)

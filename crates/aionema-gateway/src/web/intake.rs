@@ -1,4 +1,5 @@
 //! Authenticated file review. The browser sends bytes, never host paths.
+mod birth;
 use super::*;
 use aionema_migration::{
     Intake, inspect_upload,
@@ -109,6 +110,7 @@ async fn apply(
 }
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .merge(birth::routes())
         .route("/api/intake/inspect", post(inspect))
         .route("/api/intake/preview", post(preview))
         .route("/api/intake/apply", post(apply))

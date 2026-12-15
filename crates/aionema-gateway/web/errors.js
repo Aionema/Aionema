@@ -3,6 +3,10 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["上传超时，请重新选择 ZIP 文件。", "Upload timed out. Select the ZIP again."],
+    ["无法读取 ZIP 文件，上传上限为 128 MiB。", "Select a ZIP no larger than 128 MiB."],
+    ["请先确认本次导入。", "Confirm the import first."],
+    ["已有档案正在检查，请稍后再试。", "A backup review is already running. Try again shortly."],
     ["这条消息已无法引用，请重新选择。", "This message is no longer available to quote. Choose another message."],
     ["请填写模拟问题，最多 2048 个 UTF-8 字节。", "Enter a sample question of up to 2,048 UTF-8 bytes."],
     ["请选择一条图片消息。", "Select one picture message."],
@@ -185,6 +189,10 @@
   ]);
 
   const chinese = new Map([
+    ["expected a MaiBot WebUI ZIP of at most 128 MiB", "请选择不超过 128 MiB 的 MaiBot WebUI 备份。"],
+    ["expanded backup exceeds 512 MiB", "解压后超过 512 MiB，请缩小备份。"],
+    ["expected a MaiBot WebUI data backup, format version 1", "请选择 MaiBot「数据管理」导出的第 1 版 ZIP 备份。"],
+    ["this backup contains no supported persona or scoped records", "备份中没有可用的人设或会话资料。"],
     ["plugin model unavailable", "插件未能生成文本，请检查已绑定的模型服务。"],
     ["plugin token count unavailable", "无法预估这次插件请求的用量，已停止生成。"],
     ["plugin generation allowance", "模型额度不足，已跳过本次插件请求。"],

@@ -1,5 +1,6 @@
 //! Read-only adapters for offline source files. Parsing never contacts a model, platform or legacy host.
 mod backup;
+pub mod birth;
 mod bundle;
 mod canonical;
 pub mod continuity;

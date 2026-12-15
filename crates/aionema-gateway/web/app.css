@@ -3501,3 +3501,61 @@ dialog::backdrop {
     padding-inline: 10px;
   }
 }
+
+.birth-method {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.birth-method button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px;
+  font-size: 14px;
+}
+.birth-method button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+#birth-import, #birth-file {
+  max-width: 100%;
+  min-width: 0;
+}
+#birth-file {
+  width: 100%;
+  padding: 12px;
+  font-size: 14px;
+  border-style: dashed;
+}
+#birth-file::file-selector-button {
+  background: var(--field);
+  color: var(--ink);
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-right: 10px;
+}
+#birth-import p, #birth-summary dl {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+#birth-summary dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+#birth-summary dd {
+  text-align: end;
+  margin: 0;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+#birth-summary dt {color: var(--muted);}

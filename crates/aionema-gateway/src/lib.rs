@@ -99,18 +99,30 @@ pub(crate) fn create_initial_life(
     name: &str,
     conn: &rusqlite::Connection,
 ) -> Result<String, HostError> {
+    create_reviewed_life(data, name, conn, None)
+}
+
+fn create_reviewed_life(
+    data: &Path,
+    name: &str,
+    conn: &rusqlite::Connection,
+    reviewed: Option<&aionema_migration::birth::Reviewed>,
+) -> Result<String, HostError> {
     let name = life_name(name)?;
     let path = life_path(data);
     if path.try_exists()? {
         return Err(HostError::AlreadyCreated);
     }
-    let profile = BirthProfile {
-        name: name.into(),
-        source: "native/chat".into(),
-        grants: vec![Grant {
-            scope: default_scope(),
-            can_send: true,
-        }],
+    let profile = match reviewed {
+        Some(archive) => archive.profile(name),
+        None => BirthProfile {
+            name: name.into(),
+            source: "native/chat".into(),
+            grants: vec![Grant {
+                scope: default_scope(),
+                can_send: true,
+            }],
+        },
     };
     let folder = tempfile::Builder::new()
         .prefix("first-life-")
@@ -118,6 +130,9 @@ pub(crate) fn create_initial_life(
     let draft = tempfile::NamedTempFile::new_in(folder.path())?.into_temp_path();
     let marker = {
         let mut ledger = Ledger::create(&draft, profile, &WallClock, Gate::Relevant)?;
+        if let Some(archive) = reviewed {
+            archive.install(&mut ledger, &WallClock)?;
+        }
         ledger.transition(Lifecycle::Active, &WallClock)?;
         ledger.sync_model_registry(&config::Settings::registry(conn)?, &WallClock)?;
         launch::instance_marker(data, ledger.snapshot()?.birth().life_id)?

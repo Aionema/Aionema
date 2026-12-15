@@ -111,6 +111,36 @@ pub(super) fn pick(v: &Value, fields: &[&str]) -> Value {
 }
 fn from_config(text: &str, hash: String) -> Result<Intake> {
     let doc: toml::Value = toml::from_str(text).map_err(|_| bad("invalid TOML configuration"))?;
+    config_profiles(&doc, hash)
+}
+
+// An incomplete persona must not prevent importing an otherwise valid
+// database. Ignore saved profiles and every other configuration section.
+pub(super) fn birth_config(bytes: &[u8]) -> (Option<String>, Option<Entry>) {
+    let Some(mut doc) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(text).ok())
+    else {
+        return (None, None);
+    };
+    let nickname = doc
+        .get("bot")
+        .and_then(|bot| bot.get("nickname"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned);
+    if let Some(personality) = doc
+        .get_mut("personality")
+        .and_then(toml::Value::as_table_mut)
+    {
+        personality.remove("profiles");
+    }
+    let profile = config_profiles(&doc, String::new())
+        .ok()
+        .and_then(|mut profiles| profiles.entries.pop());
+    (nickname, profile)
+}
+
+fn config_profiles(doc: &toml::Value, hash: String) -> Result<Intake> {
     let section = doc
         .get("personality")
         .and_then(toml::Value::as_table)

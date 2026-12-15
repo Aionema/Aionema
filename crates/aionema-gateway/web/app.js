@@ -215,17 +215,133 @@ function setupNotice(text, error = false) {
 }
 function setupBusy(busy) {
   $("setup-name").readOnly = busy;
-  for (const id of ["setup-create", "setup-refresh", "setup-logout", "login-appearance"])
+  for (const id of ["setup-create", "setup-refresh", "setup-logout", "login-appearance", "setup-blank", "setup-maibot", "birth-file"])
     $(id).disabled = busy;
   $("setup-form").setAttribute("aria-busy", String(busy));
+  if (!busy && setupSession?.importing && !setupSession.review) $("setup-create").disabled = true;
 }
 function resetSetupName() {
   $("setup-name").value = "";
   $("setup-name").removeAttribute("aria-invalid");
   $("setup-count").textContent = "0 / 64";
 }
+function clearBirthReview(session) {
+  if (session) {
+    clearTimeout(session.timer);
+    session.review = null;
+    session.abort?.abort();
+    session.abort = null;
+  }
+  $("birth-file").value = "";
+  replace("birth-summary");
+}
+
+function renderBirthMethod() {
+  const session = setupSession;
+  if (!session) return;
+  const importing = session.importing;
+  $("setup-blank").setAttribute("aria-pressed", String(!importing));
+  $("setup-maibot").setAttribute("aria-pressed", String(importing));
+  $("birth-import").hidden = !importing;
+  $("setup-title").textContent = importing
+    ? uiText("从 MaiBot 创建主体", "Start from a MaiBot backup")
+    : uiText("给新主体起个名字", "Name your Life");
+  $("setup-label").textContent = importing
+    ? uiText("确认导入并创建", "Import and create Life")
+    : uiText("创建主体", "Create Life");
+  $("setup-create").disabled = !!session.abort || (importing && !session.review);
+  const review = session.review;
+  replace("birth-summary");
+  if (!review) return;
+  const items = el("dl");
+  for (const [label, value] of [
+    ["MaiBot", review.maibot_version || uiText("版本未知", "Unknown version")],
+    [uiText("人设", "Persona"), review.persona ? uiText("使用当前人设", "Selected persona") : uiText("未提供", "Not included")],
+    [uiText("本地会话", "Local chats"), uiText(review.groups + " 个群聊 · " + review.direct + " 个私聊", review.groups + " groups · " + review.direct + " direct")],
+    [uiText("可用资料", "Usable entries"), review.imported],
+    [uiText("仅存档", "Archived"), review.archived],
+    [uiText("其中待核实", "Pending review"), review.pending_review],
+    [uiText("跳过", "Skipped"), review.skipped],
+  ]) items.append(el("dt", label), el("dd", String(value)));
+  const note = el("p", uiText(
+    "原会话分别保存在本机。待核实的消息经管理员确认后才可用于回答。平台账号和插件需重新设置。",
+    "Chats stay separate and local. Messages awaiting review enter replies only after an administrator confirms them. Set up accounts and plugins separately."
+  ));
+  const validity = el("p", uiText("请在 ", "Confirm by ") +
+    new Date(review.expires_at).toLocaleTimeString(uiLocale()) + uiText(" 前确认。", "."));
+  $("birth-summary").append(items, note, validity);
+}
+
+async function changeBirthMethod(importing) {
+  const s = setupSession;
+  if (!s?.owner || s.importing === importing || $("setup-refresh").disabled) return;
+  const last = s.review?.ticket;
+  clearBirthReview(s);
+  s.importing = importing;
+  if (s.suggested && $("setup-name").value === s.suggested) resetSetupName();
+  s.suggested = null;
+  setupNotice("");
+  renderBirthMethod();
+  $(importing ? "birth-file" : "setup-name").focus();
+  if (last) {
+    try { await api("/api/setup/maibot/cancel", "POST", { ticket: last }); }
+    catch (e) { if (setupSession === s && e.status !== 409) setupNotice(e.message, true); }
+  }
+}
+
+$("setup-blank").onclick = () => changeBirthMethod(false);
+$("setup-maibot").onclick = () => changeBirthMethod(true);
+$("birth-file").onchange = async () => {
+  const file = $("birth-file").files[0], s = setupSession;
+  if (!s?.owner || !s.importing || !file) return;
+  const last = s.review?.ticket;
+  if (s.suggested && $("setup-name").value === s.suggested) resetSetupName();
+  s.suggested = null;
+  clearBirthReview(s);
+  const controller = new AbortController();
+  s.abort = controller;
+  const active = () => s === setupSession && s.abort === controller;
+  setupBusy(true);
+  setupNotice(uiText("正在核对本地备份…", "Checking the backup…"));
+  try {
+    if (last) await api("/api/setup/maibot/cancel","POST",{ticket:last}).catch(()=>{});
+    if (!active()) return;
+    if (!/\.zip$/i.test(file.name) || !file.size || file.size > 128 * 1024 * 1024)
+      throw new Error(uiText("请选择不超过 128 MiB 的 ZIP 备份。","Choose a ZIP backup up to 128 MiB."));
+    const response = await request("/api/setup/maibot/inspect", "POST", file, controller.signal);
+    const review = await response.json();
+    if (!active()) return;
+    if (!review.ticket || !Number.isSafeInteger(review.expires_at))
+      throw new Error(uiText("无法读取预检结果。", "Couldn’t read the backup review."));
+    s.review = review;
+    if (review.suggested_name && !$("setup-name").value.trim()) {
+      s.suggested = review.suggested_name;
+      $("setup-name").value = s.suggested;
+      $("setup-name").dispatchEvent(new Event("input"));
+    }
+    s.timer = setTimeout(() => {
+      if (s !== setupSession || s.review !== review) return;
+      clearBirthReview(s);
+      renderBirthMethod();
+      setupNotice(uiText("预检已过期，请重新选择备份。", "This review expired. Select the backup again."), true);
+    }, Math.max(0, review.expires_at - Date.now()));
+    setupNotice(uiText("请核对资料和主体名称。", "Review the records and the name."));
+  } catch (e) {
+    if (active() && e.status === 409) return initialize();
+    if (active()) setupNotice(e.message, true);
+  } finally {
+    if (active()) {
+      s.abort = null;
+      setupBusy(false);
+      renderBirthMethod();
+      if (s.review) $("setup-name").focus();
+    }
+  }
+};
 function clearSetup() {
+  clearBirthReview(setupSession);
   setupSession = null;
+  $("birth-import").hidden = true;
   setupBusy(false);
   resetSetupName();
   setupNotice("");
@@ -245,7 +361,8 @@ function showSetup(owner) {
   if (!$("workspace").hidden) loginView();
   resumeView = null;
   clearSetup();
-  setupSession = { owner };
+  setupSession = { owner, importing: false };
+  renderBirthMethod();
   $("token").value = "";
   $("login-error").textContent = "";
   $("login-form").hidden = true;
@@ -258,11 +375,16 @@ function showSetup(owner) {
 document.addEventListener("aionema-entry-locale", () => {
   entrySkip();
   if (setupSession) {
+    renderBirthMethod();
     const invalid = $("setup-name").hasAttribute("aria-invalid");
     setupNotice(invalid ? uiError(nameError) : "", invalid);
   }
 });
-window.addEventListener("pagehide", resetSetupName);
+window.addEventListener("pagehide", () => {
+  resetSetupName();
+  clearBirthReview(setupSession);
+  if (setupSession) renderBirthMethod();
+});
 function loginView() {
   if (setupSession || !$("workspace").hidden) $("token").value = "";
   clearSetup();
@@ -2427,7 +2549,14 @@ async function setupLife(create) {
   try {
     if (create) {
       try {
-        await api("/api/setup/life", "POST", { name });
+        if (session.importing) {
+          if (!session.review || session.review.expires_at <= Date.now()) {
+            clearBirthReview(session);
+            renderBirthMethod();
+            return setupNotice(uiText("请重新选择备份并核对内容。", "Select and review the backup again."), true);
+          }
+          await api("/api/setup/maibot/create", "POST", { ticket: session.review.ticket, name, confirm: true });
+        } else await api("/api/setup/life", "POST", { name });
       } catch (error) {
         // Another tab can finish setup between the state read and the submission.
         if (error.status !== 409) throw error;
@@ -2442,7 +2571,7 @@ async function setupLife(create) {
     }
     await initialize();
   } catch (error) {
-    if (setupSession === session && error.status === 400 && create && !$("setup-form").hidden)
+    if (setupSession === session && !session.importing && error.status === 400 && create && !$("setup-form").hidden)
       invalidSetupName(error.message);
     else entryError(error);
   } finally {

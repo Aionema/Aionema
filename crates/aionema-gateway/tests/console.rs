@@ -1246,3 +1246,39 @@ mod ethos;
 mod model_tasks;
 mod plugins;
 mod visual;
+
+#[test]
+fn first_run_reviews_a_maibot_zip_over_the_authenticated_setup_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::with_env(dir.path(), &[("AIONEMA_LIFE_NAME", String::new())]);
+    let upload = || {
+        host.client
+            .post(format!("{}/api/setup/maibot/inspect", host.url))
+            .header("cookie", &host.cookie)
+            .header("x-aionema-request", "console")
+            .header("Content-Type", "application/octet-stream")
+            .body(&include_bytes!("../../aionema-migration/tests/fixtures/instance-v149.zip")[..])
+            .send()
+            .unwrap()
+    };
+    let review: Value = upload().error_for_status().unwrap().json().unwrap();
+    assert_eq!(review["pending_review"], 3);
+    assert!(!dir.path().join("life.db").exists());
+    assert_eq!(host.info()["setup_required"], true);
+    let response = host.post(
+        "/api/setup/maibot/create",
+        json!({
+            "name":"明月","ticket":review["ticket"],"confirm":true
+        }),
+    );
+    assert_eq!(response.status(), 204);
+    let state = host.info();
+    assert_eq!(state["rooms"].as_array().unwrap().len(), 3);
+    assert_eq!(state["name"], "明月");
+    assert_eq!(state["platforms"], json!({"onebot":null,"telegram":null}));
+    assert_eq!(upload().status(), 409);
+    drop(host);
+    let reopened = Host::start(dir.path());
+    assert_eq!(reopened.info()["life"], state["life"]);
+    assert_eq!(reopened.info()["name"], "明月");
+}
