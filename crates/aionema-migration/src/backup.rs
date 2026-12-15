@@ -119,6 +119,9 @@ fn scan_parts(
         db_hash = Some(child.source.sha256.clone());
         append(&mut out, &mut keys, child, instance::DATABASE)?;
     }
+    if db_hash.is_none() {
+        out.note("primary_database_not_supplied", instance::DATABASE);
+    }
     let mut skipped = BTreeMap::<String, usize>::new();
     for name in archive.members.keys().cloned().collect::<Vec<_>>() {
         if name == "manifest.json" {

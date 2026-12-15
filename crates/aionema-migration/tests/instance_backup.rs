@@ -134,6 +134,8 @@ fn directory_and_upload_preserve_identical_records_and_independent_audiences() {
     }
     assert!(public.contains("amber-meridian"));
     assert_eq!(report["counts"]["legacy-message"], 5);
+    assert_eq!(report["coverage"]["pending_review"], 3);
+    assert!(report["coverage"]["missing_media"].as_u64().unwrap() >= 1);
     assert_eq!(fs::read(db).unwrap(), before);
     assert!(!d.path().join("data/MaiBot.db-shm").exists());
 }

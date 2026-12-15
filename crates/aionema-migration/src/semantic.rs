@@ -69,7 +69,15 @@ fn status(row: &Value) -> Status {
     if flag(row, "is_inactive")
         || matches!(
             string(row, "status"),
-            "archived" | "inactive" | "superseded" | "rejected" | "revoked" | "expired"
+            "archived"
+                | "inactive"
+                | "superseded"
+                | "rejected"
+                | "revoked"
+                | "expired"
+                | "pending"
+                | "unverified"
+                | "disputed"
         )
     {
         return Status::Inactive;
@@ -92,53 +100,63 @@ fn strings(value: &Value) -> Vec<String> {
         _ => vec![],
     }
 }
-fn source_origins(row: &Value) -> Vec<Origin> {
-    let metadata = parsed(&row["metadata"]);
+fn source_origins(records: &[&Value]) -> Result<Vec<Origin>> {
     let mut result = BTreeMap::<String, Option<Audience>>::new();
+    let mut conflict = false;
     let mut add = |token: &str, a: Option<Audience>| {
         if !token.is_empty() {
             let item = result.entry(key("chat", token)).or_default();
-            if item.is_none() {
+            if item.is_some() && a.is_some() && *item != a {
+                conflict = true;
+            } else if item.is_none() {
                 *item = a;
             }
         }
     };
-    for v in [row, &metadata] {
-        let audience = match v
-            .get("chat_type")
-            .or(v.get("scope_type"))
-            .and_then(Value::as_str)
-        {
-            Some("group") => Some(Audience::Group),
-            Some("private" | "direct") => Some(Audience::Direct),
-            _ => None,
-        };
-        for field in [
-            "chat_id",
-            "chat_ids",
-            "session_id",
-            "session_ids",
-            "stream_id",
-            "stream_ids",
-        ] {
-            for token in strings(&v[field]) {
-                add(&token, audience.clone());
+    for &row in records {
+        let metadata = parsed(&row["metadata"]);
+        for v in [row, &metadata] {
+            let audience = match v
+                .get("chat_type")
+                .or(v.get("scope_type"))
+                .and_then(Value::as_str)
+            {
+                Some("group") => Some(Audience::Group),
+                Some("private" | "direct") => Some(Audience::Direct),
+                _ => None,
+            };
+            for field in [
+                "chat_id",
+                "chat_ids",
+                "session_id",
+                "session_ids",
+                "stream_id",
+                "stream_ids",
+            ] {
+                for token in strings(&v[field]) {
+                    add(&token, audience.clone());
+                }
+            }
+            if matches!(
+                string(v, "scope_type"),
+                "group" | "private" | "direct" | "chat"
+            ) {
+                add(string(v, "scope_id"), audience.clone());
+            }
+            if let Some(stream) = string(v, "source").strip_prefix("chat_summary:") {
+                add(stream, audience);
             }
         }
-        if matches!(
-            string(v, "scope_type"),
-            "group" | "private" | "direct" | "chat"
-        ) {
-            add(string(v, "scope_id"), audience.clone());
-        }
-        if let Some(stream) = string(v, "source").strip_prefix("chat_summary:") {
-            add(stream, audience);
-        }
     }
-    result
+    if conflict {
+        return Err(bad(
+            "conflicting source audiences for the same conversation",
+        ));
+    }
+    Ok(result
         .into_iter()
         .map(|(key, audience)| Origin { key, audience })
-        .collect()
+        .collect())
 }
 fn evidence_kind(s: &str) -> Option<&'static str> {
     match s {
@@ -155,11 +173,11 @@ fn evidence_kind(s: &str) -> Option<&'static str> {
 fn reference(row: &Value, k: &str, kind: &str) -> Option<String> {
     id(&row[k]).ok().map(|v| key(kind, &v))
 }
-fn evidence(row: &Value) -> String {
-    key(
+fn evidence(row: &Value) -> Result<String> {
+    Ok(key(
         evidence_kind(string(row, "evidence_type")).unwrap_or("unresolved-evidence"),
-        string(row, "evidence_id"),
-    )
+        &id(&row["evidence_id"])?,
+    ))
 }
 
 #[derive(Default)]
@@ -167,6 +185,7 @@ struct Links {
     paragraphs: BTreeMap<String, Vec<String>>,
     evidence: BTreeMap<String, Vec<String>>,
     people: BTreeMap<String, Vec<String>>,
+    disputed: BTreeSet<String>,
 }
 impl Links {
     fn gather(t: &Value) -> Result<Self> {
@@ -184,10 +203,13 @@ impl Links {
             }
         }
         for r in rows(t, "fact_evidence") {
+            if string(r, "stance") != "support" {
+                v.disputed.insert(id(&r["claim_id"])?);
+            }
             v.evidence
                 .entry(id(&r["claim_id"])?)
                 .or_default()
-                .push(evidence(r));
+                .push(evidence(r)?);
         }
         for r in rows(t, "person_profile_snapshots") {
             v.people
@@ -204,7 +226,15 @@ fn keep_metadata(v: &Value) -> Value {
             o.iter()
                 .filter(|(k, _)| {
                     let k = k.to_ascii_lowercase();
-                    ![
+                    !matches!(
+                        k.as_str(),
+                        "vector"
+                            | "vectors"
+                            | "embedding"
+                            | "embeddings"
+                            | "embedding_json"
+                            | "vector_json"
+                    ) && ![
                         "password",
                         "secret",
                         "api_key",
@@ -220,7 +250,9 @@ fn keep_metadata(v: &Value) -> Value {
                 .map(|(k, v)| {
                     (
                         k.clone(),
-                        if (k.ends_with("_json") || k == "metadata") && v.is_string() {
+                        if (k.ends_with("_json") || matches!(k.as_str(), "metadata" | "time_meta"))
+                            && v.is_string()
+                        {
                             keep_metadata(&parsed(v))
                         } else {
                             keep_metadata(v)
@@ -250,29 +282,92 @@ fn gather_docs(out: &mut Intake, k: &Value, t: &Value) -> Result<()> {
             return Err(bad("duplicate paragraph in knowledge bundle"));
         }
         let info = &d["a_memorix"];
-        let origins = source_origins(info);
+        let state = states.get(&name).copied().unwrap_or(&Value::Null);
+        if !state.is_null() && state["content"].as_str() != Some(text) {
+            return Err(bad("paragraph state disagrees with knowledge text"));
+        }
+        let origins = source_origins(&[info, d, state])?;
+        let metadata = parsed(&info["metadata"]);
+        let state_metadata = parsed(&state["metadata"]);
+        let title = [d, info, &metadata, state, &state_metadata]
+            .into_iter()
+            .map(|v| string(v, "title").trim())
+            .find(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                if [info, state]
+                    .iter()
+                    .any(|v| string(v, "source").starts_with("chat_summary:"))
+                {
+                    "Imported chat summary"
+                } else {
+                    "Imported passage"
+                }
+            });
         let mut m = material(
             key("paragraph", &name),
             "paragraph",
-            if string(info, "source").starts_with("chat_summary:") {
-                "Imported chat summary"
-            } else {
-                "Imported passage"
-            },
+            title,
             text,
             Some(Kind::Memory),
         );
-        if let Some(row) = states.get(&name) {
-            if row["content"].as_str() != Some(text) {
-                return Err(bad("paragraph state disagrees with knowledge text"));
+        // A more permissive knowledge row cannot revive a frozen state row.
+        for value in [state, d, info] {
+            let restriction = status(value);
+            if restriction == Status::Deleted
+                || (!restriction.available() && m.status.available())
+                || (restriction == Status::Protected && m.status == Status::Active)
+            {
+                m.status = restriction;
             }
-            m.status = status(row);
         }
         m.metadata = keep_metadata(&pick(
             info,
-            &["source", "knowledge_type", "metadata", "time_meta"],
+            &[
+                "source",
+                "knowledge_type",
+                "metadata",
+                "time_meta",
+                "person_ids",
+                "participants",
+                "participants_json",
+            ],
         ));
-        m.source_time_ms = timestamp(&info["time_meta"]["event_time"]);
+        for field in ["event_time", "event_time_start", "event_time_end"] {
+            for value in [info, d, state]
+                .into_iter()
+                .filter_map(|r| r.get(field).filter(|v| !v.is_null()))
+            {
+                if m.metadata["time_meta"].is_null() {
+                    m.metadata["time_meta"] = json!({});
+                }
+                let time = m.metadata["time_meta"]
+                    .as_object_mut()
+                    .ok_or_else(|| bad("invalid paragraph time metadata"))?;
+                if let Some(prior) = time.get(field).filter(|v| !v.is_null()) {
+                    if timestamp(prior) != timestamp(value) {
+                        return Err(bad("conflicting paragraph event times"));
+                    }
+                } else {
+                    time.insert(field.into(), value.clone());
+                }
+            }
+        }
+        for field in ["person_ids", "participants", "participants_json"] {
+            if m.metadata[field].is_null() && m.metadata["metadata"][field].is_null() {
+                if let Some(value) = [d, state, &state_metadata]
+                    .into_iter()
+                    .find_map(|r| r.get(field).filter(|v| !v.is_null()))
+                {
+                    m.metadata[field] = keep_metadata(&parsed(value));
+                }
+            }
+        }
+        m.source_time_ms = timestamp(&m.metadata["time_meta"]["event_time_start"])
+            .or_else(|| timestamp(&m.metadata["time_meta"]["event_time"]));
+        if text.trim().is_empty() {
+            m.projection = None;
+            out.note("missing_paragraph_text", &m.key);
+        }
         let parent = m.key.clone();
         out.entries.push(entry(m, origins));
         for (field, category) in [
@@ -331,11 +426,13 @@ fn table_entry(
     let mut m = material(key_id, category, category, "", None);
     m.status = status(r);
     m.metadata = keep_metadata(r);
-    m.source_time_ms = timestamp(&r["event_time"])
+    m.source_time_ms = timestamp(&r["event_time_start"])
+        .or_else(|| timestamp(&r["event_time"]))
         .or_else(|| timestamp(&r["observed_at"]))
+        .or_else(|| timestamp(&r["first_observed_at"]))
         .or_else(|| timestamp(&r["updated_at"]))
         .or_else(|| timestamp(&r["created_at"]));
-    let mut origins = source_origins(r);
+    let mut origins = source_origins(&[r])?;
     let mut parents = links.paragraphs.get(&m.key).cloned().unwrap_or_default();
     match table {
         "paragraphs" => {
@@ -368,6 +465,20 @@ fn table_entry(
             m.title = string(r, "title").to_owned();
             m.text = string(r, "summary").to_owned();
             m.projection = Some(Kind::Memory);
+            for field in ["parent_episode_id", "parent_id"] {
+                if !r[field].is_null() {
+                    parents.push(key("episode", &id(&r[field])?));
+                }
+            }
+            if !r["parent_episode_ids_json"].is_null() {
+                let ids = parsed(&r["parent_episode_ids_json"]);
+                for value in ids
+                    .as_array()
+                    .ok_or_else(|| bad("invalid episode parent list"))?
+                {
+                    parents.push(key("episode", &id(value)?));
+                }
+            }
             for p in strings(&parsed(&r["evidence_ids_json"])) {
                 parents.push(key("paragraph", &p));
             }
@@ -378,20 +489,22 @@ fn table_entry(
             m.projection = Some(Kind::Memory);
             parents.extend(links.evidence.get(&parts[0]).into_iter().flatten().cloned());
             if m.status.available()
-                && (string(r, "status") != "active" || string(r, "polarity") != "positive")
+                && (string(r, "status") != "active"
+                    || string(r, "polarity") != "positive"
+                    || links.disputed.contains(&parts[0]))
             {
                 m.status = Status::Frozen;
             }
         }
         "fact_evidence" => {
             parents.push(key("claim", &parts[0]));
-            parents.push(evidence(r));
+            parents.push(evidence(r)?);
         }
         "fact_transitions" => {
             parents.extend(reference(r, "old_claim_id", "claim"));
             parents.extend(reference(r, "new_claim_id", "claim"));
-            if !string(r, "evidence_id").is_empty() {
-                parents.push(evidence(r));
+            if !r["evidence_id"].is_null() && r["evidence_id"] != "" {
+                parents.push(evidence(r)?);
             }
         }
         "person_profile_snapshots" => {
@@ -458,7 +571,7 @@ fn image_entries(out: &mut Intake, v: &Value) -> Result<()> {
         m.metadata = json!({"occurrence":keep_metadata(r),"asset":pick(a,&["asset_id","content_hash","mime_type","byte_size","width","height","status"])});
         m.image = Some(hash.into());
         m.source_time_ms = timestamp(&r["occurred_at"]);
-        let mut e = entry(m, source_origins(r));
+        let mut e = entry(m, source_origins(&[r])?);
         if !out.images.contains_key(hash) {
             e.unresolved.push(key("image-bytes", hash));
         }
@@ -506,7 +619,7 @@ fn image_entries(out: &mut Intake, v: &Value) -> Result<()> {
                 ));
             }
             out.entries
-                .push(entry(m, source_origins(&parsed(&r["evidence_json"]))));
+                .push(entry(m, source_origins(&[&parsed(&r["evidence_json"])])?));
         }
     }
     Ok(())
@@ -550,6 +663,25 @@ pub(super) fn collect(
         }
         if e.origins.is_empty() && e.item.parents.is_empty() {
             e.origins.push(unknown.clone());
+        }
+    }
+    for row in &mut out.entries {
+        for parent in &row.item.parents {
+            if !keys.contains(parent) {
+                row.unresolved.push(parent.clone());
+                out.source.notes.push(Note {
+                    code: "missing_parent".into(),
+                    subject: row.item.key.clone(),
+                });
+            }
+        }
+        if matches!(row.item.category.as_str(), "claim" | "profile" | "episode")
+            && row.item.text.trim().is_empty()
+        {
+            out.source.notes.push(Note {
+                code: "missing_semantic_text".into(),
+                subject: row.item.key.clone(),
+            });
         }
     }
     Ok(())

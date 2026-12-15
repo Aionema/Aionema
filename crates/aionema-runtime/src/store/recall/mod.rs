@@ -30,11 +30,23 @@ pub enum Origin {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Imported {
+    pub category: String,
+    /// Namespaced references never participate in live account resolution.
+    pub participants: Vec<String>,
+    pub episode_parents: Vec<String>,
+    pub source_time_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Document {
     pub record: MemoryRecord,
     pub origin: Origin,
     pub catalog: Option<String>,
     pub claim: Option<Claim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Imported>,
     pub commitment: Option<initiative::CommitmentStatus>,
     #[serde(default)]
     pub shared: bool,
@@ -49,6 +61,7 @@ impl Document {
             origin,
             catalog: None,
             claim: None,
+            imported: None,
             commitment: None,
             shared: false,
             group: None,

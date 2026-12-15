@@ -162,7 +162,12 @@ impl<'a> Sources<'a> {
         })
     }
 
-    fn catalog(&self, result: &mut BTreeMap<RecordRef, Document>, covered: &mut HashSet<String>) {
+    fn catalog(
+        &self,
+        db: &Connection,
+        result: &mut BTreeMap<RecordRef, Document>,
+        covered: &mut HashSet<String>,
+    ) -> Result<()> {
         let scope = &self.partition.scope;
         let items: Vec<_> = self
             .state
@@ -193,6 +198,42 @@ impl<'a> Sources<'a> {
             let mut r = self.row(source, key, kind(item.kind), &item.label, &item.detail);
             r.provenance = item.basis.into();
             r.evidence = self.witnesses(&item.evidence);
+            let mut imported = None;
+            if item.version == 1
+                && matches!(
+                    item.basis,
+                    crate::LearningBasis::Inherited | crate::LearningBasis::Continued
+                )
+                && item
+                    .evidence
+                    .first()
+                    .is_some_and(|id| id.starts_with("archive/"))
+            {
+                let Some(meta) = archive::semantic_projection(db, item)? else {
+                    continue;
+                };
+                if !meta
+                    .evidence
+                    .iter()
+                    .all(|id| self.rows.contains_key(id.as_str()))
+                {
+                    continue;
+                }
+                r.evidence = self.witnesses(&meta.evidence);
+                if meta.category == "episode" {
+                    r.kind = MemoryKind::Episodic;
+                }
+                r.valid = meta.valid_from_ms.map(|from| Period {
+                    from,
+                    until: meta.valid_until_ms,
+                });
+                imported = Some(Imported {
+                    category: meta.category,
+                    episode_parents: meta.episode_parents,
+                    participants: meta.participants,
+                    source_time_ms: meta.source_time_ms,
+                });
+            }
             if let Some(media) = &item.media {
                 if let Some(e) = r.evidence.first_mut() {
                     e.media_sha256 = Some(media.digest.clone());
@@ -263,14 +304,17 @@ impl<'a> Sources<'a> {
                     let mut doc = Document::new(record, Origin::Catalog(item.kind));
                     doc.catalog = source_id.clone();
                     doc.claim = Some(claim);
+                    doc.imported = imported.clone();
                     add(result, doc);
                 }
             } else {
                 let mut doc = Document::new(r, Origin::Catalog(item.kind));
                 doc.catalog = source_id;
+                doc.imported = imported;
                 add(result, doc);
             }
         }
+        Ok(())
     }
 
     fn observations(&self, result: &mut BTreeMap<RecordRef, Document>, covered: &HashSet<String>) {
@@ -472,15 +516,15 @@ impl<'a> Sources<'a> {
         }
     }
 
-    pub(super) fn project(&self) -> BTreeMap<RecordRef, Document> {
+    pub(super) fn project(&self, db: &Connection) -> Result<BTreeMap<RecordRef, Document>> {
         let mut result = BTreeMap::new();
         let mut covered = HashSet::new();
-        self.catalog(&mut result, &mut covered);
+        self.catalog(db, &mut result, &mut covered)?;
         self.observations(&mut result, &covered);
         self.facts(&mut result);
         self.intentions(&mut result);
         self.actions(&mut result);
-        result
+        Ok(result)
     }
 }
 

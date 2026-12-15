@@ -146,7 +146,7 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope) -> Result<()> 
         ],
     )?;
     let mut docs = if allowed {
-        projection::Sources::new(state, scope, None).project()
+        projection::Sources::new(state, scope, None).project(tx)?
     } else {
         BTreeMap::new()
     };

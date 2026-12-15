@@ -85,6 +85,24 @@ pub struct Source {
     pub components: Vec<String>,
     pub notes: Vec<Note>,
 }
+/// Counts before identity mapping, explicit selection and isolated replay.
+/// Missing-material counts can overlap. No labels, claims or message text
+/// are returned by this report.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct Coverage {
+    pub objects: usize,
+    pub catalog_candidates: usize,
+    pub archive_only: usize,
+    pub pending_review: usize,
+    pub deleted: usize,
+    pub unresolved: usize,
+    pub missing_parents: usize,
+    pub missing_media: usize,
+    pub missing_body: usize,
+    pub unknown_source_time: usize,
+    pub verified_vectors_unused: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Intake {
     pub source: Source,
@@ -113,6 +131,63 @@ impl Intake {
             subject: subject.into(),
         });
     }
+    pub fn coverage(&self) -> Coverage {
+        let keys: BTreeSet<_> = self.entries.iter().map(|e| &e.item.key).collect();
+        let mut totals = Coverage {
+            objects: self.entries.len(),
+            verified_vectors_unused: self
+                .source
+                .notes
+                .iter()
+                .filter(|n| n.code == "verified_vectors_unused")
+                .count(),
+            ..Coverage::default()
+        };
+        for row in &self.entries {
+            let item = &row.item;
+            match item.status {
+                Status::PendingReview => totals.pending_review += 1,
+                Status::Deleted => totals.deleted += 1,
+                status
+                    if status.available()
+                        && item.projection.is_some()
+                        && row.unresolved.is_empty() =>
+                {
+                    totals.catalog_candidates += 1;
+                }
+                _ => totals.archive_only += 1,
+            }
+            totals.unresolved += usize::from(!row.unresolved.is_empty());
+            totals.missing_parents += item
+                .parents
+                .iter()
+                .filter(|key| !keys.contains(key))
+                .count();
+            if item
+                .image
+                .as_ref()
+                .is_some_and(|id| !self.images.contains_key(id))
+                || row
+                    .unresolved
+                    .iter()
+                    .any(|issue| issue == "missing_image_resource")
+            {
+                totals.missing_media += 1;
+            }
+            if matches!(
+                item.category.as_str(),
+                "claim" | "profile" | "episode" | "paragraph"
+            ) && item.text.trim().is_empty()
+            {
+                totals.missing_body += 1;
+            }
+            if item.projection.is_some() && item.source_time_ms.is_none() {
+                totals.unknown_source_time += 1;
+            }
+        }
+        totals
+    }
+
     pub fn report(&self, details: bool) -> Value {
         let mut categories = BTreeMap::<&str, usize>::new();
         let mut origins = BTreeSet::new();
@@ -127,7 +202,7 @@ impl Intake {
             }
             row
         }).collect();
-        json!({"reference":REFERENCE,"source":self.source,"counts":categories,"origins":origins,"objects":objects})
+        json!({"reference":REFERENCE,"source":self.source,"counts":categories,"coverage":self.coverage(),"origins":origins,"objects":objects})
     }
 }
 fn key(kind: &str, id: &str) -> String {

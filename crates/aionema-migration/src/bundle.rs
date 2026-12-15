@@ -178,6 +178,12 @@ pub(super) fn scan_bounded(bytes: &[u8], hash: String, max_rows: usize) -> Resul
     };
     let mut out = Intake::new(hash, "a-memorix-memory-bundle", ver);
     out.source.level = Some(level.into());
+    out.note("verified_component_format", "lpmm_openie v1");
+    if full {
+        out.note("verified_component_format", "a-memorix-semantic-state v1");
+    } else {
+        out.note("outside_content_level", "state.json");
+    }
     out.source.manifest = pick(
         &m,
         &[

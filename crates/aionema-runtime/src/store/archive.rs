@@ -1,9 +1,13 @@
 //! Offline evidence intake. A reviewed batch can add attributed records; only a staged birth may adopt a persona.
 mod review;
+mod semantics;
 pub use review::{
     ArchiveReview, ArchiveReviewDetail, ReviewAction, ReviewChange, ReviewEntry, ReviewStatus,
 };
 pub(super) use review::{migrate_reviews, review_source, source_fingerprints, validate_message};
+pub use semantics::{
+    ArchiveLink, ArchiveProjection, ArchiveValue, semantic_links, semantic_projection,
+};
 
 use super::*;
 use crate::{EVENT_VERSION, EventKind, Stage};

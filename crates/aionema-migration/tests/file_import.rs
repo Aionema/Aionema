@@ -448,3 +448,317 @@ fn mismatched_member_and_semantic_digests_are_rejected() {
             .contains("semantic content digest")
     );
 }
+
+#[test]
+fn active_catalog_text_and_local_semantic_links_have_distinct_authority() {
+    use aionema_runtime::store::archive::{ArchiveValue, semantic_links, semantic_projection};
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("life.db");
+    let (mut db, map) = setup(&path);
+    let src = inspect_file(&fixture("full.amembundle")).unwrap();
+    let plan = transfer::review(&path, &src, &map, &Tick).unwrap();
+    let impact = transfer::apply(&path, &src, &map, &plan.impact.receipt, &Tick)
+        .unwrap()
+        .impact;
+    let state = db.snapshot().unwrap();
+    let scope = room(false);
+    let catalog = state.catalog(&scope);
+    let view =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let item = catalog
+        .iter()
+        .find(|row| row.label == "Imported chat summary")
+        .unwrap();
+    let doc = semantic_projection(&view, item).unwrap().unwrap();
+    assert_eq!(doc.category, "paragraph");
+    assert_eq!(doc.body, "A tide lantern marks the end of the watch.");
+    assert_eq!(doc.evidence, item.evidence);
+    assert_eq!(doc.participants.len(), 1);
+    assert!(!doc.participants[0].contains("watch-keeper"));
+    assert_eq!(doc.valid_from_ms, None);
+    assert!(doc.body.to_lowercase().contains("tide lantern"));
+    assert!(!doc.title.to_lowercase().contains("tide lantern"));
+    let find = |db: &Ledger, scope: &Scope| {
+        db.memory_catalog(scope, "\"tide lantern\"", false, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|v| v.record.title == "Imported chat summary")
+            .collect::<Vec<_>>()
+    };
+    let records = find(&db, &scope);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].record.body, doc.body);
+    assert_eq!(
+        records[0].imported.as_ref().unwrap().participants,
+        doc.participants
+    );
+    assert_eq!(records[0].record.valid, None);
+    assert!(find(&db, &room(true)).is_empty());
+    db.rebuild_memory_index(state.birth().life_id).unwrap();
+    assert_eq!(find(&db, &scope), records);
+    let fact = catalog.iter().find(|r| r.label == "meeting gate").unwrap();
+    let claim = semantic_projection(&view, fact).unwrap().unwrap();
+    assert_eq!(claim.body, "west gate");
+    assert_eq!(claim.valid_from_ms, None);
+    assert!(claim.source_time_ms.is_some());
+    let mut forged = item.clone();
+    forged.detail = "not in the source".into();
+    assert!(semantic_projection(&view, &forged).unwrap().is_none());
+    forged = item.clone();
+    forged.scope = room(true);
+    assert!(semantic_projection(&view, &forged).unwrap().is_none());
+    let auxiliary = impact
+        .results
+        .iter()
+        .find(|r| r.category == "extracted-triple")
+        .unwrap();
+    assert_eq!(auxiliary.decision, Decision::Archive);
+    let event = auxiliary.event.as_ref().unwrap();
+    assert!(catalog.iter().all(|row| &row.evidence[0] != event));
+    let graph = semantic_links(&view, &scope, |_| true).unwrap();
+    assert_eq!(graph.len(), 6);
+    let triple = graph.iter().find(|edge| &edge.event == event).unwrap();
+    assert_eq!(
+        triple.value,
+        ArchiveValue::Triple {
+            subject: "Tide lantern".into(),
+            predicate: "ends".into(),
+            object: "Night watch".into(),
+        }
+    );
+    assert_eq!(triple.evidence, [event.clone(), doc.event.clone()]);
+    assert!(
+        semantic_links(&view, &room(true), |_| true)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        semantic_links(&view, &scope, |id| id != doc.event)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        semantic_links(&view, &scope, |id| id != event)
+            .unwrap()
+            .iter()
+            .all(|edge| &edge.event != event)
+    );
+    db.erase_evidence(state.birth().life_id, &scope, &doc.event, &Tick)
+        .unwrap();
+    assert!(semantic_projection(&view, item).unwrap().is_none());
+    assert!(find(&db, &scope).is_empty());
+    assert!(semantic_links(&view, &scope, |_| true).unwrap().is_empty());
+}
+
+/// Only integer timestamps are used, so compact sorted JSON matches the
+/// exporter's canonical representation without a separate float encoder.
+fn semantic_fixture(change: impl FnOnce(&mut Value, &mut Value)) -> Vec<u8> {
+    use aionema_migration::sha;
+    let mut knowledge = json!({
+        "format":"lpmm_openie", "format_version":1,
+        "docs":[{"id":"one","title":"Shift notes","passage":"A blue lamp in the courtyard.",
+            "extracted_entities":["lamp"],"extracted_triples":[["lamp","in","courtyard"]],
+            "a_memorix":{"source":"chat_summary:stream-observatory","metadata":{
+                "chat_id":"stream-observatory","chat_type":"group","person_ids":["a"],
+                "embedding":[1,2,3], "secret":"not-imported"
+            }}
+        }]
+    });
+    let mut state = json!({"schema":"a-memorix-semantic-state","schema_version":1, "tables":{
+        "paragraphs":[{"hash":"one","content":"A blue lamp in the courtyard.","event_time":123}],
+        "entities":[], "relations":[], "deleted_relations":[], "paragraph_entities":[],
+        "paragraph_relations":[], "external_memory_refs":[],
+        "episodes":[
+            {"episode_id":"watch","title":"The watch","summary":"An evening watch.","evidence_ids_json":"[\"one\"]"},
+            {"episode_id":"arrival","parent_episode_id":"watch","title":"Arrival","summary":"The team arrived.",
+             "event_time_start":123,"event_time_end":130,"participants_json":"[{\"person_id\":\"a\"}]"}
+        ],
+        "episode_paragraphs":[],
+        "fact_claims":[{"claim_id":"old","fact_key":"gate","value_text":"West","status":"superseded",
+            "polarity":"positive","valid_from":111,"valid_to":123}],
+        "fact_evidence":[{"claim_id":"old","evidence_type":"paragraph","evidence_id":"one","stance":"support"}],
+        "fact_transitions":[], "person_profile_snapshots":[], "person_profile_overrides":[],
+        "person_profile_alias_overrides":[]
+    }});
+    change(&mut knowledge, &mut state);
+    let digest = sha(&serde_json::to_vec(&json!({"knowledge":knowledge,"state":state})).unwrap());
+    let manifest = json!({"format":"a-memorix-memory-bundle","format_version":1,"content_level":"full",
+        "components":["knowledge.json","state.json"], "package":{"id":"fixture","version":"1"},
+        "content_digest":digest});
+    let mut files: Vec<(String, Vec<u8>)> = [
+        ("manifest.json", manifest),
+        ("knowledge.json", knowledge),
+        ("state.json", state),
+    ]
+    .into_iter()
+    .map(|(name, data)| (name.into(), serde_json::to_vec(&data).unwrap()))
+    .collect();
+    let sums: BTreeMap<_, _> = files
+        .iter()
+        .map(|(name, data)| (name.clone(), sha(data)))
+        .collect();
+    files.push((
+        "checksums.json".into(),
+        serde_json::to_vec(&json!({"algorithm":"sha256","files":sums})).unwrap(),
+    ));
+    zipped(&files)
+}
+
+#[test]
+fn explicit_hierarchy_time_and_participants_survive_without_promoting_old_claims() {
+    let source = inspect("fixture.amembundle", &semantic_fixture(|_, _| {})).unwrap();
+    let find = |name| {
+        &source
+            .entries
+            .iter()
+            .find(|r| r.item.key == name)
+            .unwrap()
+            .item
+    };
+    assert_eq!(find("paragraph/one").title, "Shift notes");
+    assert_eq!(find("paragraph/one").source_time_ms, Some(123_000));
+    assert_eq!(find("episode/arrival").parents, ["episode/watch"]);
+    assert_eq!(find("claim/old").status, Status::Inactive);
+    assert_eq!(find("claim/old").metadata["valid_to"], 123);
+    assert_eq!(source.coverage().catalog_candidates, 3);
+    let detail = source.report(true).to_string();
+    assert!(!detail.contains("not-imported") && !detail.contains("embedding"));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("life.db");
+    let (db, mut map) = setup(&path);
+    map.routes.remove("chat/stream-notebook");
+    let reviewed = transfer::review(&path, &source, &map, &Tick).unwrap();
+    assert!(
+        reviewed
+            .impact
+            .results
+            .iter()
+            .all(|r| r.key != "claim/old" || r.decision == Decision::Archive)
+    );
+    transfer::apply(&path, &source, &map, &reviewed.impact.receipt, &Tick).unwrap();
+    let view =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let catalog = db.snapshot().unwrap().catalog(&room(false));
+    assert!(catalog.iter().all(|r| r.detail != "West"));
+    let lookup = |title| {
+        let row = catalog.iter().find(|r| r.label == title).unwrap();
+        aionema_runtime::store::archive::semantic_projection(&view, row)
+            .unwrap()
+            .unwrap()
+    };
+    let child = lookup("Arrival");
+    assert_eq!(child.episode_parents, [lookup("The watch").event]);
+    assert!(child.evidence.contains(&lookup("Shift notes").event));
+    assert_eq!(child.participants, lookup("Shift notes").participants);
+    assert_eq!(child.valid_from_ms, Some(123_000));
+    assert_eq!(child.valid_until_ms, Some(130_000));
+    assert_eq!(lookup("The watch").valid_from_ms, None);
+}
+
+#[test]
+fn missing_dependencies_and_conflicts_are_visible_before_placement() {
+    let absent = semantic_fixture(|_, s| {
+        s["tables"]["episodes"][1]["parent_episode_id"] = json!("not-exported")
+    });
+    let source = inspect("fixture.amembundle", &absent).unwrap();
+    assert_eq!(source.report(false)["coverage"]["missing_parents"], 1);
+    let child = source
+        .entries
+        .iter()
+        .find(|r| r.item.key == "episode/arrival")
+        .unwrap();
+    assert_eq!(child.unresolved, ["episode/not-exported"]);
+    assert!(
+        source
+            .source
+            .notes
+            .iter()
+            .any(|n| n.code == "missing_parent" && n.subject == "episode/arrival")
+    );
+    let conflict = semantic_fixture(|_, s| {
+        s["tables"]["paragraphs"][0]["metadata"] =
+            json!({"chat_id":"stream-observatory","chat_type":"private"});
+    });
+    assert!(inspect("fixture.amembundle", &conflict).is_err());
+    let conflict =
+        semantic_fixture(|k, _| k["docs"][0]["a_memorix"]["time_meta"] = json!({"event_time":45}));
+    assert!(inspect("fixture.amembundle", &conflict).is_err());
+    for bytes in [
+        semantic_fixture(|k, _| k["format_version"] = json!(2)),
+        semantic_fixture(|_, s| s["schema_version"] = json!(2)),
+    ] {
+        assert!(inspect("fixture.amembundle", &bytes).is_err());
+    }
+}
+
+#[test]
+fn a_pending_webui_message_is_not_a_searchable_archive_source() {
+    let source = inspect_file(&fixture("instance-v149.zip")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("life.db");
+    let (db, mut map) = setup(&path);
+    let chat = source
+        .entries
+        .iter()
+        .find(|r| r.item.key == "instance/mai_messages/1")
+        .unwrap()
+        .origins[0]
+        .key
+        .clone();
+    map.routes = BTreeMap::from([(chat, route(false))]);
+    map.only = Some(BTreeSet::from([
+        "instance/mai_messages/1".into(),
+        "instance/mai_messages/2".into(),
+    ]));
+    let proposal = transfer::review(&path, &source, &map, &Tick).unwrap();
+    let applied = transfer::apply(&path, &source, &map, &proposal.impact.receipt, &Tick).unwrap();
+    let pending = applied
+        .impact
+        .results
+        .iter()
+        .find(|r| r.key == "instance/mai_messages/2")
+        .unwrap();
+    assert_eq!(pending.decision, Decision::Archive);
+    let pending_id = pending.event.clone().unwrap();
+    let state = db.snapshot().unwrap();
+    assert!(state.event(&pending_id).is_none());
+    let rows = state.catalog(&room(false));
+    assert_eq!(rows.len(), 1);
+    let view =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let verified = aionema_runtime::store::archive::semantic_projection(&view, &rows[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(verified.valid_from_ms, None);
+    assert!(!verified.body.contains("quiet-orbit"));
+    let mut forged = rows[0].clone();
+    forged.evidence[0] = pending_id;
+    assert!(
+        aionema_runtime::store::archive::semantic_projection(&view, &forged)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn opposing_evidence_prevents_an_old_claim_from_entering_the_live_catalog() {
+    let archive = semantic_fixture(|_, s| {
+        let claim = &mut s["tables"]["fact_claims"][0];
+        claim["status"] = json!("active");
+        claim["valid_from"] = Value::Null;
+        claim["valid_to"] = Value::Null;
+        s["tables"]["fact_evidence"][0]["stance"] = json!("against");
+    });
+    let src = inspect("fixture.amembundle", &archive).unwrap();
+    let claim = src
+        .entries
+        .iter()
+        .find(|row| row.item.key == "claim/old")
+        .unwrap();
+    assert_eq!(claim.item.status, Status::Frozen);
+    assert_eq!(claim.item.text, "West");
+    assert_eq!(claim.item.parents, ["paragraph/one"]);
+}
