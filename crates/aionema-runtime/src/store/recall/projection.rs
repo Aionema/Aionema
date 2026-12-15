@@ -454,7 +454,7 @@ impl<'a> Sources<'a> {
                 _ => continue,
             };
             let delivered = origin == Origin::Delivered;
-            r.evidence[0].direction = if delivered {
+            r.evidence[0].direction = if delivered || origin == Origin::Unconfirmed {
                 Direction::Delivery
             } else {
                 Direction::Decision

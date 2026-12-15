@@ -4,6 +4,7 @@ use aionema_life::{LifeId, Scope};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub mod episode;
 mod recall;
 pub use recall::*;
 

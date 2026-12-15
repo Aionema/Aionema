@@ -7,6 +7,7 @@ use aionema_memory::{learning::claims::Claim, long_term::*};
 use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
+mod chronicle;
 mod projection;
 mod sparse;
 mod storage;
@@ -23,6 +24,8 @@ pub enum Origin {
     Delivered,
     Unconfirmed,
     Commitment,
+    Episode,
+    Review,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -33,6 +36,10 @@ pub struct Document {
     pub catalog: Option<String>,
     pub claim: Option<Claim>,
     pub commitment: Option<initiative::CommitmentStatus>,
+    #[serde(default)]
+    pub shared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<chronicle::Group>,
 }
 
 impl Document {
@@ -43,6 +50,8 @@ impl Document {
             catalog: None,
             claim: None,
             commitment: None,
+            shared: false,
+            group: None,
         }
     }
 

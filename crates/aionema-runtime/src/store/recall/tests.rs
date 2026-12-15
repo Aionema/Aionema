@@ -159,3 +159,93 @@ fn maintenance_replaces_the_default_search_view_and_keeps_history_separate() {
             .all(|r| !r.body.contains("violet"))
     );
 }
+
+#[test]
+fn the_ledger_links_shared_episodes_to_receipts_not_drafts() {
+    use crate::{Action, Choice, Context, Receipt, Sender};
+    struct Reply;
+    impl Model for Reply {
+        fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+            Ok(Choice::Reply("I brought the violet chart".into()))
+        }
+    }
+    struct Sink(Receipt);
+    impl Sender for Sink {
+        fn send(&mut self, _: &Action) -> Receipt {
+            self.0.clone()
+        }
+    }
+    for outcome in [
+        Receipt::Delivered("ok".into()),
+        Receipt::Rejected("no".into()),
+        Receipt::Unknown,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(&dir.path().join("life.db"));
+        let lease = db.acquire(500, &Timestamp(3)).unwrap();
+        say(
+            &mut db,
+            "invite",
+            "#starwalk an invitation for Friday",
+            false,
+            10,
+        );
+        say(
+            &mut db,
+            "follow",
+            "#starwalk which map are you bringing?",
+            false,
+            20,
+        );
+        let scope = room(false);
+        db.decide("follow", &Timestamp(21), &mut Reply).unwrap();
+        let list = |db: &Ledger| db.memory_catalog(&scope, "", false, 128).unwrap();
+        let first = list(&db);
+        assert!(
+            first
+                .iter()
+                .any(|d| d.origin == Origin::Episode && d.record.title == "starwalk")
+        );
+        assert!(
+            !first
+                .iter()
+                .any(|d| d.shared || d.record.body.contains("violet chart"))
+        );
+        db.dispatch("follow", &lease, &Timestamp(22), &mut Sink(outcome.clone()))
+            .unwrap();
+        let after = list(&db);
+        let delivered = matches!(outcome, Receipt::Delivered(_));
+        assert_eq!(after.iter().any(|d| d.shared), delivered);
+        assert_eq!(
+            after.iter().any(|d| d.record.body.contains("violet chart")),
+            delivered
+        );
+        assert!(after.iter().any(|d| d.origin == Origin::Review));
+        let versions: Vec<_> = after
+            .iter()
+            .filter(|d| d.group.is_some())
+            .map(|d| d.record.key.clone())
+            .collect();
+        say(
+            &mut db,
+            "separate",
+            "I have a different conversation",
+            true,
+            23,
+        );
+        assert_eq!(
+            list(&db)
+                .iter()
+                .filter(|d| d.group.is_some())
+                .map(|d| d.record.key.clone())
+                .collect::<Vec<_>>(),
+            versions
+        );
+        let life = db.snapshot().unwrap().birth().life_id;
+        db.erase_evidence(life, &scope, "follow", &Timestamp(25))
+            .unwrap();
+        assert!(list(&db).iter().all(|d| !d.shared
+            && !d.record.body.contains("violet chart")
+            && d.record.evidence.iter().all(|e| e.event != "follow")));
+    }
+}

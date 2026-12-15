@@ -145,11 +145,14 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope) -> Result<()> 
             access.version
         ],
     )?;
-    let docs = if allowed {
+    let mut docs = if allowed {
         projection::Sources::new(state, scope, None).project()
     } else {
         BTreeMap::new()
     };
+    if allowed {
+        super::chronicle::extend(state, &partition, &mut docs, &stored)?;
+    }
     let mut delete =
         tx.prepare("DELETE FROM lm_records WHERE partition=?1 AND id=?2 AND version=?3")?;
     for (key, doc) in &docs {
