@@ -291,7 +291,7 @@ impl<M: Model> Model for Planner<'_, M> {
                     && i.package().manifest.allows("planner_tool")
             })
             .ok_or(ToolStatus::Stale)?;
-        let (storage, sources, history) = if owner.package().manifest.allows("storage") {
+        let (storage, sources, history) = if let Some(access) = owner.access() {
             Ledger::open_read_only(life_path(&self.chain.app.data))
                 .and_then(|db| {
                     db.planner_tool_storage(
@@ -299,7 +299,7 @@ impl<M: Model> Model for Planner<'_, M> {
                         self.chain.id,
                         revision,
                         owner.id(),
-                        &owner.generation,
+                        access,
                         &WallClock,
                     )
                 })

@@ -556,7 +556,7 @@ fn explicit_commands_stay_available_during_a_pause_and_cannot_reclaim_a_turn() {
     db.receive_chat(input(&scope, "tool", "/fixture:hello", false), &at)
         .unwrap();
     let claim = db
-        .claim_plugin_command(&scope, "tool", "fixture", "v1", &at)
+        .claim_plugin_command(&scope, "tool", "fixture", "v1", None, &at)
         .unwrap()
         .unwrap();
     db.pause_replies(&owner(), life, &scope, 0, 5, &at).unwrap();
@@ -572,7 +572,7 @@ fn explicit_commands_stay_available_during_a_pause_and_cannot_reclaim_a_turn() {
     )
     .unwrap();
     assert!(
-        db.claim_plugin_command(&scope, "tool", "fixture", "v1", &at)
+        db.claim_plugin_command(&scope, "tool", "fixture", "v1", None, &at)
             .unwrap()
             .is_none()
     );
@@ -599,7 +599,7 @@ fn explicit_commands_stay_available_during_a_pause_and_cannot_reclaim_a_turn() {
     db.receive_chat(input(&scope, "stale", "/fixture:hello", false), &at)
         .unwrap();
     let claim = db
-        .claim_plugin_command(&scope, "stale", "fixture", "v1", &at)
+        .claim_plugin_command(&scope, "stale", "fixture", "v1", None, &at)
         .unwrap()
         .unwrap();
     db.receive_chat(input(&topic(), "other", "other", false), &at)

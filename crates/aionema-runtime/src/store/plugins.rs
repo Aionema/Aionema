@@ -19,6 +19,25 @@ pub use images::Image;
 
 pub type Storage = BTreeMap<String, String>;
 
+/// The host binds a storage identity to a publisher and rechecks the
+/// installation's current permissions independently of the command grant.
+#[derive(Clone, Copy, Debug)]
+pub struct StorageAccess<'a> {
+    pub id: &'a str,
+    pub history: bool,
+}
+
+/// Aggregate retained values without exposing room identifiers, keys or text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct PluginStorageSummary {
+    pub plugin: String,
+    pub storage_id: String,
+    pub rooms: usize,
+    /// UTF-8 bytes of the stored JSON objects, excluding provenance.
+    pub bytes: usize,
+    pub history: bool,
+}
+
 /// Minimal projection for a read-only subscriber. Receipts never include
 /// message content, account identifiers or adapter references.
 pub struct Observation {
@@ -148,8 +167,8 @@ impl Snapshot {
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS plugin_command_state(
-        room TEXT NOT NULL,plugin TEXT NOT NULL,generation TEXT NOT NULL,
-        storage TEXT NOT NULL,basis TEXT NOT NULL,PRIMARY KEY(room,plugin));
+        room TEXT NOT NULL,plugin TEXT NOT NULL,storage_id TEXT NOT NULL,
+        storage TEXT NOT NULL,basis TEXT NOT NULL,PRIMARY KEY(room,plugin,storage_id));
         CREATE TABLE IF NOT EXISTS plugin_command_calls(
         event TEXT PRIMARY KEY,room TEXT NOT NULL,plugin TEXT NOT NULL,generation TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS plugin_source_revocations(
@@ -193,9 +212,30 @@ pub struct CommandClaim {
     revision: i64,
     life: LifeId,
     generation: String,
+    storage_id: Option<String>,
     basis: Vec<String>,
     history: Vec<LineRef>,
     read: bool,
+}
+
+impl CommandClaim {
+    // All command writes advance the ledger revision. A targeted operator
+    // clear can also remove the original row while a worker is running.
+    fn storage_current(&self, tx: &Connection) -> Result<bool> {
+        if self.basis.is_empty() {
+            return Ok(true);
+        }
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plugin_command_state
+             WHERE room=?1 AND plugin=?2 AND storage_id=?3)",
+            params![
+                serde_json::to_string(&self.scope)?,
+                self.plugin,
+                self.storage_id
+            ],
+            |r| r.get(0),
+        )?)
+    }
 }
 
 struct Answer(String, bool);
@@ -265,18 +305,26 @@ fn memory(
     state: &Snapshot,
     scope: &Scope,
     plugin: &str,
-    generation: &str,
+    access: StorageAccess<'_>,
 ) -> Result<(Storage, Sources)> {
+    if access.id.trim().is_empty() || plugin.trim().is_empty() {
+        return Err(Error::InvalidEvent.into());
+    }
     let row: Option<(String, String)> = tx.query_row(
-        "SELECT storage,basis FROM plugin_command_state WHERE room=?1 AND plugin=?2 AND generation=?3",
-        params![serde_json::to_string(scope)?, plugin, generation],
+        "SELECT storage,basis FROM plugin_command_state WHERE room=?1 AND plugin=?2 AND storage_id=?3",
+        params![serde_json::to_string(scope)?, plugin, access.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     ).optional()?;
     let Some((encoded, basis)) = row else {
         return Ok((Storage::new(), Sources::default()));
     };
     let basis: Sources = serde_json::from_str(&basis)?;
-    if !basis.valid(&state.subject, scope, plugin) {
+    // A reduced grant cannot receive the old values or replace them with
+    // a snapshot derived from a falsely empty store.
+    if !access.history && !basis.history.is_empty() {
+        return Err(Error::Scope.into());
+    }
+    if basis.commands.is_empty() || !basis.valid(&state.subject, scope, plugin) {
         return Err(StoreError::Stale);
     }
     Ok((serde_json::from_str(&encoded)?, basis))
@@ -299,26 +347,40 @@ impl Ledger {
         editor::life_operator(&tx, &state, who, at)
     }
 
-    /// Rotate a same-version grant without changing its values or evidence.
-    /// Removal and incompatible replacements pass None to retire the storage.
-    pub fn set_plugin_storage_generation(
-        &self,
-        plugin: &str,
-        generation: Option<&str>,
-    ) -> Result<()> {
-        if let Some(generation) = generation {
-            if generation.trim().is_empty() {
-                return Err(Error::InvalidEvent.into());
-            }
-            self.connection.execute(
-                "UPDATE plugin_command_state SET generation=?2 WHERE plugin=?1",
-                params![plugin, generation],
-            )?;
-        } else {
-            self.connection
-                .execute("DELETE FROM plugin_command_state WHERE plugin=?1", [plugin])?;
+    /// Clear one publisher's data in every room. Command receipts retain
+    /// the generation that authorized the original invocation.
+    pub fn clear_plugin_storage(&self, plugin: &str, storage_id: &str) -> Result<()> {
+        if plugin.trim().is_empty() || storage_id.trim().is_empty() {
+            return Err(Error::InvalidEvent.into());
         }
+        self.connection.execute(
+            "DELETE FROM plugin_command_state WHERE plugin=?1 AND storage_id=?2",
+            params![plugin, storage_id],
+        )?;
         Ok(())
+    }
+
+    /// List installed and retained storage for this life without exposing values.
+    pub fn plugin_storage_summary(&self) -> Result<Vec<PluginStorageSummary>> {
+        let mut query = self.connection.prepare(
+            "SELECT plugin,storage_id,count(*),sum(length(CAST(storage AS BLOB))),
+             max(json_array_length(basis,'$.history')>0)
+             FROM plugin_command_state GROUP BY plugin,storage_id ORDER BY plugin,storage_id",
+        )?;
+        let rows = query.query_map([], |row| {
+            let size = |index: usize| {
+                let v: i64 = row.get(index)?;
+                usize::try_from(v).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, v))
+            };
+            Ok(PluginStorageSummary {
+                plugin: row.get(0)?,
+                storage_id: row.get(1)?,
+                rooms: size(2)?,
+                bytes: size(3)?,
+                history: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Read an enabled tool owner's command state for this question only.
@@ -329,7 +391,7 @@ impl Ledger {
         id: &str,
         revision: i64,
         plugin: &str,
-        generation: &str,
+        access: StorageAccess<'_>,
         clock: &impl Clock,
     ) -> Result<(Storage, Vec<String>, Vec<LineRef>)> {
         let tx = self.connection.unchecked_transaction()?;
@@ -346,7 +408,7 @@ impl Ledger {
         {
             return Err(StoreError::Stale);
         }
-        let (storage, sources) = memory(&tx, &state, &event.scope, plugin, generation)?;
+        let (storage, sources) = memory(&tx, &state, &event.scope, plugin, access)?;
         if sources
             .commands
             .iter()
@@ -357,14 +419,19 @@ impl Ledger {
         Ok((storage, sources.commands, sources.history))
     }
 
-    pub fn plugin_storage(&self, scope: &Scope, plugin: &str, generation: &str) -> Result<Storage> {
+    pub fn plugin_storage(
+        &self,
+        scope: &Scope,
+        plugin: &str,
+        access: StorageAccess<'_>,
+    ) -> Result<Storage> {
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
         state.active()?;
         if !state.subject.grant(scope).is_some_and(|g| g.can_send) {
             return Err(Error::Scope.into());
         }
-        Ok(memory(&tx, &state, scope, plugin, generation)?.0)
+        Ok(memory(&tx, &state, scope, plugin, access)?.0)
     }
 
     /// Reserve before starting the process. Losing the response never retries a side effect.
@@ -374,6 +441,7 @@ impl Ledger {
         id: &str,
         plugin: &str,
         generation: &str,
+        access: Option<StorageAccess<'_>>,
         clock: &impl Clock,
     ) -> Result<Option<CommandClaim>> {
         self.change_in_room(clock, "claim_plugin", scope, |tx, state, at| {
@@ -393,7 +461,10 @@ impl Ledger {
             if plugin.is_empty() || (!target.is_empty() && target != plugin) || text.len() > 4096 {
                 return Err(Error::InvalidEvent.into());
             }
-            let (storage, basis) = memory(tx, state, scope, plugin, generation)?;
+            let (storage, basis) = match access {
+                Some(access) => memory(tx, state, scope, plugin, access)?,
+                None => (Storage::new(), Sources::default()),
+            };
             let claim = CommandClaim {
                 scope: scope.clone(),
                 event: id.into(),
@@ -401,6 +472,7 @@ impl Ledger {
                 revision: state.revision + 1,
                 life: state.birth().life_id,
                 generation: generation.into(),
+                storage_id: access.map(|a| a.id.to_owned()),
                 name: name.into(),
                 text: text.into(),
                 storage,
@@ -443,13 +515,14 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<()> {
         let scope = claim.scope.clone();
-        let id = &claim.event;
         self.change_in_room(clock, "plugin_result", &scope, |tx, state, at| {
+            let id = &claim.event;
             state.active()?;
             editor::writable(tx, &scope, at)?;
             if (state.revision != claim.revision
                 && !Self::plugin_revision_current(tx, claim.revision, &scope)?)
                 || state.birth().life_id != claim.life
+                || !claim.storage_current(tx)?
                 || !history_valid(&state.subject, &scope, &claim.history)
                 || !allowed(&state.subject, &scope, id, &claim.plugin)
                 || claim
@@ -459,6 +532,9 @@ impl Ledger {
                 || state.subject.closed(id, at).is_some()
             {
                 return Err(StoreError::Stale);
+            }
+            if claim.storage_id.is_none() && !storage.is_empty() {
+                return Err(Error::Scope.into());
             }
             let encoded = serde_json::to_string(&storage)?;
             if reply.len() > 4096
@@ -487,6 +563,10 @@ impl Ledger {
                 append_sources(&mut row.evidence, &basis, &claim.history);
                 append_answers(&mut row.reply_evidence, &claim.history);
             }
+            let Some(storage_id) = claim.storage_id else {
+                // Storage-free commands never touch a retained namespace.
+                return Ok(((), true));
+            };
             if !storage.is_empty() {
                 basis.push(id.clone());
                 if basis.len() + claim.history.len() > 1024 {
@@ -497,7 +577,7 @@ impl Ledger {
                     params![
                         serde_json::to_string(&scope)?,
                         claim.plugin,
-                        claim.generation,
+                        storage_id,
                         encoded,
                         serde_json::to_string(&Sources {
                             commands: basis,
@@ -507,8 +587,8 @@ impl Ledger {
                 )?;
             } else {
                 tx.execute(
-                    "DELETE FROM plugin_command_state WHERE room=?1 AND plugin=?2",
-                    params![serde_json::to_string(&scope)?, claim.plugin],
+                    "DELETE FROM plugin_command_state WHERE room=?1 AND plugin=?2 AND storage_id=?3",
+                    params![serde_json::to_string(&scope)?, claim.plugin, storage_id],
                 )?;
             }
             Ok(((), true))
@@ -599,7 +679,7 @@ pub(super) fn retire(
     }
     let room = scope.map(serde_json::to_string).transpose()?;
     let mut q = tx.prepare(
-        "SELECT room,plugin,basis FROM plugin_command_state WHERE ?1 IS NULL OR room=?1",
+        "SELECT room,plugin,storage_id,basis FROM plugin_command_state WHERE ?1 IS NULL OR room=?1",
     )?;
     let records = q
         .query_map([&room], |r| {
@@ -607,16 +687,17 @@ pub(super) fn retire(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    for (key, plugin, basis) in records {
+    for (key, plugin, storage_id, basis) in records {
         let scope: Scope = serde_json::from_str(&key)?;
         if !serde_json::from_str::<Sources>(&basis)?.valid(&state.subject, &scope, &plugin) {
             tx.execute(
-                "DELETE FROM plugin_command_state WHERE room=?1 AND plugin=?2",
-                params![key, plugin],
+                "DELETE FROM plugin_command_state WHERE room=?1 AND plugin=?2 AND storage_id=?3",
+                params![key, plugin, storage_id],
             )?;
         }
     }
@@ -629,6 +710,14 @@ mod tests {
     use aionema_life::{Audience, Grant};
 
     const PLUGIN: &str = "knowledge.demo";
+    const OWNER: StorageAccess<'static> = StorageAccess {
+        id: "publisher-a",
+        history: true,
+    };
+    const OTHER: StorageAccess<'static> = StorageAccess {
+        id: "publisher-b",
+        history: false,
+    };
     const AT: Timestamp = Timestamp(10);
     fn sample_scope() -> Scope {
         Scope {
@@ -655,6 +744,159 @@ mod tests {
                 media: None,
             },
         }
+    }
+
+    fn active(path: &std::path::Path, scopes: &[Scope]) -> Ledger {
+        let profile = BirthProfile {
+            name: "Synthetic".into(),
+            source: "native/test".into(),
+            grants: scopes
+                .iter()
+                .map(|scope| Grant {
+                    scope: scope.clone(),
+                    can_send: true,
+                })
+                .collect(),
+        };
+        let mut db = Ledger::create(path, profile, &AT, Gate::MentionsOnly).unwrap();
+        db.transition(Lifecycle::Active, &AT).unwrap();
+        db
+    }
+
+    fn reserve(
+        db: &mut Ledger,
+        scope: &Scope,
+        event: &str,
+        generation: &str,
+        access: Option<StorageAccess<'_>>,
+    ) -> CommandClaim {
+        let mut input = message(event, "a", "/knowledge.demo:remember");
+        input.scope = scope.clone();
+        db.observe(input, &AT).unwrap();
+        db.claim_plugin_command(scope, event, PLUGIN, generation, access, &AT)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn grant_rotation_keeps_data_but_never_reauthorizes_an_old_handoff() {
+        let scope = sample_scope();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("life");
+        let mut db = active(&path, std::slice::from_ref(&scope));
+        let first = reserve(&mut db, &scope, "first", "grant-a", Some(OWNER));
+        let initial = Storage::from([("key".into(), "kept".into())]);
+        db.commit_plugin_command(first, "ok".into(), initial.clone(), &AT)
+            .unwrap();
+        assert!(db.snapshot().unwrap().queued_reply("first"));
+        drop(db);
+        let mut db = Ledger::open(&path).unwrap();
+
+        let denied = reserve(&mut db, &scope, "denied", "grant-b", None);
+        assert!(denied.storage.is_empty() && denied.basis.is_empty());
+        assert!(matches!(
+            db.commit_plugin_command(denied, String::new(), initial.clone(), &AT),
+            Err(StoreError::Core(Error::Scope))
+        ));
+        let public = reserve(&mut db, &scope, "public", "grant-b", None);
+        db.commit_plugin_command(public, String::new(), Storage::new(), &AT)
+            .unwrap();
+        assert_eq!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap(), initial);
+        let renewed = reserve(&mut db, &scope, "renewed", "grant-c", Some(OWNER));
+        assert_eq!(renewed.storage, initial);
+        assert_eq!(renewed.basis, ["first"]);
+        db.commit_plugin_command(renewed, "ok".into(), initial, &AT)
+            .unwrap();
+        assert!(
+            db.guard_plugin_handoff("first", Some("grant-c"), &AT)
+                .unwrap()
+        );
+        assert_eq!(
+            db.delivery_status("first").unwrap(),
+            Some(DeliveryStatus::Suppressed)
+        );
+        assert!(
+            !db.guard_plugin_handoff("renewed", Some("grant-c"), &AT)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn retained_publishers_have_separate_values_summaries_and_scoped_clear() {
+        let scope = sample_scope();
+        let second = Scope {
+            conversation: "elsewhere".into(),
+            ..scope.clone()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = active(&tmp.path().join("life"), &[scope.clone(), second.clone()]);
+        let a = Storage::from([("key".into(), "星光".into())]);
+        let b = Storage::from([("key".into(), "separate".into())]);
+        for (room, id, access, values) in [
+            (&scope, "a1", OWNER, &a),
+            (&second, "a2", OWNER, &a),
+            (&scope, "b1", OTHER, &b),
+        ] {
+            let claim = reserve(&mut db, room, id, "grant", Some(access));
+            assert!(claim.storage.is_empty());
+            db.commit_plugin_command(claim, String::new(), values.clone(), &AT)
+                .unwrap();
+        }
+        let summary = |access: StorageAccess<'_>, rooms, values: &Storage| PluginStorageSummary {
+            plugin: PLUGIN.into(),
+            storage_id: access.id.into(),
+            rooms,
+            bytes: rooms * serde_json::to_vec(values).unwrap().len(),
+            history: false,
+        };
+        assert_eq!(
+            db.plugin_storage_summary().unwrap(),
+            [summary(OWNER, 2, &a), summary(OTHER, 1, &b)]
+        );
+        let clear_one = reserve(&mut db, &scope, "clear-a1", "grant", Some(OWNER));
+        assert_eq!(clear_one.storage, a);
+        db.commit_plugin_command(clear_one, String::new(), Storage::new(), &AT)
+            .unwrap();
+        assert!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap().is_empty());
+        assert_eq!(db.plugin_storage(&scope, PLUGIN, OTHER).unwrap(), b);
+        assert_eq!(db.plugin_storage(&second, PLUGIN, OWNER).unwrap(), a);
+
+        let pending = reserve(&mut db, &second, "pending", "grant", Some(OWNER));
+        db.clear_plugin_storage(PLUGIN, OWNER.id).unwrap();
+        assert!(matches!(
+            db.commit_plugin_command(pending, "late".into(), a, &AT),
+            Err(StoreError::Stale)
+        ));
+        assert_eq!(
+            db.plugin_storage_summary().unwrap(),
+            [summary(OTHER, 1, &b)]
+        );
+        db.clear_plugin_storage("different", OTHER.id).unwrap();
+        assert_eq!(db.plugin_storage(&scope, PLUGIN, OTHER).unwrap(), b);
+        db.clear_plugin_storage(PLUGIN, OTHER.id).unwrap();
+        assert!(db.plugin_storage_summary().unwrap().is_empty());
+    }
+
+    #[test]
+    fn erasing_original_evidence_retires_only_the_dependent_publisher() {
+        let scope = sample_scope();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = active(&tmp.path().join("life"), std::slice::from_ref(&scope));
+        let life = db.snapshot().unwrap().birth().life_id;
+        let values = Storage::from([("word".into(), "independent".into())]);
+        for (id, generation, access) in [
+            ("original", "first", OWNER),
+            ("retained", "second", OWNER),
+            ("other", "third", OTHER),
+        ] {
+            let claim = reserve(&mut db, &scope, id, generation, Some(access));
+            db.commit_plugin_command(claim, String::new(), values.clone(), &AT)
+                .unwrap();
+        }
+        db.erase_evidence(life, &scope, "original", &AT).unwrap();
+        assert!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap().is_empty());
+        assert_eq!(db.plugin_storage(&scope, PLUGIN, OTHER).unwrap(), values);
+        assert_eq!(db.plugin_storage_summary().unwrap().len(), 1);
     }
 
     #[test]
@@ -686,7 +928,7 @@ mod tests {
         db.observe(message("first", "a", "/knowledge.demo:remember"), &AT)
             .unwrap();
         let mut claim = db
-            .claim_plugin_command(&scope, "first", PLUGIN, "one", &AT)
+            .claim_plugin_command(&scope, "first", PLUGIN, "one", Some(OWNER), &AT)
             .unwrap()
             .unwrap();
         let window = || Recent {
@@ -701,11 +943,45 @@ mod tests {
         let storage = Storage::from([("word".into(), "visible".into())]);
         db.commit_plugin_command(claim, "one".into(), storage.clone(), &AT)
             .unwrap();
-        assert_eq!(db.plugin_storage(&scope, PLUGIN, "one").unwrap(), storage);
+        assert_eq!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap(), storage);
+        assert!(db.plugin_storage_summary().unwrap()[0].history);
+        let reduced = StorageAccess {
+            history: false,
+            ..OWNER
+        };
+        assert!(matches!(
+            db.plugin_storage(&scope, PLUGIN, reduced),
+            Err(StoreError::Core(Error::Scope))
+        ));
+        db.observe(message("question", "a", "Which word?"), &AT)
+            .unwrap();
+        let snap = db.snapshot().unwrap();
+        let read = |access| {
+            db.planner_tool_storage(
+                snap.birth().life_id,
+                "question",
+                snap.revision(),
+                PLUGIN,
+                access,
+                &AT,
+            )
+        };
+        assert!(matches!(read(reduced), Err(StoreError::Core(Error::Scope))));
+        assert_eq!(read(OTHER).unwrap(), (Storage::new(), vec![], vec![]));
+        let (stored, commands, history) = read(OWNER).unwrap();
+        assert_eq!(stored, storage);
+        assert_eq!(commands, ["first"]);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].event, "history");
         db.observe(message("again", "a", "/knowledge.demo:remember"), &AT)
             .unwrap();
+        assert!(matches!(
+            db.claim_plugin_command(&scope, "again", PLUGIN, "reduced", Some(reduced), &AT),
+            Err(StoreError::Core(Error::Scope))
+        ));
+        assert_eq!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap(), storage);
         let second = db
-            .claim_plugin_command(&scope, "again", PLUGIN, "one", &AT)
+            .claim_plugin_command(&scope, "again", PLUGIN, "one", Some(OWNER), &AT)
             .unwrap()
             .unwrap();
         db.commit_plugin_command(second, "two".into(), storage, &AT)
@@ -721,7 +997,8 @@ mod tests {
             &AT,
         )
         .unwrap();
-        assert!(db.plugin_storage(&scope, PLUGIN, "one").unwrap().is_empty());
+        assert!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap().is_empty());
+        assert!(db.plugin_storage_summary().unwrap().is_empty());
         assert!(
             !db.snapshot().unwrap().queued_reply("again")
                 || db.guard_plugin_handoff("again", Some("one"), &AT).unwrap()
@@ -733,17 +1010,7 @@ mod tests {
         let scope = sample_scope();
         for hold in [true, false] {
             let tmp = tempfile::tempdir().unwrap();
-            let profile = BirthProfile {
-                name: "Synthetic".into(),
-                source: "native/test".into(),
-                grants: vec![Grant {
-                    scope: scope.clone(),
-                    can_send: true,
-                }],
-            };
-            let mut db =
-                Ledger::create(tmp.path().join("life"), profile, &AT, Gate::MentionsOnly).unwrap();
-            db.transition(Lifecycle::Active, &AT).unwrap();
+            let mut db = active(&tmp.path().join("life"), std::slice::from_ref(&scope));
             db.observe(message("first", "a", "/knowledge.demo:remember comet"), &AT)
                 .unwrap();
             assert!(
@@ -754,24 +1021,22 @@ mod tests {
                     .is_none()
             );
             let first = db
-                .claim_plugin_command(&scope, "first", PLUGIN, "one", &AT)
+                .claim_plugin_command(&scope, "first", PLUGIN, "one", Some(OWNER), &AT)
                 .unwrap()
                 .unwrap();
             assert_eq!(first.text, "comet");
             let values = Storage::from([("word".into(), "comet".into())]);
             db.commit_plugin_command(first, String::new(), values.clone(), &AT)
                 .unwrap();
-            db.set_plugin_storage_generation(PLUGIN, Some("two"))
-                .unwrap();
-            assert!(db.plugin_storage(&scope, PLUGIN, "one").unwrap().is_empty());
+            assert!(db.plugin_storage(&scope, PLUGIN, OTHER).unwrap().is_empty());
             db.observe(message("foreign", "b", "/knowledge hold first"), &AT)
                 .unwrap();
-            assert_eq!(db.plugin_storage(&scope, PLUGIN, "two").unwrap(), values);
+            assert_eq!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap(), values);
 
             db.observe(message("second", "a", "/knowledge.demo:recall"), &AT)
                 .unwrap();
             let second = db
-                .claim_plugin_command(&scope, "second", PLUGIN, "two", &AT)
+                .claim_plugin_command(&scope, "second", PLUGIN, "two", Some(OWNER), &AT)
                 .unwrap()
                 .unwrap();
             assert_eq!(second.storage, values);
@@ -796,7 +1061,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            assert!(db.plugin_storage(&scope, PLUGIN, "two").unwrap().is_empty());
+            assert!(db.plugin_storage(&scope, PLUGIN, OWNER).unwrap().is_empty());
             assert!(
                 db.snapshot()
                     .unwrap()

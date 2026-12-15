@@ -5,6 +5,7 @@ mod generation;
 mod history;
 pub(super) mod images;
 mod registry;
+mod storage;
 mod tools;
 
 use super::*;
@@ -262,7 +263,10 @@ fn one_grant_and_config_cover_all_rooms_while_counters_and_replays_stay_scoped()
         send(group, "third", "/starlight Mira")["reply"],
         "晚安，Mira！ ✦ 5"
     );
-    assert_eq!(change(&host, &enabled, "remove")["installed"], false);
+    let mut remove = action(&enabled, "remove");
+    remove["data_policy"] = json!("clear");
+    assert_eq!(host.post(MANAGE, remove).status(), 204);
+    assert_eq!(listing(&host)["items"][0]["installed"], false);
     for room in rooms {
         assert!(send(room, "removed", "/starlight Mira").is_null());
     }

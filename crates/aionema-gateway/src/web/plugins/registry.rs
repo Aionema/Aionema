@@ -570,6 +570,7 @@ mod tests {
                 false,
                 &host.observers,
                 host.environments.source(),
+                &Default::default(),
             )
             .unwrap()["items"][0]
                 .clone()
@@ -592,6 +593,7 @@ mod tests {
                 Some(original.clone()),
                 &host,
                 None,
+                &Default::default(),
             )
             .unwrap();
         }
@@ -609,11 +611,26 @@ mod tests {
         market::refresh_registry(&c, &snapshot).unwrap();
         for life in ["one", "two"] {
             let update = request(life, "update");
-            let (package, report) =
-                market::checked_change(&c, life, &update, Some(checked.clone())).unwrap();
+            let (package, report) = market::checked_change(
+                &c,
+                life,
+                &update,
+                Some(checked.clone()),
+                &Default::default(),
+            )
+            .unwrap();
             assert_eq!(report["to"]["publisher"], "Aionema");
             assert_eq!(report["to"]["commit"], "b".repeat(40));
-            market::manage(&c, life, update, Some(package), &host, None).unwrap();
+            market::manage(
+                &c,
+                life,
+                update,
+                Some(package),
+                &host,
+                None,
+                &Default::default(),
+            )
+            .unwrap();
             assert_eq!(
                 installed(life)["rollback_version"],
                 original.manifest.version
@@ -624,23 +641,54 @@ mod tests {
         market::refresh_registry(&c, &snapshot).unwrap();
         assert_eq!(installed("one")["status"], "withdrawn");
         let rollback = request("one", "rollback");
-        let (package, _) = market::checked_change(&c, "one", &rollback, None).unwrap();
-        market::manage(&c, "one", rollback, Some(package), &host, None).unwrap();
+        let (package, _) =
+            market::checked_change(&c, "one", &rollback, None, &Default::default()).unwrap();
+        market::manage(
+            &c,
+            "one",
+            rollback,
+            Some(package),
+            &host,
+            None,
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(
             installed("one")["installed_version"],
             original.manifest.version
         );
         assert_eq!(installed("one")["enabled"], false);
         let pending = request("two", "rollback");
-        let (prior, _) = market::checked_change(&c, "two", &pending, None).unwrap();
+        let (prior, _) =
+            market::checked_change(&c, "two", &pending, None, &Default::default()).unwrap();
         snapshot.index.releases[first].withdrawn = true;
         snapshot.revision = "e".repeat(40);
         market::refresh_registry(&c, &snapshot).unwrap();
-        assert!(market::manage(&c, "two", pending, Some(prior), &host, None).is_err());
+        assert!(
+            market::manage(
+                &c,
+                "two",
+                pending,
+                Some(prior),
+                &host,
+                None,
+                &Default::default()
+            )
+            .is_err()
+        );
         let blocked = installed("two");
         assert_eq!(blocked["rollback_blocked"], true);
         assert!(blocked["rollback_version"].is_null());
-        assert!(market::checked_change(&c, "two", &request("two", "rollback"), None).is_err());
+        assert!(
+            market::checked_change(
+                &c,
+                "two",
+                &request("two", "rollback"),
+                None,
+                &Default::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]

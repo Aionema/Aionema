@@ -1,5 +1,6 @@
 //! One local search over the native package library and the last catalog snapshot.
 use super::{package::*, *};
+pub(super) mod storage;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -25,6 +26,8 @@ pub(super) struct Search {
 #[serde(deny_unknown_fields)]
 pub(super) struct Manage {
     pub review_id: Option<uuid::Uuid>,
+    pub data_policy: Option<storage::Policy>,
+    pub restore_token: Option<String>,
     pub key: String,
     pub version_token: String,
     pub action: String,
@@ -49,6 +52,7 @@ pub(super) struct Install {
     current: Revision,
     previous: Option<Revision>,
     pub generation: String,
+    storage_id: String,
     pub enabled: bool,
     source: String,
 }
@@ -66,6 +70,9 @@ impl Install {
         &self.package().manifest.id
     }
     fn check(&self) -> Result<(), HostError> {
+        if uuid::Uuid::parse_str(&self.storage_id).is_err() {
+            return Err(HostError::Forbidden);
+        }
         self.current.check(&self.source, self.id())
     }
 }
@@ -940,6 +947,7 @@ pub(super) fn search(
     python: bool,
     observers: &events::Observers,
     source: dependencies::Source,
+    inventory: &storage::Inventory,
 ) -> Result<Value, HostError> {
     if query.q.chars().count() > 120 {
         return Err(HostError::Bad("搜索词最多 120 个字符。"));
@@ -973,10 +981,19 @@ pub(super) fn search(
         .iter()
         .skip((page - 1).saturating_mul(PAGE))
         .take(PAGE)
-        .map(|i| i.view(life, observers, source))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|i| {
+            let mut view = i.view(life, observers, source)?;
+            view["storage"] = json!(
+                i.installed
+                    .as_ref()
+                    .and_then(|install| inventory.summary(install, None))
+            );
+            view["restorable"] = json!(inventory.retained(Some(i)));
+            Ok(view)
+        })
+        .collect::<Result<Vec<_>, HostError>>()?;
     Ok(
-        json!({"registry":list.registry,"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,
+        json!({"registry":list.registry,"retained":inventory.retained(None),"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,
         "refreshed_at":list.refreshed,"python":python}),
     )
 }
@@ -1051,6 +1068,7 @@ pub(super) fn checked_change(
     life: &str,
     m: &Manage,
     fetched: Option<Package>,
+    inventory: &storage::Inventory,
 ) -> Result<(Package, Value), HostError> {
     let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
     let (package, origin) = match m.action.as_str() {
@@ -1073,12 +1091,13 @@ pub(super) fn checked_change(
     };
     let old = row.installed.ok_or(HostError::NotFound)?;
     old.check()?;
-    let changes = review::compare(
+    let mut changes = review::compare(
         old.package(),
         old.current.origin.as_ref().map(|o| &o.release),
         &package,
         origin.as_ref().map(|o| &o.release),
     )?;
+    changes["storage"] = json!(inventory.summary(&old, Some((&package, origin.as_ref()))));
     Ok((package, changes))
 }
 
@@ -1137,7 +1156,9 @@ pub(super) fn manage(
     fetched: Option<Package>,
     host: &Host,
     staged: Option<dependencies::Environment>,
+    inventory: &storage::Inventory,
 ) -> Result<(String, Vec<dependencies::Environment>), HostError> {
+    m.check_data_policy()?;
     let mut retired = Vec::new();
     if (m.action == "prepare") != m.dependency_source.is_some() {
         return Err(HostError::Forbidden);
@@ -1166,7 +1187,7 @@ pub(super) fn manage(
     };
     if !matches!(row.status.as_str(), "compatible" | "inspected")
         && !(row.status == "candidate" && matches!(m.action.as_str(), "install" | "update"))
-        && !matches!(m.action.as_str(), "remove" | "disable")
+        && !matches!(m.action.as_str(), "remove" | "disable" | "clear_data")
         && !rollback
     {
         return Err(HostError::Forbidden);
@@ -1195,9 +1216,16 @@ pub(super) fn manage(
                 previous: None,
                 enabled: false,
                 generation: String::new(),
+                storage_id: uuid::Uuid::new_v4().to_string(),
             }
         }
-        "remove" if m.confirm && row.installed.is_some() => {
+        "remove" if m.confirm && row.installed.is_some() && m.config.is_none() => {
+            inventory.remove(
+                c,
+                life,
+                row.installed.as_ref().ok_or(StoreError::Stale)?,
+                m.data_policy,
+            )?;
             c.execute(
                 "DELETE FROM plugin_installs WHERE life=?1 AND plugin=?2",
                 params![life, id],
@@ -1223,6 +1251,10 @@ pub(super) fn manage(
                     item.enabled = true;
                 }
                 "disable" if item.enabled => item.enabled = false,
+                "clear_data" if m.confirm && m.config.is_none() => {
+                    storage::clear(c, life, &mut item)?;
+                    item.enabled = false;
+                }
                 "configure" if m.config.is_some() => {}
                 "update" if upgrade && m.confirm => {
                     let p = fetched.ok_or(HostError::ReviewExpired)?;
@@ -1233,12 +1265,15 @@ pub(super) fn manage(
                         package: p,
                     };
                     retired.extend(item.previous.take().and_then(|r| r.environment));
+                    inventory.replace(c, life, &mut item, &next, m.data_policy)?;
                     item.previous = Some(std::mem::replace(&mut item.current, next));
                     item.enabled = false;
                 }
                 "rollback" if rollback => {
                     retired.extend(item.current.environment.take());
-                    item.current = item.previous.take().ok_or(StoreError::Stale)?;
+                    let next = item.previous.take().ok_or(StoreError::Stale)?;
+                    inventory.replace(c, life, &mut item, &next, m.data_policy)?;
+                    item.current = next;
                     item.enabled = false;
                     // A missing or changed Python environment can be prepared
                     // again without downloading the plugin or losing its settings.
@@ -1255,6 +1290,9 @@ pub(super) fn manage(
             item
         }
     };
+    if let Some(token) = m.restore_token.as_deref() {
+        inventory.restore(c, life, &mut install, token)?;
+    }
     if let Some(config) = m.config {
         if !matches!(m.action.as_str(), "configure" | "enable") {
             return Err(HostError::Forbidden);

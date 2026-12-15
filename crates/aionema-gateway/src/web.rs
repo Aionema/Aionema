@@ -88,7 +88,7 @@ impl App {
             return Err(HostError::Bad("adapter token needs at least 24 characters"));
         }
         let plugins = Arc::new(plugins::Host::new(&data));
-        Ok(Self {
+        let app = Self {
             #[cfg(feature = "ethos5m")]
             ethos: Arc::new(ethos::Backend::configured(shadow, &data)),
             data,
@@ -111,7 +111,9 @@ impl App {
             bridge: gateway_token.map(|s| Sha256::digest(s).into()),
             local_simulation: !shadow
                 && std::env::var_os("AIONEMA_LOCAL_SIMULATION").is_some_and(|s| s == "1"),
-        })
+        };
+        app.clean_plugin_storage()?;
+        Ok(app)
     }
     pub fn setup_required(&self) -> bool {
         self.instance_marker.get().is_none()

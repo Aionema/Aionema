@@ -339,6 +339,7 @@ fn branch_preview_pins_are_per_life_and_never_grant_execution() {
             true,
             &host.observers,
             host.environments.source(),
+            &Default::default(),
         )
         .unwrap()["items"][0]
             .clone()
@@ -391,7 +392,16 @@ def create_plugin():
     changed["name"] = json!("Changed");
     assert!(read(&exact, &changed).is_err());
     let package = read(&exact, &exact.manifest).unwrap();
-    market::manage(&c, "first", install, Some(package), &host, None).unwrap();
+    market::manage(
+        &c,
+        "first",
+        install,
+        Some(package),
+        &host,
+        None,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(search("first")["enabled"], false);
     market::manage(
         &c,
@@ -400,6 +410,7 @@ def create_plugin():
         None,
         &host,
         None,
+        &Default::default(),
     )
     .unwrap();
     market::pin(&c, "first", &act(&search("first"), "pin"), &b).unwrap();
@@ -418,7 +429,8 @@ def create_plugin():
     assert_eq!(next.commit, b);
     let new_package = read(&next, &next.manifest).unwrap();
     let (checked, review) =
-        market::checked_change(&c, "first", &update, Some(new_package)).unwrap();
+        market::checked_change(&c, "first", &update, Some(new_package), &Default::default())
+            .unwrap();
     assert_eq!(review["from"]["commit"], a);
     assert_eq!(review["to"]["commit"], b);
     assert_eq!(
@@ -426,21 +438,49 @@ def create_plugin():
         json!({"added":[],"removed":[]})
     );
     assert_eq!(search("first")["enabled"], true);
-    market::manage(&c, "first", update, Some(checked), &host, None).unwrap();
+    market::manage(
+        &c,
+        "first",
+        update,
+        Some(checked),
+        &host,
+        None,
+        &Default::default(),
+    )
+    .unwrap();
     let current = search("first");
     assert_eq!(current["enabled"], false);
     assert_eq!(current["upstream_commit"], b);
     assert_eq!(current["rollback_commit"], a);
     let restore = act(&current, "rollback");
-    let (prior, review) = market::checked_change(&c, "first", &restore, None).unwrap();
+    let (prior, review) =
+        market::checked_change(&c, "first", &restore, None, &Default::default()).unwrap();
     assert_eq!(review["from"]["commit"], b);
     assert_eq!(review["to"]["commit"], a);
-    market::manage(&c, "first", restore, Some(prior), &host, None).unwrap();
+    market::manage(
+        &c,
+        "first",
+        restore,
+        Some(prior),
+        &host,
+        None,
+        &Default::default(),
+    )
+    .unwrap();
     let current = search("first");
     assert_eq!(current["upstream_commit"], a);
     assert_eq!(current["enabled"], false);
     assert!(current["rollback_version"].is_null());
-    market::manage(&c, "first", act(&current, "enable"), None, &host, None).unwrap();
+    market::manage(
+        &c,
+        "first",
+        act(&current, "enable"),
+        None,
+        &host,
+        None,
+        &Default::default(),
+    )
+    .unwrap();
     market::refresh(&c, &branch_fixture(true, false)).unwrap();
     assert!(
         !market::installed(&c, "first", "Orbit")

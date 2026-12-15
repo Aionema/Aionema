@@ -98,7 +98,7 @@ async fn list(
     Query(q): Query<market::Search>,
 ) -> Result<Json<Value>, HostError> {
     blocking(move || {
-        owner(&app, &who, |c, _, key| {
+        owner(&app, &who, |c, db, key| {
             Ok(Json(market::search(
                 c,
                 key,
@@ -106,6 +106,7 @@ async fn list(
                 app.plugins.python().is_some(),
                 &app.plugins.observers,
                 app.plugins.environments.source(),
+                &market::storage::Inventory::read(c, db, key)?,
             )?))
         })
     })
@@ -162,12 +163,55 @@ async fn import(
     .await
 }
 
+impl App {
+    pub(super) fn clean_plugin_storage(&self) -> Result<(), HostError> {
+        if self.is_shadow() || self.setup_required() {
+            return Ok(());
+        }
+        let db = self.ledger()?;
+        let life = db.snapshot()?.birth().life_id.to_string();
+        self.settings()?
+            .with_plugin_host(|c| market::storage::cleanup(c, &db, &life))
+    }
+}
+
+fn finish_cleanup(app: &App) -> Result<StatusCode, HostError> {
+    app.clean_plugin_storage()
+        .map_err(|_| HostError::Bad("插件状态已更新，剩余数据将在下次启动时清理。"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discard {
+    token: String,
+    confirm: bool,
+}
+
+async fn discard(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(data): Json<Discard>,
+) -> Result<StatusCode, HostError> {
+    blocking(move || {
+        owner(&app, &who, |c, db, key| {
+            if !data.confirm {
+                return Err(HostError::Forbidden);
+            }
+            market::storage::Inventory::read(c, db, key)?.discard(c, key, &data.token)
+        })?;
+        finish_cleanup(&app)
+    })
+    .await
+}
+
 async fn manage(
     State(app): State<App>,
     Extension(who): Extension<EditorIdentity>,
     Json(data): Json<market::Manage>,
 ) -> Result<StatusCode, HostError> {
     blocking(move || {
+        data.check_data_policy()?;
         let change = matches!(data.action.as_str(), "update" | "rollback");
         if data.review_id.is_some() && !change {
             return Err(HostError::Forbidden);
@@ -212,26 +256,15 @@ async fn manage(
             if data.action == "enable" && db.snapshot()?.lifecycle() != Lifecycle::Active {
                 return Err(HostError::Forbidden);
             }
-            let keep = matches!(
-                data.action.as_str(),
-                "enable" | "disable" | "configure" | "prepare"
-            );
-            let (plugin, retired) = market::manage(
+            let inventory = market::storage::Inventory::read(c, db, key)?;
+            let (_, retired) = market::manage(
                 c,
                 key,
                 data,
                 fetched,
                 &app.plugins,
                 staged.as_ref().map(|s| s.record.clone()),
-            )?;
-            let current = if keep {
-                market::installed(c, key, &plugin)?
-            } else {
-                None
-            };
-            db.set_plugin_storage_generation(
-                &plugin,
-                current.as_ref().map(|p| p.generation.as_str()),
+                &inventory,
             )?;
             Ok(retired)
         })?;
@@ -239,7 +272,7 @@ async fn manage(
             staged.commit();
         }
         app.plugins.environments.cleanup(retired);
-        Ok(StatusCode::NO_CONTENT)
+        finish_cleanup(&app)
     })
     .await
 }
@@ -443,8 +476,14 @@ pub(super) fn plan(
         let Some(item) = market::resolve_command(c, &key, plugin, name)? else {
             return Ok(None);
         };
-        let Some(claim) =
-            db.claim_plugin_command(scope, id, item.id(), &item.generation, &WallClock)?
+        let Some(claim) = db.claim_plugin_command(
+            scope,
+            id,
+            item.id(),
+            &item.generation,
+            item.access(),
+            &WallClock,
+        )?
         else {
             return Ok(None);
         };
@@ -559,6 +598,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/plugins/import", post(import))
         .route("/api/plugins/review", post(review::inspect))
         .route("/api/plugins/manage", post(manage))
+        .route("/api/plugins/data/clear", post(discard))
         .route("/api/plugins/invoke", post(invoke))
         .layer(DefaultBodyLimit::max(512 * 1024))
 }

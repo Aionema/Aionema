@@ -1414,6 +1414,7 @@ dialog::backdrop {
   font-size: 13px;
   user-select: all;
 }
+#plugins-retained summary,
 .plugin-release-history summary,
 .plugin-review summary {
   padding-block: 10px;
@@ -1422,10 +1423,74 @@ dialog::backdrop {
   cursor: pointer;
   font-weight: 600;
 }
+#plugins-retained summary:focus-visible,
 .plugin-release-history summary:focus-visible,
 .plugin-review summary:focus-visible {
   outline: 3px solid var(--action);
   outline-offset: 3px;
+}
+#plugins-retained {
+  margin-block: 12px;
+  border-block: 1px solid var(--line);
+}
+.plugin-archive {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(44%);
+  align-items: center;
+  gap: 12px;
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+}
+.plugin-archive-info {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.plugin-storage p,
+.plugin-clear-control p,
+.plugin-data-options p {
+  margin: 4px 0 10px;
+}
+.plugin-clear-control {
+  min-width: 0;
+}
+.plugin-clear-control p {
+  color: var(--danger);
+  font-size: 14px;
+}
+.plugin-data-options {
+  min-width: 0;
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 14px 12px;
+}
+.plugin-data-options legend {
+  padding-inline: 5px;
+  font-weight: 600;
+}
+.plugin-data-options label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding-block: 10px;
+  cursor: pointer;
+  font-size: 14px;
+}
+#plugin-dialog .plugin-data-options input {
+  flex: none;
+  margin: 2px 0 0;
+  width: 18px;
+  height: 18px;
+}
+#plugin-restore-options label {
+  border-top: 1px solid var(--line);
+}
+#plugin-restore {
+  margin-top: 10px;
 }
 .plugin-review h4,
 .plugin-review p {
@@ -1505,8 +1570,12 @@ dialog::backdrop {
   font-size: 14px;
 }
 @media (max-width: 570px) {
+  .plugin-archive,
   .plugin-review-pair {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .plugin-data-options {
+    padding-inline: 10px;
   }
 }
 .plugin-files summary {

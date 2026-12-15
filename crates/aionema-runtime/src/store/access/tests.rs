@@ -186,7 +186,7 @@ fn revocation_fences_shared_drafts_commands_and_timers_after_reopening() {
     db.receive_chat(input(&a, "command", "/help"), &NOW)
         .unwrap();
     let command = db
-        .claim_plugin_command(&a, "command", "test", "one", &NOW)
+        .claim_plugin_command(&a, "command", "test", "one", None, &NOW)
         .unwrap()
         .unwrap();
     for (id, mode) in [

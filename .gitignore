@@ -106,6 +106,7 @@
 !/crates/aionema-gateway/tests/plugins/generation.rs
 !/crates/aionema-gateway/tests/plugins/history.rs
 !/crates/aionema-gateway/tests/plugins/registry.rs
+!/crates/aionema-gateway/tests/plugins/storage.rs
 !/crates/aionema-gateway/tests/plugins/images.rs
 !/crates/aionema-gateway/tests/plugins/dependencies.rs
 !/assets/screens/plugins.png

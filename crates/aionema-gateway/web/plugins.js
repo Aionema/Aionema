@@ -5,6 +5,7 @@
 (() => {
   const market = $("plugins-market"),
     tools = $("plugins-tools"),
+    retained = $("plugins-retained"),
     notice = $("plugins-notice"),
     query = $("plugins-query"),
     search = $("plugins-search"),
@@ -256,9 +257,12 @@
       label.append(" ", el("span", channels[item.channel], "plugin-channel"));
     return label;
   }
-  const installLabel = (item) => item.publication?.bundled === false
-    ? uiText("下载并安装", "Download & install")
-    : uiText("安装", "Install");
+  function installLabel(item) {
+    const fresh = item.restorable?.length;
+    if (item.publication?.bundled === false)
+      return fresh ? uiText("下载并全新安装", "Download & install fresh") : uiText("下载并安装", "Download & install");
+    return fresh ? uiText("全新安装", "Install fresh") : uiText("安装", "Install");
+  }
   const remoteUpdate = (item) => item.source === "maibot" || item.update_publication?.bundled === false;
   const versionAction = (action) => action === "update" || action === "rollback";
   const reviewExpired = () => uiError("版本预览已失效，请重新检查。");
@@ -312,6 +316,7 @@
     importer.close();
     clearDetail();
     clearFile();
+    clearRetained();
     if (preserveFilters !== true) query.reset();
     compatible.setAttribute("aria-pressed", "false");
     for (const id of ["room", "notice", "count", "list", "snapshot", "registry-snapshot", "page"])
@@ -513,9 +518,109 @@
       node.append(short, el("span", " · " + version, "sr"));
     }
   }
+  function storageSummary(data) {
+    const rooms = data.rooms + uiText(" 个会话", data.rooms === 1 ? " chat" : " chats");
+    const size = data.bytes.toLocaleString(uiLocale()) + uiText(" 字节", data.bytes === 1 ? " byte" : " bytes");
+    return [rooms, size, data.history ? uiText("关联聊天历史", "Linked to chat history") : ""]
+      .filter(Boolean).join(" · ");
+  }
+  const dataErrors = [
+    uiError("请选择保留或清空插件数据。"),
+    uiError("来源或读取权限已变化，无法沿用原有插件数据。"),
+    uiError("插件状态已更新，剩余数据将在下次启动时清理。"),
+  ];
+  const retentionNote = uiText(
+    "只保留各会话的插件存储，不含插件包、配置和授权。重新安装时，来源、版本和文件都相同才能恢复。",
+    "Only per-chat data is kept. The package, settings and permissions are excluded. To restore the data, reinstall the same version and files from the same source.",
+  );
+  function archiveLabel(archive) {
+    const stamp = new Date(archive.saved_at).toLocaleString(uiLocale(), {
+      year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+      second: "2-digit", fractionalSecondDigits: 3,
+    });
+    return [archive.name, archive.version, stamp].join(" · ");
+  }
+  function archiveInfo(archive) {
+    const info = el("span", undefined, "plugin-archive-info");
+    const channel = archive.channel === "maibot" ? "MaiBot" : channels[archive.channel];
+    info.append(el("strong", archiveLabel(archive)),
+      el("span", [archive.id, channel, archive.publisher, archive.repository].filter(Boolean).join(" · "), "small"),
+      el("span", storageSummary(archive)));
+    return info;
+  }
+  function clearControl(label, description, commit, id) {
+    const box = el("div", undefined, "plugin-clear-control");
+    const prompt = el("div");
+    prompt.hidden = true;
+    const open = button(label, () => {
+      open.hidden = true;
+      prompt.hidden = false;
+      cancel.focus();
+    }, "plugin-danger");
+    const cancel = button(uiText("取消", "Cancel"), () => {
+      prompt.hidden = true;
+      open.hidden = false;
+      open.focus();
+    });
+    const confirm = button(uiText("确认清空", "Confirm clear"), () => {
+      if (prompt.hidden) return;
+      prompt.hidden = true;
+      open.hidden = false;
+      commit();
+    }, "plugin-danger");
+    open.id = id + "-open";
+    confirm.id = id + "-confirm";
+    const note = el("p", description);
+    note.id = id + "-note";
+    confirm.setAttribute("aria-describedby", note.id);
+    const actions = el("div", undefined, "rowhead");
+    actions.append(cancel, confirm);
+    prompt.append(note, actions);
+    box.append(open, prompt);
+    return box;
+  }
+  function clearRetained() {
+    retained.ontoggle = null;
+    retained.open = false;
+    retained.hidden = true;
+    replace("plugins-retained-list");
+    replace("plugins-retained-summary");
+  }
+  function renderRetained(s, archives) {
+    if (!archives.length) return clearRetained();
+    retained.hidden = false;
+    $("plugins-retained-summary").textContent =
+      uiText("已保留的数据", "Retained data") + " · " + archives.length;
+    retained.ontoggle = () => {
+      const rows = $("plugins-retained-list");
+      rows.replaceChildren();
+      if (!retained.open || !active(s)) return;
+      rows.append(el("p", retentionNote, "small"));
+      for (const [index, archive] of archives.entries()) {
+        const row = el("div", undefined, "plugin-archive");
+        const description = uiText("永久清空这份数据？", "Permanently clear this copy?") +
+          " " + archiveLabel(archive) + " · " + storageSummary(archive);
+        const id = "plugin-retained-" + index;
+        const clear = clearControl(uiText("清空数据", "Clear data"), description, async () => {
+          if (!active(s) || s.busy || !retained.open || retained.inert || !rows.contains(row)) return;
+          await write(s, "data/clear", { token: archive.token, confirm: true },
+            uiText("已清空这份保留数据。", "Retained data cleared."));
+          if (active(s) && !dialog.open && !importer.open && !notice.classList.contains("feedback"))
+            $(retained.hidden ? "plugins-count" : "plugins-retained-summary").focus();
+        }, id);
+        const info = archiveInfo(archive);
+        info.id = id;
+        row.append(info, clear);
+        rows.append(row);
+        $(id + "-open").setAttribute("aria-describedby", id);
+      }
+    };
+    retained.ontoggle();
+  }
   function display(s, data) {
     s.page = data.page;
     s.python = data.python === true;
+    renderRetained(s, data.retained || []);
     $("plugins-python").hidden = s.python;
     snapshot("plugins-registry-snapshot", uiText("恒宇目录", "Aionema catalog"),
       data.registry, uiText("内置离线快照", "Bundled offline snapshot"));
@@ -608,7 +713,7 @@
       page: String(s.page),
     });
     selectView(s);
-    list.inert = true;
+    retained.inert = list.inert = true;
     list.setAttribute("aria-busy", "true");
     if (!refresh) {
       count.textContent = uiText("正在读取本机目录…", "Loading the local catalog…");
@@ -646,13 +751,14 @@
       }
       dialog.close();
       clearDetail();
+      clearRetained();
       list.replaceChildren();
       count.textContent = uiText("暂时无法显示结果", "Results unavailable");
       message(notice, (success ? success + " " : "") + uiError(error.message), true);
       $("plugins-retry").hidden = false;
     } finally {
       if (valid()) {
-        list.inert = false;
+        retained.inert = list.inert = false;
         list.removeAttribute("aria-busy");
       }
     }
@@ -664,7 +770,7 @@
     s.page = 1;
     selectView(s);
     if (!delay) return load(s);
-    list.inert = true;
+    retained.inert = list.inert = true;
     $("plugins-pages").hidden = true;
     s.timer = setTimeout(() => load(s), 260);
   }
@@ -1206,6 +1312,92 @@
     return control;
   }
 
+  function dataChoice(group, value, text, type = "radio") {
+    const option = el("label");
+    const input = el("input");
+    input.type = type;
+    input.name = group.id;
+    input.id = group.id + "-" + value;
+    input.value = value;
+    input.autocomplete = "off";
+    option.append(input, text);
+    group.append(option);
+    return input;
+  }
+  function storagePolicy(parent, storage, operation, confirm) {
+    if (!storage?.rooms) return () => ({});
+    const remove = operation === "remove";
+    const canKeep = remove || storage.can_keep === true;
+    const group = el("fieldset", undefined, "plugin-data-options");
+    group.id = "plugin-" + operation + "-policy";
+    group.append(el("legend", uiText("插件数据", "Plugin data")),
+      el("p", storageSummary(storage), "small"));
+    let keep;
+    if (canKeep) {
+      keep = dataChoice(group, "keep", remove ? uiText("保留数据", "Keep data for reinstallation")
+        : uiText("让目标版本沿用这些数据", "Keep data for the target version"));
+      keep.checked = true;
+      if (remove) group.append(el("p", retentionNote, "small"));
+    } else {
+      group.append(el("p", uiError("来源或读取权限已变化，无法沿用原有插件数据。"), "feedback"));
+    }
+    const clear = dataChoice(group, "clear", uiText("永久清空这些数据", "Permanently clear this data"),
+      canKeep ? "radio" : "checkbox");
+    if (!canKeep) {
+      confirm.disabled = true;
+      clear.onchange = () => { confirm.disabled = !clear.checked; };
+    }
+    parent.append(group);
+    return () => {
+      if (clear.checked) return { data_policy: "clear" };
+      return keep?.checked ? { data_policy: "keep" } : null;
+    };
+  }
+  function confirmedDataAction(d, action, fields, success) {
+    if (detail !== d || !dialog.open || d.review || d.session.busy || !active(d.session)) return;
+    const { key, version_token } = d.item;
+    return write(d.session, "manage", { key, version_token, action, confirm: true, ...fields }, success);
+  }
+  function pluginStorage(d) {
+    const section = el("section", undefined, "plugin-storage");
+    const { storage } = d.item;
+    section.append(el("h3", uiText("插件数据", "Plugin data")), el("p", storageSummary(storage)),
+      el("p", uiText("停用会保留插件数据。", "Disabling this plugin keeps its data."), "small"),
+      clearControl(uiText("清空数据并停用", "Clear data and disable"), uiText(
+        "确认停用此插件并永久清空它在所有会话中保存的数据？",
+        "Disable this plugin and permanently clear its stored data for every chat?",
+      ), () => confirmedDataAction(d, "clear_data", {}, uiText("已清空插件数据并停用。", "Data cleared and plugin disabled.")),
+      "plugin-clear-data"));
+    return section;
+  }
+  function restorePanel(d) {
+    const panel = el("section", undefined, "plugin-storage");
+    const options = el("fieldset", undefined, "plugin-data-options");
+    options.id = "plugin-restore-options";
+    options.append(el("legend", uiText("恢复已保留的数据", "Restore retained data")),
+      el("p", uiText(
+        "选择一份与此版本匹配的数据。普通安装从空存储开始，已保留的数据不受影响。",
+        "Select a copy matching this version. A regular installation starts with empty storage and leaves retained copies intact.",
+      ), "small"));
+    const restore = button(uiText("安装并恢复", "Install and restore"), () => {
+      const selected = choices.findIndex((choice) => choice.checked);
+      if (selected < 0 || restore.disabled) return;
+      const archive = d.item.restorable[selected];
+      confirmedDataAction(d, "install", { data_policy: "restore", restore_token: archive.token },
+        uiText("已安装并恢复插件数据。请核对权限后启用。", "Plugin installed and data restored. Review permissions before enabling."));
+    });
+    restore.id = "plugin-restore";
+    restore.disabled = true;
+    const choices = d.item.restorable.map((archive, index) => {
+      const choice = dataChoice(options, String(index), archiveInfo(archive));
+      choice.onchange = () => { restore.disabled = !choices.some((input) => input.checked); };
+      return choice;
+    });
+    options.append(restore);
+    panel.append(options);
+    return panel;
+  }
+
   // The host derives this comparison from the two packages. The catalog's
   // upstream declarations are not grants and never populate this view.
   const permissionEffects = {
@@ -1461,11 +1653,11 @@
       const deadline = Date.now() + duration;
       reviewChanges(content, data);
       const impact = el("p", rollback ? uiText(
-        "确认回退会停用此插件，恢复上个版本保存的配置，并清空该插件在所有会话中保存的数据。",
-        "Rolling back disables this plugin, restores its previous settings and clears its data in every chat for this Life.",
+        "确认回退会停用此插件，恢复上个版本保存的配置。",
+        "Rolling back disables this plugin and restores its previous settings.",
       ) : uiText(
-        "确认更新会停用此插件、恢复默认设置，并清空它在所有会话中保存的数据。",
-        "Updating disables the plugin, restores default settings and clears its data in every chat for this Life.",
+        "确认更新会停用此插件并恢复默认设置。",
+        "Updating disables this plugin and restores default settings.",
       ), "plugin-review-impact");
       impact.id = "plugin-" + operation + "-impact";
       const next = el("p", rollback ? uiText(
@@ -1477,12 +1669,15 @@
       const confirm = button(rollback ? uiText("确认回退", "Confirm rollback") : uiText("确认更新", "Confirm update"), () => {
         if (!current() || s.busy || !review.id) return;
         if (Date.now() >= deadline) return retry(reviewExpired());
+        const policy = readPolicy();
+        if (!policy) return;
         const review_id = review.id;
         review.id = null;
         clearTimeout(review.timer);
         confirm.disabled = true;
-        write(s, "manage", { ...target, action: operation, review_id, confirm: true }, saved[operation]);
+        write(s, "manage", { ...target, action: operation, review_id, confirm: true, ...policy }, saved[operation]);
       }, "primary");
+      const readPolicy = storagePolicy(content, data.storage, operation, confirm);
       confirm.id = "plugin-" + operation + "-confirm";
       confirm.setAttribute("aria-describedby", impact.id + " " + next.id);
       actions.append(el("span", uiText("预览有效至 ", "Preview expires at ") +
@@ -1504,7 +1699,11 @@
   function removal(d) {
     const section = el("section", undefined, "plugin-removal");
     const prompt = el("div");
+    const options = el("div");
+    let readPolicy;
     const open = button(uiText("卸载", "Uninstall"), () => {
+      options.replaceChildren();
+      readPolicy = storagePolicy(options, d.item.storage, "remove", confirm);
       open.hidden = true;
       prompt.hidden = false;
       cancel.focus();
@@ -1516,10 +1715,16 @@
       open.focus();
     });
     const row = el("div", undefined, "rowhead");
-    row.append(
-      cancel,
-      action(d, "remove", uiText("确认卸载", "Confirm uninstall"), "plugin-danger"),
-    );
+    const confirm = button(uiText("确认卸载", "Confirm uninstall"), () => {
+      if (prompt.hidden) return;
+      const policy = readPolicy();
+      if (!policy) return;
+      confirmedDataAction(d, "remove", policy, policy.data_policy === "keep"
+        ? uiText("已卸载。可在“已保留的数据”中查看记录。", "Uninstalled. Find the saved copy under Retained data.")
+        : uiText("已卸载。", "Uninstalled."));
+    }, "plugin-danger");
+    confirm.id = "plugin-remove";
+    row.append(cancel, confirm);
     prompt.append(
       el(
         "p",
@@ -1532,7 +1737,7 @@
           `Uninstall “${d.item.name}” from ${lifeLabel()}? This removes the plugin from all current and future chats for this Life.`,
         ),
       ),
-      row,
+      options, row,
     );
     prompt.hidden = true;
     section.append(open, prompt);
@@ -2215,6 +2420,8 @@
       }
     }
     if (actions.childElementCount) body.append(actions);
+    if (!item.installed && actions.childElementCount && item.restorable?.length)
+      body.append(restorePanel(d));
     if (d.update) {
       const hint = el("p", uiText(
         "查看更新只检查新版文件和权限，不运行插件。确认更新后才会替换当前版本。",
@@ -2237,6 +2444,7 @@
     componentList(body, item);
     if (allowed && item.installed && item.enabled && s.python && item.components.length)
       body.append(debug(d));
+    if (item.installed && item.storage?.rooms > 0) body.append(pluginStorage(d));
     if (item.installed) body.append(removal(d));
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
@@ -2250,7 +2458,6 @@
     enable: uiText("已在全部会话启用。", "Enabled in all chats."),
     disable: uiText("已停用。", "Disabled."),
     configure: uiText("配置已保存。", "Settings saved."),
-    remove: uiText("已卸载。", "Uninstalled."),
     update: uiText(
       "已更新，重新授权后即可启用。",
       "Updated. Authorize this version to enable it.",
@@ -2284,8 +2491,9 @@
       if (detail?.item !== item || !dialog.open || !item.development) return;
       data.confirm = true;
     }
-    if (action === "remove") data.confirm = true;
-    const success = action === "install" && needsPackages(item)
+    const success = action === "disable" && item.storage?.rooms
+      ? uiText("已停用，插件数据已保留。", "Disabled. Plugin data kept.")
+      : action === "install" && needsPackages(item)
       ? uiText("已安装。准备独立依赖后可启用。", "Installed. Prepare the private packages before enabling.")
       : saved[action];
     return write(s, "manage", data, success);
@@ -2343,6 +2551,14 @@
         return;
       }
       if (stale(error)) return;
+      // Storage may have changed since inspection, or the state change may
+      // already have committed with cleanup deferred until the next startup.
+      if (dataErrors.includes(uiError(error.message))) {
+        await load(s, uiError(error.message));
+        if (active(s) && $("plugins-retry").hidden)
+          message(target(), uiError(error.message), true);
+        return;
+      }
       if (versionAction(body.action)) discardReview(detail);
       if (interrupted) await load(s);
       if (!active(s)) return;
@@ -2355,7 +2571,7 @@
       if (active(s)) {
         s.write = null;
         busy(s, false);
-        list.inert = false;
+        retained.inert = list.inert = false;
         list.removeAttribute("aria-busy");
       }
     }

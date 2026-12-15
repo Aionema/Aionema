@@ -22,6 +22,7 @@ impl CommandClaim {
             || state.shadow
             || state.lifecycle != Lifecycle::Active
             || pin.is_some_and(|p| state.subject.external_profile(&self.scope) != Some(p))
+            || !self.storage_current(tx)?
             || !history_valid(&state.subject, &self.scope, &self.history)
             || (self.revision != state.revision()
                 && !Ledger::plugin_revision_current(tx, self.revision, &self.scope)?)

@@ -111,8 +111,10 @@ pub(super) async fn inspect(
         })?;
         // Never hold a SQLite transaction across a network request or Python analysis.
         let fetched = request.map(|r| r.load(app.plugins.python())).transpose()?;
-        owner(&app, &who, |c, _, life| {
-            let (package, mut review) = market::checked_change(c, life, &data, fetched)?;
+        owner(&app, &who, |c, db, life| {
+            let inventory = market::storage::Inventory::read(c, db, life)?;
+            let (package, mut review) =
+                market::checked_change(c, life, &data, fetched, &inventory)?;
             review["review_id"] = json!(
                 app.plugins
                     .reviews

@@ -68,6 +68,8 @@ impl Settings {
           CREATE TABLE IF NOT EXISTS plugin_previews(life TEXT NOT NULL,plugin TEXT NOT NULL,
            identity TEXT NOT NULL,commit_sha TEXT NOT NULL,PRIMARY KEY(life,plugin));
           CREATE TABLE IF NOT EXISTS plugin_installs(life TEXT NOT NULL,plugin TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,plugin));
+          CREATE TABLE IF NOT EXISTS plugin_retained(life TEXT NOT NULL,token TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,token));
+          CREATE TABLE IF NOT EXISTS plugin_storage_cleanup(life TEXT NOT NULL,plugin TEXT NOT NULL,storage_id TEXT NOT NULL,PRIMARY KEY(life,plugin,storage_id));
         ")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > 2 {
