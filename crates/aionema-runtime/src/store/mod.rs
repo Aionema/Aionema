@@ -22,6 +22,7 @@ pub mod personality;
 pub mod personality_cache;
 pub mod personality_study;
 pub mod plugins;
+pub mod recall;
 pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
@@ -45,7 +46,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 27;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -592,6 +593,7 @@ impl Ledger {
             snapshot.revision += 1;
             snapshot.committed_at = at;
             let revision = snapshot.revision;
+            recall::synchronize(&tx, &snapshot, operation, room)?;
             let digest = rows.commit(&tx, snapshot, previous)?;
             life_archive::anchor(&tx, revision, &digest)?;
             tx.execute(

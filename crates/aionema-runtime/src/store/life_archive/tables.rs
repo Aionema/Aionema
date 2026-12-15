@@ -64,6 +64,7 @@ pub(super) fn clear(tx: &Transaction<'_>) -> Result<()> {
     for table in TABLES.iter().rev() {
         tx.execute(&format!("DELETE FROM {}", table.name), [])?;
     }
+    recall::clear(tx)?;
     ledger_rows::clear(tx)?;
     tx.execute("DELETE FROM life", [])?;
     Ok(())

@@ -133,6 +133,7 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
 fn install(tx: &Transaction<'_>, archive: &NativeArchive) -> Result<()> {
     ledger_rows::install(tx, &archive.snapshot, archive.wall_floor)?;
     tables::install(tx, &archive.records)?;
+    recall::synchronize(tx, &archive.snapshot, "restore", None)?;
     Ok(())
 }
 

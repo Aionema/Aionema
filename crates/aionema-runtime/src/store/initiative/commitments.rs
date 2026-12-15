@@ -246,7 +246,7 @@ impl Snapshot {
             .collect()
     }
 
-    pub(super) fn scheduled_items(&self, scope: &Scope, at: i64) -> Vec<ScheduledItem> {
+    pub(in crate::store) fn scheduled_items(&self, scope: &Scope, at: i64) -> Vec<ScheduledItem> {
         self.visible_items(scope, at)
             .into_iter()
             .map(|(_, item)| item)

@@ -1,0 +1,165 @@
+//! The searchable view of one Life. Ledger evidence remains authoritative.
+//! Index generations, text, diagnostics and jobs never enter portable archives.
+use super::*;
+use crate::{Event, LearnedKind};
+use aionema_life::Scope;
+use aionema_memory::{learning::claims::Claim, long_term::*};
+use rusqlite::OptionalExtension;
+use std::collections::BTreeMap;
+
+mod projection;
+mod sparse;
+mod storage;
+
+pub(super) use storage::{clear, migrate, synchronize};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type", content = "category")]
+pub enum Origin {
+    Message,
+    Catalog(LearnedKind),
+    Fact,
+    Decision,
+    Delivered,
+    Unconfirmed,
+    Commitment,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub record: MemoryRecord,
+    pub origin: Origin,
+    pub catalog: Option<String>,
+    pub claim: Option<Claim>,
+    pub commitment: Option<initiative::CommitmentStatus>,
+}
+
+impl Document {
+    fn new(record: MemoryRecord, origin: Origin) -> Self {
+        Self {
+            record,
+            origin,
+            catalog: None,
+            claim: None,
+            commitment: None,
+        }
+    }
+
+    fn recommendable(&self, s: &Snapshot) -> bool {
+        let category = match self.origin {
+            Origin::Catalog(k) => k,
+            _ => LearnedKind::Memory,
+        };
+        s.subject.library.settings().category(category).use_catalog
+            && self.record.status == Status::Current
+            && self.record.known.until.is_none()
+            && self
+                .claim
+                .as_ref()
+                .is_none_or(|claim| claim.is_current() && !claim.disputed())
+    }
+}
+
+fn partition(state: &Snapshot, scope: &Scope) -> Partition {
+    Partition {
+        life_id: state.birth().life_id,
+        branch: if state.is_shadow() {
+            "shadow".into()
+        } else {
+            "native".into()
+        },
+        scope: scope.clone(),
+    }
+}
+
+fn eligible(db: &Connection, state: &Snapshot, scope: &Scope) -> Result<Vec<MemoryRecord>> {
+    state.active()?;
+    if state.is_shadow() || state.source_access(scope)?.mode != access::Mode::Active {
+        return Err(Error::Scope.into());
+    }
+    let mut records: Vec<_> = storage::read(db, state, scope)?
+        .into_values()
+        .filter(|doc| doc.recommendable(state))
+        .map(|d| d.record)
+        .collect();
+    records.sort_by_key(|r| r.sequence);
+    Ok(records)
+}
+
+impl Ledger {
+    /// Current, eligible records for a separately authorized local index job.
+    /// The caller still needs a grant for the exact external recipient.
+    pub fn memory_records(&self, scope: &Scope) -> Result<Vec<MemoryRecord>> {
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        let records = eligible(&tx, &state, scope)?;
+        tx.commit()?;
+        Ok(records)
+    }
+
+    /// The operator may review history in its original room even when sending
+    /// is paused. Unverified imports remain confined to the archive reviewer.
+    pub fn memory_catalog(
+        &self,
+        scope: &Scope,
+        query: &str,
+        history: bool,
+        limit: usize,
+    ) -> Result<Vec<Document>> {
+        if !query.trim().is_empty() {
+            let p = partition(&self.snapshot()?, scope);
+            while storage::index(&self.connection, &p, 256)? == 256 {}
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        if state.source_access(scope)?.mode == access::Mode::Disabled
+            || state.lifecycle == Lifecycle::Terminated
+        {
+            return Err(Error::Scope.into());
+        }
+        let mut docs = storage::read(&tx, &state, scope)?;
+        if !history {
+            docs.retain(|_, d| d.record.status != Status::Superseded);
+        }
+        let limit = limit.clamp(1, 256);
+        let mut rows: Vec<Document> = if query.trim().is_empty() {
+            let mut rows: Vec<_> = docs.into_values().collect();
+            rows.sort_by(|a, b| {
+                b.record
+                    .sequence
+                    .cmp(&a.record.sequence)
+                    .then(a.record.key.cmp(&b.record.key))
+            });
+            rows.truncate(limit);
+            rows
+        } else {
+            let approved = docs.keys().cloned().collect();
+            sparse::search(&tx, &partition(&state, scope), query, &approved, limit)?
+                .into_iter()
+                .filter_map(|hit| docs.remove(&hit.key))
+                .collect()
+        };
+        rows.truncate(limit);
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    /// Recreate local derivatives without changing the Life or sending data.
+    pub fn rebuild_memory_index(&mut self, expected: LifeId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = Self::read(&tx)?;
+        if expected != state.birth().life_id || state.lifecycle == Lifecycle::Terminated {
+            return Err(StoreError::Stale);
+        }
+        clear(&tx)?;
+        synchronize(&tx, &state, "rebuild", None)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
