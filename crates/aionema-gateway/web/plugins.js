@@ -47,7 +47,10 @@
       "发布包的提交、插件标识或版本与清单不符。",
       "The release commit, plugin ID or version differs from the manifest.",
     ],
-    ["发布清单的宿主范围不支持 MaiBot 1.4.9。", "The release manifest excludes MaiBot 1.4.9."],
+    ["清单需要有效的 MaiBot 宿主版本上下限。", "The manifest needs valid minimum and maximum MaiBot host versions."],
+    ["清单需要有效的 MaiBot SDK 版本上下限。", "The manifest needs valid minimum and maximum MaiBot SDK versions."],
+    ["宿主版本范围未覆盖已接入的 MaiBot 1.3 或 1.4 版本。", "The host range excludes the supported MaiBot 1.3 and 1.4 versions."],
+    ["找不到同时满足宿主和插件要求的 MaiBot SDK 版本。", "No supported MaiBot SDK version meets both the host and plugin requirements."],
     ["上游缺少可核验的发布索引。", "The upstream release index could not be verified."],
     [
       "目录与版本索引中的仓库不一致。",
@@ -438,6 +441,8 @@
       el("p", [item.author, item.version].filter(Boolean).join(" · "), "small"),
       summary,
     );
+    if (item.maibot)
+      row.append(el("p", "MaiBot " + item.maibot.host + " · SDK " + item.maibot.sdk, "small"));
     if (item.installed) row.append(el("strong", installation(item), "plugin-state"));
     else if (item.status !== "compatible" && item.reason)
       row.append(el("p", catalogNotice(item.reason), "plugin-reason"));
@@ -686,6 +691,15 @@
       ]);
     if (item.catalog_commit && item.catalog_commit !== item.upstream_commit)
       pairs.push([uiText("目录提交", "Catalog commit"), item.catalog_commit]);
+    if (item.maibot) {
+      const pair = (p) => "MaiBot " + p.host + " · SDK " + p.sdk;
+      const range = (r) => r.min_version + " – " + r.max_version;
+      pairs.push([uiText("适配版本", "Adapter target"), pair(item.maibot)]);
+      pairs.push([uiText("声明的宿主范围", "Declared host range"), range(item.maibot.host_range)]);
+      pairs.push([uiText("声明的 SDK 范围", "Declared SDK range"), range(item.maibot.sdk_range)]);
+      if (item.update_maibot)
+        pairs.push([uiText("新版适配版本", "Update target"), pair(item.update_maibot)]);
+    }
     if (item.runtime) {
       pairs.push([uiText("随包 SDK", "Bundled SDK"),
         item.runtime.version + " · " + uiText("协议 ", "Protocol ") + item.runtime.protocol]);

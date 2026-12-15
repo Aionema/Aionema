@@ -126,7 +126,7 @@ def create_plugin():
 
 class BridgeTests(unittest.TestCase):
     def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None,
-             model_call=None, history_call=None, host_frames=None, image=None, **values):
+             model_call=None, history_call=None, host_frames=None, image=None, profile=("1.4.11", "2.24.0"), **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
@@ -141,7 +141,8 @@ class BridgeTests(unittest.TestCase):
             request.update(values)
             if probe:
                 args.append("inspect")
-            env = dict(os.environ, AIONEMA_PYTHON_DISTRIBUTIONS=packages)
+            env = dict(os.environ, AIONEMA_PYTHON_DISTRIBUTIONS=packages,
+                       AIONEMA_MAIBOT_HOST=profile[0], AIONEMA_MAIBOT_SDK=profile[1])
             env.pop("AIONEMA_PYTHON_SITE", None)
             if site is not None:
                 env["AIONEMA_PYTHON_SITE"] = str(site)
@@ -196,6 +197,19 @@ class BridgeTests(unittest.TestCase):
             self.call(code, site=tmp, ok=False)
             result = self.call(code, packages="aionema-example-bearing", site=tmp)
             self.assertEqual(result["text"], "NE")
+
+    def test_versioned_sdk_exports_and_hook_result(self):
+        old = ("1.3.19", "2.20.0")
+        modern = ("1.4.3", "2.22.1")
+        code = "import maibot_sdk as m\nfrom maibot_sdk import __version__ as v\n" + source(
+            "assert m.__version__ == v\nreturn v")
+        for profile in (old, modern):
+            self.assertEqual(self.call(code, profile=profile)["text"], profile[1])
+        hook = "from maibot_sdk import HookResult\n" + handler('return HookResult(action="abort")')
+        self.call(hook, profile=old, probe=True, ok=False)
+        self.call(hook, profile=modern, probe=True)
+        self.assertTrue(self.call(hook, profile=modern, kind="before_send",
+                                  text="draft", hook=HOOK)["blocked"])
 
     def test_analysis_is_static_and_bounded(self):
         # Even a pre-declaration exception cannot run in inspection mode.

@@ -348,6 +348,7 @@ pub(super) fn run(
         super::compat::verify(package)?;
         write_modules(root, &proof.modules)?;
         std::fs::write(root.join("bridge.py"), BRIDGE)?;
+        profile(&mut command, &proof.contract);
         command.arg("bridge.py").env(
             "AIONEMA_PYTHON_DISTRIBUTIONS",
             dependencies::imports(&manifest.dependencies),
@@ -424,11 +425,18 @@ fn write_modules(root: &Path, modules: &compat::Modules) -> Result<(), HostError
     Ok(())
 }
 
+fn profile(command: &mut Command, contract: &profiles::Contract) {
+    command
+        .env("AIONEMA_MAIBOT_HOST", &contract.host)
+        .env("AIONEMA_MAIBOT_SDK", &contract.sdk);
+}
+
 pub(super) fn inspect(
     python: &Path,
     code: &str,
     modules: &compat::Modules,
     requirements: &[dependencies::Dependency],
+    contract: &profiles::Contract,
 ) -> Result<Vec<u8>, HostError> {
     compat::verify_files(code, modules)?;
     let dir = tempfile::Builder::new()
@@ -438,6 +446,7 @@ pub(super) fn inspect(
     std::fs::write(dir.path().join("bridge.py"), BRIDGE)?;
     write_modules(dir.path(), modules)?;
     let mut cmd = process(python);
+    profile(&mut cmd, contract);
     cmd.args(["bridge.py", "inspect"]).env(
         "AIONEMA_PYTHON_DISTRIBUTIONS",
         dependencies::imports(requirements),

@@ -163,6 +163,22 @@ Native planner tools are available in the `alpha.25` source build. The deployer 
 
 To preview the birthday reminder, set the date to today on a test life, save `Star Day {month}/{day}` as `birthday_prompt_template` and run the **规划前提示** component with a synthetic message. In ordinary chat on the configured day, the hint goes to the external planner in `chat.plugin_hints`. The host adds a fixed instruction to treat these hints as optional suggestions for this turn. The model still decides whether to reply. There is no scheduled birthday message.
 
+<a id="maibot-versions"></a>
+
+### Find a plugin by host and SDK version
+
+Choose **MaiBot** as the source. Search for `MaiBot 1.3`, `1.4.11` or `SDK 2.20` to find matched versions. Open the details to see **Adapter target** and both declared ranges. During an update, compare the installed target with the update target.
+
+Aionema matches both inclusive ranges in the [v2 manifest](https://docs.maibot.chat/develop/plugin/manifest), `host_application` and `sdk`. It selects the newest eligible host, then the first published SDK supported by that host and the plugin. The version table covers MaiBot 1.3.0 through 1.3.19 and 1.4.0 through 1.4.11. The local adapter implements a subset of those interfaces. No MaiBot installation is needed. Native plugins use [Aionema-SDK](#native-package) independently.
+
+| Example host range | Example SDK range | Selected pair |
+| --- | --- | --- |
+| 1.3.0 to 1.3.99 | 2.8.2 to 2.20.99 | [1.3.19](https://github.com/Mai-with-u/MaiBot/blob/c6429547af711555e3d4d1b8d04b413572cb616c/pyproject.toml) and 2.20.0 |
+| 1.4.0 to 1.4.99 | 2.22.0 to 2.22.99 | [1.4.3](https://github.com/Mai-with-u/MaiBot/blob/e5391507531706a8bfce011d55ed94628039f2de/pyproject.toml) and 2.22.1 |
+| 1.4.4 to 1.4.99 | 2.23.0 to 2.24.99 | [1.4.11](https://github.com/Mai-with-u/MaiBot/blob/efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c/pyproject.toml) and 2.24.0 |
+
+The adapter exposes `maibot_sdk.__version__` and supports importing `HookResult` from SDK 2.22.0 onward. Actual APIs and dependencies undergo separate checks. Inspection, invocation, updates and renewed authorization use the pinned pair. The details explain missing, reversed or unsupported ranges. Withdrawn, blocked and archived releases remain unavailable.
+
 ### Verified upstream releases
 
 The links point to the exact source revisions exercised with synthetic input. A badge covers the listed behavior for that release. A newer release needs its own check.

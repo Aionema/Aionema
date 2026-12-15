@@ -163,6 +163,22 @@ python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
 
 要预览生日提醒，可在测试主体上把日期设为当天，将 `birthday_prompt_template` 设为 `Star Day {month}/{day}`，保存后在「调试组件」里选「规划前提示」，输入一条模拟消息。生日当天的普通聊天会把提示放入 `chat.plugin_hints` 交给外部规划模型，宿主在系统指令中注明这些提示仅供本轮参考。模型仍可选择沉默，插件不会定时主动发送生日消息。
 
+<a id="maibot-versions"></a>
+
+### 按宿主和 SDK 版本找插件
+
+选择「MaiBot」来源，输入 `MaiBot 1.3`、`1.4.11` 或 `SDK 2.20`，搜索已经匹配的版本。点开详情核对「适配版本」和原清单的两组范围。检查更新时可以分别查看当前和新版本使用的组合。
+
+恒宇按 [v2 清单](https://docs.maibot.chat/develop/plugin/manifest)里的 `host_application` 和 `sdk` 同时匹配上下限。从新到旧选择已接入的宿主版本，再按该宿主声明的最低 SDK 选择范围内的已发布版本。当前覆盖 MaiBot 1.3.0 到 1.3.19、1.4.0 到 1.4.11 的版本声明。适配器使用本机实现的接口子集，运行时无需另装 MaiBot。原生插件使用独立的 [Aionema-SDK](#native-package)。
+
+| 宿主范围示例 | SDK 范围示例 | 匹配结果 |
+| --- | --- | --- |
+| 1.3.0 至 1.3.99 | 2.8.2 至 2.20.99 | [1.3.19](https://github.com/Mai-with-u/MaiBot/blob/c6429547af711555e3d4d1b8d04b413572cb616c/pyproject.toml) 和 2.20.0 |
+| 1.4.0 至 1.4.99 | 2.22.0 至 2.22.99 | [1.4.3](https://github.com/Mai-with-u/MaiBot/blob/e5391507531706a8bfce011d55ed94628039f2de/pyproject.toml) 和 2.22.1 |
+| 1.4.4 至 1.4.99 | 2.23.0 至 2.24.99 | [1.4.11](https://github.com/Mai-with-u/MaiBot/blob/efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c/pyproject.toml) 和 2.24.0 |
+
+适配层提供 `maibot_sdk.__version__`。SDK 2.22.0 起可导入 `HookResult`。版本匹配后还要检查插件实际使用的接口和依赖。静态检查、命令运行、更新及重新授权会复核同一组合。缺少任一范围、范围相反或没有适用组合时，详情会给出原因。已撤回、封禁或归档的发布仍不可安装。
+
 ### 已验证的上游版本
 
 下表链接指向用合成输入验证过的原始提交。兼容标记只覆盖该版本列出的行为，其他版本须分别核对。

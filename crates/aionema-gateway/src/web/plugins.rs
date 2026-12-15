@@ -9,6 +9,7 @@ mod hooks;
 pub(super) use hooks::decide;
 mod market;
 mod package;
+mod profiles;
 mod runner;
 
 use super::*;

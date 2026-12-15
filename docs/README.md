@@ -16,6 +16,7 @@
 | 补建历史图片索引 · Rebuild a picture index | [范围、授权和进度](guides/chat.zh-CN.md#visual-rebuild) | [Scope, permissions and progress](guides/chat.en.md#visual-rebuild) |
 | 图文识别纠错 · Correct an image observation | [修订、模拟与主线确认](guides/chat.zh-CN.md#visual-corrections) | [Edit, simulate and confirm](guides/chat.en.md#visual-corrections) |
 | 插件市场 · Plugin marketplace | [搜索、安装与授权](guides/plugins.zh-CN.md) | [Browse, install and authorize](guides/plugins.en.md) |
+| MaiBot 适配 · Version matching | [按宿主与 SDK 版本查找](guides/plugins.zh-CN.md#maibot-versions) | [Match host and SDK versions](guides/plugins.en.md#maibot-versions) |
 | 原生插件包 · Native packages | [导入、校验和迁移旧包](guides/plugins.zh-CN.md#native-package) | [Import, verify and migrate plugins](guides/plugins.en.md#native-package) |
 | [Aionema-SDK](https://github.com/Aionema/Aionema-SDK) · Python 3.10+ | [开发原生插件](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md) | [Build a native plugin](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md) |
 | 插件图片 · Image replies | [把数字画成折线图](guides/plugins.zh-CN.md#command-images) | [Reply with a chart](guides/plugins.en.md#command-images) |

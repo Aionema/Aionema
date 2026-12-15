@@ -382,6 +382,11 @@ fn planner_tools_require_a_native_schema_and_matching_grant() {
     package.runtime = None;
     package.manifest.format = "maibot.plugin.v2".into();
     package.upstream = Some(super::compat::Proof {
+        contract: super::profiles::Contract::select(&json!({
+            "host_application":{"min_version":"1.3.0","max_version":"1.4.99"},
+            "sdk":{"min_version":"2.8.2","max_version":"2.24.0"}
+        }))
+        .unwrap(),
         repository: String::new(),
         original_sha256: String::new(),
         modules: Default::default(),

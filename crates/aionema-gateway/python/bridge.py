@@ -57,6 +57,10 @@ COMMAND_ARGS = MESSAGE_ARGS | {"args", "match", "matched_groups", "groups", "com
 RESERVED = SCOPES | {"self", "ctx", "context", "message_id", "platform", "sender",
                      "user_id", "group_id", "bot_id", "account_id", "request_id",
                      "storage", "config", "event_type", "is_admin", "is_owner"}
+# Only the adapter and the authenticated host choose the import surface.
+HOST_VERSION = os.environ.pop("AIONEMA_MAIBOT_HOST", "1.4.11")
+SDK_VERSION = os.environ.pop("AIONEMA_MAIBOT_SDK", "2.24.0")
+HOOK_RESULT = tuple(map(int, SDK_VERSION.split("."))) >= (2, 22, 0)
 SDK_MODULES = {"maibot_sdk", "maibot_sdk.types", "maibot_sdk.config",
                "maibot_sdk.components", "maibot_sdk.plugin", "maibot_sdk.context"}
 ENUMS = {
@@ -73,6 +77,8 @@ SDK_NAMES = set(ENUMS) | HANDLERS | SKIP | {
     "MaiBotPlugin", "PluginConfigBase", "Field", "ToolParameterInfo",
     "CONFIG_RELOAD_SCOPE_SELF", "PluginContext", "logger", "get_logger",
 }
+if HOOK_RESULT:
+    SDK_NAMES.add("HookResult")
 # Reject known dependencies on external services, local files or host internals.
 # Passing this check establishes a supported syntax subset, not code safety.
 LIBRARIES = set("""
@@ -360,6 +366,9 @@ class Plan:
                 require(node.module in LIBRARIES | SDK_MODULES | {"pydantic"} | set(VIRTUAL_MODULES)
                         or declared(node.module))
                 for imp in node.names:
+                    if imp.name == "__version__" and node.module == "maibot_sdk":
+                        aliases[imp.asname or imp.name] = "maibot_sdk.__version__"
+                        continue
                     require(imp.name != "*" and not imp.name.startswith("__"))
                     require(imp.name not in UNSUPPORTED_ATTRS)
                     if node.module in VIRTUAL_MODULES:
@@ -373,7 +382,9 @@ class Plan:
             elif isinstance(node, ast.Name):
                 require(node.id not in DENIED)
             elif isinstance(node, ast.Attribute):
-                require(not node.attr.startswith("__") or node.attr == "__init__")
+                require(not node.attr.startswith("__") or node.attr == "__init__" or
+                        (node.attr == "__version__" and isinstance(node.value, ast.Name)
+                         and aliases.get(node.value.id) == "maibot_sdk"))
                 require(node.attr not in UNSUPPORTED_ATTRS)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 if node.func.id in {"getattr", "setattr", "hasattr"}:
@@ -387,6 +398,8 @@ class Plan:
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute):
                 chain = attributes(node)
+                if chain and aliases.get(chain[0]) in SDK_MODULES and chain[-1] == "HookResult":
+                    require(HOOK_RESULT)
                 if chain and aliases.get(chain[0]) in VIRTUAL_MODULES:
                     require(chain[1] in VIRTUAL_MODULES[aliases[chain[0]]])
                 if chain[:2] == ["self", "ctx"]:
@@ -415,7 +428,7 @@ class Plan:
                             <= {"messages", "timestamp_mode", "truncate", "replace_bot_name"})
                 if operation == ["llm", "generate"]:
                     require(len(node.args) <= 4 and {a.arg for a in node.keywords}
-                            <= {"prompt", "model", "temperature", "max_tokens"})
+                            <= {"prompt", "model", "model_name", "temperature", "max_tokens"})
                 if operation == ["llm", "get_available_models"]:
                     require(not node.args and not node.keywords)
                 if operation in (["send", "image"], ["send", "emoji"]):
@@ -966,6 +979,10 @@ def hook_handler(hook, *, name=None, **options):
 def facade(logger):
     from enum import Enum
     sdk = ModuleType("maibot_sdk")
+    sdk.__version__ = SDK_VERSION
+    if HOOK_RESULT:
+        # The v2.22 return type is a TypedDict with a dict constructor.
+        sdk.HookResult = dict
     sdk.PluginConfigBase = PluginConfigBase
     sdk.Field = Field
     sdk.HookHandler = hook_handler
@@ -1286,8 +1303,10 @@ def command_services(request, pipe):
         require(models is not None)
         return list(models)
 
-    async def generate(prompt, model="", temperature=None, max_tokens=None):
+    async def generate(prompt, model="", temperature=None, max_tokens=None, *, model_name=""):
         nonlocal can_generate
+        require(type(model_name) is str and type(model) is str and (not model_name or not model or model == model_name))
+        model = model or model_name
         require(can_generate and type(model) is str and (not model or models is None or model in models))
         require(temperature is None or (type(temperature) in (int, float) and 0 <= temperature <= 2))
         require(max_tokens is None or (type(max_tokens) is int and 0 < max_tokens < 2**32))

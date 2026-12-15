@@ -205,8 +205,7 @@ pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), Hos
                 && match &installed.package().upstream {
                     Some(proof) => {
                         compat::eligible(e)
-                            && e.repository == proof.repository
-                            && e.commit == proof.commit
+                            && proof.matches(e)
                             && e.version == installed.package().manifest.version
                     }
                     None => false,
@@ -276,6 +275,7 @@ struct Listing {
     reason: String,
     revision: String,
     remote: Option<catalog::Entry>,
+    contract: Option<profiles::Contract>,
     package: Option<Package>,
     installed: Option<Install>,
 }
@@ -331,6 +331,7 @@ impl Listing {
             revision: package.digest()?,
             aliases: vec![],
             remote: None,
+            contract: None,
             package: Some(package),
             installed: None,
         })
@@ -338,6 +339,9 @@ impl Listing {
     fn upstream(e: catalog::Entry) -> Self {
         let tested = compat::tested(&e);
         let candidate = compat::eligible(&e);
+        let contract = profiles::Contract::select(&e.manifest)
+            .ok()
+            .filter(|_| e.status == "unverified");
         let remote = candidate.then(|| e.clone());
         let meta = Manifest {
             format: "maibot".into(),
@@ -381,6 +385,7 @@ impl Listing {
                 e.status
             },
             remote,
+            contract,
             package: None,
             installed: None,
         }
@@ -406,11 +411,15 @@ impl Listing {
             .as_ref()
             .map_or("", |i| i.generation.as_str());
         sha(format!(
-            "{life}/{}/{}/{}/{}/{installed}",
+            "{life}/{}/{}/{}/{}/{installed}/{}",
             self.key(),
             self.meta.version,
             self.revision,
-            self.status
+            self.status,
+            self.contract
+                .as_ref()
+                .map(|c| sha(serde_json::to_vec(c).expect("fixed version fields")))
+                .unwrap_or_default()
         ))
     }
     fn category(&self) -> &'static str {
@@ -438,6 +447,12 @@ impl Listing {
                 _ => false,
             }
             && (query.is_empty()
+                || self.contract.as_ref().is_some_and(|c| c.matches(query))
+                || self
+                    .installed
+                    .as_ref()
+                    .and_then(|i| i.package().upstream.as_ref())
+                    .is_some_and(|proof| proof.contract.matches(query))
                 || [
                     &self.meta.name,
                     &self.meta.id,
@@ -491,6 +506,12 @@ impl Listing {
         };
         let tested = self.remote.as_ref().and_then(compat::tested);
         let proof = i.and_then(|v| v.package().upstream.as_ref());
+        if self.source == MAI {
+            row["maibot"] = json!(proof.map(|p| &p.contract).or(self.contract.as_ref()));
+            if self.upgrade() {
+                row["update_maibot"] = json!(self.contract);
+            }
+        }
         let files = proof
             .map(|p| {
                 p.modules
@@ -545,14 +566,18 @@ impl Market {
                 .find(|e| e.source == install.source && e.id() == install.id());
             if let Some(entry) = entry {
                 if let Some(proof) = &install.package().upstream {
-                    if proof.commit == entry.revision
-                        && proof.repository == entry.repository
+                    if entry
+                        .remote
+                        .as_ref()
+                        .is_some_and(|item| proof.matches(item))
                         && install.package().manifest.version == entry.meta.version
                         && entry.remote.as_ref().and_then(compat::tested).is_some()
                     {
                         entry.status = "compatible".into();
-                    } else if proof.commit == entry.revision
-                        && proof.repository == entry.repository
+                    } else if entry
+                        .remote
+                        .as_ref()
+                        .is_some_and(|item| proof.matches(item))
                         && install.package().manifest.version == entry.meta.version
                         && entry.status == "candidate"
                     {
@@ -583,6 +608,7 @@ impl Market {
                     reason: "当前目录已不再提供此版本。".into(),
                     revision: String::new(),
                     remote: None,
+                    contract: None,
                     package: None,
                     installed: Some(install),
                 });
@@ -735,10 +761,7 @@ pub(super) fn manage(
     if let Some(p) = &fetched {
         let expected = row.remote.as_ref().ok_or(HostError::Forbidden)?;
         let proof = p.upstream.as_ref().ok_or(HostError::Forbidden)?;
-        if p.manifest.id != id
-            || p.manifest.version != expected.version
-            || proof.commit != expected.commit
-            || proof.repository != expected.repository
+        if p.manifest.id != id || p.manifest.version != expected.version || !proof.matches(expected)
         {
             return Err(StoreError::Stale.into());
         }

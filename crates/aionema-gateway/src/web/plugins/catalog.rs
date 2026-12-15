@@ -348,17 +348,7 @@ fn availability(release: &Release, manifest_id: &str) -> Result<(), &'static str
     {
         return Err("发布包的提交、插件标识或版本与清单不符。");
     }
-    let host = &m["host_application"];
-    let compatible = |name: &str, passes: fn(Version) -> bool| {
-        host.get(name)
-            .is_none_or(|v| v.as_str().and_then(version).is_some_and(passes))
-    };
-    if !host.is_object()
-        || !compatible("min_version", |v| v <= [1, 4, 9])
-        || !compatible("max_version", |v| v >= [1, 4, 9])
-    {
-        return Err("发布清单的宿主范围不支持 MaiBot 1.4.9。");
-    }
+    super::profiles::Contract::select(m)?;
     Ok(())
 }
 

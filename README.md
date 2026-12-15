@@ -109,11 +109,11 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 **给 Aster 写一条新命令。** 用独立的 [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) 在本机[写一条 Python 命令](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md)，把它和运行模块打成一个文件，导入 [`alpha.25` 源码版](docs/guides/plugins.zh-CN.md#native-package)就能试用。还可以[筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。
 
-[插件市场](docs/guides/plugins.zh-CN.md)也可以直接安装兼容的 MaiBot 插件。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
+在[插件市场](docs/guides/plugins.zh-CN.md)按 [MaiBot 1.3、1.4 和 SDK 版本](docs/guides/plugins.zh-CN.md#maibot-versions)查找插件，核对权限后直接安装。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
 
 **Give Aster a new command.** Use the standalone [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) to [write your first Python command](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md). Test it locally, bundle it with its runtime and [import one file into the `alpha.25` source build](docs/guides/plugins.en.md#native-package). You can also [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions).
 
-Install compatible MaiBot plugins directly from the [marketplace](docs/guides/plugins.en.md). Each plugin has [its own Python packages](docs/guides/plugins.en.md#dependencies). Enable it once for the whole Life.
+Search the [marketplace](docs/guides/plugins.en.md) by [MaiBot 1.3, 1.4 or SDK version](docs/guides/plugins.en.md#maibot-versions), review permissions and install compatible plugins. Each plugin has [its own Python packages](docs/guides/plugins.en.md#dependencies). Enable it once for the whole Life.
 
 ![恒宇插件市场 · Aionema marketplace](assets/screens/plugins.png)
 

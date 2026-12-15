@@ -74,6 +74,14 @@ pub(super) fn reserved(id: &str) -> bool {
     TESTED.iter().any(|pin| pin.id == id)
 }
 
+impl Proof {
+    pub fn matches(&self, item: &catalog::Entry) -> bool {
+        self.commit == item.commit
+            && self.repository == item.repository
+            && profiles::Contract::select(&item.manifest).as_ref() == Ok(&self.contract)
+    }
+}
+
 pub(super) fn tested(item: &catalog::Entry) -> Option<&'static Tested> {
     TESTED.iter().find(|pin| {
         pin.id == item.id
@@ -163,6 +171,7 @@ pub(super) fn verify(p: &Package) -> Result<(), HostError> {
     let proof = p.upstream.as_ref().ok_or(CHANGED)?;
     verify_files(&p.code, &proof.modules)?;
     if p.manifest.format != "maibot.plugin.v2"
+        || !proof.contract.valid()
         || proof.code_sha256 != sha(&p.code)
         || proof.commit.len() != 40
         || !proof.commit.bytes().all(|ch| ch.is_ascii_hexdigit())
@@ -193,6 +202,7 @@ pub(super) fn verify(p: &Package) -> Result<(), HostError> {
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Proof {
+    pub contract: profiles::Contract,
     pub repository: String,
     pub original_sha256: String,
     pub modules: Modules,
@@ -224,6 +234,7 @@ pub(super) fn eligible(item: &catalog::Entry) -> bool {
         && item.commit.len() == 40
         && item.commit.bytes().all(|c| c.is_ascii_hexdigit())
         && m["manifest_version"] == 2
+        && profiles::Contract::select(m).is_ok()
         && dependencies::upstream(m).is_ok()
         && m.get("capabilities").is_none_or(|v| {
             v.as_array().is_some_and(|a| {
@@ -310,6 +321,18 @@ pub(super) fn checked_release(
         }
         Ok(bytes)
     };
+    inspect_release(item, python, get)
+}
+
+// The same checks apply to pinned transport bytes and offline fixture files.
+pub(super) fn inspect_release(
+    item: &catalog::Entry,
+    python: &std::path::Path,
+    get: impl Fn(&str, usize) -> Result<Vec<u8>, HostError>,
+) -> Result<Package, HostError> {
+    if !eligible(item) {
+        return Err(CHANGED);
+    }
     let raw = get("_manifest.json", 65536)?;
     let original_sha256 = sha(&raw);
     let original: Value = serde_json::from_slice(&raw).map_err(|_| CHANGED)?;
@@ -331,8 +354,9 @@ pub(super) fn checked_release(
     if tested(item).is_some_and(|pin| pin.entry != sha(&code) || pin.manifest != original_sha256) {
         return Err(CHANGED);
     }
+    let contract = profiles::Contract::select(&original).map_err(HostError::Bad)?;
     let dependencies = dependencies::upstream(&original)?;
-    let (analysis, modules) = resolve(python, &code, &dependencies, |module| {
+    let (analysis, modules) = resolve(python, &code, &dependencies, &contract, |module| {
         let bytes = get(&format!("{module}.py"), 128 * 1024)?;
         String::from_utf8(bytes).map_err(|_| CHANGED)
     })?;
@@ -358,7 +382,11 @@ pub(super) fn checked_release(
         id: item.id.clone(),
         name: item.name.clone(),
         author: item.author.clone(),
-        description: item.description.chars().take(1000).collect(),
+        description: if item.description.trim().is_empty() {
+            item.name.clone()
+        } else {
+            item.description.chars().take(1000).collect()
+        },
         version: item.version.clone(),
         license: item.license.clone(),
         tags: item
@@ -374,6 +402,7 @@ pub(super) fn checked_release(
         capabilities: analysis.capabilities,
     };
     let proof = Proof {
+        contract,
         original_sha256,
         modules,
         repository: item.repository.clone(),
@@ -403,11 +432,12 @@ fn resolve(
     python: &std::path::Path,
     code: &str,
     requirements: &[dependencies::Dependency],
+    contract: &profiles::Contract,
     mut get: impl FnMut(&str) -> Result<String, HostError>,
 ) -> Result<(Analysis, Modules), HostError> {
     let mut modules = Modules::new();
     loop {
-        let report = runner::inspect(python, code, &modules, requirements)?;
+        let report = runner::inspect(python, code, &modules, requirements, contract)?;
         if let Ok(analysis) = serde_json::from_slice::<Analysis>(&report) {
             return Ok((analysis, modules));
         }
