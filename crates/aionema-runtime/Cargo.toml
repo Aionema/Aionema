@@ -13,7 +13,7 @@ base64 = "0.22"
 aionema-life.workspace = true
 aionema-memory.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 uuid.workspace = true

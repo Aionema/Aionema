@@ -14,6 +14,7 @@ pub mod editor;
 pub mod governance;
 pub mod initiative;
 pub mod learning;
+mod ledger_rows;
 pub mod life_archive;
 pub mod options;
 pub mod participation;
@@ -44,7 +45,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -297,10 +298,7 @@ impl Ledger {
             participation: participation::Control::default(),
             initiative: initiative::Control::default(),
         };
-        tx.execute(
-            "INSERT INTO life (singleton, snapshot, wall_floor) VALUES (1, ?1, ?2)",
-            params![serde_json::to_string(&snapshot)?, at],
-        )?;
+        ledger_rows::install(&tx, &snapshot, at)?;
         let operation = if let Some(registration) = registration {
             continuity::register(&tx, registration)?;
             "register_continuation"
@@ -317,6 +315,11 @@ impl Ledger {
     }
 
     fn initialize_schema(tx: &Transaction<'_>) -> Result<()> {
+        Self::initialize_legacy_schema(tx)?;
+        study::migrate_tx(tx)
+    }
+
+    fn initialize_legacy_schema(tx: &Transaction<'_>) -> Result<()> {
         tx.execute_batch("
             CREATE TABLE life (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1), snapshot TEXT NOT NULL,
@@ -328,16 +331,21 @@ impl Ledger {
         ")?;
         tx.pragma_update(None, "application_id", APPLICATION)?;
         tx.pragma_update(None, "user_version", FORMAT)?;
-        study::migrate_tx(tx)
+        study::migrate_legacy(tx)
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let application: i32 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if application != APPLICATION || version != SCHEMA_VERSION {
+        if application != APPLICATION || !(ledger_rows::LEGACY..=SCHEMA_VERSION).contains(&version)
+        {
             return Err(StoreError::Format);
+        }
+        if version < SCHEMA_VERSION {
+            Self::open_read_only(path)?;
         }
         Self::configure(connection)
     }
@@ -349,10 +357,16 @@ impl Ledger {
         let application: i32 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if application != APPLICATION || version != SCHEMA_VERSION {
+        if application != APPLICATION || !(ledger_rows::LEGACY..=SCHEMA_VERSION).contains(&version)
+        {
             return Err(StoreError::Format);
         }
         connection.pragma_update(None, "query_only", true)?;
+        if version == ledger_rows::LEGACY {
+            let tx = connection.unchecked_transaction()?;
+            ledger_rows::preflight(&tx)?;
+            tx.commit()?;
+        }
         Ok(Self { connection })
     }
     fn configure(mut connection: Connection) -> Result<Self> {
@@ -382,11 +396,18 @@ impl Ledger {
     }
 
     fn read(connection: &Connection) -> Result<Snapshot> {
-        let encoded: String =
-            connection.query_row("SELECT snapshot FROM life WHERE singleton=1", [], |r| {
-                r.get(0)
-            })?;
-        Self::decode(&encoded)
+        // The header, history and journal must come from the same SQLite view.
+        if connection.is_autocommit() {
+            let tx = connection.unchecked_transaction()?;
+            let snapshot = Self::read(&tx)?;
+            tx.commit()?;
+            return Ok(snapshot);
+        }
+        match connection.pragma_query_value(None, "user_version", |r| r.get(0))? {
+            ledger_rows::LEGACY => ledger_rows::legacy_snapshot(connection),
+            ledger_rows::SPLIT..=SCHEMA_VERSION => Ok(ledger_rows::load(connection)?.0),
+            _ => Err(StoreError::Format),
+        }
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -433,11 +454,8 @@ impl Ledger {
                 |row| row.get(0),
             )?;
             if !exists {
-                let bytes: u64 = tx.query_row(
-                    "SELECT length(CAST(snapshot AS BLOB)) FROM life",
-                    [],
-                    attention::unsigned_count,
-                )?;
+                // Keep charging the full state, including history outside the hot header.
+                let bytes = serde_json::to_vec(&snapshot)?.len() as u64;
                 if attention::checkpoint_bytes(tx)?.saturating_add(bytes)
                     > policy.checkpoint_limit()
                 {
@@ -509,7 +527,7 @@ impl Ledger {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut snapshot = Self::read(&tx)?;
+        let (mut snapshot, rows) = ledger_rows::load(&tx)?;
         if snapshot.is_shadow()
             && !matches!(
                 operation,
@@ -534,6 +552,7 @@ impl Ledger {
 
         // Retain the time of a rejected request so an observed expiry cannot
         // revive after a clock rollback, even across a process restart.
+        let previous = ledger_rows::History::capture(&snapshot.subject);
         tx.execute_batch("SAVEPOINT state_change")?;
         let (result, changed) = match change(&tx, &mut snapshot, at) {
             Ok(outcome) => outcome,
@@ -572,12 +591,12 @@ impl Ledger {
             }
             snapshot.revision += 1;
             snapshot.committed_at = at;
-            let encoded = serde_json::to_string(&snapshot)?;
-            life_archive::anchor(&tx, snapshot.revision, &archive::sha(encoded.as_bytes()))?;
-            tx.execute("UPDATE life SET snapshot=?1 WHERE singleton=1", [encoded])?;
+            let revision = snapshot.revision;
+            let digest = rows.commit(&tx, snapshot, previous)?;
+            life_archive::anchor(&tx, revision, &digest)?;
             tx.execute(
                 "INSERT INTO journal VALUES (?1, ?2, ?3)",
-                params![snapshot.revision, at, journal_operation],
+                params![revision, at, journal_operation],
             )?;
         }
         tx.commit()?;

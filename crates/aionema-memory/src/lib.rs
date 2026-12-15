@@ -45,6 +45,11 @@ pub struct Memory {
 }
 
 impl Memory {
+    /// Retained assertions in recording order, including superseded evidence.
+    pub fn versions(&self) -> impl Iterator<Item = &Fact> {
+        self.versions.iter()
+    }
+
     /// Erase the full assertion history of an affected key. Removing the
     /// most recent revision must not make its superseded assertion current.
     pub fn erase_lineage(&mut self, scope: &Scope, event: &str) -> Vec<String> {

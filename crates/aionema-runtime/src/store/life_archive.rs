@@ -131,13 +131,7 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
 }
 
 fn install(tx: &Transaction<'_>, archive: &NativeArchive) -> Result<()> {
-    tx.execute(
-        "INSERT INTO life(singleton,snapshot,wall_floor) VALUES(1,?1,?2)",
-        params![
-            serde_json::to_string(&archive.snapshot)?,
-            archive.wall_floor
-        ],
-    )?;
+    ledger_rows::install(tx, &archive.snapshot, archive.wall_floor)?;
     tables::install(tx, &archive.records)?;
     Ok(())
 }
@@ -466,7 +460,7 @@ impl Ledger {
     }
 
     fn restore_validated(path: impl AsRef<Path>, archive: &NativeArchive) -> Result<RestoreStatus> {
-        let mut db = Connection::open(path)?;
+        let mut db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -483,7 +477,13 @@ impl Ledger {
             if app != APPLICATION {
                 return Err(StoreError::Occupied);
             }
-            if schema != SCHEMA_VERSION || !tables::native_schema(&tx)? {
+            if (ledger_rows::LEGACY..SCHEMA_VERSION).contains(&schema) {
+                Self::open_read_only(path)?;
+                study::migrate_tx(&tx)?;
+            } else if schema != SCHEMA_VERSION {
+                return Err(StoreError::Format);
+            }
+            if !tables::native_schema(&tx)? {
                 return Err(StoreError::Format);
             }
             let existing = Self::read(&tx)?;

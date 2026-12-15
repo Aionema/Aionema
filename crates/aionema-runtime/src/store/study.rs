@@ -17,7 +17,7 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
+pub(super) fn migrate_legacy(tx: &Transaction<'_>) -> Result<()> {
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 1 {
         tx.execute_batch("
@@ -98,6 +98,19 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     }
     if version <= 24 {
         super::turn_trace::migrate(tx)?;
+    }
+    tx.pragma_update(None, "user_version", ledger_rows::LEGACY)?;
+    Ok(())
+}
+
+pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if !(ledger_rows::LEGACY..=SCHEMA_VERSION).contains(&version) {
+        return Err(StoreError::Format);
+    }
+    if version <= 25 {
+        ledger_rows::migrate(tx)?;
+        tx.pragma_update(None, "user_version", ledger_rows::SPLIT)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
