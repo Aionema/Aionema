@@ -23,6 +23,10 @@
     fileNote = $("plugins-import-note");
   // Translate only host-supplied catalog notices. Plugin text and output are verbatim.
   const reasons = new Map([
+    ["固定默认分支的提交后，可检查并安装。", "Pin a commit from the default branch to inspect and install it."],
+    ["此开发版本暂不支持安装。", "This development version uses unsupported features."],
+    ["已固定开发提交。检查新的提交不会替换当前安装。", "Checking a new commit leaves the installed version in place."],
+    ["开发清单已更新。请固定新提交后核对。", "The development manifest changed. Pin a commit to review it."],
     ["内置原生 SDK 示例。", "Built-in example for the native SDK."],
     ["本机导入的原生插件。", "Native plugin imported on this device."],
     [
@@ -55,10 +59,6 @@
     [
       "目录与版本索引中的仓库不一致。",
       "The catalog and release index point to different repositories.",
-    ],
-    [
-      "上游仅提供开发分支，缺少固定版本发布包。",
-      "The upstream project offers a development branch only. A versioned release is required.",
     ],
     ["无法识别上游的发布版本号。", "Unrecognized upstream release version."],
     ["上游的同一版本有多条记录。", "The upstream index lists this version more than once."],
@@ -105,6 +105,7 @@
   }
   const statuses = {
     compatible: uiText("本机兼容", "Locally compatible"),
+    preview: uiText("待固定提交", "Select a commit"),
     candidate: uiText("可检查", "Ready to inspect"),
     inspected: uiText("可试运行", "Ready to test"),
     unverified: uiText("未验证", "Unverified"),
@@ -423,7 +424,9 @@
       actions = el("div", undefined, "rowhead");
     row.dataset.key = item.key;
     top.append(
-      el("span", sourceName(item) + " · " + categoryName(item), "plugin-source"),
+      el("span", [sourceName(item), categoryName(item),
+        item.development || item.installed_development ? uiText("开发分支", "Development") : ""]
+        .filter(Boolean).join(" · "), "plugin-source"),
       badge(item),
     );
     const verified = item.source === "maibot" && item.status === "compatible";
@@ -686,11 +689,12 @@
       pairs.push([
         item.installed
           ? uiText("已安装提交", "Installed commit")
-          : uiText("上游提交", "Upstream commit"),
+          : item.development ? uiText("已固定提交", "Pinned commit") : uiText("上游提交", "Upstream commit"),
         item.upstream_commit,
       ]);
     if (item.catalog_commit && item.catalog_commit !== item.upstream_commit)
-      pairs.push([uiText("目录提交", "Catalog commit"), item.catalog_commit]);
+      pairs.push([item.development ? uiText("已固定提交", "Pinned commit")
+        : uiText("目录提交", "Catalog commit"), item.catalog_commit]);
     if (item.maibot) {
       const pair = (p) => "MaiBot " + p.host + " · SDK " + p.sdk;
       const range = (r) => r.min_version + " – " + r.max_version;
@@ -1652,6 +1656,21 @@
       el("p", item.description || uiText("暂无说明", "No description")),
       metadata(item),
     );
+    if (item.development) {
+      const pin = el("section", undefined, "plugin-pin");
+      const heading = el("div", undefined, "rowhead");
+      heading.append(el("h3", uiText("开发分支", "Development branch")),
+        action(d, "pin", item.catalog_commit
+          ? uiText("重新固定最新提交", "Pin latest commit")
+          : uiText("固定当前提交", "Pin current commit"), item.catalog_commit ? "quiet" : "primary"));
+      pin.append(heading, el("p", item.catalog_commit
+        ? uiText("安装时将核对这次提交的清单和源码。重新固定只改变候选版本，已安装的代码保持原样。",
+          "Installation checks the pinned manifest and source. Pinning again changes the candidate and leaves the installed code in place.")
+        : uiText("从 GitHub 读取默认分支的提交号。核对提交和权限后，再选择检查并安装。",
+          "Read the current commit ID from GitHub. Review the commit and permissions before inspecting and installing."),
+        "small"));
+      body.append(pin);
+    }
     if (item.capabilities.some((cap) => cap === "send.image" || cap === "send.emoji"))
       body.append(el("p", uiText(
         "每条命令可回复一张 PNG、JPEG、GIF 或 WebP 图片，最大 2 MiB。试运行只显示预览。",
@@ -1669,7 +1688,7 @@
       ), "small"));
     hookAccess(body, item);
     observerAccess(body, d);
-    if (candidate)
+    if (candidate && !item.development)
       body.append(
         el(
           "p",
@@ -1759,8 +1778,9 @@
           action(
             d,
             "update",
-            uiText("更新", "Update") +
-              (item.update_version ? uiText("至 ", " to ") + item.update_version : ""),
+            item.development && item.catalog_commit
+              ? uiText("更新到提交 ", "Update to commit ") + item.catalog_commit.slice(0, 8)
+              : uiText("更新", "Update") + (item.update_version ? uiText("至 ", " to ") + item.update_version : ""),
           ),
         );
       if (allowed && item.rollback_version)
@@ -1790,6 +1810,7 @@
   }
 
   const saved = {
+    pin: uiText("已固定开发提交。可在详情中核对提交号。", "Development commit pinned. Check the commit ID below."),
     prepare: uiText("依赖已准备。请核对版本后授权。", "Packages prepared. Review the versions before enabling."),
     install: uiText("已安装，授权后即可启用。", "Installed. Review permissions to enable it."),
     enable: uiText("已在全部会话启用。", "Enabled in all chats."),
@@ -1823,6 +1844,10 @@
       if (detail?.item !== item || !dialog.open || item.enabled || !needsPackages(item)) return;
       if (item.dependency_source !== "local" && !detail.allowIndex?.checked) return;
       data.dependency_source = item.dependency_source;
+      data.confirm = true;
+    }
+    if (action === "pin") {
+      if (detail?.item !== item || !dialog.open || !item.development) return;
       data.confirm = true;
     }
     if (action === "remove") data.confirm = true;
@@ -1860,6 +1885,8 @@
       target(),
       operation === "refresh"
         ? uiText("正在同步 MaiBot 目录信息…", "Syncing the MaiBot catalog…")
+        : body.action === "pin"
+          ? uiText("正在读取默认分支的提交号…", "Reading the default branch commit…")
         : body.action === "prepare"
           ? uiText("正在准备独立依赖，最长 120 秒…", "Preparing private packages. This can take up to 120 seconds…")
           : uiText("正在处理…", "Working…"),

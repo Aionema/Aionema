@@ -301,3 +301,130 @@ def create_plugin():
     assert!(run("before_send", "filter", None).unwrap().blocked);
     assert_eq!(calls, ["history", "generate"]);
 }
+
+fn branch_fixture(blocked: bool, withdrawn: bool) -> Snapshot {
+    let mut row = release("1.0.0");
+    row["yanked"] = json!(withdrawn);
+    assemble(
+        &"a".repeat(40),
+        serde_json::from_value(json!([{"id":"Orbit","repositoryUrl":REPO,"aliases":["old.orbit"]}])).unwrap(),
+        serde_json::from_value(json!([{"id":"Orbit","manifest":row["manifest"]}])).unwrap(),
+        serde_json::from_value(json!({"schema_version":1,"plugins":[{
+            "id":"old.orbit","manifest_id":"example.orbit","repositoryUrl":REPO,
+            "mode":"branch","versions":if withdrawn{vec![row]}else{vec![]}
+        }]})).unwrap(),
+        vec![],
+        if blocked {serde_json::from_value(json!([{"id":"example.orbit","repositoryUrl":"https://github.com/example/former","version":"1.0.0"}])).unwrap()}else{vec![]}
+    ).unwrap()
+}
+
+#[test]
+fn branch_preview_pins_are_per_life_and_never_grant_execution() {
+    use super::super::{Host, catalog, compat, config, market};
+    let dir = tempfile::tempdir().unwrap();
+    let path = config::Settings::path(dir.path());
+    config::Settings::open(&path).unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let host = Host::new(dir.path());
+    let board = branch_fixture(false, false);
+    market::refresh(&c, &board).unwrap();
+    let search = |life: &str| {
+        let q =
+            serde_json::from_value(json!({"source":"maibot","status":"development","q":"Orbit"}))
+                .unwrap();
+        market::search(
+            &c,
+            life,
+            q,
+            true,
+            &host.observers,
+            host.environments.source(),
+        )
+        .unwrap()["items"][0]
+            .clone()
+    };
+    let act = |item: &Value, op: &str| -> market::Manage {
+        serde_json::from_value(json!({"key":item["key"],"version_token":item["version_token"],"action":op,"confirm":true})).unwrap()
+    };
+    let item = search("first");
+    assert_eq!(item["status"], "preview");
+    assert_eq!(item["catalog_commit"], "");
+    assert!(market::requested_release(&c, "first", &act(&item, "install")).is_err());
+    assert!(market::pin(&c, "first", &act(&item, "pin"), "main").is_err());
+    let pin = act(&item, "pin");
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    market::pin(&c, "first", &pin, &a).unwrap();
+    assert!(market::pin(&c, "first", &pin, &b).is_err());
+    assert_eq!(search("second")["status"], "preview");
+    let pinned = search("first");
+    assert_eq!(pinned["status"], "candidate");
+    assert_eq!(pinned["installed"], false);
+    assert_eq!(pinned["catalog_commit"], a);
+    let install = act(&pinned, "install");
+    let exact = market::requested_release(&c, "first", &install)
+        .unwrap()
+        .unwrap();
+    assert_eq!(exact.commit, a);
+    let Some(python) = host.python() else { return };
+    let code = r#"from maibot_sdk import Command, MaiBotPlugin
+class Orbit(MaiBotPlugin):
+    @Command("orbit", pattern=r"^/orbit$")
+    async def reply(self):
+        return "example"
+def create_plugin():
+    return Orbit()
+"#;
+    let read = |entry: &catalog::Entry, metadata: &Value| {
+        compat::inspect_release(entry, python, |name, _| {
+            Ok(match name {
+                "_manifest.json" => serde_json::to_vec(metadata).unwrap(),
+                "plugin.py" => code.as_bytes().to_vec(),
+                _ => panic!("unexpected sample"),
+            })
+        })
+    };
+    let mut changed = exact.manifest.clone();
+    changed["name"] = json!("Changed");
+    assert!(read(&exact, &changed).is_err());
+    let package = read(&exact, &exact.manifest).unwrap();
+    market::manage(&c, "first", install, Some(package), &host, None).unwrap();
+    assert_eq!(search("first")["enabled"], false);
+    market::manage(
+        &c,
+        "first",
+        act(&search("first"), "enable"),
+        None,
+        &host,
+        None,
+    )
+    .unwrap();
+    market::pin(&c, "first", &act(&search("first"), "pin"), &b).unwrap();
+    let proposed = search("first");
+    assert_eq!(proposed["upstream_commit"], a);
+    assert_eq!(proposed["catalog_commit"], b);
+    assert_eq!(proposed["update"], true);
+    assert_eq!(proposed["enabled"], true);
+    let update = act(&proposed, "update");
+    let next = market::requested_release(&c, "first", &update)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.commit, b);
+    let new_package = read(&next, &next.manifest).unwrap();
+    market::manage(&c, "first", update, Some(new_package), &host, None).unwrap();
+    let current = search("first");
+    assert_eq!(current["enabled"], false);
+    assert_eq!(current["upstream_commit"], b);
+    market::manage(&c, "first", act(&current, "enable"), None, &host, None).unwrap();
+    market::refresh(&c, &branch_fixture(true, false)).unwrap();
+    assert!(
+        !market::installed(&c, "first", "Orbit")
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    assert!(search("first").is_null());
+    assert_eq!(branch_fixture(false, true).items[0].status, "withdrawn");
+    market::refresh(&c, &board).unwrap();
+    assert_eq!(search("first")["catalog_commit"], "");
+}

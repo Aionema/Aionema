@@ -44,6 +44,8 @@ pub(super) struct Entry {
     pub status: String,
     pub reason: String,
     pub aliases: Vec<String>,
+    #[serde(default)]
+    pub development: bool,
 }
 
 struct Reader {
@@ -103,8 +105,8 @@ impl Reader {
     }
 }
 
-pub(super) fn refresh() -> Result<Snapshot, String> {
-    let reader = Reader {
+fn reader(seconds: u64) -> Result<Reader, String> {
+    Ok(Reader {
         client: Client::builder()
             .https_only(true)
             .no_proxy()
@@ -115,8 +117,30 @@ pub(super) fn refresh() -> Result<Snapshot, String> {
             .user_agent(concat!("Aionema/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| "无法初始化目录连接。")?,
-        deadline: Instant::now() + Duration::from_secs(90),
-    };
+        deadline: Instant::now() + Duration::from_secs(seconds),
+    })
+}
+
+/// Resolve only when the owner opens a branch preview. The installer will
+/// fetch source by the exact commit, never by a mutable branch name.
+pub(super) fn pin_head(item: &Entry) -> Result<String, String> {
+    if !super::compat::can_pin(item) || repository(&item.repository)? != item.repository {
+        return Err(BAD_INDEX.into());
+    }
+    let path = item
+        .repository
+        .strip_prefix("https://github.com/")
+        .ok_or(BAD_INDEX)?;
+    let bytes = reader(22)?.get(
+        &format!("https://api.github.com/repos/{path}/commits/HEAD"),
+        "application/vnd.github.sha",
+        256 * 1024,
+    )?;
+    parse_head(&bytes)
+}
+
+pub(super) fn refresh() -> Result<Snapshot, String> {
+    let reader = reader(90)?;
     // Request just the public commit ID. All five lookups use that same immutable revision.
     let head = reader.get(HEAD, "application/vnd.github.sha", 256 * 1024)?;
     let revision = parse_head(&head)?;
@@ -130,7 +154,7 @@ pub(super) fn refresh() -> Result<Snapshot, String> {
     )
 }
 
-fn is_sha(text: &str) -> bool {
+pub(super) fn is_sha(text: &str) -> bool {
     text.len() == 40 && text.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -324,6 +348,7 @@ impl Listing {
             aliases: self.aliases,
             repository: self.repository,
             commit: String::new(),
+            development: false,
             manifest: manifest.clone(),
             status: status.into(),
             reason: reason.into(),
@@ -364,13 +389,6 @@ fn select(
     if !package.repository.eq_ignore_ascii_case(&listing.repository) {
         return listing.entry(fallback, "incompatible", "目录与版本索引中的仓库不一致。");
     }
-    if package.mode != "releases" {
-        return listing.entry(
-            fallback,
-            "incompatible",
-            "上游仅提供开发分支，缺少固定版本发布包。",
-        );
-    }
     let mut releases = BTreeMap::new();
     for candidate in &package.versions {
         let Some(v) = version(&candidate.version) else {
@@ -391,6 +409,40 @@ fn select(
         if let Some(versions) = denied.get(&name.to_ascii_lowercase()) {
             blocked.extend(versions.iter().copied());
         }
+    }
+    if package.mode == "branch" {
+        let Some(number) = fallback["version"].as_str().and_then(version) else {
+            return listing.entry(fallback, "incompatible", "无法识别上游的发布版本号。");
+        };
+        if blocked.contains(&number) || releases.get(&number).is_some_and(|r| r.yanked) {
+            return listing.entry(fallback, "withdrawn", "上游已封禁此版本。");
+        }
+        if fallback["manifest_version"] != 2 {
+            return listing.entry(
+                fallback,
+                "incompatible",
+                "发布包未使用受支持的第 2 版插件清单。",
+            );
+        }
+        if fallback["id"]
+            .as_str()
+            .is_none_or(|id| !id.eq_ignore_ascii_case(&package.manifest_id))
+        {
+            return listing.entry(
+                fallback,
+                "incompatible",
+                "发布包的提交、插件标识或版本与清单不符。",
+            );
+        }
+        if let Err(reason) = super::profiles::Contract::select(fallback) {
+            return listing.entry(fallback, "incompatible", reason);
+        }
+        let mut entry = listing.entry(fallback, "unverified", "此开发版本暂不支持安装。")?;
+        entry.development = true;
+        return Ok(entry);
+    }
+    if package.mode != "releases" {
+        return listing.entry(fallback, "incompatible", "上游缺少可核验的发布索引。");
     }
     let mut withdrawn = None;
     let mut unsupported = None;

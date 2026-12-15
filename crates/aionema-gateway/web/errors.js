@@ -117,6 +117,7 @@
     ["无法连接 MaiBot 官方目录，请检查网络。", "Couldn’t connect to the official MaiBot catalog. Check the network."],
     ["读取 MaiBot 目录时网络中断。", "Connection lost while reading the MaiBot catalog."],
     ["无法初始化目录连接。", "Couldn’t open a connection to the catalog."],
+    ["开发提交的清单已变化。请重新同步目录并固定提交。", "The development manifest changed. Sync the catalog and pin the commit again."],
     ["上游插件版本或文件校验值不匹配。未安装，请先重新同步目录。", "Version or checksum mismatch. Sync the catalog again before installing."],
     ["清除概率须在 0 和 1 之间。", "Enter a removal probability between 0 and 1."],
     ["请核对生日的月份和日期。", "Check the birthday month and day."],

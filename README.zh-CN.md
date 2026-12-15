@@ -42,7 +42,7 @@
 
 **给 Aster 写一条新命令。** 用独立的 [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) 在本机[写一条 Python 命令](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md)，把它和运行模块打成一个文件，导入 [`alpha.25` 源码版](docs/guides/plugins.zh-CN.md#native-package)就能试用。还可以[筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。
 
-在[插件市场](docs/guides/plugins.zh-CN.md)按 [MaiBot 1.3、1.4 和 SDK 版本](docs/guides/plugins.zh-CN.md#maibot-versions)查找插件，核对权限后直接安装。[兼容层](docs/guides/plugins.zh-CN.md#maibot-rpc)在本机运行，每个插件可用[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)。授权一次即可用于整个人格。
+在[插件市场](docs/guides/plugins.zh-CN.md)按 [MaiBot 1.3、1.4 和 SDK 版本](docs/guides/plugins.zh-CN.md#maibot-versions)查找插件，也可[固定开发分支的某次提交](docs/guides/plugins.zh-CN.md#development-branches)再试用。[兼容层](docs/guides/plugins.zh-CN.md#maibot-rpc)在本机运行，每个插件可用[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)。授权一次即可用于整个人格。
 
 ## 聊过的话，有迹可循
 

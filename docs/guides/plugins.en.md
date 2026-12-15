@@ -163,6 +163,17 @@ Native planner tools are available in the `alpha.25` source build. The deployer 
 
 To preview the birthday reminder, set the date to today on a test life, save `Star Day {month}/{day}` as `birthday_prompt_template` and run the **规划前提示** component with a synthetic message. In ordinary chat on the configured day, the hint goes to the external planner in `chat.plugin_hints`. The host adds a fixed instruction to treat these hints as optional suggestions for this turn. The model still decides whether to reply. There is no scheduled birthday message.
 
+<a id="development-branches"></a>
+
+### Try a branch-only plugin
+
+1. In **Plugins → Marketplace**, choose **MaiBot** and filter by **Development branches**. The list shows branch-only entries with supported manifests and dependencies. Withdrawn, blocked and archived versions remain unavailable.
+2. Open the details and choose **Pin current commit**. Aionema reads the default branch commit ID from GitHub and saves it for this Life. No plugin code is fetched or executed at this step.
+3. Review the repository, commit, version ranges and permissions. Select **Inspect and install**. The host reads files at that exact commit, compares the manifest against the catalog and inspects the components statically. If the manifest changed, sync the catalog and pin again. New installations start disabled.
+4. To check for changes, select **Pin latest commit**. Compare **Installed commit** with **Pinned commit**. A new commit can be installed even with the same version number. Only **Update to commit** replaces the code. Review permissions before enabling the update.
+
+Each Life keeps its own pin. When a catalog sync changes the manifest, repository or withdrawal status, Aionema invalidates stale pins and disables installations that no longer qualify.
+
 <a id="maibot-versions"></a>
 
 ### Find a plugin by host and SDK version

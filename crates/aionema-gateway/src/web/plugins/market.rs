@@ -2,6 +2,7 @@
 use super::{package::*, *};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 const PAGE: usize = 12;
 const NATIVE: &str = "aionema";
@@ -204,9 +205,7 @@ pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), Hos
             e.id == installed.id()
                 && match &installed.package().upstream {
                     Some(proof) => {
-                        compat::eligible(e)
-                            && proof.matches(e)
-                            && e.version == installed.package().manifest.version
+                        proof.available(e) && e.version == installed.package().manifest.version
                     }
                     None => false,
                 }
@@ -215,6 +214,27 @@ pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), Hos
             installed.enabled = false;
             installed.generation = uuid::Uuid::new_v4().to_string();
             save(c, &life, &installed)?;
+        }
+    }
+    // A withdrawn or rewritten listing cannot silently regain a pin if
+    // it returns to the index later.
+    let allowed: BTreeMap<_, _> = new
+        .items
+        .iter()
+        .filter(|e| compat::can_pin(e))
+        .map(|e| (e.id.clone(), compat::identity(e)))
+        .collect();
+    let mut stmt = c.prepare("SELECT DISTINCT plugin,identity FROM plugin_previews")?;
+    let pins = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for (plugin, identity) in pins {
+        if allowed.get(&plugin) != Some(&identity) {
+            c.execute(
+                "DELETE FROM plugin_previews WHERE plugin=?1 AND identity=?2",
+                params![plugin, identity],
+            )?;
         }
     }
     c.execute(
@@ -342,7 +362,13 @@ impl Listing {
         let contract = profiles::Contract::select(&e.manifest)
             .ok()
             .filter(|_| e.status == "unverified");
-        let remote = candidate.then(|| e.clone());
+        let branch = compat::can_pin(&e);
+        let remote = (candidate || branch).then(|| e.clone());
+        let revision = if branch {
+            format!("{}/{}", compat::identity(&e), e.commit)
+        } else {
+            e.commit.clone()
+        };
         let meta = Manifest {
             format: "maibot".into(),
             dependencies: dependencies::upstream(&e.manifest).unwrap_or_default(),
@@ -367,9 +393,11 @@ impl Listing {
             meta,
             repository: e.repository,
             aliases: e.aliases,
-            revision: e.commit,
+            revision,
             reason: if let Some(pin) = tested {
                 pin.description.into()
+            } else if branch && !candidate {
+                "固定默认分支的提交后，可检查并安装。".into()
             } else if candidate {
                 "安装时检查依赖和接口。".into()
             } else if e.status == "unverified" && dependencies::upstream(&e.manifest).is_err() {
@@ -381,6 +409,8 @@ impl Listing {
                 "compatible".into()
             } else if candidate {
                 "candidate".into()
+            } else if branch {
+                "preview".into()
             } else {
                 e.status
             },
@@ -396,6 +426,22 @@ impl Listing {
     fn key(&self) -> String {
         key(self.source, self.id())
     }
+    fn next_version(&self, i: &Install) -> bool {
+        let prior = version(&i.package().manifest.version);
+        let current = version(&self.meta.version);
+        current > prior
+            || (current == prior
+                && self.remote.as_ref().is_some_and(|e| {
+                    compat::eligible(e)
+                        && e.development
+                        && i.package().upstream.as_ref().is_some_and(|p| {
+                            p.development.is_some()
+                                && e.repository == p.repository
+                                && e.commit != p.commit
+                        })
+                }))
+    }
+
     fn upgrade(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -403,7 +449,7 @@ impl Listing {
         ) && self
             .installed
             .as_ref()
-            .is_some_and(|i| version(&i.package().manifest.version) < version(&self.meta.version))
+            .is_some_and(|i| self.next_version(i))
     }
     fn token(&self, life: &str) -> String {
         let installed = self
@@ -438,7 +484,9 @@ impl Listing {
                 .is_none_or(|s| s == "all" || s == candidate)
         };
         filter(&q.source, self.source)
-            && filter(&q.status, &self.status)
+            && (filter(&q.status, &self.status)
+                || q.status.as_deref() == Some("development")
+                    && self.remote.as_ref().is_some_and(|e| e.development))
             && filter(&q.category, self.category())
             && match q.view.as_deref() {
                 Some("installed") => self.installed.is_some(),
@@ -522,6 +570,8 @@ impl Listing {
             .unwrap_or_default();
         let fields = json!({"source":self.source,"key":self.key(),"repository":proof.map_or(&self.repository, |p| &p.repository),
             "status":self.status,"reason":self.reason,"category":self.category(),
+            "development":self.remote.as_ref().is_some_and(|e|e.development),
+            "installed_development":proof.is_some_and(|p|p.development.is_some()),
             "version_token":self.token(life),"installed":i.is_some(),"enabled":i.is_some_and(|v|v.enabled),
             "installed_version":i.map(|v|&v.package().manifest.version),
             "catalog_version":self.meta.version,"catalog_commit":self.remote.as_ref().map(|e|&e.commit),
@@ -556,7 +606,31 @@ impl Market {
         if let Some((at, snapshot)) = catalog(c)? {
             refreshed = Some(at);
             revision = Some(snapshot.revision);
-            items.extend(snapshot.items.into_iter().map(Listing::upstream));
+            let mut query =
+                c.prepare("SELECT plugin,identity,commit_sha FROM plugin_previews WHERE life=?1")?;
+            let pins = query
+                .query_map([life], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+                    ))
+                })?
+                .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+            for mut e in snapshot.items {
+                if e.development {
+                    // The shared catalog may never supply an installable branch tip.
+                    e.commit.clear();
+                    if let Some((identity, commit)) = pins.get(&e.id) {
+                        if compat::can_pin(&e)
+                            && compat::identity(&e) == *identity
+                            && catalog::is_sha(commit)
+                        {
+                            e.commit = commit.clone();
+                        }
+                    }
+                }
+                items.push(Listing::upstream(e));
+            }
         }
         let mut stmt = c.prepare("SELECT record FROM plugin_installs WHERE life=?1")?;
         for row in stmt.query_map([life], |r| r.get::<_, String>(0))? {
@@ -586,10 +660,19 @@ impl Market {
                             "已完成静态检查，组件需在本机试运行。{}",
                             proof.limitations.join(" · ")
                         );
+                    } else if entry
+                        .remote
+                        .as_ref()
+                        .is_some_and(|e| e.development && proof.available(e))
+                        && proof.development.is_some()
+                    {
+                        entry.status = "inspected".into();
+                        entry.reason = "已固定开发提交。检查新的提交不会替换当前安装。".into();
+                    } else if entry.status == "preview" && proof.repository == entry.repository {
+                        entry.reason = "开发清单已更新。请固定新提交后核对。".into();
                     } else if entry.status == "candidate"
                         && proof.repository == entry.repository
-                        && version(&entry.meta.version)
-                            > version(&install.package().manifest.version)
+                        && entry.next_version(&install)
                     {
                         entry.reason = "上游版本已变更，运行已停用。请重新检查并更新。".into();
                     } else {
@@ -657,7 +740,7 @@ pub(super) fn search(
                 match i.status.as_str() {
                     "compatible" => 0,
                     "inspected" => 1,
-                    "candidate" => 2,
+                    "candidate" | "preview" => 2,
                     _ => 3,
                 }
             },
@@ -681,6 +764,30 @@ pub(super) fn search(
     )
 }
 
+pub(super) fn preview_candidate(
+    c: &Connection,
+    life: &str,
+    m: &Manage,
+) -> Result<catalog::Entry, HostError> {
+    if m.action != "pin" || !m.confirm || m.config.is_some() || m.dependency_source.is_some() {
+        return Err(HostError::Forbidden);
+    }
+    let item = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
+    item.remote
+        .filter(compat::can_pin)
+        .ok_or(HostError::Forbidden)
+}
+
+pub(super) fn pin(c: &Connection, life: &str, m: &Manage, commit: &str) -> Result<(), HostError> {
+    let item = preview_candidate(c, life, m)?;
+    if !catalog::is_sha(commit) {
+        return Err(HostError::Forbidden);
+    }
+    c.execute("INSERT OR REPLACE INTO plugin_previews(life,plugin,identity,commit_sha) VALUES(?1,?2,?3,?4)",
+        params![life,item.id,compat::identity(&item),commit.to_ascii_lowercase()])?;
+    Ok(())
+}
+
 pub(super) fn requested_release(
     c: &Connection,
     life: &str,
@@ -691,7 +798,11 @@ pub(super) fn requested_release(
         && ((m.action == "install" && item.installed.is_none())
             || (m.action == "update" && item.upgrade()))
     {
-        return item.remote.map(Some).ok_or(HostError::Forbidden);
+        return item
+            .remote
+            .filter(compat::eligible)
+            .map(Some)
+            .ok_or(HostError::Forbidden);
     }
     Ok(None)
 }
@@ -772,6 +883,7 @@ pub(super) fn manage(
     {
         return Err(HostError::Forbidden);
     }
+    let upgrade = row.upgrade();
     let mut install = match m.action.as_str() {
         "install" if row.installed.is_none() => {
             if installed(c, life, &id)?.is_some() {
@@ -823,9 +935,7 @@ pub(super) fn manage(
                 }
                 "disable" if item.enabled => item.enabled = false,
                 "configure" if m.config.is_some() => {}
-                "update"
-                    if version(&row.meta.version) > version(&item.package().manifest.version) =>
-                {
+                "update" if upgrade => {
                     let p = row.package.or(fetched).ok_or(HostError::Forbidden)?;
                     let next = Revision {
                         config: p.manifest.defaults(),

@@ -196,6 +196,7 @@
     "兼容性": "Compatibility",
     "全部兼容状态": "All statuses",
     "兼容": "Compatible",
+    "开发分支": "Development branches",
     "可检查": "Ready to inspect",
     "可试运行": "Ready to test",
     "未验证": "Unverified",

@@ -74,17 +74,33 @@ pub(super) fn reserved(id: &str) -> bool {
     TESTED.iter().any(|pin| pin.id == id)
 }
 
+pub(super) fn identity(item: &catalog::Entry) -> String {
+    sha(
+        serde_json::to_vec(&(&item.id, &item.repository, &item.manifest, item.development))
+            .expect("catalog values are JSON"),
+    )
+}
+
 impl Proof {
+    pub fn available(&self, item: &catalog::Entry) -> bool {
+        if let Some(key) = &self.development {
+            return can_pin(item) && identity(item) == *key && self.repository == item.repository;
+        }
+        eligible(item) && self.matches(item)
+    }
+
     pub fn matches(&self, item: &catalog::Entry) -> bool {
         self.commit == item.commit
             && self.repository == item.repository
+            && self.development == item.development.then(|| identity(item))
             && profiles::Contract::select(&item.manifest).as_ref() == Ok(&self.contract)
     }
 }
 
 pub(super) fn tested(item: &catalog::Entry) -> Option<&'static Tested> {
     TESTED.iter().find(|pin| {
-        pin.id == item.id
+        !item.development
+            && pin.id == item.id
             && pin.version == item.version
             && pin.repository == item.repository
             && pin.commit == item.commit
@@ -211,6 +227,7 @@ pub(super) fn verify(p: &Package) -> Result<(), HostError> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Proof {
     pub contract: profiles::Contract,
+    pub development: Option<String>,
     pub repository: String,
     pub original_sha256: String,
     pub modules: Modules,
@@ -231,6 +248,12 @@ struct Analysis {
 
 /// Eligibility for a static, local source check, not a promise of compatibility.
 pub(super) fn eligible(item: &catalog::Entry) -> bool {
+    catalog::is_sha(&item.commit) && supported(item)
+}
+pub(super) fn can_pin(item: &catalog::Entry) -> bool {
+    item.development && supported(item)
+}
+fn supported(item: &catalog::Entry) -> bool {
     let m = &item.manifest;
     item.status == "unverified"
         && item.id != EXAMPLE
@@ -239,8 +262,6 @@ pub(super) fn eligible(item: &catalog::Entry) -> bool {
             .id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        && item.commit.len() == 40
-        && item.commit.bytes().all(|c| c.is_ascii_hexdigit())
         && m["manifest_version"] == 2
         && profiles::Contract::select(m).is_ok()
         && dependencies::upstream(m).is_ok()
@@ -344,6 +365,11 @@ pub(super) fn inspect_release(
     let raw = get("_manifest.json", 65536)?;
     let original_sha256 = sha(&raw);
     let original: Value = serde_json::from_slice(&raw).map_err(|_| CHANGED)?;
+    if item.development && original != item.manifest {
+        return Err(HostError::Bad(
+            "开发提交的清单已变化。请重新同步目录并固定提交。",
+        ));
+    }
     for field in [
         "manifest_version",
         "version",
@@ -410,6 +436,7 @@ pub(super) fn inspect_release(
         capabilities: analysis.capabilities,
     };
     let proof = Proof {
+        development: item.development.then(|| identity(item)),
         contract,
         original_sha256,
         modules,

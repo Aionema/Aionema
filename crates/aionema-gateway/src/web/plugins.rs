@@ -146,6 +146,14 @@ async fn manage(
     Json(data): Json<market::Manage>,
 ) -> Result<StatusCode, HostError> {
     blocking(move || {
+        if data.action == "pin" {
+            let item = owner(&app, &who, |c, _, key| {
+                market::preview_candidate(c, key, &data)
+            })?;
+            let commit = catalog::pin_head(&item).map_err(HostError::PluginDirectory)?;
+            owner(&app, &who, |c, _, key| market::pin(c, key, &data, &commit))?;
+            return Ok(StatusCode::NO_CONTENT);
+        }
         let download = owner(&app, &who, |c, _, key| {
             market::requested_release(c, key, &data)
         })?;

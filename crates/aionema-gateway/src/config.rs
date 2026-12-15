@@ -64,6 +64,8 @@ impl Settings {
           CREATE TABLE IF NOT EXISTS visual_grants(life TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS plugin_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1), refreshed INTEGER NOT NULL, snapshot TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS plugin_packages(id TEXT PRIMARY KEY, package TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS plugin_previews(life TEXT NOT NULL,plugin TEXT NOT NULL,
+           identity TEXT NOT NULL,commit_sha TEXT NOT NULL,PRIMARY KEY(life,plugin));
           CREATE TABLE IF NOT EXISTS plugin_installs(life TEXT NOT NULL,plugin TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,plugin));
         ")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
