@@ -16,6 +16,8 @@ use std::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::{ORBIT, orbit_catalog};
 
 const HEAD: &str = "https://api.github.com/repos/Mai-with-u/plugin-repo/commits/main";
 const RAW: &str = "https://raw.githubusercontent.com/Mai-with-u/plugin-repo";

@@ -110,7 +110,7 @@ pub(super) async fn inspect(
             market::requested_release(c, life, &data)
         })?;
         // Never hold a SQLite transaction across a network request or Python analysis.
-        let fetched = request.map(|r| r.load(app.plugins.python())).transpose()?;
+        let fetched = request.map(|r| app.plugins.fetch(r)).transpose()?;
         owner(&app, &who, |c, db, life| {
             let inventory = market::storage::Inventory::read(c, db, life)?;
             let (package, mut review) =

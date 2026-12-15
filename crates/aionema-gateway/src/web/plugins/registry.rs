@@ -521,6 +521,66 @@ pub(crate) fn verify_tree(root: &Path, previous: Option<&Path>) -> Result<usize,
 }
 
 #[cfg(test)]
+pub(super) fn starlight_catalog(update: bool) -> Snapshot {
+    let mut index = Index::parse(INDEX).unwrap();
+    for new in [false, true] {
+        if new && !update {
+            break;
+        }
+        let (p, bytes) = starlight_bytes(new);
+        let rt = p.runtime.as_ref().unwrap();
+        index.releases.push(Release {
+            manifest: p.manifest,
+            publisher: "Aionema".into(),
+            repository: "https://github.com/Aionema/Aionema-SDK".into(),
+            source_revision: if new { "e" } else { "a" }.repeat(40),
+            released: "2026-12-15".into(),
+            notes: BTreeMap::from([
+                ("zh-CN".into(), "本地验收".into()),
+                ("en".into(), "Local verification".into()),
+            ]),
+            sha256: sha(&bytes),
+            bytes: bytes.len(),
+            runtime: RuntimeInfo {
+                protocol: rt.protocol,
+                version: rt.version.clone(),
+                sha256: rt.sha256.clone(),
+            },
+            withdrawn: false,
+            platforms: vec!["macos".into(), "linux".into(), "windows".into()],
+        });
+    }
+    Snapshot {
+        revision: if update { "b" } else { "a" }.repeat(40),
+        refreshed_at: Some(config::now()),
+        index: Index::parse(&serde_json::to_vec(&index).unwrap()).unwrap(),
+    }
+}
+
+#[cfg(test)]
+fn starlight_bytes(update: bool) -> (Package, Vec<u8>) {
+    let mut p = Package::example().unwrap();
+    p.manifest.id = "demo.starlight".into();
+    if update {
+        p.manifest.version = "0.2.0-alpha.1".into();
+        p.manifest
+            .settings
+            .iter_mut()
+            .find(|s| s.key == "step")
+            .unwrap()
+            .default = json!(2);
+    }
+    let bytes = serde_json::to_vec(&p).unwrap();
+    (p, bytes)
+}
+
+#[cfg(test)]
+pub(super) fn read_starlight(release: &Release, update: bool) -> Result<Package, HostError> {
+    assert_eq!(release.manifest.id, "demo.starlight");
+    release.check_bytes(&starlight_bytes(update).1)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

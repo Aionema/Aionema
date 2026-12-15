@@ -156,14 +156,8 @@ fn the_catalog_resolves_a_matching_host_and_sdk_before_the_plugin_is_read() {
     }
 }
 
-#[test]
-fn same_synthetic_command_runs_with_the_profile_used_for_inspection() {
-    use super::super::{compat, runner};
-    let Some(python) = runner::detect() else {
-        return;
-    };
-    // This first-party fixture has no external files or real platform.
-    let code = r#"from maibot_sdk import Command, MaiBotPlugin, __version__
+// This first-party fixture has no external files or real platform.
+pub(in crate::web::plugins) const ORBIT: &str = r#"from maibot_sdk import Command, MaiBotPlugin, __version__
 class Orbit(MaiBotPlugin):
     @Command("target", pattern=r"^/target$")
     async def reveal(self, stream_id):
@@ -171,16 +165,42 @@ class Orbit(MaiBotPlugin):
 def create_plugin():
     return Orbit()
 "#;
+
+fn orbit_release(v: &str, first: &str, last: &str) -> Value {
+    let mut entry = release(v);
+    entry["manifest"]["host_application"] = json!({"min_version":first,"max_version":last});
+    entry["manifest"]["sdk"] = json!({"min_version":"2.8.2","max_version":"2.24.99"});
+    entry
+}
+
+pub(in crate::web::plugins) fn orbit_catalog(updated: bool) -> Snapshot {
+    let mut versions = vec![orbit_release("1.0.0", "1.3.0", "1.3.99")];
+    if updated {
+        let mut next = orbit_release("2.0.0", "1.4.0", "1.4.99");
+        next["commit"] = json!("d".repeat(40));
+        versions.push(next);
+    }
+    let mut board = fixture(versions, json!([]), json!([])).unwrap();
+    if updated {
+        board.revision = "b".repeat(40);
+    }
+    board
+}
+
+#[test]
+fn same_synthetic_command_runs_with_the_profile_used_for_inspection() {
+    use super::super::{compat, runner};
+    let Some(python) = runner::detect() else {
+        return;
+    };
     for (first, last, sdk) in [("1.3.0", "1.3.99", "2.20.0"), ("1.4.0", "1.4.99", "2.24.0")] {
-        let mut release = release("1.0.0");
-        release["manifest"]["host_application"] = json!({"min_version":first,"max_version":last});
-        release["manifest"]["sdk"] = json!({"min_version":"2.8.2","max_version":"2.24.99"});
+        let release = orbit_release("1.0.0", first, last);
         let snap = fixture(vec![release], json!([]), json!([])).unwrap();
         let item = &snap.items[0];
         let mut package = compat::inspect_release(item, &python, |name, _| {
             Ok(match name {
                 "_manifest.json" => serde_json::to_vec(&item.manifest).unwrap(),
-                "plugin.py" => code.as_bytes().to_vec(),
+                "plugin.py" => ORBIT.as_bytes().to_vec(),
                 _ => panic!("unexpected fixture file"),
             })
         })

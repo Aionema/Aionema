@@ -15,6 +15,8 @@ mod profiles;
 pub(super) mod registry;
 mod review;
 mod runner;
+#[cfg(test)]
+mod scenario;
 
 use super::*;
 use aionema_runtime::store::plugins as commands;
@@ -34,6 +36,8 @@ pub(super) struct Host {
     python: OnceLock<Option<PathBuf>>,
     syncing: Mutex<()>,
     executing: Mutex<()>,
+    #[cfg(test)]
+    fixtures: Option<Arc<scenario::Fixtures>>,
 }
 impl Host {
     pub(super) fn new(data: &Path) -> Self {
@@ -45,12 +49,39 @@ impl Host {
             python: OnceLock::new(),
             syncing: Mutex::new(()),
             executing: Mutex::new(()),
+            #[cfg(test)]
+            fixtures: None,
         }
     }
 
     fn python(&self) -> Option<&Path> {
         self.python.get_or_init(runner::detect).as_deref()
     }
+
+    fn native_catalog(&self) -> Result<registry::Snapshot, HostError> {
+        #[cfg(test)]
+        if let Some(fixtures) = &self.fixtures {
+            return Ok(fixtures.native_catalog());
+        }
+        registry::Snapshot::fetch()
+    }
+
+    fn mai_catalog(&self) -> Result<catalog::Snapshot, HostError> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixtures {
+            return Ok(fixture.catalog());
+        }
+        catalog::refresh().map_err(HostError::PluginDirectory)
+    }
+
+    fn fetch(&self, request: market::Fetch) -> Result<package::Package, HostError> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixtures {
+            return fixture.fetch(request, self.python());
+        }
+        request.load(self.python())
+    }
+
     fn execute(
         &self,
         installed: &market::Install,
@@ -129,7 +160,7 @@ async fn refresh(
             .syncing
             .try_lock()
             .map_err(|_| HostError::Bad("目录正在同步。"))?;
-        let snapshot = catalog::refresh().map_err(HostError::PluginDirectory)?;
+        let snapshot = app.plugins.mai_catalog()?;
         owner(&app, &who, |c, _, _| market::refresh(c, &snapshot))?;
         Ok(StatusCode::NO_CONTENT)
     })
@@ -147,7 +178,7 @@ async fn sync_registry(
             .syncing
             .try_lock()
             .map_err(|_| HostError::Bad("目录正在同步。"))?;
-        let snapshot = registry::Snapshot::fetch()?;
+        let snapshot = app.plugins.native_catalog()?;
         owner(&app, &who, |c, _, _| market::refresh_registry(c, &snapshot))?;
         Ok(StatusCode::NO_CONTENT)
     })
@@ -237,7 +268,7 @@ async fn manage(
             let download = owner(&app, &who, |c, _, key| {
                 market::requested_release(c, key, &data)
             })?;
-            download.map(|r| r.load(app.plugins.python())).transpose()?
+            download.map(|r| app.plugins.fetch(r)).transpose()?
         } else {
             None
         };
