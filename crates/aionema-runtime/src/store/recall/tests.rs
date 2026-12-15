@@ -307,7 +307,7 @@ fn matching_a_mixed_profile_does_not_authorize_an_unrelated_clause() {
     say(&mut db, "ask", "我擅长什么？", false, 30);
     let state = db.snapshot().unwrap();
     let mut ctx = state.subject.context("ask", 31);
-    db.prepare_recall(&state, &mut ctx, 31);
+    db.prepare_recall(&state, &mut ctx, 31, None);
     let answer = &ctx.chat.as_ref().unwrap().recall.as_ref().unwrap().results;
     assert_eq!(
         answer.len(),
@@ -342,7 +342,7 @@ fn tool_time_filter_applies_to_every_channel_even_without_date_words() {
     say(&mut db, "ask", "Where did the lantern go?", false, 30);
     let state = db.snapshot().unwrap();
     let mut ctx = state.subject.context("ask", 31);
-    db.prepare_recall(&state, &mut ctx, 31);
+    db.prepare_recall(&state, &mut ctx, 31, None);
     for text in [None, Some("Amber lantern".to_owned())] {
         let op = MemoryQuery {
             operation: Operation::Timeline,

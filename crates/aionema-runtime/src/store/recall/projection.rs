@@ -14,6 +14,7 @@ pub(super) struct Sources<'a> {
     partition: Partition,
     rows: HashMap<&'a str, Input<'a>>,
     view: Transcript<'a>,
+    visual: VisualDependencies<'a>,
 }
 
 fn period(from: i64) -> Period {
@@ -53,12 +54,16 @@ impl<'a> Sources<'a> {
     pub(super) fn new(state: &'a Snapshot, scope: &Scope, before: Option<&str>) -> Self {
         let partition = partition(state, scope);
         let view = Transcript::new(&state.subject, scope, before);
+        let visual = VisualDependencies::new(state);
         let mut rows = HashMap::new();
         for (i, t) in state.trace().iter().enumerate() {
             if Some(t.event.as_str()) == before && t.stage == Stage::Observed {
                 break;
             }
-            if matches!(t.stage, Stage::Observed | Stage::Imported) && view.has_source(&t.event) {
+            if matches!(t.stage, Stage::Observed | Stage::Imported)
+                && view.has_source(&t.event)
+                && !visual.visual_input(&t.event)
+            {
                 if let Some(e) = state.event(&t.event).filter(|e| e.scope == *scope) {
                     rows.insert(e.id.as_str(), (e, t, i as u64 + 1));
                 }
@@ -69,6 +74,7 @@ impl<'a> Sources<'a> {
             partition,
             rows,
             view,
+            visual,
         }
     }
 
@@ -437,7 +443,9 @@ impl<'a> Sources<'a> {
             }
             let (mut r, origin) = match &t.stage {
                 Stage::Decision { choice, .. }
-                    if !t.outdated() && !self.state.subject.used_elsewhere(&t.event) =>
+                    if !t.outdated()
+                        && !self.visual.visual_reply(&t.event)
+                        && !self.state.subject.used_elsewhere(&t.event) =>
                 {
                     let label = match choice {
                         Choice::Reply(_) => "reply",
@@ -529,6 +537,7 @@ impl<'a> Sources<'a> {
         self.facts(&mut result);
         self.intentions(&mut result);
         self.actions(&mut result);
+        self.visual.restrict(&mut result);
         Ok(result)
     }
 }

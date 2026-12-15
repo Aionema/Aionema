@@ -72,6 +72,11 @@ pub(super) fn valid(
     {
         return Ok(false);
     }
+    if let Some(basis) = &meta.visual {
+        if !visual::basis_valid(db, state, scope, basis)? {
+            return Ok(false);
+        }
+    }
     if meta.dense.is_some() && meta.dense != dense_proof(db, &a.partition, &meta.event)? {
         return Ok(false);
     }
@@ -414,6 +419,14 @@ pub(in crate::store) fn report(
         }
         let mut candidates = vec![];
         for c in trace.candidates {
+            if meta.pictures.contains(&c.key) {
+                let cited=db.query_row("SELECT EXISTS(SELECT 1 FROM lm_citations WHERE event=?1 AND mode=?2 AND id=?3 AND version=?4)",
+                    params![id,mode,c.key.id,c.key.version.to_string()],|r|r.get::<_,bool>(0))?;
+                candidates.push(json!({"title":"","kind":"expressive","version":c.key.version,"base":c.base,
+                    "personality_delta":c.personality_delta,"score":c.score,"ranks":c.ranks,"injected":c.injected,
+                    "cited":cited,"paths":0,"excluded":null}));
+                continue;
+            }
             let Some(d) = docs.get(&c.key).filter(|d| d.enabled(s)) else {
                 continue;
             };

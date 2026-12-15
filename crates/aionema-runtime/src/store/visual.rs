@@ -343,7 +343,7 @@ fn current(db: &Connection, s: &Snapshot, generation: &str) -> Result<bool> {
     )?)
 }
 
-fn room_allowed(
+pub(in crate::store) fn room_allowed(
     db: &Connection,
     s: &Snapshot,
     generation: &str,
@@ -356,6 +356,39 @@ fn room_allowed(
         && s.subject.grant(scope).is_some_and(|g| g.can_send)
         && current(db, s, generation)?
         && !editor::locked(db, scope, at)?)
+}
+
+/// Visit approved local pictures in a single read snapshot. Historical
+/// rebuild consent never changes the boundary for external model access.
+pub(in crate::store) fn visit_workspace(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    generation: &str,
+    scope: &Scope,
+    at: i64,
+    mut visit: impl FnMut(VisualItem) -> Result<()>,
+) -> Result<()> {
+    if !room_allowed(tx, state, generation, scope, at)? {
+        return Ok(());
+    }
+    let sources = Sources::new(&state.subject);
+    let mut statement = tx.prepare(
+        "SELECT event,digest,at,picture,revision,version FROM visual_sources
+         WHERE generation=?1 AND scope=?2 AND picture IS NOT NULL AND revision<=?3",
+    )?;
+    let mut rows = statement.query(params![
+        generation,
+        serde_json::to_string(scope)?,
+        state.revision
+    ])?;
+    while let Some(row) = rows.next()? {
+        if let Some(item) = search::read_item(row, &sources, scope)? {
+            if state.allows_chat_hooks(&item.event) {
+                visit(item)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn readable(

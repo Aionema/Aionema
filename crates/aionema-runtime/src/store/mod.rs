@@ -47,7 +47,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 31;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -851,9 +851,10 @@ impl Ledger {
         {
             return Err(StoreError::Stale);
         }
+        let visual = model.visual_basis().cloned();
         let mut turn = match base.subject.prepare_turn(id, started, model, |ctx| {
             if external {
-                self.prepare_recall(&base, ctx, started);
+                self.prepare_recall(&base, ctx, started, visual.as_ref());
                 if !self.recall_current(ctx, clock.now()) {
                     return Err(Error::Scope);
                 }

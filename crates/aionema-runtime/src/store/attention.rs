@@ -847,7 +847,7 @@ impl Ledger {
         let basis = model.personality_basis().cloned();
         base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
         let mut ctx = Attention::context(&base.subject, topic, at);
-        self.prepare_recall(&base, &mut ctx, at);
+        self.prepare_recall(&base, &mut ctx, at, model.visual_basis());
         let sources = base.outbound(&topic.scope, ctx.knowledge.iter().map(|k| &k.permit))?;
         super::editor::writable(&self.connection, &ctx.question.scope, at)?;
         let control = base.subject.control_feedback(id);

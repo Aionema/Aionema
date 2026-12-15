@@ -338,11 +338,24 @@ window.memoryWorkspace = (() => {
       if (s === current) sync();
       return;
     }
-    if (s.polling || s.writing || !dialogueCursor) return;
+    if (s.polling || s.writing) return;
     if (s.cursor !== dialogueCursor) return refresh(s);
     const before = dialogueCursor;
     s.polling = true;
     try {
+      // Grant rotation can leave both the ledger head and chat cursor unchanged.
+      if (s.mediaToken || s.view.kind === "media") {
+        const previous = s.mediaToken;
+        const response = await request(s.base + "/long-term/media-status", "GET", undefined, s.guard.signal);
+        const status = await response.json();
+        if (!live(s) || previous !== s.mediaToken) return;
+        if (previous !== status.media_token) {
+          window.visualMemory.reset();
+          return refresh(s);
+        }
+      }
+      if (!before) return;
+      if (!before) return;
       const response = await request(
         s.base + "/messages?after=" + encodeURIComponent(before),
         "GET",
@@ -358,6 +371,7 @@ window.memoryWorkspace = (() => {
     } catch (error) {
       if (live(s) && error.name !== "AbortError") {
         s.read?.abort();
+        if (s.mediaToken) window.visualMemory.reset();
         failed(s, error);
       }
     } finally {
@@ -446,11 +460,11 @@ window.memoryWorkspace = (() => {
     root.append(form, filters, tools, s.index, s.content);
   }
 
-  function view(s, kind, key) {
+  function view(s, kind, key, historical = false) {
     if (!live(s)) return;
     s.trail.push(s.view);
     if (s.trail.length > 16) s.trail.shift();
-    s.view = { kind, q: "", offset: 0, history: kind !== "graph", key };
+    s.view = { kind, q: "", offset: 0, history: historical || kind !== "graph", key };
     load(s);
   }
 
@@ -477,6 +491,7 @@ window.memoryWorkspace = (() => {
     if (v.key) params.set("id", v.key.id);
     if (graph) {
       if (v.key) params.set("version", String(v.key.version));
+      if (v.history) params.set("history", "true");
     } else {
       params.set("kind", v.kind);
       params.set("history", String(v.history));
@@ -500,6 +515,9 @@ window.memoryWorkspace = (() => {
       )
         invalid();
       s.revision = data.revision;
+      if (s.mediaToken && s.mediaToken !== data.media_token) window.visualMemory.reset();
+      if (s.mediaToken && s.mediaToken !== data.media_token) window.visualMemory.reset();
+      s.mediaToken = data.media_token ?? null;
       if (graph) drawGraph(s, data);
       else {
         if (
@@ -621,6 +639,7 @@ window.memoryWorkspace = (() => {
   function titleOf(doc) {
     const r = doc.record;
     if (r.status === "pending_review") return phases.pending_review;
+    if (doc.origin.type === "picture") return origins.picture;
     if (doc.claim)
       return join([
         actor(doc.claim.subject) || t("人物未确认", "Unresolved person"),
@@ -636,6 +655,7 @@ window.memoryWorkspace = (() => {
   function bodyOf(doc) {
     if (doc.record.status === "pending_review") return "";
     const value = doc.record.body;
+    if (doc.origin.type === "picture") return value.replace("\nCaption · ", t("\n配文 · ", "\nCaption · "));
     if (doc.group && ["episode", "review"].includes(doc.origin.type))
       return value.split("\n").map(milestone).join("\n");
     if (["decision", "unconfirmed"].includes(doc.origin.type))
@@ -795,12 +815,12 @@ window.memoryWorkspace = (() => {
     if (s.view.kind !== "graph")
       actions.append(
         button(t("在图谱中展开", "Explore graph"), () =>
-          view(s, "graph", r.key),
+          view(s, "graph", r.key, r.status === "superseded"),
         ),
       );
     if (doc.origin.type === "picture")
       actions.append(
-        button(t("查看图文记忆", "Open visual memory"), () => {
+        button(store.maintenance ? t("检修图文记忆", "Edit visual memory") : t("查看图文记忆", "Open visual memory"), () => {
           if (live(s)) window.visualMemory.open(r.evidence[0]?.event);
         }),
       );
@@ -1298,7 +1318,7 @@ window.memoryWorkspace = (() => {
         const doc = edge.record;
         node.label = doc.claim ? join([label(predicates, doc.claim.predicate), doc.record.body])
           : doc.origin.type === "decision" ? bodyOf(doc)
-          : doc.origin.type === "message" ? doc.record.body.slice(0, 48)
+          : ["message", "picture"].includes(doc.origin.type) ? doc.record.body.slice(0, 48)
           : titleOf(doc);
       }
       adjacent.get(edge.from).push(edge);

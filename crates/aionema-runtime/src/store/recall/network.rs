@@ -361,7 +361,8 @@ fn vertex(node: &Node, docs: &Records) -> Result<Vertex> {
                 .collect(),
         ),
         Node::Record(key) => {
-            let row = &docs.get(key).ok_or(StoreError::Stale)?.record;
+            let doc = docs.get(key).ok_or(StoreError::Stale)?;
+            let row = &doc.record;
             let name = if row.title.is_empty() {
                 &row.body
             } else {
@@ -373,6 +374,7 @@ fn vertex(node: &Node, docs: &Records) -> Result<Vertex> {
                 MemoryKind::Prospective => "commitment",
                 MemoryKind::Semantic => "fact",
                 MemoryKind::Episodic => "episode",
+                MemoryKind::Expressive if doc.origin == Origin::Picture => "image",
                 MemoryKind::Expressive => "expression",
             };
             (kind, name.chars().take(48).collect())
@@ -408,6 +410,8 @@ pub(super) fn neighborhood(
 ) -> Result<Map> {
     let visible = docs.keys().cloned().collect();
     let mut list = read(db, p, &visible)?;
+    // Visual rows and their edges are scoped to this grant and this page.
+    list.extend(media::edges(docs)?);
     // Archive-only annotations are available for this local operator view,
     // with an independent namespace for every supporting paragraph. They
     // are never used as accounts, independent corroboration or prompt text.

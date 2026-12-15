@@ -299,6 +299,7 @@ pub(super) fn read(
         }
         docs.insert(d.record.key.clone(), d);
     }
+    VisualDependencies::new(state).restrict(&mut docs);
     let life = network::lifecycles(db, &partition)?;
     let display = docs
         .iter()
@@ -363,13 +364,19 @@ pub(super) fn index(db: &Connection, p: &Partition, limit: usize) -> Result<usiz
     }
     let tx = db.unchecked_transaction()?;
     let count = prepared.len();
+    let state = Ledger::read(&tx)?;
+    let visual = VisualDependencies::new(&state);
     for (revision, auth, digest, r) in prepared {
         let changed=tx.execute(
             "DELETE FROM lm_index_jobs WHERE partition=?1 AND id=?2 AND version=?3 AND revision=?4
              AND authorization=?5 AND digest=?6 AND EXISTS(SELECT 1 FROM lm_views WHERE partition=?1 AND authorization=?5)",
              params![id,r.key.id,r.key.version.to_string(),revision,auth,digest])?;
         if changed == 1 {
-            sparse::upsert(&tx, &r)?;
+            if visual.allows(&r) {
+                sparse::upsert(&tx, &r)?;
+            } else {
+                sparse::remove(&tx, p, &r.key)?;
+            }
         }
     }
     tx.commit()?;

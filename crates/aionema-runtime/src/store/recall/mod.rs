@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 mod chronicle;
 pub mod dense;
+pub mod media;
 mod network;
 mod projection;
 pub mod rerank;
@@ -24,6 +25,8 @@ mod workspace;
 pub use workspace::{Browse, Erase};
 
 pub(super) use storage::{clear, migrate, synchronize};
+mod visual_guard;
+pub use visual_guard::VisualDependencies;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type", content = "category")]
@@ -37,6 +40,8 @@ pub enum Origin {
     Commitment,
     Episode,
     Review,
+    /// Transient operator-only projection. Never part of persisted text recall.
+    Picture,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -84,6 +89,7 @@ impl Document {
 
     fn enabled(&self, s: &Snapshot) -> bool {
         let category = match self.origin {
+            Origin::Picture => return false,
             Origin::Catalog(k) => k,
             _ => LearnedKind::Memory,
         };

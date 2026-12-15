@@ -179,24 +179,7 @@ impl View {
         let row = rows.next()?.ok_or(StoreError::Stale)?;
         let main =
             search::read_item(row, &Sources::new(&s.subject), scope)?.ok_or(StoreError::Stale)?;
-        let history = if main.version == 1 {
-            vec![Revision {
-                version: 1,
-                picture: main.picture.clone(),
-                operator: None,
-                reason: None,
-                at: main.at,
-            }]
-        } else {
-            let history = revisions(tx, event, None)?;
-            if history
-                .last()
-                .is_none_or(|r| r.version != main.version || r.picture != main.picture)
-            {
-                return Err(StoreError::Format);
-            }
-            history
-        };
+        let history = approved_history(tx, &main)?;
         let edits = match self.branch() {
             Some(branch) => revisions(tx, event, Some(branch))?,
             None => vec![],
@@ -213,6 +196,36 @@ impl View {
             history,
         })
     }
+}
+
+/// The caller checks today's grant and the source before reading old text.
+/// The workspace never sees drafts or the operator's reasons.
+pub(in crate::store) fn approved_history(
+    tx: &Transaction<'_>,
+    main: &VisualItem,
+) -> Result<Vec<Revision>> {
+    if main.version == 1 {
+        return Ok(vec![Revision {
+            version: 1,
+            picture: main.picture.clone(),
+            operator: None,
+            reason: None,
+            at: main.at,
+        }]);
+    }
+    let history = revisions(tx, &main.event, None)?;
+    if history
+        .last()
+        .is_none_or(|r| r.version != main.version || r.picture != main.picture)
+        || history
+            .iter()
+            .enumerate()
+            .any(|(i, r)| r.version != i as u64 + 1)
+        || history.windows(2).any(|w| w[0].at > w[1].at)
+    {
+        return Err(StoreError::Format);
+    }
+    Ok(history)
 }
 
 fn revisions(tx: &Transaction<'_>, event: &str, branch: Option<&Branch>) -> Result<Vec<Revision>> {

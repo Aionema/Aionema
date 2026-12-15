@@ -2,6 +2,7 @@ use super::*;
 use crate::{Receipt, ReplyRef, store::chat::ChatInput};
 use aionema_life::Grant;
 
+mod dependencies;
 mod rebuild;
 
 fn observed(db: &Ledger, scope: &Scope, event: &str) -> crate::PictureEvidence {
@@ -919,3 +920,5 @@ fn a_focused_follow_up_does_not_import_another_posters_matching_ocr() {
     );
     assert!(db.lookup_picture(KEY, &scope, "second").unwrap().is_some());
 }
+
+mod workspace;

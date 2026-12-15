@@ -64,7 +64,13 @@ fn by_recency(mut keys: Vec<RecordRef>, docs: &network::Records) -> Vec<RecordRe
             .record
             .sequence
             .cmp(&docs[a].record.sequence)
-            .then(a.cmp(b))
+            .then_with(|| {
+                if a.id == b.id && docs[a].origin == Origin::Picture {
+                    b.version.cmp(&a.version)
+                } else {
+                    a.cmp(b)
+                }
+            })
     });
     keys
 }
@@ -74,6 +80,20 @@ impl Ledger {
         scope: &Scope,
         query: &Browse,
         graph: bool,
+        clock: &impl Clock,
+    ) -> Result<Value> {
+        let generation = self.visual_generations()?.0;
+        self.browse_memory_with_visual(scope, query, graph, generation.as_deref(), clock)
+    }
+
+    /// The external host pins the current visual service assignments before
+    /// opening this read. No matching generation means a text-only page.
+    pub fn browse_memory_with_visual(
+        &self,
+        scope: &Scope,
+        query: &Browse,
+        graph: bool,
+        generation: Option<&str>,
         clock: &impl Clock,
     ) -> Result<Value> {
         if query.q.len() > 4096
@@ -97,9 +117,11 @@ impl Ledger {
         }
         let p = partition(&state, scope);
         let mut docs = storage::read(&tx, &state, scope)?;
+        let now = clock.now().max(state.committed_at);
+        let token = media::token(&tx, &state, scope, generation, now)?;
+        media::extend(&tx, &state, &p, generation, now, query.history, &mut docs)?;
         let mut index = metrics(&tx, &p, scope, &docs)?;
         let life = network::lifecycles(&tx, &p)?;
-        let now = clock.now().max(state.committed_at);
         let mut stages = BTreeMap::new();
         for (key, d) in &docs {
             let l = life
@@ -133,10 +155,7 @@ impl Ledger {
         let mut hits = if query.q.trim().is_empty() {
             by_recency(approved.into_iter().collect(), &docs)
         } else {
-            sparse::search(&tx, &p, &query.q, &approved, approved.len())?
-                .into_iter()
-                .map(|h| h.key)
-                .collect()
+            media::search(&tx, &p, &docs, &approved, &query.q)?
         };
         let mut result = if graph {
             if query.id.is_some() && hits.is_empty() {
@@ -156,7 +175,14 @@ impl Ledger {
         };
         result["life"] = json!(state.birth().life_id);
         result["revision"] = json!(state.revision);
+        result["media_token"] = json!(token);
         tx.commit()?;
+        if token.is_some()
+            && (self.head_revision()? != state.revision
+                || self.workspace_media_token(scope, generation, clock)? != token)
+        {
+            return Err(StoreError::Stale);
+        }
         Ok(result)
     }
 
@@ -191,6 +217,21 @@ impl Ledger {
                 version: request.version,
             };
             let mut rows = storage::read(tx, state, scope)?;
+            if request.id.starts_with("picture-") {
+                editor::maintenance::authorize_picture(tx, state, who, scope, at)?;
+                let generation: Option<String> = tx
+                    .query_row("SELECT generation FROM visual_access", [], |row| row.get(0))
+                    .optional()?;
+                media::extend(
+                    tx,
+                    state,
+                    &partition(state, scope),
+                    generation.as_deref(),
+                    at,
+                    false,
+                    &mut rows,
+                )?;
+            }
             let doc = rows.remove(&key).ok_or(StoreError::Stale)?;
             let r = doc.record;
             if matches!(

@@ -20,6 +20,10 @@ pub(crate) struct ReadMeta {
     pub excluded: Vec<(RecordRef, policy::Exclusion)>,
     pub proofs: Vec<(RecordRef, String)>,
     pub dense: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<crate::VisualBasis>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<RecordRef>,
     pub historical: bool,
     pub known_at: i64,
 }
@@ -619,10 +623,11 @@ fn search(
     ctx: &Context,
     tool: Option<&MemoryQuery>,
     query: Option<&dense::Query>,
+    images: Option<(&crate::VisualBasis, &[visual::VisualItem])>,
     at: i64,
 ) -> Result<Option<TurnRecall>> {
     let started = Instant::now();
-    let Some((r, intent)) = request(db, s, ctx, tool, at)? else {
+    let Some((mut r, intent)) = request(db, s, ctx, tool, at)? else {
         return Ok(None);
     };
     let scope = &r.authority.partition.scope;
@@ -647,11 +652,50 @@ fn search(
         ..Default::default()
     };
     let mut docs = storage::read(db, s, scope)?;
+    let mut position = BTreeMap::new();
+    if let Some((basis, pictures)) =
+        images.filter(|_| tool.is_none() && r.target.is_none() && !intent.declined)
+    {
+        if visual::basis_valid(db, s, scope, basis)? {
+            meta.visual = Some(basis.clone());
+            r.allow_media = true;
+            policy.media_query = true;
+            for (i, picture) in pictures.iter().enumerate() {
+                if picture.event == ctx.question.id || !basis.sources.contains(&picture.evidence())
+                {
+                    continue;
+                }
+                let Some(seq) = s
+                    .trace()
+                    .iter()
+                    .position(|t| t.event == picture.event && t.stage == crate::Stage::Observed)
+                else {
+                    continue;
+                };
+                if let Some(record) =
+                    media::memory_record(picture, &r.authority.partition, seq as u64 + 1)
+                {
+                    position.insert(record.key.clone(), i + 1);
+                    docs.insert(record.key.clone(), Document::new(record, Origin::Picture));
+                }
+            }
+        }
+    }
     let count = docs.len();
     let view = Transcript::new(&s.subject, scope, Some(&ctx.question.id));
-    docs.retain(|_, d| {
+    docs.retain(|key, d| {
+        let eligible = if d.origin == Origin::Picture {
+            // The visual channel has a separate, live consent and version check.
+            // Generic text eligibility must continue to reject every picture.
+            r.allow_media
+                && position.contains_key(key)
+                && meta.visual.is_some()
+                && d.record.evidence.iter().all(|e| view.has_source(&e.event))
+        } else {
+            allowed(d, s, &r, ctx, &view)
+        };
         intent.accepts(&d.record)
-            && allowed(d, s, &r, ctx, &view)
+            && eligible
             && r.admits(&d.record, &r.authority, at, |_| true, |_| true)
                 .is_ok()
     });
@@ -670,7 +714,15 @@ fn search(
     let lifecycles = network::lifecycles(db, &r.authority.partition)?;
     let recent = records::mentions(db, &r.authority.partition)?;
     for (key, d) in &docs {
-        let mut signal = Signal::approved(summary(d));
+        let mut signal = if let Some(index) = position.get(key) {
+            meta.pictures.push(key.clone());
+            // Only a scoped reference, never a copy of the OCR or description.
+            Signal::approved(format!(
+                "See approved chat.pictures entry {index} (one-based)."
+            ))
+        } else {
+            Signal::approved(summary(d))
+        };
         signal.lifecycle = lifecycles.get(key).cloned();
         signal.last_mentioned = recent.get(key).copied();
         signal.disputed = d.record.status == Status::Disputed;
@@ -688,7 +740,7 @@ fn search(
     {
         std::array::from_fn(|_| None)
     } else {
-        let (channels, generation) = ordered(
+        let (mut channels, generation) = ordered(
             &records,
             &intent,
             &r,
@@ -702,6 +754,15 @@ fn search(
             started,
             at,
         )?;
+        if meta.visual.is_some() {
+            let mut photos = meta
+                .pictures
+                .iter()
+                .map(|k| hit(k, 9500 - position[k].min(3) as u16 * 300))
+                .collect::<Vec<_>>();
+            sort(&mut photos);
+            channels[Channel::Multimodal as usize] = Some(photos);
+        }
         meta.dense = generation;
         for (k, v) in rerank::scores(db, &r, &records, &channels, &policy) {
             if let Some(s) = policy.signals.get_mut(&k) {
@@ -734,6 +795,9 @@ fn search(
         }
     }
     for key in dependencies {
+        if meta.pictures.contains(&key) {
+            continue;
+        }
         let doc = docs.get(&key).ok_or(StoreError::Stale)?;
         meta.proofs.push((key, records::fingerprint(doc)?));
     }
@@ -767,7 +831,7 @@ pub(in crate::store) fn search_tool(
     if !tool_current(db, s, ctx, automatic, at)? {
         return Err(StoreError::Stale);
     }
-    search(db, s, ctx, Some(tool), None, at)
+    search(db, s, ctx, Some(tool), None, None, at)
 }
 
 pub(in crate::store) fn tool_current(
@@ -801,7 +865,13 @@ impl Ledger {
         check().unwrap_or(false)
     }
 
-    pub(in crate::store) fn prepare_recall(&self, s: &Snapshot, ctx: &mut Context, at: i64) {
+    pub(in crate::store) fn prepare_recall(
+        &self,
+        s: &Snapshot,
+        ctx: &mut Context,
+        at: i64,
+        visual: Option<&crate::VisualBasis>,
+    ) {
         if ctx.chat.is_none() || s.subject.external_profile(&ctx.question.scope).is_none() {
             return;
         }
@@ -809,6 +879,19 @@ impl Ledger {
         // Embeddings and the lexical index are optional at the call boundary.
         // A failed job cannot suppress the external planner.
         let _ = storage::index(&self.connection, &p, 128);
+        let photos = visual.and_then(|basis| {
+            basis
+                .sources
+                .iter()
+                .map(|source| {
+                    self.lookup_picture(&basis.generation, &p.scope, &source.event)
+                        .ok()
+                        .flatten()
+                        .filter(|v| v.evidence() == *source)
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        let images = visual.zip(photos.as_deref());
         let load = || -> Result<Option<TurnRecall>> {
             let tx = self.connection.unchecked_transaction()?;
             let live = Self::read(&tx)?;
@@ -821,7 +904,7 @@ impl Ledger {
             {
                 return Err(StoreError::Stale);
             }
-            let result = search(&tx, &live, ctx, None, self.dense_query.as_ref(), at)?;
+            let result = search(&tx, &live, ctx, None, self.dense_query.as_ref(), images, at)?;
             tx.commit()?;
             Ok(result)
         };

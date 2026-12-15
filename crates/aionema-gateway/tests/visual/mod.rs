@@ -333,6 +333,12 @@ fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     assert_eq!(history.len(), 12);
     assert!(history.iter().all(|line| line["event"] != original));
     assert_eq!(chat["pictures"], rows);
+    let diagnostics = state(h.get(&format!(
+        "/api/rooms/{group}/turn-trace?event=chat/{group}/recall"
+    )));
+    assert_eq!(diagnostics["recall"][0]["channels"][6], 1, "{diagnostics}");
+    assert!(!diagnostics["recall"].to_string().contains("NORTH-417"));
+    assert!(!chat["recollections"].to_string().contains("NORTH-417"));
     let sources = state(h.get(&format!(
         "/api/rooms/{group}/reply-sources?event=chat/{group}/recall"
     )));
@@ -843,4 +849,49 @@ fn text_memory_sends_only_confirmed_sources_and_retires_changed_recipients() {
     assert_eq!(retired["status"]["enabled"], false);
     assert_eq!(retired["status"]["indexed"], 0);
     assert!(retired["status"]["used"].as_u64().unwrap() > count);
+}
+
+#[test]
+fn memory_workspace_reads_visual_metadata_locally_and_drops_it_on_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let group = room(&host, "visual-workspace", false);
+    let private = room(&host, "visual-workspace", true);
+    let models = Models::install(&host, &group);
+    let policy = state(host.get(POLICY));
+    let granted = state(host.post(POLICY, change(&policy, true)));
+    host.send(&group, "sign", "Read the timetable", Some(PNG));
+    let before = models.counts();
+    let get =
+        |room: &str, query: &str| state(host.get(&format!("/api/rooms/{room}/long-term{query}")));
+    let response = get(&group, "?kind=media&q=NORTH-417");
+    let rows = response["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["origin"]["type"], "picture");
+    assert_eq!(
+        rows[0]["record"]["evidence"][0]["event"],
+        format!("chat/{group}/sign")
+    );
+    assert!(response["media_token"].is_string());
+    assert_eq!(
+        get(&group, "/media-status")["media_token"],
+        response["media_token"]
+    );
+    assert!(
+        get(&group, "/graph?q=NORTH-417")
+            .to_string()
+            .contains("media_for")
+    );
+    assert_eq!(get(&private, "?kind=media&q=NORTH-417")["total"], 0);
+    assert!(get(&private, "/media-status")["media_token"].is_null());
+    assert_eq!(models.counts(), before);
+    state(host.post(POLICY, change(&granted, false)));
+    assert!(get(&group, "/media-status")["media_token"].is_null());
+    assert_eq!(get(&group, "?kind=media&history=true")["total"], 0);
+    assert!(
+        !get(&group, "?q=NORTH-417&history=true")
+            .to_string()
+            .contains("NORTH-417")
+    );
+    assert_eq!(models.counts(), before);
 }

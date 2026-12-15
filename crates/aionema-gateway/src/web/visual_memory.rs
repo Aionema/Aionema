@@ -177,6 +177,24 @@ impl Services {
     }
 }
 
+/// Only an intact visual grant and matching services can enrich a local
+/// workspace. A stale policy is never repaired as a side effect of a read.
+pub(super) fn workspace_generation(
+    c: &Connection,
+    db: &Ledger,
+    scope: &Scope,
+) -> Result<Option<String>, HostError> {
+    let Some(active) = db.visual_generations()?.0 else {
+        return Ok(None);
+    };
+    let services = Services::read(c, db)?;
+    let policy = Policy::read(c, services.life)?;
+    Ok((policy.generation.as_ref() == Some(&active)
+        && policy.permits(scope)
+        && services.current(&policy)?)
+    .then_some(active))
+}
+
 /// Inspect the current allowance without resolving service credentials or
 /// changing a stale grant. The usage row survives service and policy changes.
 pub(super) fn budget(
