@@ -885,6 +885,7 @@ impl Ledger {
             state.active()?;
             state.subject.check_time(at)?;
             let changes = state.subject.finish_turn(id, at, turn)?;
+            state.attach_filters(id, model);
             state.attach_tool(id, tool_sources);
             state.apply_commitments(id, changes, at);
             state.start_reply_wait(id, at);

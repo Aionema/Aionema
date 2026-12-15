@@ -242,6 +242,34 @@ impl Library {
             .filter(move |e| e.scope == *scope && e.id == id)
     }
 
+    fn accepts(&self, kind: Kind, label: &str, detail: &str) -> bool {
+        self.settings().category(kind).learn
+            && !label.is_empty()
+            && !detail.is_empty()
+            && label.chars().count() <= 128
+            && detail.chars().count() <= 512
+    }
+
+    fn existing(
+        &self,
+        obs: &Observation<'_>,
+        kind: Kind,
+        label: &str,
+        media: Option<&MediaRef>,
+    ) -> Option<&Learned> {
+        self.versions.iter().rev().find(|v| {
+            !v.id.starts_with("archive-")
+                && v.scope == *obs.scope
+                && v.kind == kind
+                && v.speaker == obs.speaker
+                && if kind == Kind::Sticker {
+                    v.media.as_ref().map(|m| &m.digest) == media.map(|m| &m.digest)
+                } else {
+                    kind == Kind::Person || v.label.to_lowercase() == label.to_lowercase()
+                }
+        })
+    }
+
     fn keep(
         &mut self,
         obs: &Observation<'_>,
@@ -252,25 +280,10 @@ impl Library {
     ) {
         let label = label.trim();
         let detail = detail.trim();
-        if !self.settings().category(kind).learn
-            || label.is_empty()
-            || detail.is_empty()
-            || label.chars().count() > 128
-            || detail.chars().count() > 512
-        {
+        if !self.accepts(kind, label, detail) {
             return;
         }
-        let existing = self.versions.iter().rev().find(|v| {
-            !v.id.starts_with("archive-")
-                && v.scope == *obs.scope
-                && v.kind == kind
-                && v.speaker == obs.speaker
-                && if kind == Kind::Sticker {
-                    v.media.as_ref().map(|m| &m.digest) == media.map(|m| &m.digest)
-                } else {
-                    kind == Kind::Person || v.label.to_lowercase() == label.to_lowercase()
-                }
-        });
+        let existing = self.existing(obs, kind, label, media);
         let (id, version, mut evidence) = match existing {
             Some(v) if v.evidence.iter().any(|e| e == obs.event) => return,
             Some(v) => (v.id.clone(), v.version + 1, v.evidence.clone()),
@@ -301,23 +314,39 @@ impl Library {
         });
     }
 
-    /// The source quote must exist in the authenticated observation. Inferred
-    /// profile claims remain attached to its speaker. Media is host-validated.
-    pub fn propose(&mut self, obs: &Observation<'_>, hint: &Hint) {
-        if hint.label.trim().is_empty()
+    /// Return the exact catalog fields eligible for this proposal. A
+    /// downstream filter must never see invented profile details, missing
+    /// quotes or an inference already covered by the original observation.
+    pub fn proposal_fields<'a>(
+        &self,
+        obs: &Observation<'a>,
+        hint: &'a Hint,
+    ) -> Option<(&'a str, &'a str)> {
+        let term = hint.label.trim();
+        if term.is_empty()
             || hint.quote.trim().is_empty()
             || !obs.text.contains(&hint.quote)
-            || !hint.quote.contains(hint.label.trim())
+            || !hint.quote.contains(term)
         {
-            return;
+            return None;
         }
-        match hint.kind {
-            Kind::Expression | Kind::Jargon => {
-                self.keep(obs, hint.kind, &hint.label, &hint.detail, None)
-            }
-            Kind::Person => self.keep(obs, Kind::Person, obs.display, &hint.quote, None),
-            Kind::Memory => self.keep(obs, Kind::Memory, &hint.label, &hint.quote, None),
-            Kind::Sticker => {}
+        let (label, detail) = match hint.kind {
+            Kind::Expression | Kind::Jargon => (term, hint.detail.trim()),
+            Kind::Person => (obs.display.trim(), hint.quote.trim()),
+            Kind::Memory => (term, hint.quote.trim()),
+            Kind::Sticker => return None,
+        };
+        (self.accepts(hint.kind, label, detail)
+            && !self
+                .existing(obs, hint.kind, label, None)
+                .is_some_and(|v| v.evidence.iter().any(|id| id == obs.event)))
+        .then_some((label, detail))
+    }
+
+    /// The state owner revalidates the original hint when committing it.
+    pub fn propose(&mut self, obs: &Observation<'_>, hint: &Hint) {
+        if let Some((label, detail)) = self.proposal_fields(obs, hint) {
+            self.keep(obs, hint.kind, label, detail, None);
         }
     }
 

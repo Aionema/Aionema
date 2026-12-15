@@ -17,7 +17,7 @@ import unicodedata
 from . import (
     PluginError, Storage, _ARGUMENT_KINDS, _AUDIENCES, _CONFIG_LIMIT, _EVENTS, _HOOKS, _INPUT_LIMIT, _KINDS,
     _MAX_PARAMETERS, _OUTPUT_LIMIT, _STATUSES, _check_hook_output, _decode, _encode, _event_input, _event_kind,
-    _hook_input, _input_text, _key, _order, _require, _setting, _text, _tool_input, __release__,
+    _FILTERS, _filter_input, _hook_input, _input_text, _key, _order, _require, _setting, _text, _tool_input, __release__,
 )
 
 FORMAT = "aionema.plugin.v1"
@@ -103,7 +103,7 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
              and len(set(caps)) == len(caps), "invalid or repeated capability")
     components = {}
     for entry in _list(m["components"], "components", 16):
-        _fields(entry, "kind name description", "component", optional="order parameters")
+        _fields(entry, "kind name description", "component", optional="order parameters argument_example")
         kind, name = entry["kind"], _key(entry["name"])
         _require(kind in _KINDS and (kind, name) not in components,
                  "invalid or repeated component")
@@ -113,6 +113,9 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
         if "parameters" in entry:
             _require(kind == "tool", "only tools accept parameters")
             _parameters(entry["parameters"])
+        if "argument_example" in entry:
+            _require("parameters" in entry, "examples require tool parameters")
+            _tool_input({"text": "", "arguments": entry["argument_example"]}, entry["parameters"])
         _label(entry["description"], "component description", 200)
         components[kind, name] = order
     _require(components, "declare at least one component")
@@ -276,7 +279,14 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
             "audience": args.audience or "group", "status": args.status,
         }
         _event_input(request)
-    if is_hook:
+    _require((args.kind in _FILTERS) == (args.candidates is not None),
+             "supply --candidates exactly for filter_recall or filter_learning")
+    candidates = ()
+    if args.kind in _FILTERS:
+        request["hook"] = {"candidates": json.loads(args.candidates)}
+        candidates = _filter_input(request)
+        roles = ()
+    elif is_hook:
         request["hook"] = {
             "group_id": args.group_id,
             "roles": [] if args.roles is None else json.loads(args.roles),
@@ -308,7 +318,7 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
     for entry in _list(result["logs"], "logs", 8):
         _text(entry, 512, "log entry")
     if is_hook:
-        _check_hook_output(args.kind, request["text"], roles, result)
+        _check_hook_output(args.kind, request["text"], roles, result, len(candidates))
     elif is_event:
         _require(not result["text"] and not result["storage"], "subscriptions are read-only")
     elif is_planner:
@@ -342,6 +352,7 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--name", help="default to the first component by order for this kind")
             cmd.add_argument("--text", default="", help="synthetic input text")
             cmd.add_argument("--arguments", help="JSON object for a planner tool (default {})")
+            cmd.add_argument("--candidates", help="filter_recall or filter_learning only, a JSON array")
             cmd.add_argument("--roles", help='filter_history only, e.g. ["user","assistant"]')
             cmd.add_argument("--group-id", help="before_send only, omit for private chat")
             cmd.add_argument("--platform", help="subscription platform (default local)")

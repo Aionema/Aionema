@@ -220,6 +220,7 @@ impl Subject {
             Vec::new()
         };
         self.trace.push(Trace {
+            filters: None,
             offered_topics: None,
             commitments: None,
             commitment_slot: None,

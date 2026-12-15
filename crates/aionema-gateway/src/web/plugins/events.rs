@@ -299,6 +299,7 @@ fn observe(host: &Host, data: &Path, job: &Job) -> Result<ResultKind, HostError>
         item.config(),
         &runner::Storage::new(),
         runner::Invocation {
+            candidates: None,
             arguments: None,
             kind: job.kind,
             name: &listener.name,

@@ -205,6 +205,15 @@ async fn invoke(
             None
         };
         let event = events::Notice::synthetic(&data.kind, &data.text)?;
+        let candidates: Option<Vec<commands::Candidate>> = if package::candidate_filter(&data.kind)
+        {
+            if data.text.len() > 65536 {
+                return Err(runner::INVALID_CANDIDATES);
+            }
+            Some(serde_json::from_str(&data.text).map_err(|_| runner::INVALID_CANDIDATES)?)
+        } else {
+            None
+        };
         let history = data.kind == "filter_history";
         let roles = if history && !data.text.trim().is_empty() {
             let roles = data.text.split(',').map(str::trim).collect::<Vec<_>>();
@@ -225,9 +234,14 @@ async fn invoke(
             &install,
             &storage,
             runner::Invocation {
+                candidates: candidates.as_deref(),
                 kind: &data.kind,
                 name: &data.name,
-                text: if history || data.kind == "delivery_recorded" || arguments.is_some() {
+                text: if history
+                    || candidates.is_some()
+                    || data.kind == "delivery_recorded"
+                    || arguments.is_some()
+                {
                     ""
                 } else {
                     &data.text
@@ -291,6 +305,7 @@ pub(super) fn plan(
         &item,
         &claim.storage,
         runner::Invocation {
+            candidates: None,
             kind: "command",
             name: &claim.name,
             text: &claim.text,

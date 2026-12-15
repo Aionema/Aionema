@@ -12,6 +12,7 @@
       "kind": "tool",
       "name": "convert_distance",
       "description": "Convert kilometres to miles or miles to kilometres.",
+      "argument_example": {"value": 5, "unit": "km"},
       "parameters": [
         {"name": "value", "kind": "number", "description": "Distance in the input unit.", "required": true},
         {"name": "unit", "kind": "text", "description": "Input unit, km or mi.", "required": true},

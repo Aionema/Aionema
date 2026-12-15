@@ -535,3 +535,60 @@ fn changes_cancel_pending_sends_and_claimed_copies_across_the_life() {
     foreign.topic = Some("unknown".into());
     assert!(live.learning_settings(&foreign).is_err());
 }
+
+#[test]
+fn filter_projections_follow_the_effective_write_and_include_no_extra_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(&dir.path().join("life"));
+    let scope = room(Audience::Group);
+    update(&mut db, &scope, |p| p.jargon.learn = false);
+    chat(
+        &mut db,
+        &scope,
+        "seen",
+        "I saw Mars with Vega, Orion and Lynx.",
+        None,
+    );
+    update(&mut db, &scope, |p| {
+        p.jargon.learn = true;
+        p.expression.learn = false;
+    });
+    let mut proposal = hint(Kind::Person, "Vega");
+    proposal.detail = "Unverified extrapolation".into();
+    let pending = [
+        hint(Kind::Jargon, "Mars"),
+        hint(Kind::Expression, "Orion"),
+        proposal,
+        hint(Kind::Memory, "Lynx"),
+    ];
+    let entries = db.snapshot().unwrap().filterable_learning("seen", &pending);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].0, 2);
+    assert_eq!(
+        serde_json::to_value(&entries[0].1).unwrap(),
+        serde_json::json!({
+            "kind":"person","basis":"inference","label":"Guest","detail":"Vega"
+        })
+    );
+    assert_eq!(entries[1].1.detail, "Lynx");
+    chat(
+        &mut db,
+        &scope,
+        "private",
+        "Please keep this private, Vega.",
+        None,
+    );
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .filterable_learning("private", &pending)
+            .is_empty()
+    );
+    chat(&mut db, &scope, "raw", "Mars means a red planet.", None);
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .filterable_learning("raw", &[hint(Kind::Jargon, "Mars")])
+            .is_empty()
+    );
+}

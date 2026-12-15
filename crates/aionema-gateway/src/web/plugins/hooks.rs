@@ -3,7 +3,9 @@
 use super::{market::Install, package::*, *};
 use aionema_runtime::{DecisionPlan, TokenQuote, store::personality::PersonalityBasis};
 use aionema_runtime::{PlannerTool, ToolEvidence, ToolRequest, ToolResult, ToolStatus};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+
+mod filters;
 
 pub(super) fn generation(items: &[Install]) -> Option<String> {
     if items.is_empty() {
@@ -26,6 +28,7 @@ struct Chain<'a> {
     generation: String,
     items: Vec<Install>,
     shared: OnceCell<Vec<String>>,
+    filters: Cell<commands::FilterReport>,
 }
 
 impl Chain<'_> {
@@ -80,6 +83,7 @@ impl Chain<'_> {
             owner,
             &runner::Storage::new(),
             runner::Invocation {
+                candidates: None,
                 arguments: None,
                 kind: &c.kind,
                 name: &c.name,
@@ -151,6 +155,7 @@ impl Chain<'_> {
                 }
             }
         }
+        self.filter_recall(revision, chat, &mut request.consolidated)?;
         if external && context.allows_planner_tools() {
             let mut bytes = 0;
             for (owner, component) in self.stage("tool") {
@@ -195,7 +200,8 @@ impl Chain<'_> {
 
     fn edit(&self, ctx: &Context, plan: &mut DecisionPlan, revision: i64) -> Result<(), HostError> {
         self.check(revision)?;
-        // A hook can veto a proposed reply, never override silence, initiate
+        self.filter_learning(revision, ctx, plan)?;
+        // A text hook can veto a proposed reply, never override silence, initiate
         // a send, select media, change the destination, or edit learning.
         let text = match &mut plan.choice {
             Choice::Reply(text) => text,
@@ -248,6 +254,10 @@ impl<M: Model> Planner<'_, M> {
 }
 
 impl<M: Model> Model for Planner<'_, M> {
+    fn filter_report(&self) -> commands::FilterReport {
+        self.chain.filters.get()
+    }
+
     fn tool_current(&self) -> bool {
         self.revision
             .is_some_and(|revision| self.chain.check(revision).is_ok())
@@ -305,6 +315,7 @@ impl<M: Model> Model for Planner<'_, M> {
                 owner,
                 &storage,
                 runner::Invocation {
+                    candidates: None,
                     kind: "tool",
                     name: &tool.name,
                     arguments: Some(&request.arguments),
@@ -380,6 +391,22 @@ impl<M: Model> Model for Planner<'_, M> {
         {
             plan.topic = None;
         }
+        // An omitted sticker might still appear in the raw chat history.
+        // Its digest must be present in the filtered catalog to send it.
+        if let Choice::Sticker { digest, .. } = &plan.choice {
+            if self.chain.filters.get().recall.is_some()
+                && !prepared
+                    .chat
+                    .iter()
+                    .flat_map(|chat| &chat.learned)
+                    .any(|item| {
+                        item.kind == LearnedKind::Sticker
+                            && item.media.as_ref().is_some_and(|m| m.digest == *digest)
+                    })
+            {
+                plan.choice = Choice::Silence;
+            }
+        }
         if self.chain.edit(input, &mut plan, revision).is_err() {
             // Keep the provider's meter. Never send the raw draft as fallback
             // when an authorized filter could not finish or was revoked.
@@ -416,6 +443,7 @@ pub(in crate::web) fn decide(
             life,
             items,
             shared: OnceCell::new(),
+            filters: Cell::default(),
             generation,
         };
         let mut planner = Planner {

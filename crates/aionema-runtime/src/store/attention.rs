@@ -1186,6 +1186,7 @@ impl Ledger {
             } else if !reply {
                 a.topics.remove(i);
             }
+            state.attach_filters(id, model);
             state.attach_tool(id, tool_sources);
             state.apply_commitments(id, changes, at);
             if rest {

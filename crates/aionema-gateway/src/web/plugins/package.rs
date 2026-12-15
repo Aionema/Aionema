@@ -22,6 +22,17 @@ pub(super) struct Component {
         skip_serializing_if = "Option::is_none"
     )]
     pub parameters: Option<Vec<ToolParameter>>,
+    /// Optional debug input. This is never included in the live model menu.
+    #[serde(
+        default,
+        deserialize_with = "argument_example",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub argument_example: Option<Value>,
+}
+
+fn argument_example<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
+    serde_json::Map::<String, Value>::deserialize(input).map(|values| Some(Value::Object(values)))
 }
 
 // Omission keeps a tool manual. An explicit array (even empty) opts in.
@@ -34,11 +45,15 @@ fn parameters<'de, D: serde::Deserializer<'de>>(
 pub(super) fn subscription(kind: &str) -> bool {
     matches!(kind, "message_observed" | "delivery_recorded")
 }
+pub(super) fn candidate_filter(kind: &str) -> bool {
+    matches!(kind, "filter_recall" | "filter_learning")
+}
 pub(super) fn hook(kind: &str) -> bool {
-    matches!(
-        kind,
-        "filter_history" | "before_plan" | "after_reply" | "before_send"
-    )
+    candidate_filter(kind)
+        || matches!(
+            kind,
+            "filter_history" | "before_plan" | "after_reply" | "before_send"
+        )
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -245,6 +260,12 @@ impl Package {
                             && m.allows("planner_tool")
                             && ToolParameter::valid_schema(schema)
                     })
+                    && c.argument_example.as_ref().is_none_or(|example| {
+                        c.parameters
+                            .as_deref()
+                            .is_some_and(|schema| ToolParameter::valid_arguments(schema, example))
+                    })
+                    && (!candidate_filter(&c.kind) || self.upstream.is_none())
                     && (if hook(&c.kind) {
                         (-100..=100).contains(&c.order.unwrap_or_default()) && m.allows(&c.kind)
                     } else if subscription(&c.kind) {
@@ -306,6 +327,9 @@ fn planner_tools_require_a_native_schema_and_matching_grant() {
     package.manifest.capabilities.clear();
     assert!(package.validate().is_err());
     package.manifest.capabilities.push("planner_tool".into());
+    package.manifest.components[0].argument_example = Some(json!({"extra":true}));
+    assert!(package.validate().is_err());
+    package.manifest.components[0].argument_example = None;
     package.manifest.components[0].kind = "command".into();
     assert!(package.validate().is_err());
     package.manifest.components[0].kind = "tool".into();

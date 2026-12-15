@@ -467,6 +467,11 @@ pub trait Model {
         None
     }
 
+    /// Only aggregate information may be saved to the operator log.
+    fn filter_report(&self) -> crate::store::plugins::FilterReport {
+        Default::default()
+    }
+
     /// Exact list offered to this call, in provider-visible order.
     fn tool_menu(&self) -> &[PlannerTool] {
         &[]
@@ -614,6 +619,8 @@ pub struct Trace {
     pub event: String,
     #[serde(flatten)]
     pub stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<crate::store::plugins::FilterReport>,
     /// Ordered references the planner could choose from, retained only
     /// with a topic outcome. No copy of the conversation text is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]

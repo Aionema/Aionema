@@ -283,6 +283,8 @@ Messages from a legacy instance that lack receipt evidence appear in the adminis
 
 Choose **学习设置** from **会话** or **学习目录**. Check the life and version in **人格学习设置**. Expressions, jargon and stickers each have a learning switch and a reply recommendation switch. All six default to on for a new life. Save once to apply your choices to every existing and future conversation.
 
+To skip a particular label, the deployer can use a [catalog filter](plugins.en.md#catalog-filters). **Reply log** shows separate counts for recall and proposed learning. The original conversation and existing entries remain available in that chat.
+
 | Desired behavior | Learn automatically | Recommend for replies |
 | --- | --- | --- |
 | Collect and suggest entries | On | On |

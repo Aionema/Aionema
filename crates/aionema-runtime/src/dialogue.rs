@@ -283,11 +283,11 @@ impl Subject {
             .find(|m| m.digest == *digest)
             .cloned()
     }
-    pub(super) fn apply_hints(&mut self, e: &Event, hints: &[Hint], at: i64) {
+    pub(crate) fn hint_observation(e: &Event, at: i64) -> Option<Observation<'_>> {
         let EventKind::Message { display, media, .. } = &e.kind else {
-            return;
+            return None;
         };
-        let observation = Observation {
+        Some(Observation {
             scope: &e.scope,
             event: &e.id,
             speaker: &e.speaker,
@@ -296,6 +296,12 @@ impl Subject {
             media: media.as_ref(),
             basis: Basis::Inference,
             at,
+        })
+    }
+
+    pub(super) fn apply_hints(&mut self, e: &Event, hints: &[Hint], at: i64) {
+        let Some(observation) = Self::hint_observation(e, at) else {
+            return;
         };
         let disabled = self
             .trace

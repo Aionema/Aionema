@@ -120,6 +120,22 @@
         "History roles (up to 64 comma-separated user or assistant entries, blank for no history)",
       ),
     },
+    filter_recall: {
+      label: uiText("检索筛选", "Recall filter"),
+      permission: uiText("读取并筛选本轮目录与整理结果", "Read and filter recalled entries"),
+      effect: uiText(
+        "读取本轮获准条目的类别、来源类型、标签和内容。可让模型本轮跳过部分条目，原话和目录保留。",
+        "Reads the category, basis, label and detail of authorized entries. It can hide entries for this turn. Chat text and the catalog stay intact.",
+      ),
+    },
+    filter_learning: {
+      label: uiText("学习筛选", "Learning filter"),
+      permission: uiText("读取并筛选模型学习提案", "Read and filter learning proposals"),
+      effect: uiText(
+        "读取通过原文核对的模型提案，可跳过部分提案。自动记录的原话和明确释义保留。",
+        "Reads model proposals checked against the source. It can omit proposals. Original messages and directly observed definitions stay intact.",
+      ),
+    },
     before_plan: {
       label: uiText("规划前提示", "Planning hint"),
       permission: uiText("追加规划提示", "Add a planning hint"),
@@ -151,6 +167,7 @@
       ),
     },
   };
+  const isCandidateFilter = (kind) => kind === "filter_learning" || kind === "filter_recall";
   const isHook = (kind) => Object.hasOwn(hooks, kind);
   const deliveryStatuses = {
     uncertain: uiText("结果未知", "Unknown"),
@@ -1068,11 +1085,118 @@
     section.append(open, prompt);
     return section;
   }
+  function candidateEditor(learning, clearPreview) {
+    const limit = learning ? 4 : 9;
+    const container = el("div", undefined, "plugin-candidates");
+    const list = el("div");
+    const label = el("strong");
+    const head = el("div", undefined, "rowhead");
+    const entries = [];
+    function sync() {
+      label.textContent = uiText("模拟候选", "Sample candidates") + " · " + entries.length + "/" + limit;
+      add.disabled = entries.length >= limit;
+      for (const [i, row] of entries.entries()) {
+        row.legend.textContent = uiText("候选 ", "Candidate ") + (i + 1);
+        row.remove.setAttribute("aria-label", uiText("移除候选 ", "Remove candidate ") + (i + 1));
+      }
+    }
+    function append(name, detail, basis) {
+      const fieldset = el("fieldset");
+      const legend = el("legend");
+      const grid = el("div", undefined, "plugin-candidate-fields");
+      const row = { legend };
+      function control(text, input) {
+        const field = el("label", text);
+        field.append(input);
+        grid.append(field);
+        return input;
+      }
+      function options(values, value) {
+        const input = el("select");
+        for (const [key, text] of Object.entries(values))
+          input.append(new Option(text, key));
+        input.value = value;
+        return input;
+      }
+      row.kind = control(uiText("类别", "Category"), options(
+        Object.fromEntries(Object.entries(types).filter(([k]) => !learning || k !== "sticker")),
+        "jargon",
+      ));
+      if (!learning)
+        row.basis = control(uiText("来源", "Basis"), options(catalogBasisLabels, basis));
+      row.label = control(uiText("标签", "Label"), el("input"));
+      row.label.value = name;
+      row.detail = control(uiText("内容", "Detail"), el("textarea"));
+      row.detail.value = detail;
+      row.detail.rows = 2;
+      for (const field of [row.label, row.detail]) {
+        field.required = true;
+        field.autocomplete = "off";
+      }
+      row.remove = button(uiText("移除", "Remove"), () => {
+        const i = entries.indexOf(row);
+        if (i < 0) return;
+        entries.splice(i, 1);
+        fieldset.remove();
+        clearPreview();
+        sync();
+        (entries[i]?.label ?? add).focus();
+      }, "quiet");
+      fieldset.append(legend, grid, row.remove);
+      fieldset.oninput = clearPreview;
+      entries.push(row);
+      list.append(fieldset);
+      sync();
+      return row.label;
+    }
+    const add = button(uiText("添加候选", "Add candidate"), () => {
+      if (entries.length >= limit) return;
+      clearPreview();
+      append("", "", "observation").focus();
+    });
+    head.append(label, add);
+    container.append(head, list);
+    append(uiText("星门", "Star gate"), uiText("北坡集合点", "North Ridge meeting point"), "observation");
+    if (learning) append(uiText("蓝潮", "Blue tide"), uiText("猜测是夜班", "Tentative name for a night shift"));
+    else append(uiText("试用词", "Sandbox"), uiText("临时房间", "Temporary room"), "inference");
+    return {
+      container,
+      read() {
+        for (const row of entries) {
+          for (const [field, max] of [[row.label, 128], [row.detail, 512]]) {
+            const size = Array.from(field.value.trim()).length;
+            if (!size || size > max) {
+              field.focus();
+              field.setCustomValidity(uiText(`请填写 1 至 ${max} 个字符。`, `Enter 1 to ${max} characters.`));
+              field.reportValidity();
+              field.setCustomValidity("");
+              return null;
+            }
+          }
+        }
+        return entries.map((row) => ({
+          kind: row.kind.value, basis: row.basis?.value ?? "inference",
+          label: row.label.value.trim(), detail: row.detail.value.trim(),
+        }));
+      },
+    };
+  }
   function preview(output, kind, input, data) {
     const rows = el("dl", undefined, "plugin-meta");
     const add = (label, text) => rows.append(el("dt", label), el("dd", text));
     let status;
-    if (kind === "filter_history") {
+    if (isCandidateFilter(kind)) {
+      const candidates = JSON.parse(input);
+      const omitted = new Set(data.omit);
+      const kept = candidates.length - omitted.size;
+      status = uiText(`保留 ${kept} 项，跳过 ${omitted.size} 项`, `Kept ${kept}, skipped ${omitted.size}`);
+      for (const [i, entry] of candidates.entries()) {
+        add(
+          (i + 1) + " · " + (omitted.has(i) ? uiText("跳过", "Skip") : uiText("保留", "Keep")),
+          entry.label + " · " + entry.detail,
+        );
+      }
+    } else if (kind === "filter_history") {
       const roles = input ? input.split(",") : [];
       const omitted = new Set(data.omit);
       const kept = roles.filter((_, i) => !omitted.has(i));
@@ -1137,6 +1261,8 @@
     const box = el("details");
     box.id = "plugin-debug";
     const fields = el("div", undefined, "fields");
+    let editor;
+    const candidates = el("div");
     const select = el("select"),
       text = el("textarea"),
       delivery = el("select"),
@@ -1158,7 +1284,12 @@
         if (!active(s) || detail !== d || d.invocation || s.busy || !box.open) return;
         const component = d.item.components[select.selectedIndex];
         let input = component.kind === "delivery_recorded" ? delivery.value : text.value;
-        const maxBytes =
+        if (editor) {
+          const values = editor.read();
+          if (!values) return;
+          input = JSON.stringify(values);
+        }
+        const maxBytes = editor ? 65536 :
           isHook(component.kind) || component.kind === "message_observed" ? 16384 : 4096;
         if (bytes(input) > maxBytes) {
           output.textContent =
@@ -1230,7 +1361,11 @@
       const plannerTool = isPlannerTool(d.item, component);
       const receipt = kind === "delivery_recorded";
       delivery.hidden = !receipt;
-      text.hidden = receipt;
+      editor = isCandidateFilter(kind) ? candidateEditor(kind === "filter_learning", erase) : null;
+      candidates.hidden = !editor;
+      candidates.replaceChildren(...(editor ? [editor.container] : []));
+      inputLabel.hidden = !!editor;
+      text.hidden = receipt || !!editor;
       delivery.replaceChildren();
       if (receipt) {
         for (const [value, label] of Object.entries(deliveryStatuses))
@@ -1242,7 +1377,9 @@
       inputLabel.textContent = plannerTool
         ? uiText("工具参数（JSON 对象，留空视为 {}）", "Arguments (JSON object, blank for {})")
         : trigger(kind)?.input ?? uiText("模拟输入", "Simulated input");
-      hint.textContent = isObserver(kind)
+      hint.textContent = editor
+        ? uiText("修改样例后试运行，查看每一项是否保留。调试不会改动目录。", "Edit the examples to see which items the filter keeps. The catalog stays unchanged.")
+        : isObserver(kind)
         ? uiText(
             "用合成事件和已保存的配置调试订阅。",
             "Test the subscription with a synthetic event and your saved settings.",
@@ -1253,8 +1390,8 @@
           );
       if (plannerTool) {
         const values = component.parameters.map((p) => [p.name, parameterTypes[p.kind].example]);
-        text.value = JSON.stringify(Object.fromEntries(values), null, 2);
-        text.rows = Math.min(10, Math.max(3, values.length + 2));
+        text.value = JSON.stringify(component.argument_example ?? Object.fromEntries(values), null, 2);
+        text.rows = Math.min(10, Math.max(3, text.value.split("\n").length));
       } else {
         text.value = "";
         text.rows = 3;
@@ -1266,7 +1403,7 @@
     box.ontoggle = () => {
       if (!box.open) select.onchange();
     };
-    fields.append(hint, componentLabel, select, inputLabel, text, delivery, run, output);
+    fields.append(hint, componentLabel, select, inputLabel, text, delivery, candidates, run, output);
     box.append(el("summary", uiText("调试组件", "Test a component")), fields);
     d.stopDebug = erase;
     return box;

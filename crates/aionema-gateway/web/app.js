@@ -12,6 +12,15 @@ const initiativeKinds = {
   opening: uiText("自主开场", "Proactive opening"),
   commitment: uiText("约定跟进", "Commitment follow-up"),
 };
+const catalogBasisLabels = {
+  inherited: uiText("旧档资料", "Imported material"),
+  continued: uiText("旧主体历史", "Previous Life history"),
+  observation: uiText("观察", "Observation"),
+  self_report: uiText("自述", "Self-report"),
+  inference: uiText("模型归纳", "Model inference"),
+  third_party_claim: uiText("第三方主张", "Third-party claim"),
+  research_edit: uiText("研究修订", "Research edit"),
+};
 const store = {
   room: null,
   rooms: [],
@@ -826,15 +835,7 @@ async function inspect(id) {
         "p",
         i.speaker +
           " · " +
-          ({
-            inherited: uiText("旧档资料", "Imported material"),
-            continued: uiText("旧主体历史", "Previous Life history"),
-            observation: uiText("观察", "Observation"),
-            self_report: uiText("自述", "Self-report"),
-            inference: uiText("模型归纳", "Model inference"),
-            third_party_claim: uiText("第三方主张", "Third-party claim"),
-            research_edit: uiText("研究修订", "Research edit"),
-          }[i.basis] || uiText("观察", "Observation")) +
+          (catalogBasisLabels[i.basis] || uiText("观察", "Observation")) +
           " · v" +
           i.version +
           (store.continuity ? "" : " · " + date(i.at)),

@@ -12,13 +12,14 @@ import sys
 from types import MappingProxyType
 from typing import BinaryIO, Callable, Iterator, Mapping, MutableMapping
 
-__all__ = ["Config", "Context", "Event", "HookResult", "Plugin", "PluginError", "Storage"]
+__all__ = ["Candidate", "Config", "Context", "Event", "HookResult", "Plugin", "PluginError", "Storage"]
 __release__ = "0.1.0-alpha.25"
 # Wheel names and Python metadata use the normalized PEP 440 spelling.
 __version__ = __release__.replace("-alpha.", "a")
 
 _POST_HOOKS = ("after_reply", "before_send")
-_HOOKS = ("filter_history", "before_plan", *_POST_HOOKS)
+_FILTERS = ("filter_recall", "filter_learning")
+_HOOKS = ("filter_history", *_FILTERS, "before_plan", *_POST_HOOKS)
 _EVENTS = ("message_observed", "delivery_recorded")
 _AUDIENCES = ("group", "direct")
 _STATUSES = ("uncertain", "delivered", "rejected", "suppressed")
@@ -185,6 +186,16 @@ class Event:
 
 
 @dataclass(frozen=True, slots=True)
+class Candidate:
+    """One authorized catalog entry or proposed observation, without ledger identifiers."""
+
+    kind: str
+    basis: str
+    label: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
 class Context:
     """One immutable observation, validated settings and scoped proposal channels."""
 
@@ -199,6 +210,7 @@ class Context:
     group_id: str | None = None
     event: Event | None = None
     _arguments: Mapping[str, _Argument] | None = None
+    candidates: tuple[Candidate, ...] = ()
 
     @property
     def arguments(self) -> Mapping[str, _Argument]:
@@ -210,10 +222,11 @@ class Context:
 
 @dataclass(frozen=True, slots=True)
 class HookResult:
-    """Propose a plan hint, a reply edit, a block, or omitted assistant positions.
+    """Propose a plan hint, a reply edit, a block, or positions to omit.
 
     Returning None keeps the original text at after_reply and before_send.
-    At filter_history, use increasing, zero-based positions in the full role list.
+    Use increasing zero-based positions in ctx.roles for filter_history
+    or in ctx.candidates for filter_recall and filter_learning.
     """
 
     text: str | None = None
@@ -285,6 +298,31 @@ def _tool_input(request: Mapping, parameters: list[dict] | None = None) -> Mappi
     return MappingProxyType(values.copy())
 
 
+def _filter_input(request: Mapping) -> tuple[Candidate, ...]:
+    hook = request["hook"]
+    _require(not request["storage"] and request["text"] == "", "candidate filters take only candidates")
+    _require(isinstance(hook, Mapping) and hook.keys() == {"candidates"}, "unexpected filter fields")
+    candidates = hook["candidates"]
+    learning = request["kind"] == "filter_learning"
+    _require(type(candidates) is list and len(candidates) <= (4 if learning else 9),
+             "too many candidates or invalid list")
+    result = []
+    for c in candidates:
+        _require(type(c) is dict and c.keys() == {"kind", "basis", "label", "detail"},
+                 "expected a candidate with kind, basis, label and detail")
+        _require(c["kind"] in ("expression", "jargon", "sticker", "person", "memory")
+                 and c["basis"] in ("observation", "self_report", "third_party_claim",
+                                    "inference", "research_edit", "inherited", "continued"),
+                 "unknown candidate kind or basis")
+        _require(not learning or (c["basis"] == "inference" and c["kind"] != "sticker"),
+                 "expected a model learning proposal")
+        for key, limit in (("label", 128), ("detail", 512)):
+            _require(type(c[key]) is str and bool(c[key].strip()) and len(c[key]) <= limit,
+                     f"candidate {key} must contain 1–{limit} characters")
+        result.append(Candidate(**c))
+    return tuple(result)
+
+
 def _hook_input(request: Mapping) -> tuple[tuple[str, ...], str | None]:
     kind, hook = request["kind"], request["hook"]
     _require(isinstance(hook, Mapping) and hook.keys() in ({"roles", "group_id"}, {"group_id"}),
@@ -304,10 +342,13 @@ def _hook_input(request: Mapping) -> tuple[tuple[str, ...], str | None]:
     return tuple(roles), group_id
 
 
-def _check_hook_output(kind: str, original: str, roles: tuple[str, ...], result: Mapping) -> None:
+def _check_hook_output(kind: str, original: str, roles: tuple[str, ...], result: Mapping,
+                       candidate_count: int = 0) -> None:
     _require(not result["storage"], "hooks cannot write storage")
-    if kind == "filter_history":
-        _require(result["text"] == "", "history filters cannot return text")
+    if kind == "filter_history" or kind in _FILTERS:
+        _require(result["text"] == "", "filters cannot return text")
+    if kind in _FILTERS:
+        _require(not result["logs"], "candidate filters cannot log")
     if "blocked" in result:
         _require(kind in _POST_HOOKS and type(result["blocked"]) is bool,
                  "only after_reply and before_send accept a boolean blocked flag")
@@ -316,10 +357,12 @@ def _check_hook_output(kind: str, original: str, roles: tuple[str, ...], result:
         _require(bool(result["text"].strip()), "use HookResult.block() to hold a reply")
     if "omit" in result:
         omit = result["omit"]
-        _require(kind == "filter_history" and type(omit) is list and len(omit) <= len(roles)
-                 and all(type(i) is int and 0 <= i < len(roles) and roles[i] == "assistant"
-                         for i in omit)
-                 and omit == sorted(set(omit)), "omit must list increasing assistant positions")
+        size = candidate_count if kind in _FILTERS else len(roles)
+        _require((kind in _FILTERS or kind == "filter_history")
+                 and type(omit) is list and len(omit) <= size
+                 and all(type(i) is int and 0 <= i < size
+                         and (kind in _FILTERS or roles[i] == "assistant") for i in omit)
+                 and omit == sorted(set(omit)), "omit must list increasing eligible positions")
 
 
 Handler = Callable[[Context], HookResult | str | None]
@@ -388,19 +431,20 @@ class Plugin:
         settings = Config(MappingProxyType({_key(k): _setting(v) for k, v in config.items()}))
         _require(len(_encode(dict(settings))) <= _CONFIG_LIMIT, "configuration exceeds 128 KiB")
         storage = Storage(request["storage"], read_only=is_hook or is_event or is_planner)
-        roles, group_id = _hook_input(request) if is_hook else ((), None)
+        candidates = _filter_input(request) if kind in _FILTERS else ()
+        roles, group_id = _hook_input(request) if is_hook and kind not in _FILTERS else ((), None)
         event = _event_input(request) if is_event else None
         arguments = _tool_input(request) if is_planner else None
         text = _input_text(kind, request["text"])
         logs: list[str] = []
 
         def log(message: str) -> None:
-            _require(not is_planner, "planner tools cannot log")
+            _require(not is_planner and kind not in _FILTERS, "read-only tools and filters cannot log")
             _require(len(logs) < 8, "at most eight log entries are allowed")
             logs.append(_text(message, 512, "log entry"))
 
         ctx = Context(request_id, kind, name, text, settings, storage, log,
-                      roles, group_id, event, _arguments=arguments)
+                      roles, group_id, event, _arguments=arguments, candidates=candidates)
         result = self._handlers[kind, name](ctx)
         if is_event:
             _require(result is None and not storage, "subscriptions must return None and leave storage empty")
@@ -424,7 +468,7 @@ class Plugin:
                 response["omit"] = list(proposal.omit)
         response["text"] = "" if result is None else _text(result, 16384 if kind in _POST_HOOKS else 4096, "text candidate")
         if is_hook:
-            _check_hook_output(kind, text, roles, response)
+            _check_hook_output(kind, text, roles, response, len(candidates))
         _require(len(_encode(response)) + 1 <= _OUTPUT_LIMIT, "response exceeds 64 KiB")
         return response
 

@@ -49,6 +49,21 @@ Distinguish a planner’s decline, a platform rejection and an uncertain receipt
 
 Check write authorization against the LifeId, policy version, revoked logins, and active research session. Also test a policy change while a model request is in flight. Moving to a different chat while the research grant is active still blocks writes to the daily Life-wide policy. Close research mode and refresh before changing it. [Console controls](chat.en.md#participation) · [Synthetic HTTP tests](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="catalog-filters"></a>
+
+## Distinguish filtering, source text and new learning
+
+Run these synthetic cases from the `alpha.25` source tree. The gateway needs Python 3.10 or later to exercise the [example filter](plugins.en.md#catalog-filters).
+
+```sh
+cargo test --locked --offline -p aionema-runtime --lib filter_projections
+cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::filters
+```
+
+- Include a slang entry in consolidation. Compare `chat.learned`, `consolidated` and `chat.history` with the filter off and on. One omission removes the item version from both recommendation lists. Authorized original wording stays visible. Apply a research correction and check the version in the next request.
+- Turn learning and recommendations off independently. Check policy at observation and commitment. Invalid quotes, unsupported items and proposals for disabled categories stay out of filter input. Direct definitions still follow local learning settings.
+- Compare retained recall and proposal counts with actual writes and delivery. A hidden sticker cannot be sent from a history reference. Restart to verify the policy persists, then erase the source and verify removal of its dependent entries.
+
 <a id="planner-tools"></a>
 
 ## Separate tool selection from the final answer

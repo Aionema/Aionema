@@ -57,7 +57,7 @@ python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
 
 The second command should return `3.11 mi` in `text`. Import the package, search for `demo.units`, install it and review the grant. After enabling it, select `convert_distance` in the component debugger and try `{"value":5,"unit":"km"}`. Debugging runs the tool locally. To try the full model flow, ask “Use the distance converter to find out how many miles are in 5 km.”
 
-- Declare `planner_tool` in the manifest and add `parameters` to a `kind: "tool"` component. Use `[]` for zero arguments. Legacy tools without this field and current MaiBot bridge tools remain manual.
+- Declare `planner_tool` in the manifest and add `parameters` to a `kind: "tool"` component. Use `[]` for zero arguments. Add an optional `argument_example` object matching the schema to prefill the debugger. Live requests omit this example. Legacy tools without this field and current MaiBot bridge tools remain manual.
 - Each tool accepts up to 12 parameters. Provide a unique `name`, a `kind`, a `description` of up to 200 UTF-8 bytes and a boolean `required` for each one. Names start with a lowercase ASCII letter and contain up to 48 lowercase letters, digits or underscores. Types are `text` (up to 1024 bytes), `integer` (signed 64-bit), `number` (finite) and `boolean`. The argument object allows up to 4096 bytes and no extra fields.
 - A handler such as `@plugin.tool("convert_distance")` reads `ctx.arguments`. It receives its own settings and, if authorized, a read-only snapshot of its storage for this source. `ctx.text` is empty. Return nonblank text of up to 4096 UTF-8 bytes. Tool reads cannot submit storage updates or logs. These limits apply to the host interface. The Python process retains the operating account’s file and network access.
 - Ordinary planning offers up to 32 tools in plugin ID and component name order, with up to 32 KiB of descriptions and schemas. Personal recall, confidential messages, turns using shared material from other chats, control commands and scheduled messages omit tools. Invalid arguments, tool failures, grant changes, exhausted budgets and repeated tool requests stop the turn. [Check planning and usage](research.en.md#planner-tools)
@@ -138,6 +138,33 @@ Each invocation runs independently. The tool returns 3 because you supplied it t
 | `storage` | Propose string values through `ctx.storage`. The limit is 32 keys, 1024 bytes per value and 16 KiB in total. |
 | `log` | Call `ctx.log(...)` up to eight times per invocation, with up to 512 bytes per entry. |
 
+<a id="catalog-filters"></a>
+
+## Choose what to recall and which proposals to keep
+
+In the `alpha.25` source build, the deployer can filter recall and proposed learning separately. For example, keep the definition of “Sandbox” in the catalog while hiding it from recommendations, and skip tentative proposals from the model.
+
+1. From `sdk/python`, review the [manifest](../../sdk/python/examples/filters/manifest.json) and [handlers](../../sdk/python/examples/filters/plugin.py). Run the commands below. Each simulation returns `"omit":[0]`.
+2. In **Plugins → Import native plugin**, import `filters.aionema-plugin` and search for `demo.filters`. Install, review both permissions and enable it for this Life.
+3. In **Test a component**, select **Recall filter** and **Run once**. The example keeps “Star gate” and skips “Sandbox”. Switch to **Learning filter** to skip “Blue tide · Tentative name for a night shift”. Edit, add or remove sample entries without writing to the catalog.
+4. Check **Reply log** after a real turn. Each stage reports how many items it kept. The host revalidates proposals before committing them, so fewer entries may be written.
+
+```sh
+python3 -m aionema_plugin check examples/filters
+python3 -m aionema_plugin pack examples/filters -o filters.aionema-plugin
+python3 -m aionema_plugin run examples/filters --kind filter_recall --candidates '[{"kind":"jargon","basis":"observation","label":"Sandbox","detail":"Temporary room"}]'
+python3 -m aionema_plugin run examples/filters --kind filter_learning --candidates '[{"kind":"jargon","basis":"inference","label":"Blue tide","detail":"Tentative term"}]'
+```
+
+| Hook and matching capability | Input for this turn | Effect |
+| --- | --- | --- |
+| `filter_recall` | Up to nine eligible catalog and consolidated entries in this source. The same item version appears once. | Omit entries from both lists for this plan. Existing catalog entries and eligible chat history remain available. A hidden sticker cannot be sent. |
+| `filter_learning` | Up to four source-checked proposals from the model with basis `inference`, excluding stickers. Person and memory details come from the speaker’s words. | Skip the selected proposals only. Direct definitions, repeated phrases and self-reports still follow [learning settings](chat.en.md#catalog-settings). |
+
+`ctx.candidates` is a read-only tuple. Each entry has `kind`, `basis`, `label` and `detail`. Labels and details may contain the speaker’s exact words. The filter receives no separate chat transcript, account fields, media, ledger identifiers or plugin storage. Return `None` to keep all entries or `HookResult(omit=(0, 2))` to skip the first and third entries. Indices start at zero and must be strictly increasing. Handlers run by `order`, plugin ID and component name. Each sees only the remaining items. An empty list skips this stage in live chat.
+
+Filters cannot add, rewrite or reorder entries, write storage or log content. A failed invocation or invalid result drops that stage’s list for the turn. Other processing can continue. [Research checks](research.en.md#catalog-filters)
+
 ## Try the four chat hooks
 
 From `sdk/python`, inspect the [demo.hooks manifest](../../sdk/python/examples/hooks/manifest.json) and [four handlers](../../sdk/python/examples/hooks/plugin.py), then run these independent simulations. They use synthetic inputs and do not require a running host.
@@ -174,7 +201,7 @@ On a fresh test life using local console simulation, send `Hello` in Chat and ch
 
 Automatic hooks run for eligible ordinary messages on the active life in conversations authorized to send. They skip explicit commands, withdrawn or superseded input, confidential turns and offline shadows. Hooks can affect this turn’s model view and draft. They cannot directly change the life’s personality, learning or memory, select media, change the destination, initiate a reply or override silence. They have no plugin storage access, even if a command in the same plugin uses storage. Logging requires `log`.
 
-Each invocation has a **five-second timeout**. A failed preparation stops the model request. A failed reply edit withholds the draft. The host checks authorization, plugin revisions and the active hook set again before handoff. Disabling or reconfiguring a hook can invalidate an in-flight reply. If replies stop unexpectedly, disable the suspect plugin, check its settings and reproduce with synthetic input. Keep credentials and private conversations out of settings, examples and logs.
+Each invocation has a **five-second timeout**. A history or planning hint failure stops the request. A catalog filter failure drops the affected candidate list. A failed reply edit withholds the draft. The host checks authorization, plugin revisions and the active hook set again before handoff. Disabling or reconfiguring a hook can invalidate an in-flight reply. If replies stop unexpectedly, disable the suspect plugin, check its settings and reproduce with synthetic input. Keep credentials and private conversations out of settings, examples and logs.
 
 <a id="subscriptions"></a>
 

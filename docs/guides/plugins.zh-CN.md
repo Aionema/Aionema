@@ -57,7 +57,7 @@ python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
 
 第二条命令输出的 `text` 应为 `3.11 mi`。导入生成的包，搜索 `demo.units`。安装并授权后，在「调试组件」里选 `convert_distance`，用 `{"value":5,"unit":"km"}` 试算。调试只在本机执行工具。要试用模型续答，在聊天里问「请用距离换算工具查一下，5 公里是多少英里？」
 
-- 在清单中声明 `planner_tool`，给 `kind: "tool"` 组件填写 `parameters`。零参数写 `[]`。省略参数声明的旧工具和目前兼容层的工具仍只供手动调试。
+- 在清单中声明 `planner_tool`，给 `kind: "tool"` 组件填写 `parameters`。零参数写 `[]`。组件还可以用 `argument_example` 提供符合参数声明的调试样例，管理台会自动填入，日常请求不附带样例。省略参数声明的旧工具和目前兼容层的工具仍只供手动调试。
 - 每个工具最多 12 个参数。每项填写唯一的 `name`、`kind`、`description` 和布尔值 `required`。名称以小写字母开头，最多 48 个小写字母、数字或下划线。说明最多 200 个 UTF-8 字节。支持 `text`（最多 1024 字节）、`integer`（64 位有符号）、`number`（有限数值）和 `boolean`。参数对象最多 4096 字节，不能有额外字段。
 - `@plugin.tool("convert_distance")` 从 `ctx.arguments` 读参。工具获得插件配置和已授权的本插件、本来源存储快照，`ctx.text` 为空。返回非空文本，最多 4096 个 UTF-8 字节。工具调用不能提交存储变更或日志。只读约束适用于宿主接口，Python 进程仍具有运行账号的文件和网络权限。
 - 普通聊天按插件 ID 和组件名排序，最多提供 32 个工具，描述和参数清单合计上限 32 KiB。个人回忆、保密消息、使用跨会话共享资料的回合、平台控制命令和定时发言不提供工具。参数不合法、执行失败、授权变更、预算不足或重复请求工具时，本轮停止。[规划与计量验收](research.zh-CN.md#planner-tools)
@@ -138,6 +138,33 @@ python3 -m aionema_plugin run examples/starlight --kind event --name observe --t
 | `storage` | 通过 `ctx.storage` 提交字符串键值，最多 32 项，每个值最多 1024 字节，合计最多 16 KiB。 |
 | `log` | 通过 `ctx.log(...)` 记录调试信息，每次最多 8 条，每条最多 512 字节。 |
 
+<a id="catalog-filters"></a>
+
+## 哪些记忆拿来回答，哪些提案留到以后？
+
+在 `alpha.25` 源码版，部署者可以分别筛选本轮检索结果和外部模型的学习提案。比如，保留「试用词」的原始释义，暂时不从目录推荐它，同时跳过带有「猜测」字样的模型提案。
+
+1. 进入 `sdk/python`，查看示例的[清单](../../sdk/python/examples/filters/manifest.json)和[处理函数](../../sdk/python/examples/filters/plugin.py)。运行下面的命令。两个模拟都返回 `"omit":[0]`。
+2. 在「插件 → 导入原生包」中导入 `filters.aionema-plugin`，搜索 `demo.filters`。安装后核对两项权限，授权给当前人格。
+3. 在「调试组件」里选「检索筛选」，点「运行一次」。默认保留「星门」，跳过「试用词」。切到「学习筛选」，可以看到「蓝潮 · 猜测是夜班」被跳过。可编辑、增加或移除模拟条目。调试不会写入学习目录。
+4. 实际聊天时，在「发言记录」查看每组保留数。学习提案仍需经过宿主最终核对，保留数可能高于实际写入数。
+
+```sh
+python3 -m aionema_plugin check examples/filters
+python3 -m aionema_plugin pack examples/filters -o filters.aionema-plugin
+python3 -m aionema_plugin run examples/filters --kind filter_recall --candidates '[{"kind":"jargon","basis":"observation","label":"Sandbox","detail":"Temporary room"}]'
+python3 -m aionema_plugin run examples/filters --kind filter_learning --candidates '[{"kind":"jargon","basis":"inference","label":"Blue tide","detail":"Tentative term"}]'
+```
+
+| 钩子及同名权限 | 本轮可见的内容 | 返回结果的作用 |
+| --- | --- | --- |
+| `filter_recall` | 当前来源获准推荐的目录条目和整理结果，同一条目的同一版本只出现一次，合计最多 9 项 | 从本轮规划的两处列表同时移除该条目。原有目录和获准聊天历史保留，已移除的表情不能发送。 |
+| `filter_learning` | 最多 4 项已经核对原文的模型提案，来源类型为 `inference`，不含表情。人物和记忆的内容取自原话。 | 只跳过指定的模型提案。明确释义、重复表达、原始自述等本机自动学习仍按[人格学习设置](chat.zh-CN.md#catalog-settings)执行。 |
+
+`ctx.candidates` 是只读元组。每项含 `kind`、`basis`、`label` 和 `detail`，其中标签和内容可能包含当事人的原话。筛选调用不另传聊天全文、账号字段、媒体、账本编号或插件存储。返回 `None` 保留全部，返回 `HookResult(omit=(0, 2))` 跳过第 1、3 项。序号从 0 开始，必须递增且不能重复。同一阶段按 `order`、插件 ID 和组件名依次执行，后一个组件只看前一个留下的候选。空列表不触发日常筛选。
+
+筛选器不能添加、改写、排序、写入存储或输出日志。执行失败或返回无效时，跳过本轮对应列表，保留其他处理环节。[研究对照](research.zh-CN.md#catalog-filters)
+
 ## 试用四个聊天钩子
 
 在 `sdk/python` 目录下查看 [demo.hooks 清单](../../sdk/python/examples/hooks/manifest.json)和[四个处理函数](../../sdk/python/examples/hooks/plugin.py)，再运行下面的独立模拟。命令使用合成输入，无需启动恒宇服务。
@@ -174,7 +201,7 @@ python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Re
 
 自动钩子只处理已唤醒主体在获准发送的来源会话中的普通消息。明确命令、已撤回或已被更正替代的输入、保密消息和离线影子都跳过这条路径。钩子能影响本轮模型看到的内容和回复草稿，不能直接修改主线人格、学习或记忆，不能选择媒体、改变目标、主动发言或把沉默改成回复。即使同一插件中的命令有存储权限，钩子也不能读取或写入插件存储。记录日志须声明 `log`。
 
-每次调用**限时 5 秒**。准备阶段失败时停止本次模型请求。回复处理失败时，宿主不会把未经处理的草稿发出去。交付前会再次核对授权、插件版本和已启用的钩子，停用或重新配置可能使正在处理的回复失效。若出现意外沉默，可先停用相关插件，核对配置，再用合成输入复现。不要在配置、示例或日志中放入真实凭据和私聊资料。
+每次调用**限时 5 秒**。历史筛选或规划提示准备失败时停止本次请求。目录筛选失败时跳过对应候选列表。回复处理失败时，宿主不会把未经处理的草稿发出去。交付前会再次核对授权、插件版本和已启用的钩子，停用或重新配置可能使正在处理的回复失效。若出现意外沉默，可先停用相关插件，核对配置，再用合成输入复现。不要在配置、示例或日志中放入真实凭据和私聊资料。
 
 <a id="subscriptions"></a>
 

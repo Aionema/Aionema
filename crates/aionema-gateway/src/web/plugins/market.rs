@@ -103,7 +103,7 @@ pub(super) fn hooks(c: &Connection, life: &str) -> Result<Vec<Install>, HostErro
         "SELECT plugin FROM plugin_installs WHERE life=?1 AND json_extract(record,'$.enabled')=1
          AND EXISTS (SELECT 1 FROM json_each(record,'$.current.package.manifest.capabilities')
          WHERE value IN ('filter_history','before_plan','after_reply','before_send')
-         OR (value='planner_tool' AND json_extract(record,'$.source')='aionema'))
+         OR (value IN ('planner_tool','filter_recall','filter_learning') AND json_extract(record,'$.source')='aionema'))
          ORDER BY plugin",
     )?;
     let mut entries = Vec::new();

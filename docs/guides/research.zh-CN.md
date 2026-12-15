@@ -49,6 +49,21 @@ cargo test --locked -p aionema-gateway --test console participation::
 
 验证写权限时，分别检查同一个 LifeId 的版本、已撤销的登录、活动研究分支和模型在途期间的设置变更。研究会话仍在使用对应授权时，切换到另一个会话也无法修改日常全局节奏。关闭研究模式并刷新后再修改。[管理台用法](chat.zh-CN.md#participation) · [HTTP 合成用例](../../crates/aionema-gateway/tests/participation/mod.rs)
 
+<a id="catalog-filters"></a>
+
+## 区分目录筛选、原文理解和新增学习
+
+以下合成用例从 `alpha.25` 源码运行。网关用例需要可用的 Python 3.10 或更新版本，以实际启动[示例筛选器](plugins.zh-CN.md#catalog-filters)。
+
+```sh
+cargo test --locked --offline -p aionema-runtime --lib filter_projections
+cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::filters
+```
+
+- 把同一个黑话条目加入整理结果。对比筛选器停用和启用时外部模型收到的 `chat.learned`、`consolidated`、`chat.history`。一次筛选同时移除前两处的同一版本，仍可看到获准的原话。研究分支修订提交后，下一轮使用新版本。
+- 分别关闭自动学习和目录推荐，检查收件时与提交时的设置。虚构出处、超出范围和被关闭类别的模型提案不会交给筛选器。原文里明确说出的定义仍由本机按设置学习。
+- 对照管理台的检索保留数、提案保留数、实际写入和投递结果。验证隐藏的表情不能凭历史摘要发出，重启不会丢失策略，擦除移除依赖该消息的学习条目。
+
 <a id="planner-tools"></a>
 
 ## 分开核对工具选择和续答

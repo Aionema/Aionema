@@ -1,4 +1,5 @@
 //! Owner-only local marketplace and synthetic commands. Never refresh the remote index.
+mod filters;
 mod tools;
 
 use super::*;

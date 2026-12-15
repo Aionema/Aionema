@@ -86,7 +86,11 @@ fn process(path: &Path) -> Command {
     command
 }
 
+pub(super) const INVALID_CANDIDATES: HostError =
+    HostError::Bad("请按示例填写候选数组，检索最多 9 项，学习最多 4 项。");
+
 pub(super) struct Invocation<'a> {
+    pub candidates: Option<&'a [commands::Candidate]>,
     pub kind: &'a str,
     pub name: &'a str,
     pub text: &'a str,
@@ -161,7 +165,23 @@ pub(super) fn run(
             request["config"][&field.key] = json!(config[&field.key].as_f64().ok_or(INVALID)?);
         }
     }
-    if hook(call.kind) {
+    if candidate_filter(call.kind) != call.candidates.is_some() {
+        return Err(INVALID_CANDIDATES);
+    }
+    if let Some(items) = call.candidates {
+        let learning = call.kind == "filter_learning";
+        if !manifest.allows(call.kind)
+            || !storage.is_empty()
+            || !call.text.is_empty()
+            || !call.roles.is_empty()
+            || call.group_id.is_some()
+            || items.len() > if learning { 4 } else { 9 }
+            || !items.iter().all(|c| c.valid(learning))
+        {
+            return Err(INVALID_CANDIDATES);
+        }
+        request["hook"] = json!({"candidates":items});
+    } else if hook(call.kind) {
         if !manifest.allows(call.kind)
             || !storage.is_empty()
             || call.roles.len() > 64
@@ -230,11 +250,11 @@ pub(super) fn run(
             && !call.text.is_empty()
             && result.text.trim().is_empty())
         || (call.kind == "filter_history" && !result.text.is_empty())
-        || (call.kind != "filter_history" && !result.omit.is_empty())
-        || result
-            .omit
-            .iter()
-            .any(|&i| call.roles.get(i) != Some(&"assistant"))
+        || (call.candidates.is_some() && (!result.text.is_empty() || !result.logs.is_empty()))
+        || result.omit.iter().any(|&i| match call.candidates {
+            Some(items) => i >= items.len(),
+            None => call.kind != "filter_history" || call.roles.get(i) != Some(&"assistant"),
+        })
         || result.omit.windows(2).any(|p| p[0] >= p[1])
     {
         return Err(INVALID);

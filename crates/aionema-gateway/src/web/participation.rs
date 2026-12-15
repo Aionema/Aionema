@@ -71,6 +71,8 @@ struct Record<'a> {
     tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<ToolDetail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filters: Option<aionema_runtime::store::plugins::FilterReport>,
     #[serde(skip)]
     request_at: Option<i64>,
     #[serde(skip)]
@@ -279,6 +281,9 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             } else {
                 row.at
             };
+            if let Some(stats) = row.filters {
+                records[i].filters = Some(stats);
+            }
             records[i].observe(&row.stage, at);
             continue;
         }
@@ -337,6 +342,7 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             reason: None,
             tokens: None,
             tool: None,
+            filters: None,
             request_at: None,
             outcome_at: row.at,
         });

@@ -44,6 +44,9 @@
 !sdk/python/aionema_plugin/
 !sdk/python/aionema_plugin/__init__.py
 !sdk/python/examples/
+!sdk/python/examples/filters/
+!sdk/python/examples/filters/manifest.json
+!sdk/python/examples/filters/plugin.py
 !sdk/python/examples/units/
 !sdk/python/examples/units/manifest.json
 !sdk/python/examples/units/plugin.py

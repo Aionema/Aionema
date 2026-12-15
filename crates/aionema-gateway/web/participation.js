@@ -464,6 +464,17 @@
         record.tokens != null ? count.format(record.tokens) + " tokens" : "",
       ].filter(Boolean);
       if (metadata.length) summary.append(el("p", metadata.join(" · "), "meta"));
+      if (record.filters) {
+        const parts = [];
+        for (const [key, label] of [["recall", uiText("检索", "Recall")], ["learning", uiText("学习提案", "Proposals")]]) {
+          const stats = record.filters[key];
+          if (!stats) continue;
+          parts.push(label + " · " + (stats.failed
+            ? uiText(`筛选失败，跳过 ${stats.total} 项`, `Filter failed, skipped ${stats.total}`)
+            : uiText(`保留 ${stats.kept}/${stats.total} 项`, `Kept ${stats.kept}/${stats.total}`)));
+        }
+        if (parts.length) summary.append(el("p", parts.join("　"), "meta"));
+      }
       if (record.tool) {
         const { plugin, name, status, calls } = record.tool;
         const details = [

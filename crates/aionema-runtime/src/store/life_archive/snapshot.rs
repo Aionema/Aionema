@@ -157,6 +157,11 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
         }
         require(
             row.personality_version.is_none()
+                && row.filters.is_none_or(|stats| {
+                    ordinary
+                        && stats.valid()
+                        && matches!(row.stage, Stage::Decision { .. } | Stage::Cancelled)
+                })
                 && row.commitments.is_none()
                 && (row.commitment_slot.is_some()
                     == (row.stage == Stage::Observed

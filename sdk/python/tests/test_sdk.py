@@ -16,6 +16,7 @@ SAMPLE = ROOT / "examples" / "starlight"
 HOOKS = ROOT / "examples" / "hooks"
 OBSERVER = ROOT / "examples" / "observer"
 UNITS = ROOT / "examples" / "units"
+FILTERS = ROOT / "examples" / "filters"
 
 
 def hook_request(kind):
@@ -32,7 +33,7 @@ class PluginTests(unittest.TestCase):
         self.assertRegex(__release__, r"^0\.\d+\.\d+-alpha\.\d+$")
         self.assertEqual(self.cli("--version").decode().strip(), __release__)
         self.assertEqual(__version__, __release__.replace("-alpha.", "a"))
-        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS):
+        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS):
             self.assertEqual(json.loads((sample / "manifest.json").read_bytes())["version"], __release__)
         with tempfile.TemporaryDirectory() as temp:
             wheel = build_wheel(temp)
@@ -50,6 +51,58 @@ class PluginTests(unittest.TestCase):
         if not success:
             self.assertEqual(result.stdout, b"")
         return result.stdout
+
+    def test_candidate_filters_can_only_omit_existing_positions(self):
+        item = {"kind": "jargon", "basis": "inference", "label": "Sandbox", "detail": "Temporary"}
+        request = {**hook_request("filter_recall"), "text": "", "hook": {"candidates": [item]}}
+        plugin = Plugin()
+
+        @plugin.hook("filter_recall", "sample")
+        def select(ctx):
+            self.assertEqual(ctx.candidates[0].label, "Sandbox")
+            self.assertEqual((ctx.roles, ctx.text, ctx.group_id), ((), "", None))
+            self.assertFalse(hasattr(ctx.candidates[0], "speaker"))
+            with self.assertRaises(AttributeError):
+                ctx.candidates[0].label = "replacement"
+            with self.assertRaises(PluginError):
+                ctx.storage["label"] = "saved"
+            with self.assertRaises(PluginError):
+                ctx.log("private")
+            return result
+
+        result = HookResult(omit=(0,))
+        self.assertEqual(plugin.invoke(request)["omit"], [0])
+        for option in ({"text": "raw"}, {"storage": {"x": "1"}},
+                       {"hook": {"roles": [], "candidates": [item]}},
+                       {"hook": {"candidates": [item] * 10}},
+                       {"hook": {"candidates": [{**item, "id": "private"}]}}):
+            with self.assertRaises(PluginError):
+                plugin.invoke({**request, **option})
+        for result in (HookResult.block(), "replacement", *(HookResult(omit=indices)
+                       for indices in [(True,), (-1,), (1,), (0, 0), (0.0,)])):
+            with self.assertRaises(PluginError):
+                plugin.invoke(request)
+
+    def test_candidate_cli_keeps_recall_and_learning_separate(self):
+        visible = {"kind": "jargon", "basis": "inference", "label": "Orion", "detail": "tentative"}
+        hidden = {**visible, "label": "Sandbox", "detail": "temporary"}
+        rows = json.dumps([visible, hidden])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "filters.aionema-plugin"
+            self.cli("pack", FILTERS, "-o", path)
+            for stage, omitted in (("filter_recall", 1), ("filter_learning", 0)):
+                reply = json.loads(self.cli("run", path, "--kind", stage, "--candidates", rows))
+                self.assertEqual(reply["omit"], [omitted])
+                self.assertEqual((reply["storage"], reply["logs"], reply["text"]), ({}, [], ""))
+            for group in ([visible] * 5, [{**hidden, "kind": "sticker"}],
+                          [{**hidden, "basis": "observation"}], [{**hidden, "detail": "x"*513}]):
+                self.cli("run", path, "--kind", "filter_learning", "--candidates", json.dumps(group),
+                         success=False)
+            self.cli("run", path, "--kind", "filter_recall", "--text", rows, success=False)
+            m = json.loads(path.read_bytes())
+            m["manifest"]["capabilities"].remove("filter_recall")
+            path.write_text(json.dumps(m), encoding="utf-8")
+            self.cli("check", path, success=False)
 
     def test_scaffold_and_static_packaging_never_import_plugin(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -121,6 +174,11 @@ class PluginTests(unittest.TestCase):
                 path.write_text(json.dumps(package), encoding="utf-8")
                 self.cli("check", path, success=success)
 
+            self.assertEqual(component["argument_example"], {"value": 5, "unit": "km"})
+            for value in (None, [], {"unit": "km"}, {"unit": "km", "value": False}):
+                component["argument_example"] = value
+                check()
+            del component["argument_example"]
             del component["parameters"]
             check()
             component["parameters"] = []
