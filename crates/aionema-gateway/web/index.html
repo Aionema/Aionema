@@ -16,6 +16,7 @@
     />
     <link rel="icon" href="/brand.svg" />
     <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/chat-options.css" />
     <link rel="stylesheet" href="/workspace.css" />
     <link rel="stylesheet" href="/connections.css" />
     <link rel="stylesheet" href="/model-tasks.css" />
@@ -37,6 +38,7 @@
     <script defer src="/connections.js"></script>
     <script defer src="/workspace.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/chat-options.js"></script>
     <script defer src="/plugins.js"></script>
     <script defer src="/archive-review.js"></script>
     <script defer src="/life-archive.js"></script>
@@ -234,6 +236,7 @@
             此副本尚无已登记会话。
           </p>
         </section>
+        <section id="chat-options" class="screen" hidden></section>
         <section id="chat" class="screen" aria-labelledby="room-title">
           <div class="section-head">
             <div>
@@ -242,6 +245,7 @@
             </div>
             <div class="rowhead chat-actions">
               <button id="model-shortcut" class="pill"></button>
+              <button id="room-settings" type="button" data-icon="sliders" aria-label="对话设置">对话设置</button>
               <button id="chat-participation-records" type="button" aria-haspopup="dialog" hidden>发言记录</button>
               <details id="chat-extras">
                 <summary>更多操作</summary>

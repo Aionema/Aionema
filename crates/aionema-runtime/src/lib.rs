@@ -54,6 +54,8 @@ struct Queued {
     #[serde(default, skip_serializing_if = "is_zero_version")]
     learning_version: i64,
     #[serde(default, skip_serializing_if = "is_zero_version")]
+    room_generation: i64,
+    #[serde(default, skip_serializing_if = "is_zero_version")]
     personality_version: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     personality_sources: Vec<String>,
@@ -97,6 +99,8 @@ fn is_zero_version(version: &i64) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subject {
     birth: Birth,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    room_options: Vec<store::options::Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_binding: Option<store::binding::ModelBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +143,7 @@ impl Subject {
     pub fn born(profile: BirthProfile, clock: &impl Clock, gate: Gate) -> Result<Self, Error> {
         Ok(Self {
             grants: None,
+            room_options: vec![],
             model_binding: None,
             personality: None,
             continuation: None,
@@ -207,8 +212,17 @@ impl Subject {
         let disabled_learning = if stage == Stage::Observed {
             self.event(id)
                 .filter(|e| matches!(e.kind, EventKind::Message { .. }))
-                .map(|_| {
+                .map(|event| {
                     let settings = self.library.settings();
+                    if self.learning_paused(&event.scope) {
+                        return vec![
+                            LearnedKind::Expression,
+                            LearnedKind::Jargon,
+                            LearnedKind::Sticker,
+                            LearnedKind::Person,
+                            LearnedKind::Memory,
+                        ];
+                    }
                     [
                         LearnedKind::Expression,
                         LearnedKind::Jargon,
@@ -348,7 +362,7 @@ impl Subject {
                 let relevant = nominate
                     && (external
                         || (self.gate == Gate::Relevant && self.chat_invitation(&event, at)));
-                if !control {
+                if !control && !self.learning_paused(&event.scope) {
                     self.learn_observation(&event, display, media.as_ref(), at);
                 }
                 if nominate {
@@ -482,6 +496,7 @@ impl Subject {
             };
             ChatView {
                 subject_name: self.birth.profile.name.clone(),
+                room_prompt: self.room_prompt(question),
                 tools: vec![],
                 tool_result: None,
                 commitments: self.commitment_context(question, view),
@@ -684,7 +699,9 @@ impl Subject {
             && context.knowledge.is_empty()
             && self.control_feedback(id).is_none()
         {
-            self.apply_hints(&context.question, &learning, at);
+            if !self.learning_paused(&context.question.scope) {
+                self.apply_hints(&context.question, &learning, at);
+            }
             self.save_candidate(&context.question, knowledge);
         }
         let mut allowed = 0;
@@ -746,6 +763,7 @@ impl Subject {
                     burst: None,
                     binding_version: self.model_version(&context.question.scope),
                     learning_version: self.learning_version(),
+                    room_generation: self.room_generation(&context.question.scope),
                     personality_version: self.personality_version(&context.question.scope),
                     personality_sources,
                     plugin_sources: Vec::new(),
@@ -810,6 +828,8 @@ impl Subject {
         if self.event(id).is_none()
             || self.model_version(&queued.action.scope) != queued.binding_version
             || self.learning_version() != queued.learning_version
+            || (self.event(id).is_some_and(store::personality::model_turn)
+                && self.room_generation(&queued.action.scope) != queued.room_generation)
             || self.personality_version(&queued.action.scope) != queued.personality_version
             || (!cfg!(feature = "ethos5m") && !queued.personality_sources.is_empty())
             || self

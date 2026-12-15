@@ -153,7 +153,7 @@ struct Rules {
 }
 
 impl Policy {
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         self.burst_wait_ms <= 3_000
             && self.group_interval_seconds <= 3_600
             && self.direct_interval_seconds <= 3_600
@@ -215,7 +215,7 @@ impl Control {
         self.pauses.iter().find(|p| p.scope == *scope)
     }
 
-    fn policy(&self) -> Policy {
+    pub(super) fn policy(&self) -> Policy {
         self.settings.as_ref().map(|s| s.policy).unwrap_or_default()
     }
 
@@ -230,12 +230,32 @@ impl Control {
         self.changed[Kind::unsolicited(scope) as usize]
             .max(self.pause(scope).map_or(0, |p| p.revision))
     }
+}
+
+impl Snapshot {
+    fn room_rules(&self, scope: &Scope, kind: Kind) -> Rules {
+        let effective = self.room_policy(scope);
+        let mut rules = Policy {
+            group_mode: effective.mode,
+            group_interval_seconds: effective.interval_seconds,
+            direct_interval_seconds: effective.interval_seconds,
+            burst_wait_ms: effective.burst_wait_ms,
+            group_daily_limit: effective.group_daily_limit,
+            quiet: effective.quiet,
+        }
+        .rules(kind);
+        if kind == Kind::Direct && effective.mode == GroupMode::Silent {
+            rules.blocked = Some(Reason::GroupSilent);
+        }
+        rules
+    }
 
     pub(super) fn timers_allowed(&self, scope: &Scope, at: i64) -> bool {
-        let rules = self.policy().rules(Kind::unsolicited(scope));
+        let rules = self.room_rules(scope, Kind::unsolicited(scope));
         rules.blocked.is_none()
             && rules.quiet_until(at).is_none()
             && self
+                .participation
                 .pause(scope)
                 .and_then(|p| p.until)
                 .is_none_or(|end| at >= end)
@@ -395,7 +415,7 @@ impl Snapshot {
 
     fn status_for_grant(&self, grant: &aionema_life::Grant, now: i64, usage: Usage) -> Status {
         let scope = &grant.scope;
-        let rules = self.participation.policy().rules(Kind::unsolicited(scope));
+        let rules = self.room_rules(scope, Kind::unsolicited(scope));
         let mut status = self.reply_status(scope, now, rules, usage);
         if !grant.can_send {
             status.reason = Some(Reason::SendDenied);
@@ -455,7 +475,7 @@ impl Snapshot {
         let id = queued.action.question.as_str();
         let event = self.event(id)?;
         let kind = Kind::of(event)?;
-        let rules = self.participation.policy().rules(kind);
+        let rules = self.room_rules(&event.scope, kind);
         let scope = &event.scope;
         let usage = if rules.limit > 0 || rules.interval_ms > 0 {
             self.reply_usage(scope, now, Some(id))
@@ -466,7 +486,7 @@ impl Snapshot {
             return Some(reason);
         }
         let revision = self.participation.observation_revision(event);
-        if revision != 0 {
+        if revision != 0 || self.subject.room_generation(scope) > 0 {
             let Some(seen) = self
                 .trace()
                 .iter()
@@ -498,8 +518,8 @@ impl Ledger {
     pub(super) fn participation_only(db: &Connection, revision: i64) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM journal WHERE revision=?1) AND
-             NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6))",
-            params![revision, OPERATION, PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, initiative::DISMISS],
+             NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7))",
+            params![revision, OPERATION, PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, initiative::DISMISS,options::OPERATION],
             |r| r.get(0),
         )?)
     }

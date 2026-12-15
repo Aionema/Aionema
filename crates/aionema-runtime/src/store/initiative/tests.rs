@@ -1263,3 +1263,40 @@ mod commitments {
         assert!(claim(&mut db, &scope, 60_010).is_none());
     }
 }
+
+#[test]
+fn room_options_are_applied_to_initiatives_and_fence_a_replaced_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, life, _) = open(&dir.path().join("life"), false);
+    let scope = room("first");
+    enable(&mut db, life);
+    let change = |version, prompt: &str| options::Update {
+        life,
+        version,
+        source_version: 0,
+        options: options::Options {
+            prompt: prompt.into(),
+            history_limit: Some(1),
+            ..Default::default()
+        },
+    };
+    db.set_room_options(
+        &owner(),
+        &scope,
+        change(0, "Use short follow-ups"),
+        &Timestamp(1),
+    )
+    .unwrap();
+    plan(&mut db, &scope, "older", 1, Choice::Wait);
+    plan(&mut db, &scope, "watch", 2, Choice::Wait);
+    let id = claim(&mut db, &scope, 1002).unwrap();
+    let state = db.snapshot().unwrap();
+    let chat = state.subject.context(&id, 1002).chat.unwrap();
+    assert_eq!(chat.room_prompt, "Use short follow-ups");
+    assert_eq!(chat.history.len(), 1);
+    assert_eq!(chat.referenced.unwrap().event, "watch");
+    assert!(state.initiative_valid(&id, 1002));
+    db.set_room_options(&owner(), &scope, change(1, ""), &Timestamp(1002))
+        .unwrap();
+    assert!(!db.snapshot().unwrap().initiative_valid(&id, 1002));
+}

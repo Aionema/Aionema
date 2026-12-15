@@ -1,0 +1,583 @@
+"use strict";
+
+window.chatOptions = (() => {
+  const t = window.uiText;
+  const page = document.getElementById("chat-options");
+  const names = {
+    overview: t("概览", "Overview"),
+    replies: t("回复节奏", "Replies"),
+    learning: t("自动学习", "Learning"),
+  };
+  const platforms = { onebot: "QQ", telegram: "Telegram", console: t("管理台", "Console"), bridge: t("适配器", "Bridge") };
+  const access = {
+    active: t("正常收发", "Send and receive"),
+    receive_only: t("只收消息", "Receive only"),
+    disabled: t("停收停发", "Paused"),
+  };
+  const modes = {
+    open: t("允许自动回复", "Allow automatic replies"),
+    addressed: t("仅被点名或引用时回复", "Only when addressed or quoted"),
+    silent: t("暂停自动回复", "Mute automatic replies"),
+  };
+  const blank = () => ({
+    alias: "", pinned: false, prompt: "", history_limit: null, mode: null, interval_seconds: null,
+    burst_wait_ms: null, group_daily_limit: null, quiet_mode: "inherit", quiet: null, pause_learning: false,
+  });
+  const stamp = (value) => String(value).padStart(2, "0");
+  const clock = (minute) => stamp(Math.floor(minute / 60)) + ":" + stamp(minute % 60);
+  const zone = (minutes) => minutes === 0 ? "UTC" : "UTC" + (minutes < 0 ? "−" : "+") + clock(Math.abs(minutes));
+  const minutes = (input) => input.valueAsNumber / 60000;
+  const localOffset = () => Math.min(840, Math.max(-720, -new Date().getTimezoneOffset()));
+  const zero = t("关闭", "Off");
+  const seconds = (value) => value ? value + " s" : zero;
+  const milliseconds = (value) => value ? value + " ms" : zero;
+  const quota = (value) => value ? String(value) : t("不限", "Unlimited");
+  const historySize = (value) => value ? value + t(" 条", value === 1 ? " line" : " lines") : zero;
+  function quietText(quiet) {
+    if (!quiet) return zero;
+    const { start_minute: start, end_minute: end, offset_minutes: offset } = quiet;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start === end)
+      return t("请核对时间", "Check times");
+    return clock(start) + " – " + clock(end) + (end < start ? t(" 次日", " next day") : "") + " · " + zone(offset);
+  }
+  let current = null;
+  function active(s) {
+    return current === s && store.view === "chat-options" && !page.hidden && !$("workspace").hidden &&
+      s.life === $("life-id").textContent && s.operator === $("operator").textContent &&
+      store.room === s.room.id && store.rooms.includes(s.room) && !s.controller.signal.aborted;
+  }
+  function editable(s) {
+    return active(s) && !s.stale && !store.continuity && store.research?.mode !== "experiment" &&
+      store.lifecycle === "active" && store.dailyReady && s.room.mode !== "disabled" && !s.room.updatingAccess;
+  }
+  function close() {
+    current?.controller.abort();
+    current = null;
+    page.removeAttribute("aria-busy");
+    page.replaceChildren();
+  }
+  function open(id) {
+    if (id && store.room === id) navigate("chat-options");
+  }
+  function note(s, text = "", error = false) {
+    s.notice.textContent = text;
+    s.notice.hidden = !text;
+    s.notice.classList.toggle("feedback", error);
+    if (error) s.notice.focus();
+  }
+  function action(s, id, label, run, cls) {
+    const node = button(label, () => {
+      if (active(s) && !s.saving && !node.disabled && node.isConnected) return run();
+    }, cls);
+    node.id = "chat-options-" + id;
+    return node;
+  }
+  function heading(s) {
+    const room = s.room, scope = room.scope;
+    const header = el("header", undefined, "chat-options-heading");
+    const nav = el("div", undefined, "chat-options-actions");
+    s.back = action(s, "back", t("← 返回对话", "← Back to chat"), async () => {
+      const room = s.room.id;
+      navigate("chat");
+      if (store.room !== room || store.view !== "chat") return;
+      $("main").focus();
+      if (s.saved) {
+        try { await reload(); }
+        catch (error) {
+          if (store.room === room && store.view === "chat" && !$("workspace").hidden)
+            status(uiError(error.message));
+        }
+      }
+    }, "quiet");
+    nav.append(s.back);
+    const flag = el("span", access[room.mode] || access.disabled, "chat-options-access");
+    flag.dataset.mode = room.mode;
+    nav.append(flag);
+    if (!store.continuity && store.research?.mode !== "experiment") {
+      s.access = action(s, "access", t("来源权限", "Source access"), () => {
+        store.restoredSource = room.id;
+        navigate("source-access");
+      }, "quiet");
+      nav.append(s.access);
+    }
+    const identity = [
+      platforms[scope.platform] || scope.platform, scope.account,
+      s.group ? t("群聊", "Group") : t("私聊", "Direct"), scope.conversation,
+      scope.topic ? t("话题 ", "Topic ") + scope.topic : "",
+    ].filter(Boolean);
+    s.title = el("h1");
+    s.title.id = "chat-options-title";
+    s.title.tabIndex = -1;
+    s.title.textContent = window.chatRail.label(room);
+    header.append(nav, s.title, el("p", identity.join(" · "), "small"));
+    page.setAttribute("aria-labelledby", s.title.id);
+    return header;
+  }
+  function field(s, section, key, title, type = "text", hint = "") {
+    const row = el("div", undefined, "chat-option-field");
+    const label = el("label", title);
+    const input = el(["select", "textarea"].includes(type) ? type : "input");
+    input.id = "chat-options-" + key.replaceAll("_", "-");
+    input.autocomplete = "off";
+    label.htmlFor = input.id;
+    if (type !== "select" && type !== "textarea") input.type = type;
+    if (type === "checkbox") {
+      input.setAttribute("role", "switch");
+      label.prepend(input);
+      row.classList.add("chat-option-switch");
+      row.append(label);
+    } else row.append(label, input);
+    if (hint) {
+      const help = el("p", hint, "small");
+      help.id = input.id + "-hint";
+      input.setAttribute("aria-describedby", help.id);
+      row.append(help);
+    }
+    s.fields[key] = input;
+    section.append(row);
+    return input;
+  }
+  function numberField(s, section, key, label, max, format) {
+    const value = format(s.data.defaults[key]);
+    const input = field(s, section, key, label, "number",
+      t("主体默认 · ", "Life default · ") + value + "   ·   0 – " + max);
+    input.min = 0;
+    input.max = max;
+    input.step = 1;
+    input.inputMode = "numeric";
+    input.placeholder = t("跟随主体 · ", "Inherit · ") + value;
+    return input;
+  }
+  function overview(s, section) {
+    const scope = s.room.scope;
+    const alias = field(s, section, "alias", t("会话标题", "Chat title"), "text",
+      t("只在管理台显示，最多 64 个字符。", "Shown only in the console. Up to 64 characters."));
+    alias.placeholder = [scope.conversation, scope.topic].filter(Boolean).join(" / ");
+    field(s, section, "pinned", t("置顶此会话", "Pin this chat"), "checkbox");
+    const prompt = field(s, section, "prompt", t("专属提示词", "Chat instructions"), "textarea",
+      t("按本会话的授权发送给模型，用于调整表达和互动方式。所有会话共用同一个人格。",
+        "Sent to the model under this chat’s permissions to guide style and interaction. All chats share one personality."));
+    prompt.rows = 5;
+    prompt.spellcheck = false;
+    prompt.placeholder = t("例如，讨论项目时先给出结论，再列出下一步。", "For project discussions, start with the conclusion and list the next steps.");
+    s.count = el("span", undefined, "chat-options-count small");
+    prompt.parentElement.querySelector("label").append(s.count);
+    numberField(s, section, "history_limit", t("近期上下文（条）", "Recent context (lines)"), 12, historySize);
+    section.append(el("p", t(
+      "留空跟随主体。填 0 可在规划时省略近期消息和引用链，原有记录仍保留。",
+      "Leave blank to follow the Life. Zero omits recent messages and quoted threads during planning. Existing records stay intact.",
+    ), "small"));
+  }
+  function replies(s, section) {
+    const mode = field(s, section, "mode", t("参与方式", "Participation"), "select");
+    mode.append(new Option(t("跟随主体 · ", "Inherit · ") + modes[s.data.defaults.mode], ""));
+    for (const [value, label] of Object.entries(modes))
+      if (value !== "addressed" || s.group) mode.append(new Option(label, value));
+    const grid = el("div", undefined, "chat-option-pair");
+    numberField(s, grid, "burst_wait_ms", t("等待后续消息（毫秒）", "Follow-up wait (ms)"), 3000, milliseconds);
+    numberField(s, grid, "interval_seconds", s.group
+      ? t("主动接话间隔（秒）", "Unprompted reply interval (s)")
+      : t("回复间隔（秒）", "Reply interval (s)"), 3600, seconds);
+    section.append(grid);
+    if (s.group)
+      numberField(s, section, "group_daily_limit", t("每日主动接话上限", "Daily unprompted reply limit"), 10000, quota);
+    section.append(el("p", s.group ? t(
+      "留空跟随主体，填 0 关闭该限制。被点名或被引用时跳过间隔和次数上限。各话题合计，按 UTC 日期计数。",
+      "Leave blank to inherit. Zero removes that limit. Mentions and quotes bypass the interval and daily cap. Counts span topics and reset at midnight UTC.",
+    ) : t("留空跟随主体，填 0 关闭等待或间隔。", "Leave blank to inherit. Zero turns off the wait or interval."), "small"));
+    const quiet = field(s, section, "quiet_mode", t("安静时段", "Quiet hours"), "select");
+    quiet.append(new Option(t("跟随主体 · ", "Inherit · ") + quietText(s.data.defaults.quiet), "inherit"),
+      new Option(t("关闭安静时段", "Off"), "off"), new Option(t("自定义时段", "Custom hours"), "custom"));
+    const custom = s.custom = el("div", undefined, "chat-options-custom");
+    const times = el("div", undefined, "chat-option-pair");
+    for (const [name, title] of [["start", t("开始", "Start")], ["end", t("结束", "End")]]) {
+      const input = field(s, times, name, title, "time");
+      input.required = true;
+      input.step = 60;
+    }
+    custom.append(times);
+    field(s, custom, "offset", t("固定时区", "Fixed UTC offset"), "select",
+      t("按固定时差计算，不随夏令时变化。", "This UTC offset stays fixed through daylight saving changes."));
+    if (s.group) field(s, custom, "mentions", t("安静时段内允许回复点名和引用", "Allow replies to mentions and quotes during quiet hours"), "checkbox");
+    s.chart = el("div", undefined, "chat-options-timeline");
+    section.append(custom, s.chart, el("p", t(
+      "节奏限制自动发言。模型仍可规划并产生费用，显式命令另行处理。",
+      "Pacing limits automatic replies. Planning can still incur charges. Explicit commands are handled separately.",
+    ), "small"));
+  }
+  function learning(s, section) {
+    field(s, section, "pause_learning", t("暂停本会话的自动学习", "Pause automatic learning in this chat"), "checkbox",
+      t("暂停后，新消息不再自动生成表达、黑话、表情包、人物或记忆条目。收件和已有资料仍按来源权限处理。",
+        "New messages stop creating expression, slang, sticker, person and memory entries automatically. Source permissions still govern incoming messages and existing records."));
+    section.append(el("h3", t("主体学习设置", "Life-wide learning settings")),
+      el("p", t("取消暂停后继续使用主体规则。此处的开关不会改变回复推荐。",
+        "Resuming uses the Life’s rules. Pausing here leaves suggestions for replies unchanged."), "small"));
+    const global = s.learning = el("div", undefined, "chat-options-learning");
+    global.setAttribute("role", "status");
+    section.append(global);
+    global.textContent = t("正在读取主体设置…", "Loading Life-wide settings…");
+    request("/api/learning-settings", "GET", undefined, s.controller.signal)
+      .then((response) => response.json())
+      .then((data) => {
+        if (!active(s) || s.learning !== global) return;
+        if (data.life !== s.life) throw new Error();
+        const table = el("table");
+        const headers = el("tr");
+        for (const label of [t("类别", "Category"), t("自动学习", "Auto-learn"), t("回复推荐", "Suggest")]) {
+          const th = el("th", label);
+          th.scope = "col";
+          headers.append(th);
+        }
+        const head = el("thead"), body = el("tbody");
+        head.append(headers);
+        for (const [kind, label] of [["expression", t("表达", "Expressions")], ["jargon", t("黑话", "Slang")],
+            ["sticker", t("表情包", "Stickers")]]) {
+          const row = el("tr");
+          const name = el("th", label);
+          name.scope = "row";
+          row.append(name);
+          for (const key of ["learn", "use"]) row.append(el("td", data.settings[kind][key] ? t("开启", "On") : zero));
+          body.append(row);
+        }
+        table.append(head, body);
+        global.replaceChildren(table);
+      })
+      .catch(() => {
+        if (active(s) && s.learning === global)
+          global.textContent = t("暂时无法读取主体学习设置。", "Life-wide learning settings are unavailable.");
+      });
+  }
+  function timeline(s, quiet) {
+    const box = s.chart;
+    box.replaceChildren();
+    box.hidden = !quiet;
+    if (!quiet) return;
+    const { start_minute: start, end_minute: end } = quiet;
+    box.append(el("strong", quietText(quiet)));
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start === end) return;
+    const track = el("div", undefined, "chat-options-track");
+    track.setAttribute("aria-hidden", "true");
+    for (const [a, b] of start < end ? [[start, end]] : [[0, end], [start, 1440]]) {
+      if (a === b) continue;
+      const span = el("span");
+      span.style.left = a / 1440 * 100 + "%";
+      span.style.width = (b - a) / 1440 * 100 + "%";
+      track.append(span);
+    }
+    const ticks = el("div", undefined, "chat-options-ticks");
+    ticks.setAttribute("aria-hidden", "true");
+    for (const label of ["00", "06", "12", "18", "24"]) ticks.append(el("span", label));
+    box.append(track, ticks);
+    if (s.group && quiet.allow_mentions)
+      box.append(el("p", t("点名和引用不受此时段限制。", "Mentions and quotes bypass this time window."), "small"));
+  }
+  function populate(s, options) {
+    const f = s.fields;
+    for (const key of ["alias", "prompt", "history_limit", "mode", "interval_seconds", "burst_wait_ms", "group_daily_limit"])
+      if (f[key]) f[key].value = options[key] ?? "";
+    f.pinned.checked = options.pinned;
+    f.pause_learning.checked = options.pause_learning;
+    f.quiet_mode.value = options.quiet_mode;
+    const quiet = options.quiet || s.data.defaults.quiet;
+    f.start.value = clock(quiet?.start_minute ?? 1320);
+    f.end.value = clock(quiet?.end_minute ?? 480);
+    const offset = quiet?.offset_minutes ?? localOffset();
+    const offsets = Array.from({ length: 105 }, (_, index) => index * 15 - 720);
+    if (!offsets.includes(offset)) offsets.push(offset);
+    f.offset.replaceChildren(...offsets.sort((a, b) => a - b).map((value) => new Option(zone(value), String(value))));
+    f.offset.value = String(offset);
+    if (s.group) f.mentions.checked = quiet?.allow_mentions ?? true;
+    update(s);
+  }
+  function draft(s) {
+    const f = s.fields;
+    const numeric = (key) => f[key]?.value ? f[key].valueAsNumber : null;
+    const prior = s.data.options.quiet;
+    return {
+      alias: f.alias.value, pinned: f.pinned.checked, prompt: f.prompt.value,
+      history_limit: numeric("history_limit"), mode: f.mode.value || null,
+      interval_seconds: numeric("interval_seconds"), burst_wait_ms: numeric("burst_wait_ms"),
+      group_daily_limit: s.group ? numeric("group_daily_limit") : null,
+      quiet_mode: f.quiet_mode.value,
+      quiet: f.quiet_mode.value === "custom" ? {
+        start_minute: minutes(f.start), end_minute: minutes(f.end), offset_minutes: Number(f.offset.value),
+        groups_only: s.group && (prior?.groups_only ?? true),
+        allow_mentions: s.group ? f.mentions.checked : (prior?.allow_mentions ?? false),
+      } : null,
+      pause_learning: f.pause_learning.checked,
+    };
+  }
+  function differs(candidate, saved, key) {
+    const a = candidate[key], b = saved[key];
+    return key === "quiet" && a && b ? Object.keys(a).some((k) => a[k] !== b[k]) : a !== b;
+  }
+  function preview(s, options, changed) {
+    const defaults = s.data.defaults;
+    const current = changed ? Object.fromEntries(Object.keys(defaults).map((key) =>
+      [key, options[key] ?? defaults[key]])) : s.data.effective;
+    const quiet = options.quiet_mode === "inherit" ? defaults.quiet : options.quiet;
+    const rows = el("dl");
+    const add = (name, value, inherited) => {
+      const row = el("div");
+      const title = el("dt", name);
+      title.append(el("small", inherited ? t("跟随主体", "Inherited") : t("本会话", "This chat")));
+      row.append(title, el("dd", value));
+      rows.append(row);
+    };
+    add(t("上下文", "Context"), historySize(current.history_limit), options.history_limit == null);
+    add(t("参与方式", "Participation"), modes[current.mode], !options.mode);
+    add(t("等待", "Wait"), milliseconds(current.burst_wait_ms), options.burst_wait_ms == null);
+    add(t("间隔", "Interval"), seconds(current.interval_seconds), options.interval_seconds == null);
+    if (s.group) add(t("每日上限", "Daily cap"), quota(current.group_daily_limit), options.group_daily_limit == null);
+    add(t("安静时段", "Quiet hours"), quietText(quiet), options.quiet_mode === "inherit");
+    add(t("自动学习", "Automatic learning"), options.pause_learning ? t("已暂停", "Paused")
+      : t("按主体设置", "Life settings"), !options.pause_learning);
+    s.summary.replaceChildren(el("h2", changed ? t("保存后", "After saving") : t("当前生效", "In effect")), rows);
+    if (s.data.updated_at != null)
+      s.summary.append(el("p", [s.data.operator, new Date(s.data.updated_at).toLocaleString(uiLocale())]
+        .filter(Boolean).join(" · "), "small"));
+    timeline(s, quiet);
+  }
+  function update(s) {
+    const f = s.fields;
+    const options = draft(s);
+    const changed = Object.keys(options).filter((key) => differs(options, s.data.options, key));
+    const defaults = blank();
+    s.dirty = !!changed.length;
+    const length = Array.from(options.prompt).length;
+    s.count.textContent = length + " / 2000";
+    f.alias.setCustomValidity(Array.from(options.alias).length > 64 || /\p{Cc}/u.test(options.alias)
+      ? t("标题最多 64 个字符，不能包含控制字符。", "Use up to 64 characters without control characters.") : "");
+    f.prompt.setCustomValidity(length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(options.prompt)
+      ? t("提示词最多 2000 个字符，控制字符只允许制表符和换行。",
+        "Use up to 2,000 characters. Only tabs and line breaks are allowed as control characters.") : "");
+    const custom = options.quiet_mode === "custom";
+    s.custom.hidden = !custom;
+    for (const input of [f.start, f.end, f.offset, f.mentions]) if (input) input.disabled = !custom;
+    f.end.setCustomValidity(custom && minutes(f.start) === minutes(f.end)
+      ? t("开始和结束时间需要不同。", "Choose different start and end times.") : "");
+    const locked = !editable(s) || s.saving;
+    s.controls.disabled = locked;
+    s.save.disabled = s.undo.disabled = locked || !s.dirty;
+    s.reset.disabled = locked || !Object.keys(options).some((key) => differs(options, defaults, key));
+    s.impact.hidden = !changed.some((key) => key !== "alias" && key !== "pinned");
+    preview(s, options, s.dirty);
+  }
+  function show(s, key) {
+    for (const [name, tab] of Object.entries(s.tabs)) {
+      tab.setAttribute("aria-pressed", String(key === name));
+      s.sections[name].hidden = key !== name;
+    }
+  }
+  function editor(s) {
+    const form = el("form", undefined, "chat-options-form");
+    form.autocomplete = "off";
+    form.noValidate = true;
+    const nav = el("div", undefined, "chat-options-nav");
+    nav.setAttribute("role", "group");
+    nav.setAttribute("aria-label", t("对话设置", "Chat settings"));
+    const grid = el("div", undefined, "chat-options-layout");
+    s.controls = el("fieldset", undefined, "chat-options-controls");
+    s.controls.append(el("legend", t("本会话设置", "Settings for this chat"), "sr"));
+    s.sections = {};
+    s.tabs = {};
+    s.fields = {};
+    for (const [key, build] of Object.entries({ overview, replies, learning })) {
+      const section = s.sections[key] = el("section", undefined, "chat-options-section");
+      section.id = "chat-options-" + key;
+      section.dataset.section = key;
+      const tab = s.tabs[key] = action(s, "tab-" + key, names[key], () => show(s, key));
+      tab.setAttribute("aria-controls", section.id);
+      section.setAttribute("aria-labelledby", tab.id);
+      nav.append(tab);
+      build(s, section);
+      s.controls.append(section);
+    }
+    s.summary = el("aside", undefined, "chat-options-summary");
+    grid.append(s.controls, s.summary);
+    const footer = el("footer", undefined, "chat-options-footer");
+    s.impact = el("p", t(
+      "保存行为设置会取消本会话尚未发送的普通回复草稿。",
+      "Saving behavior changes discards pending automatic replies in this chat.",
+    ), "small");
+    const actions = el("div", undefined, "chat-options-actions");
+    s.reset = action(s, "defaults", t("恢复默认", "Restore defaults"), () => {
+      populate(s, blank());
+      note(s, t("已选默认值。保存将清除本会话标题、置顶、专属提示词和其他覆盖设置。",
+        "Defaults selected. Saving removes this chat’s custom title, pin, instructions and overrides."));
+    }, "quiet");
+    s.undo = action(s, "undo", t("撤销修改", "Undo changes"), () => {
+      populate(s, s.data.options);
+      note(s, t("已还原上次保存的内容。", "Restored the saved settings."));
+    });
+    s.save = el("button", t("保存设置", "Save changes"), "primary");
+    s.save.id = "chat-options-save";
+    s.save.type = "submit";
+    actions.append(s.reset, s.undo, s.save);
+    footer.append(s.impact, actions);
+    footer.hidden = !editable(s);
+    form.append(nav, grid, footer);
+    form.oninput = form.onchange = () => {
+      if (!active(s) || s.saving || s.stale) return;
+      note(s);
+      update(s);
+    };
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (!editable(s) || s.saving || !s.dirty) return;
+      for (const input of Object.values(s.fields)) {
+        if (input.disabled || input.checkValidity()) continue;
+        show(s, input.closest("[data-section]").dataset.section);
+        input.focus();
+        input.reportValidity();
+        return;
+      }
+      return save(s);
+    };
+    s.body.replaceChildren(form);
+    show(s, "overview");
+    populate(s, s.data.options);
+  }
+  function accept(s, data) {
+    if (data.life !== s.life || data.room !== s.room.id || data.source_version !== s.room.version ||
+        !Number.isSafeInteger(data.version) || data.version < (s.data?.version ?? 0))
+      throw Object.assign(new Error(), { status: 409 });
+    s.data = data;
+    const { alias, pinned } = data.options;
+    if (alias !== s.room.alias || pinned !== s.room.pinned) {
+      Object.assign(s.room, { alias, pinned });
+      renderRoomOptions();
+    }
+    s.title.textContent = window.chatRail.label(s.room);
+    $("room-title").textContent = s.title.textContent;
+  }
+  function failure(s, error) {
+    if (!active(s)) return;
+    if (s.readOnly && (error.status === 403 || error.status === 409)) {
+      note(s, t("当前实验无法读取主线设置。退出实验后可重新读取。",
+        "Mainline settings are unavailable during this experiment. Refresh after exiting it."), true);
+    } else if (error.status === 409) {
+      s.stale = true;
+      note(s, t("会话设置或来源权限已变化。请重新读取后再修改。",
+        "Chat settings or source access changed. Refresh before editing."), true);
+    } else {
+      const invalid = error.message === "invalid conversation options";
+      note(s, invalid ? t("请核对提示词、时间和数值范围。", "Check the instructions, times and numeric limits.")
+        : uiError(error.message), true);
+    }
+    if (!s.data || error.status === 403 || error.status === 404) {
+      s.stale = true;
+      s.body.replaceChildren();
+    }
+    s.refresh.hidden = !s.stale;
+  }
+  async function save(s) {
+    if (!editable(s) || !s.data || s.saving) return;
+    if (s.room.version !== s.data.source_version) {
+      failure(s, { status: 409 });
+      update(s);
+      return;
+    }
+    const body = { life: s.life, version: s.data.version, source_version: s.data.source_version, options: draft(s) };
+    s.saving = true;
+    s.back.disabled = true;
+    if (s.access) s.access.disabled = true;
+    page.setAttribute("aria-busy", "true");
+    note(s, t("正在保存…", "Saving…"));
+    update(s);
+    try {
+      const response = await request(s.path, "POST", body, s.controller.signal);
+      const data = await response.json();
+      if (!active(s)) return;
+      accept(s, data);
+      s.saved = true;
+      if (store.burstWaitMs !== data.effective.burst_wait_ms)
+        applyBurstSetting(data.effective.burst_wait_ms);
+      populate(s, data.options);
+      note(s, t("已保存本会话的设置。", "Chat settings saved."));
+    } catch (error) {
+      failure(s, error);
+    } finally {
+      if (active(s)) {
+        s.saving = false;
+        s.back.disabled = false;
+        if (s.access) s.access.disabled = false;
+        page.removeAttribute("aria-busy");
+        update(s);
+        if (!s.stale) s.notice.focus();
+      }
+    }
+  }
+  async function load(s) {
+    note(s, t("正在读取对话设置…", "Loading chat settings…"));
+    s.refresh.hidden = true;
+    page.setAttribute("aria-busy", "true");
+    try {
+      const response = await request(s.path, "GET", undefined, s.controller.signal);
+      const data = await response.json();
+      if (!active(s)) return;
+      accept(s, data);
+      editor(s);
+      note(s);
+    } catch (error) {
+      failure(s, error);
+    } finally {
+      if (active(s)) page.removeAttribute("aria-busy");
+    }
+  }
+  function render() {
+    if (store.view !== "chat-options" || page.hidden || $("workspace").hidden) return close();
+    const room = store.rooms.find((value) => value.id === store.room);
+    if (current && active(current) && current.room === room && current.data?.source_version === room.version &&
+        current.readOnly === !editable(current) && !current.stale) return;
+    close();
+    if (!room) {
+      page.append(el("p", t("请先选择会话。", "Select a chat first.")),
+        button(t("返回对话", "Back to chat"), () => navigate("chat")));
+      return;
+    }
+    const s = current = {
+      room, group: room.scope.audience === "group",
+      life: $("life-id").textContent, operator: $("operator").textContent,
+      path: "/api/rooms/" + encodeURIComponent(room.id) + "/options",
+      body: el("div"), notice: el("p", undefined, "chat-options-notice"),
+      controller: new AbortController(),
+    };
+    s.notice.setAttribute("role", "status");
+    s.notice.tabIndex = -1;
+    s.refresh = action(s, "refresh", t("重新读取", "Refresh"), async () => {
+      s.refresh.disabled = true;
+      try {
+        await reload();
+        if (active(s)) {
+          close();
+          render();
+        }
+      } catch (error) {
+        if (active(s)) {
+          s.refresh.disabled = false;
+          note(s, uiError(error.message), true);
+        }
+      }
+    });
+    s.refresh.hidden = true;
+    s.readOnly = !editable(s);
+    page.append(heading(s), s.notice, s.refresh, s.body);
+    s.title.focus();
+    if (store.continuity || room.mode === "disabled" || store.lifecycle !== "active" || !store.dailyReady) {
+      note(s, store.continuity ? t("离线影子仅供查阅。", "Offline shadows are read-only.")
+        : room.mode === "disabled" ? t("本会话已暂停收发。恢复来源权限后可设置。", "This source is paused. Restore source access to edit settings.")
+        : t("主体运行时可设置对话。", "Chat settings are available when the Life is active."));
+      return;
+    }
+    if (s.readOnly) s.notice.before(el("p", t("实验期间仅供查阅。", "Settings are read-only during an experiment."), "small"));
+    if (room.mode === "receive_only") s.notice.before(el("p", t(
+      "本会话只收消息。回复设置将在恢复收发后生效。",
+      "This chat only receives messages. Reply settings apply when sending resumes.",
+    ), "small"));
+    return load(s);
+  }
+  document.addEventListener("aionema-session-ended", close);
+  window.addEventListener("pagehide", close);
+  return { open, render, close };
+})();

@@ -51,6 +51,7 @@ impl Subject {
                 .map(|(id, p)| p.view(&event.scope.audience, id)),
             chat: Some(ChatView {
                 subject_name: self.birth.profile.name.clone(),
+                room_prompt: self.room_prompt(event),
                 tools: vec![],
                 tool_result: None,
                 commitments,

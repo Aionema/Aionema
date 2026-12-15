@@ -842,3 +842,99 @@ fn burst_wait_sends_only_one_signed_onebot_reply() {
     });
     assert_eq!(sends, 1);
 }
+
+#[test]
+fn room_options_are_scoped_in_live_requests_and_can_return_to_inheritance() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let info = host.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    let second = host
+        .post("/api/rooms", json!({"conversation":"Mira","direct":true}))
+        .json::<Value>()
+        .unwrap();
+    let direct = second["id"].as_str().unwrap();
+    let path = format!("/api/rooms/{room}/options");
+    let request = |read: &Value, values: Value| {
+        json!({
+            "life":info["life"],"version":read["version"],"source_version":read["source_version"],"options":values
+        })
+    };
+    let before = host
+        .get(&path)
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(before["effective"]["history_limit"], 12);
+    let update = request(
+        &before,
+        json!({
+            "alias":"Library desk","pinned":true,"prompt":"Use the local atlas vocabulary.",
+            "history_limit":0,"burst_wait_ms":15, "pause_learning":true
+        }),
+    );
+    let edited = host
+        .post(&path, update.clone())
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(host.post(&path, update).status(), 409);
+    assert_eq!(edited["effective"]["burst_wait_ms"], 15);
+    let current = host.info();
+    let row = current["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == room)
+        .unwrap();
+    assert_eq!(row["alias"], "Library desk");
+    assert_eq!(row["pinned"], true);
+    assert!(!current.to_string().contains("local atlas vocabulary"));
+    let messages = host
+        .get(&format!("/api/rooms/{room}/messages?after="))
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(messages["burst_wait_ms"], 15);
+    let planner = crate::bindings::Endpoint::scripted("planner", vec![], vec![]);
+    planner.install(&host, "planner");
+    crate::bindings::activate_initial(&host, room, "planner");
+    host.send(room, "local", "Skyglass means violet tide.", None);
+    let sent = planner.last_chat_context();
+    assert_eq!(
+        sent["chat"]["room_prompt"],
+        "Use the local atlas vocabulary."
+    );
+    assert!(!sent.to_string().contains("Library desk"));
+    assert!(host.catalog(room).is_empty());
+    host.send(direct, "different", "Hello", None);
+    assert!(
+        planner.last_chat_context()["chat"]
+            .get("room_prompt")
+            .is_none()
+    );
+    drop(host);
+    let host = Host::start(dir.path());
+    let saved = host
+        .get(&path)
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(saved["options"], edited["options"]);
+    let reset = host
+        .post(&path, request(&saved, json!({})))
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(reset["effective"], reset["defaults"]);
+    assert_eq!(reset["options"]["prompt"], "");
+    host.send(room, "reset", "Hi", None);
+    assert!(
+        planner.last_chat_context()["chat"]
+            .get("room_prompt")
+            .is_none()
+    );
+}

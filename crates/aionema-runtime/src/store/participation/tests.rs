@@ -807,3 +807,5 @@ fn crash_before_receipt_keeps_the_claim_until_reconciliation_without_a_second_de
 }
 
 mod burst;
+
+mod room_options;

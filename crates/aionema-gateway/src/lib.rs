@@ -452,6 +452,8 @@ impl Sender for ConsoleSender {
 
 #[derive(Serialize)]
 pub struct Room {
+    pub alias: String,
+    pub pinned: bool,
     pub id: String,
     pub scope: Scope,
     pub can_send: bool,
@@ -461,6 +463,8 @@ pub struct Room {
 impl Room {
     fn new(scope: Scope, access: Access) -> Self {
         Self {
+            alias: String::new(),
+            pinned: false,
             id: room_id(&scope),
             scope,
             can_send: access.mode == Mode::Active,
@@ -476,7 +480,13 @@ fn rooms_in(state: &Snapshot) -> Result<Vec<Room>, HostError> {
     state
         .grants()
         .iter()
-        .map(|g| Ok(Room::new(g.scope.clone(), state.source_access(&g.scope)?)))
+        .map(|g| {
+            let mut room = Room::new(g.scope.clone(), state.source_access(&g.scope)?);
+            let (alias, pinned) = state.room_label(&g.scope);
+            room.alias = alias.into();
+            room.pinned = pinned;
+            Ok(room)
+        })
         .collect()
 }
 pub fn resolve(ledger: &Ledger, id: &str) -> Result<Scope, HostError> {

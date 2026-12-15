@@ -546,7 +546,7 @@ async fn conversation(
         let scope = resolve_state(&state, &id)?;
         let mut dialogue = json!({
             "messages":state.dialogue(&scope),
-            "burst_wait_ms":state.participation()?.policy.burst_wait_ms
+            "burst_wait_ms":state.room_policy(&scope).burst_wait_ms
         });
         // Keep the ordinary room representation independent of unrelated
         // ledger writes. Only live observers need an invalidation cursor.
@@ -1306,6 +1306,15 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/chat-options.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/chat-options.css"),
+                )
+            }),
+        )
+        .route(
             "/workspace.css",
             get(|| async {
                 (
@@ -1329,6 +1338,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/chat-options.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/chat-options.js"),
                 )
             }),
         )

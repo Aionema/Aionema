@@ -3,7 +3,6 @@
 use super::*;
 mod topics;
 
-const CONTEXT_LINES: usize = 12;
 const REVIEW_LINES: usize = 50;
 
 struct Line<'a> {
@@ -22,6 +21,7 @@ struct Line<'a> {
 /// The index borrows the ledger. Only the selected lines need a copy of the
 /// text and attachments. A parent always has a smaller index than its child.
 pub(crate) struct Transcript<'a> {
+    history_limit: usize,
     subject: &'a Subject,
     lines: Vec<Line<'a>>,
     positions: BTreeMap<(&'a str, bool), usize>,
@@ -57,6 +57,7 @@ impl<'a> Transcript<'a> {
             .map(|u| u.request.as_str())
             .collect();
         let mut view = Self {
+            history_limit: subject.history_limit(scope),
             subject,
             lines: Vec::new(),
             positions: BTreeMap::new(),
@@ -472,8 +473,18 @@ impl<'a> Transcript<'a> {
         &self,
         reply_to: Option<&ReplyRef>,
     ) -> (Vec<DialogueLine>, Option<DialogueLine>, Option<ThreadView>) {
+        if self.history_limit == 0 {
+            return (
+                vec![],
+                None,
+                reply_to.map(|_| ThreadView {
+                    resolution: "unavailable".into(),
+                    truncated: true,
+                }),
+            );
+        }
         let Some(link) = reply_to else {
-            return (self.window(None, CONTEXT_LINES).0, None, None);
+            return (self.window(None, self.history_limit).0, None, None);
         };
         let Some(index) = link
             .event
@@ -489,7 +500,7 @@ impl<'a> Transcript<'a> {
                 }),
             );
         };
-        let (history, truncated) = self.window(Some(index), CONTEXT_LINES);
+        let (history, truncated) = self.window(Some(index), self.history_limit);
         let referenced = history
             .iter()
             .find(|line| {

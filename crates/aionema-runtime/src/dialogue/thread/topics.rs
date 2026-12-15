@@ -232,7 +232,7 @@ impl Transcript<'_> {
                 if row.event.speaker == question.speaker {
                     own.get_or_insert(index);
                 }
-                if age < CONTEXT_LINES
+                if age < self.history_limit
                     && recent.len() < MAX_CANDIDATES
                     && seen.insert(self.topic_root(index))
                 {
@@ -250,7 +250,7 @@ impl Transcript<'_> {
             .enumerate()
             .rev()
             .filter(|(_, row)| row.usable)
-            .take(CONTEXT_LINES);
+            .take(self.history_limit);
         let uninterrupted = hits.len() > 1
             && recent_window
                 .clone()
@@ -286,7 +286,14 @@ impl Transcript<'_> {
         &self,
         question: &Event,
     ) -> Option<(Vec<DialogueLine>, TopicView)> {
+        if self.history_limit == 0 {
+            return None;
+        }
         let (basis, indices) = self.shortlist(question);
+        // Never narrow an ambiguous choice to a single suggestion just to fit.
+        if indices.len() > self.history_limit {
+            return None;
+        }
         let resolution = match indices.len() {
             0 => return None,
             1 => TopicResolution::Suggested,
@@ -333,7 +340,7 @@ impl Transcript<'_> {
         // shared quote are not evidence that the author meant that branch.
         let mut selected = BTreeSet::new();
         let mut truncated = false;
-        let budget = CONTEXT_LINES / indices.len();
+        let budget = self.history_limit / indices.len();
         for &anchor in indices {
             let limit = selected.len() + budget;
             let mut cursor = Some(anchor);

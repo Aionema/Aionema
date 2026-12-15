@@ -250,6 +250,11 @@ impl Snapshot {
     /// A settings-only write may still have withdrawn this exact timer
     /// grant while a model was acquiring its slot or preparing hooks.
     pub(super) fn same_initiative_input(&self, base: &Snapshot, id: &str, at: i64) -> bool {
+        if base.event(id).is_some_and(|event| {
+            self.subject.room_generation(&event.scope) != base.subject.room_generation(&event.scope)
+        }) {
+            return false;
+        }
         if matches!(
             base.event(id).map(|e| &e.kind),
             Some(EventKind::Initiative { .. })

@@ -188,3 +188,13 @@
   #workspace #chat .chat-actions #model-shortcut {font-size:12px;max-width:38vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #workspace .conversation {height:calc(100dvh - 247px)}
 }
+
+#room-settings {display:inline-flex;gap:6px;align-items:center}
+#room-settings svg {width:17px;height:17px}
+@media (max-width:860px) {
+  #room-settings {min-width:44px;justify-content:center}
+  #room-settings span {display:none}
+}
+@media (max-width:570px) {
+  #workspace #chat .chat-actions #model-shortcut {display:none}
+}

@@ -102,8 +102,7 @@ window.chatRail = (() => {
     switchRoom(id).then(()=>{
       if (store.room !== id || store.view!==target) return;
       if (options) {
-        if (window.chatOptions) window.chatOptions.open(id);
-        else navigate("source-access");
+        window.chatOptions.open(id);
       } else if (narrow.matches) document.getElementById("main").focus();
     }).catch(e=>status(e.message));
   }

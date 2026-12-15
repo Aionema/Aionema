@@ -839,6 +839,7 @@ impl Ledger {
         }
         let binding = base.subject.model_version(&topic.scope);
         let learning = base.subject.learning_version();
+        let room_generation = base.subject.room_generation(&topic.scope);
         if expected.is_some_and(|v| v != binding) {
             return Err(StoreError::Stale);
         }
@@ -939,6 +940,7 @@ impl Ledger {
             }
             .ok_or(StoreError::Stale)?;
             if state.subject.learning_version() != learning
+                || state.subject.room_generation(&topic.scope) != room_generation
                 || state.subject.model_version(&topic.scope) != binding
                 || current.version != topic.version
                 || Attention::context(&state.subject, current, at) != ctx
@@ -989,6 +991,7 @@ impl Ledger {
             let snapshot = self.snapshot()?;
             (snapshot.revision == reserved_revision
                 || Self::participation_only(&self.connection, reserved_revision)?)
+                && snapshot.subject.room_generation(&topic.scope) == room_generation
                 && snapshot.lifecycle == Lifecycle::Active
                 && (!initiative || snapshot.initiative_valid(id, now))
         } else if self.head_revision()? == reserved_revision {
@@ -1001,6 +1004,7 @@ impl Ledger {
                 && sources.current(&snapshot)
                 && snapshot.subject.model_version(&topic.scope) == binding
                 && snapshot.subject.learning_version() == learning
+                && snapshot.subject.room_generation(&topic.scope) == room_generation
                 && snapshot.subject.personality_version(&topic.scope) == personality
                 && snapshot.visual_current(&self.connection, &topic.scope, model.visual_basis())?
                 && snapshot.attention.as_ref().is_some_and(|a| {
@@ -1089,6 +1093,7 @@ impl Ledger {
             if !authorized
                 || !visual_current
                 || state.subject.learning_version() != learning
+                || state.subject.room_generation(&topic.scope) != room_generation
                 || state.subject.model_version(&ctx.question.scope) != binding
                 || state.subject.personality_version(&ctx.question.scope) != personality
                 || state.subject.admission_failure(&ctx.question).is_some()

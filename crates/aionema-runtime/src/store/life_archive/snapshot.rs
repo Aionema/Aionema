@@ -19,6 +19,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
             && s.subject.pending.is_empty()
             && s.subject.outbox.is_empty()
             && s.subject.personality.is_none()
+            && s.subject.room_options.is_empty()
             && s.outstanding_topics() == 0
             && s.activity.lease_elapsed_ms == 0
             && s.activity.active_ms <= head.activity.active_ms

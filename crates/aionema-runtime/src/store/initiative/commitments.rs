@@ -363,7 +363,7 @@ impl Snapshot {
             .collect::<BTreeSet<_>>();
         let input = Input {
             revision,
-            participation: self.participation.initiative_revision(scope),
+            participation: self.timer_revision(scope),
             model: self.subject.model_version(scope),
             personality: self.subject.personality_version(scope),
             learning: self.subject.learning_version(),

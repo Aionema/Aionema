@@ -169,6 +169,9 @@ impl Snapshot {
             });
             1
         };
+        if mode == Mode::Disabled {
+            self.forget_room_options(scope);
+        }
         self.subject.grants = Some(grants);
         self.access.retain(|row| row.scope != *scope);
         self.access.push(Entry {

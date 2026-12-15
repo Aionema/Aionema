@@ -471,7 +471,7 @@ fn view(app: &App, s: &Snapshot, scope: &Scope, now: i64) -> Result<Json<Value>,
         "life":settings.life, "room":room_id(scope), "now":now,
         "planning_mode":planning_mode,
         "version":settings.version, "operator":settings.operator, "updated_at":settings.updated_at,
-        "policy":settings.policy,"status":status,"today":today,"records":records,
+        "policy":settings.policy,"effective":s.room_policy(scope),"status":status,"today":today,"records":records,
     })))
 }
 
@@ -521,9 +521,49 @@ async fn update(
     .await
 }
 
+use aionema_runtime::store::options;
+
+async fn get_options(
+    State(app): State<App>,
+    Route(room): Route<String>,
+    Extension(who): Extension<EditorIdentity>,
+) -> Result<Json<options::View>, HostError> {
+    blocking(move || {
+        let db = app.ledger()?;
+        let scope = resolve(&db, &room)?;
+        app.settings()?.with_login(&who, |_| {
+            Ok(Json(db.room_options(&who, &scope, &WallClock)?))
+        })
+    })
+    .await
+}
+
+async fn save_options(
+    State(app): State<App>,
+    Route(room): Route<String>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(update): Json<options::Update>,
+) -> Result<Json<options::View>, HostError> {
+    blocking(move || {
+        let mut db = app.ledger()?;
+        let scope = resolve(&db, &room)?;
+        let result = app.settings()?.with_login(&who, |_| {
+            Ok(Json(db.set_room_options(&who, &scope, update, &WallClock)?))
+        })?;
+        app.initiative_ready.notify_one();
+        Ok(result)
+    })
+    .await
+}
+
 pub(super) fn routes() -> Router<App> {
-    Router::new().route(
-        "/api/rooms/{room}/participation",
-        get(get_policy).post(update),
-    )
+    Router::new()
+        .route(
+            "/api/rooms/{room}/options",
+            get(get_options).post(save_options),
+        )
+        .route(
+            "/api/rooms/{room}/participation",
+            get(get_policy).post(update),
+        )
 }

@@ -49,7 +49,7 @@
   });
   const reasons = {
     paused: uiText("本会话已暂停", "Paused for this chat"),
-    group_silent: uiText("群聊自动回复已暂停", "Group auto-replies muted"),
+    group_silent: uiText("只观察", "Observe only"),
     mentions_only: uiText("仅被点名时回复", "Replies when addressed"),
     quiet_hours: uiText("免打扰时段", "Quiet hours"),
     cooldown: uiText("等待回复间隔", "Waiting for reply interval"),
@@ -583,7 +583,7 @@
       const result = await api(session.path, "POST", { action, life: session.life, ...payload });
       if (!isCurrent(session)) return;
       const changed = accept(session, result, action === "configure");
-      if (action === "configure") applyBurstSetting(result.policy.burst_wait_ms);
+      if (action === "configure") applyBurstSetting(result.effective.burst_wait_ms);
       setFeedback(currentMessage(confirmation, changed));
       feedback.focus();
     });

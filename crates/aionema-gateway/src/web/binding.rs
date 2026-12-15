@@ -159,6 +159,7 @@ impl StudyModel for Backend {
             related: vec![],
             knowledge: vec![],
             chat: Some(ChatView {
+                room_prompt: String::new(),
                 subject_name: name.clone(),
                 tools: vec![],
                 tool_result: None,

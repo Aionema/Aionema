@@ -35,12 +35,12 @@ impl Snapshot {
             && personality::ordinary_message(event)
             && self.subject.grant(scope).is_some_and(|g| g.can_send)
             && self.subject.external_profile(scope).is_some()
-            && self.participation.timers_allowed(scope, row.at)
+            && self.timers_allowed(scope, row.at)
             && !self.subject.social.holds.contains_key(&row.event)
             && !self.subject.social.superseded.contains_key(&row.event))
         .then(|| Input {
             revision: self.revision + 1,
-            participation: self.participation.initiative_revision(scope),
+            participation: self.timer_revision(scope),
             model: self.subject.model_version(scope),
             personality: self.subject.personality_version(scope),
             learning: self.subject.learning_version(),
@@ -57,7 +57,7 @@ impl Snapshot {
     }
 
     pub(super) fn source_current(&self, scope: &Scope, input: Input) -> bool {
-        input.participation == self.participation.initiative_revision(scope)
+        input.participation == self.timer_revision(scope)
             && input.model == self.subject.model_version(scope)
             && input.personality == self.subject.personality_version(scope)
             && input.learning == self.subject.learning_version()

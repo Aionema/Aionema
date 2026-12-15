@@ -229,6 +229,9 @@ pub struct ChatView {
     /// The Life's own display name, independent of optional personality engines.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subject_name: String,
+    /// Local operator guidance for this model turn, separate from source evidence.
+    #[serde(default, skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub room_prompt: String,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<PlannerTool>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]

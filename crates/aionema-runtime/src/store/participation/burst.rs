@@ -45,13 +45,13 @@ impl Snapshot {
     }
 
     pub(in crate::store) fn start_reply_wait(&mut self, id: &str, at: i64) {
-        let duration = self.participation.policy().burst_wait_ms;
-        if duration == 0 {
-            return;
-        }
         let Some(queued) = self.subject.outbox.get(id) else {
             return;
         };
+        let duration = self.room_policy(&queued.action.scope).burst_wait_ms;
+        if duration == 0 {
+            return;
+        }
         if queued.action.media.is_some() || self.participation_hold(queued, at).is_some() {
             return;
         }
@@ -78,7 +78,7 @@ impl Snapshot {
     // Only a new observation can retire an older draft. This runs inside
     // the same transaction, before the next planner can fail or stay silent.
     pub(in crate::store) fn observe_continuation(&mut self, cursor: usize) {
-        if self.subject.outbox.is_empty() || self.participation.policy().burst_wait_ms == 0 {
+        if self.subject.outbox.is_empty() {
             return;
         }
         let observed = &self.subject.trace[cursor];

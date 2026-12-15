@@ -102,6 +102,7 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
         binding.target = None;
     }
     s.subject.personality = None;
+    s.subject.room_options.clear();
     s.initiative.portable();
     for permission in &mut s.subject.social.permissions {
         permission.allowed = false;

@@ -55,14 +55,24 @@ impl Ledger {
         revision: i64,
         scope: &Scope,
     ) -> Result<bool> {
-        Ok(db.query_row(
+        let allowed:bool=db.query_row(
             "SELECT EXISTS(SELECT 1 FROM journal WHERE revision=?1)
-             AND NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8))
+             AND NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8,?10))
              AND NOT EXISTS(SELECT 1 FROM plugin_source_revocations WHERE room=?9 AND revision>?1)",
             params![revision,participation::OPERATION,participation::PAUSE,initiative::SETTINGS,
-                initiative::AUTHORIZE,initiative::DISMISS,access::JOURNAL,access::REVOKE,crate::social::room_key(scope)],
+                initiative::AUTHORIZE,initiative::DISMISS,access::JOURNAL,access::REVOKE,crate::social::room_key(scope),options::OPERATION],
             |r|r.get(0),
-        )?)
+        )?;
+        if allowed
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation=?2)",
+                params![revision, options::OPERATION],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(Self::read(db)?.subject.room_generation(scope) <= revision);
+        }
+        Ok(allowed)
     }
 
     /// Validate a reserved chat hook against a single read snapshot. Pacing

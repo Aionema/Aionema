@@ -14,6 +14,7 @@ pub mod governance;
 pub mod initiative;
 pub mod learning;
 pub mod life_archive;
+pub mod options;
 pub mod participation;
 pub mod personality;
 pub mod personality_cache;
@@ -370,6 +371,7 @@ impl Ledger {
         }
         snapshot.validate_access()?;
         snapshot.validate_participation()?;
+        snapshot.validate_room_options()?;
         snapshot.validate_initiative()?;
         Ok(snapshot)
     }
@@ -438,9 +440,12 @@ impl Ledger {
                 }
             }
         }
+        // Keep private room labels and instructions out of study snapshots.
+        let mut snapshot = snapshot;
+        snapshot.subject.room_options.clear();
         tx.execute(
-            "INSERT OR IGNORE INTO checkpoints SELECT ?1,snapshot FROM life",
-            [snapshot.revision],
+            "INSERT OR IGNORE INTO checkpoints VALUES(?1,?2)",
+            params![snapshot.revision, serde_json::to_string(&snapshot)?],
         )?;
         Ok(snapshot)
     }
@@ -630,6 +635,9 @@ impl Ledger {
             tx.execute("DELETE FROM maintenance_sessions", [])?;
             tx.execute("UPDATE life SET holder=NULL, expires=NULL", [])?;
         }
+        if next == Lifecycle::Terminated {
+            state.subject.room_options.clear();
+        }
         state.lifecycle = next;
         Ok(true)
     }
@@ -721,8 +729,8 @@ impl Ledger {
     // material actually shared into the turn. An unrelated source may change.
     fn independent_settings_only(tx: &Transaction<'_>, revision: i64) -> Result<bool> {
         Ok(tx.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8,?9,?10))",
-            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, access::JOURNAL, access::REVOKE, initiative::DISMISS],
+            "SELECT NOT EXISTS(SELECT 1 FROM journal WHERE revision>?1 AND operation NOT IN (?2,?3,?4,?5,?6,?7,?8,?9,?10,?11))",
+            params![revision,learning::OPERATION,personality::OPERATION, participation::OPERATION, participation::PAUSE, initiative::SETTINGS, initiative::AUTHORIZE, access::JOURNAL, access::REVOKE, initiative::DISMISS, options::OPERATION],
             |r| r.get(0),
         )?)
     }
@@ -862,6 +870,7 @@ impl Ledger {
             if stale
                 || (initiative && !state.initiative_valid(id, at))
                 || state.subject.learning_version() != base.subject.learning_version()
+                || state.subject.room_generation(&scope) != base.subject.room_generation(&scope)
                 || !state.visual_current(tx, &scope, model.visual_basis())?
                 || state.subject.personality_version(&scope)
                     != base.subject.personality_version(&scope)

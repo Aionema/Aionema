@@ -39,6 +39,7 @@
     "主体已创建": "Life created",
     "获取源码": "Source code",
     "管理台导航": "Console navigation",
+    "对话设置": "Chat settings",
     "检修记忆": "Edit memory",
     "独立实验": "Isolated experiment",
     "工作区侧栏": "Workspace sidebar",

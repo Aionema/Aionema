@@ -101,6 +101,10 @@ impl Model for Planner {
 
     fn plan(&mut self, ctx: &Context) -> ModelResult<DecisionPlan, String> {
         self.calls += 1;
+        assert_eq!(
+            ctx.chat.as_ref().unwrap().room_prompt,
+            "Use the observatory convention."
+        );
         assert_eq!(self.quotes.get(), self.calls);
         let first = self.calls == 1;
         let (input, output, reserved) = if first { (4, 2, 10) } else { (11, 3, 23) };
@@ -198,6 +202,25 @@ fn run(answer: Answer, calls: u64, daily: u64, turn: u64) -> Snapshot {
         calls: 0,
         reads: 0,
     };
+    db.set_room_options(
+        &editor::EditorIdentity {
+            operator: "owner".into(),
+            login: "tools".into(),
+            expected_branch: None,
+        },
+        &input().scope,
+        options::Update {
+            life: db.snapshot().unwrap().birth().life_id,
+            version: 0,
+            source_version: 0,
+            options: options::Options {
+                prompt: "Use the observatory convention.".into(),
+                ..Default::default()
+            },
+        },
+        &NOW,
+    )
+    .unwrap();
     assert!(db.receive_chat(input(), &NOW).unwrap());
     db.decide(ID, &NOW, &mut planner).unwrap();
     let state = db.snapshot().unwrap();

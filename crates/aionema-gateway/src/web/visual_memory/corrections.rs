@@ -147,6 +147,7 @@ async fn context(
                     },
                 },
                 chat: Some(ChatView {
+                    room_prompt: String::new(),
                     subject_name: db.snapshot()?.birth().profile.name.clone(),
                     tools: vec![],
                     tool_result: None,

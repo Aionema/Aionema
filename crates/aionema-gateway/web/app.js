@@ -111,7 +111,7 @@ function resumeAfterSwitch() {
   if (!saved || Date.now() - saved.at > 60000 ||
       saved.life !== $("life-id").textContent || saved.operator !== $("operator").textContent)
     return;
-  if (["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive"].includes(saved.view))
+  if (["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive","chat-options"].includes(saved.view))
     store.view = saved.view;
   if (store.view === "source-access") store.restoredSource = saved.source;
   if (!store.continuity) restoreSubmitted(saved);
@@ -705,7 +705,7 @@ $("life-control").onclick = async () => {
     status(e.message);
   }
 };
-const navigationPages = new Set(["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive"]);
+const navigationPages = new Set(["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive","chat-options"]);
 function routeFromLocation() {
   const view = location.hash.startsWith("#/") ? location.hash.slice(2).split("/")[0] : "";
   return navigationPages.has(view) ? view : "";
@@ -727,6 +727,7 @@ function navigate(view, push = true) {
   if (store.view === "models" && view !== "models") personality.closeReadout();
   if (store.view === "preferences" && view !== store.view) window.appearancePage.close();
   if (store.view === "life-archive" && view !== store.view) window.lifeArchivePage.close();
+  if (store.view === "chat-options" && view !== store.view) window.chatOptions.close();
   if (push && routeFromLocation() !== view) {
     const method = routeFromLocation() ? "pushState" : "replaceState";
     history[method](null, "", "#/" + view);
@@ -745,11 +746,12 @@ function navigate(view, push = true) {
     "continuity",
     "preferences",
     "life-archive",
+    "chat-options",
   ]) {
     $(name).hidden = name !== view;
   }
   for (const node of $("rail").querySelectorAll("[data-view]")) {
-    if (node.dataset.view === (view === "source-access" ? "platforms" : view)) node.setAttribute("aria-current", "page");
+    if (node.dataset.view === (view === "source-access" ? "platforms" : view === "chat-options" ? "chat" : view)) node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
   }
   $("crumb").textContent = {
@@ -762,6 +764,7 @@ function navigate(view, push = true) {
     plugins: uiText("插件", "Plugins"),
     preferences: uiText("WebUI 配置", "Web interface"),
     "life-archive": uiText("生命档案", "Life archive"),
+    "chat-options": uiText("对话设置","Chat settings"),
   }[view];
   document.dispatchEvent(new Event("aionema-plugins-context"));
   if (view === "models") renderModels();
@@ -773,6 +776,7 @@ function navigate(view, push = true) {
   if (view === "platforms") renderPlatforms();
   if (view === "preferences") window.appearancePage.open();
   if (view === "life-archive") window.lifeArchivePage.open();
+  if (view === "chat-options") window.chatOptions.render();
   window.sourceAccess?.sync();
 }
 function mediaUrl(m, branch = false) {
@@ -2745,6 +2749,7 @@ $("open-library").onclick = $("mobile-library").onclick = () => {
   navigate("library");
 };
 $("model-shortcut").onclick = () => navigate("models");
+$("room-settings").onclick = () => window.chatOptions.open(store.room);
 $("attachment").onchange = () => {
   const f = $("attachment").files[0];
   updateComposerSend();
