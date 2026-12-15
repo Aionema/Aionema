@@ -252,7 +252,7 @@ impl<'de> Deserialize<'de> for Document {
     }
 }
 
-pub(super) fn document(name: &str, bytes: &[u8]) -> Result<Value> {
+pub(crate) fn document(name: &str, bytes: &[u8]) -> Result<Value> {
     serde_json::from_slice::<Document>(bytes)
         .map(|d| d.0)
         .map_err(|e| invalid(format!("{name}: {e}")))
@@ -464,7 +464,7 @@ fn artifact_path(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) fn open_asset(root: &Path, name: &str) -> Result<File> {
+pub(crate) fn open_asset(root: &Path, name: &str) -> Result<File> {
     let path = artifact_path(root, name)?;
     let checked = fs::metadata(&path).map_err(|e| invalid(format!("{name}: {e}")))?;
     if !checked.is_file() || checked.len() == 0 {
@@ -490,7 +490,7 @@ pub(super) fn open_asset(root: &Path, name: &str) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn read_small(file: File, name: &str, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_small(file: File, name: &str, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
@@ -501,7 +501,7 @@ pub(super) fn read_small(file: File, name: &str, limit: usize) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-pub(super) fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -850,7 +850,7 @@ pub(super) fn fp32(name: &str, bytes: &[u8]) -> Result<Vec<f32>> {
 }
 
 /// Decode only after the tensor list, shapes and contiguous offsets account for the entire payload.
-fn decode(
+pub(crate) fn decode(
     bytes: &[u8],
     spec: &[(&str, &[usize])],
     unnamed_projection: bool,

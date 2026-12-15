@@ -47,7 +47,7 @@ pub(super) fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-pub(super) fn silu(x: &mut [f32]) {
+pub(crate) fn silu(x: &mut [f32]) {
     for v in x {
         *v *= sigmoid(*v);
     }
@@ -60,13 +60,13 @@ fn take(weights: &mut BTreeMap<String, Tensor>, name: &str) -> Vec<f32> {
         .values
 }
 
-pub(super) struct Linear {
+pub(crate) struct Linear {
     weight: Vec<f32>,
     bias: Vec<f32>,
 }
 
 impl Linear {
-    pub(super) fn load(weights: &mut BTreeMap<String, Tensor>, name: &str) -> Self {
+    pub(crate) fn load(weights: &mut BTreeMap<String, Tensor>, name: &str) -> Self {
         Self::parts(weights, &format!("{name}.weight"), &format!("{name}.bias"))
     }
 
@@ -77,7 +77,7 @@ impl Linear {
         }
     }
 
-    pub(super) fn forward(&self, x: &[f32]) -> Result<Vec<f32>> {
+    pub(crate) fn forward(&self, x: &[f32]) -> Result<Vec<f32>> {
         debug_assert_eq!(self.weight.len(), self.bias.len() * x.len());
         let y: Vec<f32> = self
             .weight

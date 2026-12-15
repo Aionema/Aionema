@@ -161,6 +161,11 @@ impl Scores {
     }
 }
 
+#[cfg(feature = "ethos5m")]
+mod loader;
+#[cfg(feature = "ethos5m")]
+pub use loader::{Ranker, RankerError, RankerReport};
+
 #[cfg(test)]
 mod tests {
     use super::*;

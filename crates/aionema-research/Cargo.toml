@@ -15,13 +15,18 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile = "3"
+crc32fast = { version = "1", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 
 wasmi = { version = "=0.41.3", optional = true, default-features = false, features = ["std", "extra-checks"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"], optional = true }
+
 [features]
 wasm-controller = ["dep:wasmi"]
-ethos5m = ["aionema-life/ethos5m", "aionema-runtime/ethos5m", "serde_json/float_roundtrip"]
+ethos5m = ["aionema-life/ethos5m", "aionema-runtime/ethos5m", "serde_json/float_roundtrip", "dep:crc32fast", "dep:flate2", "dep:rustix"]
 
 [[bin]]
 name = "aionema-ethos"

@@ -3,7 +3,7 @@ pub mod assets;
 mod config;
 pub mod e5;
 pub use config::InferenceConfig;
-mod math;
+pub(crate) mod math;
 
 use math::{Block, Gru, Linear, dot, join, norm, normalize, sigmoid, silu};
 use serde::{Deserialize, Serialize};
