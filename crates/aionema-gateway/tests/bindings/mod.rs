@@ -51,7 +51,13 @@ impl Endpoint {
                 let gemini =
                     line.starts_with("POST /v1/models/") && line.contains(":generateContent ");
                 let responses = line.starts_with("POST /v1/responses ");
-                assert!(gemini || responses || line.starts_with("POST /v1/chat/completions "));
+                let counting = line.starts_with("POST /v1/responses/input_tokens ");
+                assert!(
+                    counting
+                        || gemini
+                        || responses
+                        || line.starts_with("POST /v1/chat/completions ")
+                );
                 let mut n = 0;
                 loop {
                     line.clear();
@@ -68,6 +74,12 @@ impl Endpoint {
                 let mut bytes = vec![0; n];
                 reader.read_exact(&mut bytes).unwrap();
                 let body: Value = serde_json::from_slice(&bytes).unwrap();
+                if counting {
+                    assert!(body.get("max_output_tokens").is_none());
+                    let count = json!({"input_tokens":12}).to_string();
+                    write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{count}", count.len()).unwrap();
+                    continue;
+                }
                 let system = if gemini {
                     &body["systemInstruction"]["parts"][0]["text"]
                 } else if responses {
@@ -77,7 +89,7 @@ impl Endpoint {
                 };
                 let study = system
                     .as_str()
-                    .unwrap()
+                    .unwrap_or_default()
                     .starts_with("Respond as the same subject");
                 let index = {
                     let mut log = log.lock().unwrap();
@@ -98,14 +110,18 @@ impl Endpoint {
                 } else {
                     json!({"choice":"reply","text":format!("{name} live"),"learn":learning})
                 };
+                let text = match choice {
+                    Value::String(s) => s,
+                    value => value.to_string(),
+                };
                 let reply=if reject.load(Ordering::Acquire) {json!({})}else if gemini{
-                    json!({"modelVersion":format!("{name}-revision"),"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":choice.to_string()}]}}],
+                    json!({"modelVersion":format!("{name}-revision"),"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":text}]}}],
                         "usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":4,"totalTokenCount":16}})
                 }else if responses{
                     json!({"model":format!("{name}-revision"),"status":"completed",
-                        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":choice.to_string()}]}],
+                        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],
                         "usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}})
-                }else{json!({"model":format!("{name}-revision"),"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":choice.to_string()}}],
+                }else{json!({"model":format!("{name}-revision"),"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":text}}],
                     "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}})}.to_string();
                 let _ = write!(
                     conn,

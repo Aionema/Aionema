@@ -216,7 +216,7 @@ impl Ledger {
                     let Some(b) = state
                         .attention
                         .as_mut()
-                        .and_then(|a| a.book_tool_answer(scope, at, quote, used))
+                        .and_then(|a| a.book_generation(scope, at, quote, used))
                     else {
                         state.stop_tool(id, at, ToolStatus::Budget);
                         return Ok((None, true));

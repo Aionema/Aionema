@@ -122,6 +122,7 @@
     ["请核对生日的月份和日期。", "Check the birthday month and day."],
     ["本机需要 Python 3.10 或更新版本才能分析此插件。", "Plugin analysis requires Python 3.10 or later on this host."],
     ["无法读取发布版本的清单与入口文件。请检查网络或插件结构。", "Couldn’t read the release manifest or entry point. Check the network and plugin structure."],
+    ["插件清单未声明所需的模型权限，未安装。", "Installation stopped because the manifest lacks a required model permission."],
     ["插件未声明发送文本的权限，未安装。", "Installation stopped because the plugin didn’t declare permission to send text."],
     ["无法解析模块，单个插件最多加载 8 个同目录 Python 文件。", "Couldn’t resolve the module. Each plugin can load up to eight Python files from the same folder."],
     ["请选择模拟回执状态。", "Choose a simulated receipt status."],
@@ -165,6 +166,10 @@
   ]);
 
   const chinese = new Map([
+    ["plugin model unavailable", "插件未能生成文本，请检查已绑定的模型服务。"],
+    ["plugin token count unavailable", "无法预估这次插件请求的用量，已停止生成。"],
+    ["plugin generation allowance", "模型额度不足，已跳过本次插件请求。"],
+    ["plugin model usage mismatch", "模型用量与预留不符，结果已丢弃。"],
     ["missing settings directory", "找不到本机设置目录。"],
     ["invalid selected model profile", "已选模型配置无效，请重新选择。"],
     ["unknown profile", "找不到该模型配置。"],

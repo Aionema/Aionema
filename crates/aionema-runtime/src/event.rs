@@ -577,7 +577,7 @@ pub enum Stage {
     Withdrawn,
     Budget(String),
     Cancelled,
-    /// An external planning attempt was claimed. No response is implied.
+    /// An external model attempt was claimed. No response is implied.
     ModelRequested,
     /// First generation of a tool turn. No arguments or result text are stored.
     ToolCall {
@@ -589,6 +589,14 @@ pub enum Stage {
     ToolStopped(ToolStatus),
     /// One explicitly addressed plugin component was claimed on the local host.
     PluginRequested,
+    /// The host records provider metadata separately from a command's
+    /// text candidate. This record carries no prompt or response text.
+    PluginGeneration {
+        plugin: String,
+        attempted: bool,
+        status: ToolStatus,
+        model_call: Option<Box<ModelCall>>,
+    },
     /// An admitted message could not receive an authorized model decision.
     DecisionUnavailable,
     Dispatching,

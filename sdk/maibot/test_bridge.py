@@ -118,7 +118,7 @@ def create_plugin():
 
 
 class BridgeTests(unittest.TestCase):
-    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, **values):
+    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, model_call=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
@@ -137,8 +137,20 @@ class BridgeTests(unittest.TestCase):
             env.pop("AIONEMA_PYTHON_SITE", None)
             if site is not None:
                 env["AIONEMA_PYTHON_SITE"] = str(site)
-            result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6, env=env,
-                                    input=json.dumps(request).encode() + b"\n")
+            frames = json.dumps(request).encode() + b"\n"
+            if "services" in request:
+                sdk = Path(tmp) / "aionema_plugin.py"
+                sdk.write_bytes((BRIDGE.parents[1] / "python/aionema_plugin/__init__.py").read_bytes())
+                files.add(sdk)
+            if model_call:
+                reply = dict(protocol=1, request_id="synthetic", action="host_result", result=dict(
+                    success=True, model="sky", model_name="sky", reasoning="", response="Two swifts"))
+                frames += json.dumps(reply).encode() + b"\n"
+            result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6, env=env, input=frames)
+            if model_call:
+                frame, result.stdout = result.stdout.split(b"\n", 1)
+                self.assertEqual(json.loads(frame), dict(protocol=1, request_id="synthetic", action="host_call",
+                                                        method="llm.generate", params=model_call))
             self.assertEqual(set(Path(tmp).iterdir()), files)
         if not ok:
             self.assertNotEqual(result.returncode, 0)
@@ -187,7 +199,9 @@ class BridgeTests(unittest.TestCase):
             "from logging import os\n" + source("return 'x'"),
             "import logging\n" + source("return getattr(logging, 'sys')"),
             source("return __builtins__"),
-            source("return await self.ctx.llm.generate('secret-marker')"),
+            source("return await self.ctx.llm.generate_with_tools('secret-marker')"),
+            source("return await self.ctx.llm.generate('secret-marker', stream=True)"),
+            handler("return await self.ctx.llm.generate('secret-marker')"),
             source("return await self.ctx.config.get_plugin('other')"),
             source("pass", '@HookHandler("x")'),
             source("pass"),
@@ -207,6 +221,26 @@ class BridgeTests(unittest.TestCase):
         ]:
             with self.subTest(bad=bad[:40]):
                 self.call(bad, probe=True, ok=False)
+
+    def test_command_model_operations_are_independent_and_limited(self):
+        code = source("""
+models = await self.ctx.llm.get_available_models()
+out = await self.ctx.llm.generate("birds", model=models[0], temperature=0, max_tokens=16)
+assert out["success"] and out["reasoning"] == "" and out["model_name"] == models[0]
+return out["response"]""")
+        self.assertEqual(self.call(code, probe=True)["capabilities"],
+                         ["llm.generate", "llm.get_available_models", "reply"])
+        ops = dict(generate=True, models=["sky"])
+        params = dict(prompt="birds", model="sky", temperature=0, max_tokens=16)
+        self.assertEqual(self.call(code, services=ops, model_call=params)["text"], "Two swifts")
+        self.call(code, services=dict(ops, generate=False), ok=False)
+        self.call(code, services=dict(generate=True), ok=False)
+        self.call(code.replace('return out["response"]', 'return await self.ctx.llm.generate("again")'),
+                  services=ops, model_call=params, ok=False)
+        self.call(code, services=dict(ops, models=["sky", "other"]), ok=False)
+        only = source("return ','.join(await self.ctx.llm.get_available_models())")
+        self.call(only, services=dict(generate=True, models=["sky"]), ok=False)
+        self.assertEqual(self.call(only, services=dict(generate=False, models=["sky"]))["text"], "sky")
 
     def test_sibling_discovery_and_static_analysis(self):
         plugin = "from . import core\n" + source('return core.run()')

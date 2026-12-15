@@ -292,6 +292,8 @@ impl Package {
             })
             && m.capabilities.iter().all(|c| {
                 (matches!(c.as_str(), "reply" | "storage" | "log")
+                    || (matches!(c.as_str(), "llm.generate" | "llm.get_available_models")
+                        && m.components.iter().any(|entry| entry.kind == "command"))
                     || (c == "planner_tool"
                         && m.components.iter().any(|entry| entry.parameters.is_some()))
                     || ((hook(c) || subscription(c))

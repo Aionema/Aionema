@@ -12,7 +12,7 @@ import sys
 from types import MappingProxyType
 from typing import BinaryIO, Callable, Iterator, Mapping, MutableMapping
 
-__all__ = ["Candidate", "Config", "Context", "Event", "HookResult", "Plugin", "PluginError", "Storage"]
+__all__ = ["Candidate", "Config", "Context", "Event", "HookResult", "LLM", "Plugin", "PluginError", "Storage"]
 __release__ = "0.1.0-alpha.25"
 # Wheel names and Python metadata use the normalized PEP 440 spelling.
 __version__ = __release__.replace("-alpha.", "a")
@@ -105,6 +105,83 @@ def _decode(data: bytes | str) -> dict:
 
 def _encode(obj: object) -> bytes:
     return json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+_HostCall = Callable[[str, dict], dict]
+
+
+def _exchange(pipe: BinaryIO, request_id: str) -> _HostCall:
+    """Bind service frames to this request. All other stdout stays redirected."""
+    def call(method: str, params: dict) -> dict:
+        frame = _encode(dict(protocol=1, request_id=request_id, action="host_call",
+                             method=method, params=params)) + b"\n"
+        _require(len(frame) <= _OUTPUT_LIMIT, "host call exceeds 64 KiB")
+        pipe.write(frame)
+        pipe.flush()
+        incoming = sys.stdin.buffer.readline(_OUTPUT_LIMIT + 1)
+        _require(len(incoming) <= _OUTPUT_LIMIT and incoming.endswith(b"\n"), "invalid host frame")
+        result = _decode(incoming)
+        _require(result.keys() == {"protocol", "request_id", "action", "result"}
+                 and type(result["protocol"]) is int and result["protocol"] == 1
+                 and result["request_id"] == request_id and result["action"] == "host_result",
+                 "mismatched host response")
+        return result["result"]
+
+    return call
+
+
+class LLM:
+    """Command-only access to the selected model through the host."""
+
+    def __init__(self, services: Mapping, call: _HostCall | None) -> None:
+        _require(isinstance(services, Mapping) and services.keys() <= {"models", "generate"}
+                 and type(services.get("generate", False)) is bool, "invalid model services")
+        self._models = None
+        if "models" in services:
+            names = services["models"]
+            _require(type(names) is list and len(names) <= 1
+                     and all(type(n) is str and n.strip() for n in names), "invalid available models")
+            self._models = tuple(names)
+        self._call = call if services.get("generate") else None
+
+    def get_available_models(self) -> list[str]:
+        """Return the assigned model ID or an empty list if no model is bound."""
+        _require(self._models is not None, "llm.get_available_models unavailable")
+        return list(self._models)
+
+    def generate(self, prompt: str | list[dict[str, str]], model: str = "",
+                 temperature: float | None = None, max_tokens: int | None = None) -> dict:
+        """Generate one text result. The host enforces authorization and token limits."""
+        _require(self._call is not None, "llm.generate unavailable or already used")
+        _require(type(model) is str and (not model or self._models is None or model in self._models),
+                 "unknown model")
+        _require(temperature is None or (type(temperature) in (float, int) and 0 <= temperature <= 2),
+                 "temperature must be between 0 and 2")
+        _require(max_tokens is None or (type(max_tokens) is int and 0 < max_tokens < 2**32),
+                 "max_tokens must be a positive 32-bit integer")
+        if type(prompt) is str:
+            _require(bool(_text(prompt, 16384, "prompt").strip()), "empty prompt")
+        else:
+            _require(type(prompt) is list and 1 <= len(prompt) <= 32, "expected 1–32 messages")
+            size = 0
+            for i, msg in enumerate(prompt):
+                _require(type(msg) is dict and msg.keys() == {"role", "content"}
+                         and (msg["role"] in ("user", "assistant") or (i == 0 and msg["role"] == "system"))
+                         and bool(_text(msg["content"], 16384, "content").strip()), "invalid message")
+                size += len(msg["content"].encode())
+            _require(size <= 16384 and prompt[-1]["role"] == "user", "invalid message sequence")
+        call, self._call = self._call, None
+        result = call("llm.generate", dict(prompt=prompt, model=model, temperature=temperature,
+                                           max_tokens=max_tokens))
+        _require(type(result) is dict and result.keys() == {"success", "model", "model_name",
+                                                            "response", "reasoning"}
+                 and result["success"] is True and result["reasoning"] == ""
+                 and type(result["model"]) is str and result["model"].strip()
+                 and result["model"] == result["model_name"]
+                 and (not model or result["model"] == model)
+                 and (self._models is None or result["model"] in self._models)
+                 and _text(result["response"], 16384, "response").strip(), "invalid model result")
+        return result
 
 
 class Storage(MutableMapping[str, str]):
@@ -211,6 +288,14 @@ class Context:
     event: Event | None = None
     _arguments: Mapping[str, _Argument] | None = None
     candidates: tuple[Candidate, ...] = ()
+    _llm: LLM | None = None
+
+    @property
+    def llm(self) -> LLM:
+        """Model operations declared by this command's manifest."""
+        if self._llm is None:
+            raise AttributeError("only authorized commands receive model services")
+        return self._llm
 
     @property
     def arguments(self) -> Mapping[str, _Argument]:
@@ -410,7 +495,7 @@ class Plugin:
         _order(order)
         return self._register(kind, name)
 
-    def invoke(self, request: Mapping) -> dict:
+    def invoke(self, request: Mapping, *, host_call: _HostCall | None = None) -> dict:
         """Simulate a single host call. The input mapping is never mutated."""
         _require(isinstance(request, Mapping), "expected an invocation object")
         is_hook = request.get("kind") in _HOOKS
@@ -419,6 +504,11 @@ class Plugin:
         extra = {"hook"} if is_hook else {"event"} if is_event else set()
         if is_planner:
             extra.add("arguments")
+        llm = None
+        if "services" in request:
+            _require(request.get("kind") == "command", "only commands can use host services")
+            extra.add("services")
+            llm = LLM(request["services"], host_call)
         _require(request.keys() == _FIELDS | extra, "unexpected invocation fields")
         _require(type(request["protocol"]) is int and request["protocol"] == 1
                  and request["action"] == "invoke", "unsupported protocol or action")
@@ -444,7 +534,7 @@ class Plugin:
             logs.append(_text(message, 512, "log entry"))
 
         ctx = Context(request_id, kind, name, text, settings, storage, log,
-                      roles, group_id, event, _arguments=arguments, candidates=candidates)
+                      roles, group_id, event, _arguments=arguments, candidates=candidates, _llm=llm)
         result = self._handlers[kind, name](ctx)
         if is_event:
             _require(result is None and not storage, "subscriptions must return None and leave storage empty")
@@ -472,14 +562,15 @@ class Plugin:
         _require(len(_encode(response)) + 1 <= _OUTPUT_LIMIT, "response exceeds 64 KiB")
         return response
 
-    def serve(self, pipe: BinaryIO | None = None) -> None:
-        """Read one UTF-8 JSON line and write one response to the host's binary pipe."""
+    def serve(self, pipe: BinaryIO | None = None, *, host_call: _HostCall | None = None) -> None:
+        """Read one invocation, exchange authorized service frames and return one outcome."""
         try:
             target = pipe if pipe is not None else sys.__stdout__.buffer
             line = sys.stdin.buffer.readline(_INPUT_LIMIT + 1)
             _require(len(line) <= _INPUT_LIMIT and line.endswith(b"\n"), "invalid input frame")
             with open(os.devnull, "w", encoding="utf-8") as sink, contextlib.redirect_stdout(sink):
-                result = self.invoke(_decode(line))
+                request = _decode(line)
+                result = self.invoke(request, host_call=host_call or _exchange(target, request["request_id"]))
             target.write(_encode(result) + b"\n")
             target.flush()
         except BaseException:

@@ -82,7 +82,7 @@ cargo run --locked -p aionema-gateway --bin aionema -- admin revoke reviewer
 
 「发言记录」显示当前会话或话题的 UTC 今日用量及最近 50 条决策与回执。可从有来源的记录定位原消息。「婉拒」或「保持沉默」是模型的选择。「已拦下回复」有节奏原因。「投递被拒」是平台拒收，「投递待确认」表示宿主尚未取得可确认的回执，宿主不会自动重发。
 
-限速或暂停期间，获准的普通消息仍可用于学习和外部规划，可能产生费用。规划次数包含失败尝试，「已知 tokens」只加总可从服务报告取得的用量，缺失完整用量的调用另计。来源撤回后，发言记录及这里显示的用量会排除该消息。已经发出的请求及费用仍按服务商规则处理。[平台回执](platforms.zh-CN.md#participation) · [本地合成验收](research.zh-CN.md#participation)
+限速或暂停期间，获准的普通消息仍可用于学习和外部规划，可能产生费用。外部模型调用包含失败尝试及[插件命令发起的生成](plugins.zh-CN.md#model-service)。记录里可查看插件名、模型名和生成结果状态。「已知 tokens」只加总可从服务报告取得的用量，缺失完整用量的调用另计。来源撤回后，发言记录及这里显示的用量会排除该消息。已经发出的请求及费用仍按服务商规则处理。[平台回执](platforms.zh-CN.md#participation) · [本地合成验收](research.zh-CN.md#participation)
 
 <a id="commitments"></a>
 

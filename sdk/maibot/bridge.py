@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import builtins
+import importlib.util
 import inspect
 import json
 import math
@@ -91,6 +92,7 @@ os sys builtins io importlib import_module exec_module load_module module_from_s
 write_bytes write_text read_bytes read_text unlink touch mkdir rmdir rename open
 """.split())
 CONTEXT = {"config": {"get", "get_all"}, "send": {"text"},
+           "llm": {"generate", "get_available_models"},
            "logger": {"debug", "info", "warning", "warn", "error", "exception", "critical"},
            "storage": {"get", "items", "keys", "values", "pop", "clear", "setdefault", "update"}}
 # Only declared third-party imports use the per-version wheel directory.
@@ -278,6 +280,10 @@ class Plan:
         require(1 <= len(self.components) <= 16)
         require(len(self.fields) <= 16)
         self.settings({})
+        if any(cap.startswith("llm.") for cap in self.capabilities):
+            require(any(kind == "command" for kind, _ in self.components))
+            self.check_model_context()
+            self.notes.add("Commands share the assigned model. At most one text generation per invocation.")
         self.notes.add("Static interface check only. Trusted local code, one invocation, one text candidate at most.")
         if any(kind in ("tool", "event") for kind, _ in self.components):
             self.notes.add("Tools and untyped events support manual simulation only.")
@@ -380,11 +386,18 @@ class Plan:
                     require(chain[1] in CONTEXT)
                     if len(chain) >= 3:
                         require(chain[2] in CONTEXT[chain[1]])
+                        if chain[1] == "llm":
+                            self.capabilities.add("llm." + chain[2])
                     if chain[1] in {"logger", "storage", "send"}:
                         self.capabilities.add({"logger": "log", "storage": "storage", "send": "reply"}[chain[1]])
                 if chain and aliases.get(chain[0], "").endswith(".logger"):
                     self.capabilities.add("log")
             if isinstance(node, ast.Call):
+                if attributes(node.func)[-2:] == ["llm", "generate"]:
+                    require(len(node.args) <= 4 and {a.arg for a in node.keywords}
+                            <= {"prompt", "model", "temperature", "max_tokens"})
+                if attributes(node.func)[-2:] == ["llm", "get_available_models"]:
+                    require(not node.args and not node.keywords)
                 if attributes(node.func)[-2:] == ["send", "text"]:
                     keywords = {arg.arg for arg in node.keywords}
                     require(keywords <= {"text", "stream_id", "return_details"} | TOOL_HINTS)
@@ -616,6 +629,28 @@ class Plan:
                                     and self.literal(n.value) is not None for n in body):
             self.capabilities.add("reply")
         self.components[kind, name] = (method.name, pattern, component)
+
+    def check_model_context(self):
+        """Reject identifiable model access outside the command handler."""
+        methods = {fn.name: fn for fn in functions(self.plugin.body)}
+        pending = [methods.get(name) for name in ("on_load", "on_unload", "__init__")]
+        pending.extend(methods[name] for (kind, _), (name, _, _) in self.components.items()
+                       if kind != "command")
+        seen = set()
+        while pending:
+            fn = pending.pop()
+            if fn is None or fn in seen:
+                continue
+            seen.add(fn)
+            for node in (n for line in fn.body for n in ast.walk(line)):
+                if isinstance(node, ast.Attribute):
+                    require(attributes(node)[-2:] != ["ctx", "llm"])
+                elif isinstance(node, ast.Call):
+                    chain = attributes(node.func)
+                    if chain[:1] == ["self"] and len(chain) == 2:
+                        pending.append(methods.get(chain[1]))
+                    else:
+                        pending.append(self.lookup(node.func, "functions", None))
 
     def check_observer(self, method, kind):
         """Check the handler, lifecycle and statically identifiable direct helpers."""
@@ -1112,6 +1147,11 @@ def parse(plan, raw):
     request = decode(raw)
     fields = {"protocol", "request_id", "action", "kind", "name", "text", "config", "storage"}
     kind = request["kind"]
+    if kind == "command" and any(cap.startswith("llm.") for cap in plan.capabilities):
+        fields.add("services")
+        services = request["services"]
+        require(type(services) is dict and ("models" in services) == ("llm.get_available_models" in plan.capabilities))
+        require("llm.generate" in plan.capabilities or not services["generate"])
     if kind in EVENT_ARGS:
         fields.add("event")
         event = request["event"]
@@ -1143,8 +1183,26 @@ def parse(plan, raw):
     return request
 
 
-async def invoke(plan, request):
+def model_client(request, pipe):
+    # Load the host's bundled SDK by absolute path before running plugin code.
+    spec = importlib.util.spec_from_file_location("aionema_plugin", Path.cwd() / "aionema_plugin.py")
+    sdk = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = sdk
+    spec.loader.exec_module(sdk)
+    client = sdk.LLM(request["services"], sdk._exchange(pipe, request["request_id"]))
+
+    async def get_available_models():
+        return client.get_available_models()
+
+    async def generate(prompt, model="", temperature=None, max_tokens=None):
+        return client.generate(prompt, model, temperature, max_tokens)
+
+    return SimpleNamespace(get_available_models=get_available_models, generate=generate)
+
+
+async def invoke(plan, request, pipe):
     kind, name = request["kind"], request["name"]
+    models = model_client(request, pipe) if "services" in request else None
     logger = Logger(hook=kind in HOOK_ARGS)
     facade(logger)
     loader = Loader(plan.sources)
@@ -1181,6 +1239,8 @@ async def invoke(plan, request):
     kwargs = arguments(fn, *tags[0], request)
     await call(plugin.on_load)
     try:
+        if models is not None:
+            ctx.llm = models
         send.active = kind not in HOOK_ARGS and kind not in EVENT_ARGS
         timeout = options.get("timeout_ms", 0) if kind in HOOK_ARGS or kind in EVENT_ARGS else 0
         require(type(timeout) is int and timeout >= 0)
@@ -1195,6 +1255,8 @@ async def invoke(plan, request):
             value = await call(fn, **kwargs)
     finally:
         send.active = False
+        if models is not None:
+            del ctx.llm
         await call(plugin.on_unload)
     require(not send.rejected and (not logger.lines or "log" in plan.capabilities))
     outcome = dict(protocol=1, request_id=request["request_id"],
@@ -1234,7 +1296,7 @@ def main():
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        response = encode(asyncio.run(invoke(plan, request)))
+        response = encode(asyncio.run(invoke(plan, request, channel)))
         require(len(response) < 65536)
         channel.write(response + b"\n")
 

@@ -102,9 +102,13 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 **“How many stars have we collected?”** With Starlight enabled, Aster can check the count for this chat and answer in its own words. Install once and each chat keeps its own stars. [Try planner tools in the `alpha.25` source build](docs/guides/plugins.en.md#planner-tools)
 
-**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK [筛选本轮记忆和学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、整理历史、补充规划提示、润色回复和拦截草稿。用 SDK 0.1.0-alpha.25 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
+**「河面上掠过两只雨燕。」** 用 [Field note 命令](docs/guides/plugins.zh-CN.md#model-service)把随手写下的片段整理成观察笔记。插件直接使用当前人格的模型，开发者无需再配一把密钥。
 
-**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to [filter recalled entries and learning proposals](docs/guides/plugins.en.md#catalog-filters), trim history, suggest context, edit replies and hold drafts. Use [SDK 0.1.0-alpha.25 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Give each plugin [its own Python packages](docs/guides/plugins.en.md#dependencies) and enable it once for the whole Life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**把自己的点子带进聊天。** 从[插件市场](docs/guides/plugins.zh-CN.md)安装兼容的 MaiBot 插件，或用 Python SDK 0.1.0-alpha.25 [筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
+
+**“Two swifts above the river.”** Turn a few words into an observation with the [Field note command](docs/guides/plugins.en.md#model-service). The plugin uses the Life’s assigned model without a separate API key.
+
+**Bring your ideas into the conversation.** Install compatible MaiBot plugins from the [marketplace](docs/guides/plugins.en.md), or use Python SDK 0.1.0-alpha.25 to [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions). Give each plugin [its own Python packages](docs/guides/plugins.en.md#dependencies) and enable it once for the whole Life.
 
 ![恒宇插件市场 · Aionema marketplace](assets/screens/plugins.png)
 

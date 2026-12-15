@@ -23,7 +23,7 @@ window.sourceAccess = (() => {
   };
   const metrics = {
     messages: uiText("收件", "Received"),
-    planning: uiText("外部规划", "External plans"),
+    planning: uiText("外部模型调用", "External model calls"),
     delivered: uiText("已投递", "Delivered"),
     known_tokens: uiText("已知 tokens", "Known tokens"),
   };

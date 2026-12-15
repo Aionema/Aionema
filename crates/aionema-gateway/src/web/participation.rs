@@ -57,6 +57,13 @@ struct ToolDetail {
 }
 
 #[derive(Serialize)]
+struct PluginModel {
+    plugin: String,
+    model: Option<String>,
+    status: ToolStatus,
+}
+
+#[derive(Serialize)]
 struct Record<'a> {
     event: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,6 +78,8 @@ struct Record<'a> {
     tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<ToolDetail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_model: Option<PluginModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     filters: Option<aionema_runtime::store::plugins::FilterReport>,
     #[serde(skip)]
@@ -98,7 +107,9 @@ impl Record<'_> {
             | Stage::Topic { .. }
             | Stage::Coalesced => return,
             Stage::ModelRequested => {
-                self.planner = "external";
+                if self.planner != "plugin" {
+                    self.planner = "external";
+                }
                 self.request_at = Some(at);
                 if let Some(tool) = &mut self.tool {
                     tool.calls = 2;
@@ -132,6 +143,28 @@ impl Record<'_> {
                     tool.status = *status;
                 }
                 match status {
+                    ToolStatus::Stale => "changed",
+                    ToolStatus::Budget => "budget",
+                    _ => "unavailable",
+                }
+            }
+            Stage::PluginGeneration {
+                plugin,
+                attempted,
+                status,
+                model_call,
+            } => {
+                if !attempted {
+                    self.request_at = None;
+                }
+                self.plugin_model = Some(PluginModel {
+                    plugin: plugin.clone(),
+                    model: model_call.as_ref().map(|m| m.requested_model.clone()),
+                    status: *status,
+                });
+                self.tokens = model_call.as_ref().and_then(|m| usage(&m.usage));
+                match status {
+                    ToolStatus::Completed => "planning",
                     ToolStatus::Stale => "changed",
                     ToolStatus::Budget => "budget",
                     _ => "unavailable",
@@ -342,6 +375,7 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             reason: None,
             tokens: None,
             tool: None,
+            plugin_model: None,
             filters: None,
             request_at: None,
             outcome_at: row.at,

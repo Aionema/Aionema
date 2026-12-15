@@ -18,6 +18,7 @@ OBSERVER = ROOT / "examples" / "observer"
 UNITS = ROOT / "examples" / "units"
 FILTERS = ROOT / "examples" / "filters"
 COMPASS = ROOT / "examples" / "compass"
+FIELDNOTE = ROOT / "examples" / "fieldnote"
 
 
 def hook_request(kind):
@@ -34,7 +35,7 @@ class PluginTests(unittest.TestCase):
         self.assertRegex(__release__, r"^0\.\d+\.\d+-alpha\.\d+$")
         self.assertEqual(self.cli("--version").decode().strip(), __release__)
         self.assertEqual(__version__, __release__.replace("-alpha.", "a"))
-        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS, COMPASS):
+        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS, COMPASS, FIELDNOTE):
             self.assertEqual(json.loads((sample / "manifest.json").read_bytes())["version"], __release__)
         with tempfile.TemporaryDirectory() as temp:
             wheel = build_wheel(temp)
@@ -52,6 +53,46 @@ class PluginTests(unittest.TestCase):
         if not success:
             self.assertEqual(result.stdout, b"")
         return result.stdout
+
+    def test_command_model_service_uses_one_bounded_request(self):
+        plugin = Plugin()
+        calls = []
+
+        def simulate(method, params):
+            calls.append((method, params))
+            return dict(success=True, model="sky", model_name="sky", reasoning="", response="Two swifts")
+
+        @plugin.command("note")
+        def handle(ctx):
+            self.assertEqual(ctx.llm.get_available_models(), ["sky"])
+            for bad in ("", "a" * 16385, [], [{"role": "assistant", "content": "x"}],
+                        [{"role": "user", "content": "x", "image": "x"}]):
+                with self.assertRaises(PluginError):
+                    ctx.llm.generate(bad)
+            for invalid in [dict(temperature=True), dict(temperature=3), dict(max_tokens=0), dict(model="other")]:
+                with self.assertRaises(PluginError):
+                    ctx.llm.generate(ctx.text, **invalid)
+            text = ctx.llm.generate(ctx.text)["response"]
+            with self.assertRaises(PluginError):
+                ctx.llm.generate("again")
+            return text
+
+        request = dict(protocol=1, request_id="trial", action="invoke", kind="command", name="note",
+                       text="birds", config={}, storage={}, services=dict(models=["sky"], generate=True))
+        self.assertEqual(plugin.invoke(request, host_call=simulate)["text"], "Two swifts")
+        self.assertEqual(calls, [("llm.generate", dict(prompt="birds", model="", temperature=None, max_tokens=None))])
+        for bad in [dict(models=["sky"], generate=False), dict(generate=True)]:
+            with self.assertRaises(PluginError):
+                plugin.invoke(dict(request, services=bad), host_call=simulate)
+        self.assertEqual(len(calls), 1)
+
+    def test_fieldnote_simulates_without_a_provider(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "fieldnote.aionema-plugin"
+            self.cli("pack", FIELDNOTE, "-o", path)
+            out = self.cli("run", path, "--text", "birds", "--model-response", "Two swifts")
+            self.assertEqual(json.loads(out)["text"], "Two swifts")
+            self.cli("run", SAMPLE, "--model-response", "unused", success=False)
 
     def test_candidate_filters_can_only_omit_existing_positions(self):
         item = {"kind": "jargon", "basis": "inference", "label": "Sandbox", "detail": "Temporary"}

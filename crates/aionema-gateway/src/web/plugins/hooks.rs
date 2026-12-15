@@ -83,6 +83,7 @@ impl Chain<'_> {
             owner,
             &runner::Storage::new(),
             runner::Invocation {
+                services: None,
                 candidates: None,
                 arguments: None,
                 kind: &c.kind,
@@ -315,6 +316,7 @@ impl<M: Model> Model for Planner<'_, M> {
                 owner,
                 &storage,
                 runner::Invocation {
+                    services: None,
                     candidates: None,
                     kind: "tool",
                     name: &tool.name,

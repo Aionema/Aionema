@@ -38,7 +38,9 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 **“How many stars have we collected?”** With Starlight enabled, Aster can check the count for this chat and answer in its own words. Install once and each chat keeps its own stars. [Try planner tools in the `alpha.25` source build](docs/guides/plugins.en.md#planner-tools)
 
-**From a single command to a full conversation.** Install compatible MaiBot plugins in the marketplace, or use the native Python SDK to [filter recalled entries and learning proposals](docs/guides/plugins.en.md#catalog-filters), trim history, suggest context, edit replies and hold drafts. Use [SDK 0.1.0-alpha.25 subscriptions](docs/guides/plugins.en.md#subscriptions) to observe incoming messages and delivery updates. Give each plugin [its own Python packages](docs/guides/plugins.en.md#dependencies) and enable it once for the whole Life. [Plugin marketplace and SDK](docs/guides/plugins.en.md)
+**“Two swifts above the river.”** Turn a few words into an observation with the [Field note command](docs/guides/plugins.en.md#model-service). The plugin uses the Life’s assigned model without a separate API key.
+
+**Bring your ideas into the conversation.** Install compatible MaiBot plugins from the [marketplace](docs/guides/plugins.en.md), or use Python SDK 0.1.0-alpha.25 to [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions). Give each plugin [its own Python packages](docs/guides/plugins.en.md#dependencies) and enable it once for the whole Life.
 
 ## A conversation that leaves a record
 

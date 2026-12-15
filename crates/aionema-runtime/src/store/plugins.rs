@@ -6,6 +6,7 @@ use aionema_life::Scope;
 use std::collections::BTreeMap;
 
 mod filters;
+mod generation;
 pub use filters::{Candidate, FilterCount, FilterReport};
 
 pub type Storage = BTreeMap<String, String>;
@@ -421,7 +422,8 @@ impl Ledger {
         self.change_in_room(clock, "plugin_result", &scope, |tx, state, at| {
             state.active()?;
             editor::writable(tx, &scope, at)?;
-            if (state.revision != claim.revision && !Self::participation_only(tx, claim.revision)?)
+            if (state.revision != claim.revision
+                && !Self::plugin_revision_current(tx, claim.revision, &scope)?)
                 || state.birth().life_id != claim.life
                 || !allowed(&state.subject, &scope, id, &claim.plugin)
                 || claim

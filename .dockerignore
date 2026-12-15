@@ -45,6 +45,9 @@
 !sdk/python/aionema_plugin/__init__.py
 !sdk/python/aionema_plugin/dependencies.py
 !sdk/python/examples/
+!sdk/python/examples/fieldnote/
+!sdk/python/examples/fieldnote/manifest.json
+!sdk/python/examples/fieldnote/plugin.py
 !sdk/python/examples/compass/
 !sdk/python/examples/compass/manifest.json
 !sdk/python/examples/compass/plugin.py

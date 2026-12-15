@@ -476,6 +476,33 @@ impl Ledger {
                     .log(at, id, Stage::DecisionUnavailable, vec![id.to_owned()]);
                 return Ok(((), true));
             }
+            // The command claim already consumed its opportunity. A worker
+            // failure before or after a successful service call still needs
+            // a terminal outcome. Keep explicit budget and revocation results.
+            if state
+                .event(id)
+                .is_some_and(|e| plugins::command(&e.text).is_some())
+                && state
+                    .trace()
+                    .iter()
+                    .rev()
+                    .find(|row| row.event == id)
+                    .is_some_and(|row| {
+                        matches!(
+                            row.stage,
+                            Stage::PluginRequested
+                                | Stage::PluginGeneration {
+                                    status: crate::ToolStatus::Completed,
+                                    ..
+                                }
+                        )
+                    })
+            {
+                state
+                    .subject
+                    .log(at, id, Stage::DecisionUnavailable, vec![id.to_owned()]);
+                return Ok(((), true));
+            }
             let changed = state
                 .attention
                 .as_mut()

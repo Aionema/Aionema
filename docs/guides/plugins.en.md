@@ -63,6 +63,34 @@ Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → D
 
 In chat, use `/plugin-id:command arguments`. A unique enabled command also accepts `/starlight Mira` or `/birthday`. Use the qualified form for duplicate names and for commands named `source` or `knowledge`, which the host reserves. Explicit commands go directly to their handler and bypass ordinary chat hooks. Tools and events without an explicit subscription run in the debugger. For live platforms, bind an external model to the life and grant the originating conversation permission to send. [Platform setup](platforms.en.md)
 
+<a id="model-service"></a>
+
+## Write a field note with a command
+
+Try `/fieldnote Two swifts above the river` with the [Field note example](../../sdk/python/examples/fieldnote/plugin.py) in the `alpha.25` source tree. It sends the observation after the command and one writing instruction to the Life’s assigned planner. The model receives the plugin’s prompt. Aionema appends no chat transcript or personality record.
+
+Start with a fixed answer from the repository root.
+
+```sh
+cd sdk/python
+python3 -m aionema_plugin run examples/fieldnote --text "Two swifts, river" --model-response "Two swifts above the river."
+python3 -m aionema_plugin pack examples/fieldnote -o fieldnote.aionema-plugin
+```
+
+Import the package and enable `demo.fieldnote`. Enter just the observation in **Test a component** to see a fixed response. For a live answer, [assign a planner](providers.en.md#switch-model) under **Model services** and send the full command in **Chat**. This example stays silent with an empty observation or no bound model. Live commands can incur provider charges. The console debugger and SDK `run` use a mock model.
+
+| [Manifest permission](../../sdk/python/examples/fieldnote/manifest.json) | Use in a command |
+| --- | --- |
+| `llm.get_available_models` | `ctx.llm.get_available_models()` returns a list containing the assigned model ID or an empty list if unbound. |
+| `llm.generate` | Call `ctx.llm.generate(prompt, model="", temperature=None, max_tokens=None)` once. Leave the model empty or supply that exact ID. |
+| `reply` | Return `result["response"]` or edited text as a candidate of up to 4096 UTF-8 bytes. |
+
+Pass a string or 1–32 messages with `role` and `content`. An optional initial `system` message may precede the `user` and `assistant` messages. End with a `user` message. Content totals up to 16 KiB. Choose a temperature from 0 to 2 or lower the output limit. Other parameters follow the assigned profile. The host returns up to 16 KiB of generated text and keeps credentials private. Provider timeouts are separate from the five-second plugin deadline.
+
+The adapter supports these two [MaiBot v2 model methods](https://docs.maibot.chat/develop/plugin/api-reference). Use `await self.ctx.llm.get_available_models()` or `await self.ctx.llm.generate(...)` and declare each method used in `_manifest.json`. On success, `success` is true, `model` and `model_name` contain the assigned ID, and `reasoning` is empty. Only explicit commands receive these services. Hooks, subscriptions and planner tools cannot trigger another generation.
+
+The host checks the command and the sources behind its plugin storage. An explicit confidentiality request blocks this model path. Changes to the relevant grant, settings or source can invalidate an in-flight result. Strict scheduling requires a token counter and sufficient budget. Review the call and final delivery in **Reply log** or [reproduce the accounting checks](research.en.md#model-service).
+
 <a id="planner-tools"></a>
 
 ## Let the planner look something up
@@ -159,6 +187,7 @@ Each invocation runs independently. The tool returns 3 because you supplied it t
 
 | Capability | Usage and limits |
 | --- | --- |
+| `llm.get_available_models` · `llm.generate` | [Use the assigned model in a command](#model-service). Each method requires its own permission. |
 | `planner_tool` | Allow native tools with `parameters` to return a read-only result to the planner. This result needs no `reply` permission. |
 | `reply` | Return a text candidate from a command, manual tool or event. Input and output each allow up to 4096 UTF-8 bytes. |
 | `storage` | Propose string values through `ctx.storage`. The limit is 32 keys, 1024 bytes per value and 16 KiB in total. |

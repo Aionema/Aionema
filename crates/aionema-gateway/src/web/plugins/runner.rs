@@ -1,10 +1,10 @@
 //! Single-use worker for explicitly trusted code. Process separation and a
 //! clean environment limit accidental leakage. They do not sandbox Python.
 use super::{package::*, *};
-use aionema_runtime::ToolParameter;
+use aionema_runtime::{ToolParameter, provider::plugin::Generate};
 use serde::Serialize;
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -91,7 +91,53 @@ fn process(path: &Path) -> Command {
 pub(super) const INVALID_CANDIDATES: HostError =
     HostError::Bad("请按示例填写候选数组，检索最多 9 项，学习最多 4 项。");
 
+pub(super) struct Services<'a> {
+    pub model: Option<&'a str>,
+    pub generate: &'a mut dyn FnMut(Generate) -> Result<String, HostError>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostCall {
+    protocol: u8,
+    request_id: String,
+    action: String,
+    method: String,
+    params: Generate,
+}
+
+struct Channel<'a> {
+    id: &'a str,
+    model: &'a str,
+    generate: &'a mut dyn FnMut(Generate) -> Result<String, HostError>,
+}
+
+impl Channel<'_> {
+    fn answer(self, row: &[u8]) -> Result<Vec<u8>, HostError> {
+        let call: HostCall = serde_json::from_slice(row).map_err(|_| INVALID)?;
+        if call.protocol != 1
+            || call.request_id != self.id
+            || call.action != "host_call"
+            || call.method != "llm.generate"
+            || !call.params.valid_for(self.model)
+        {
+            return Err(INVALID);
+        }
+        let text = (self.generate)(call.params)?;
+        let mut bytes = serde_json::to_vec(&json!({
+            "protocol":1,"request_id":self.id,"action":"host_result",
+            "result":{"success":true,"response":text,"reasoning":"","model":self.model,"model_name":self.model}
+        }))?;
+        if bytes.len() >= 65536 {
+            return Err(INVALID);
+        }
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
+
 pub(super) struct Invocation<'a> {
+    pub services: Option<Services<'a>>,
     pub candidates: Option<&'a [commands::Candidate]>,
     pub kind: &'a str,
     pub name: &'a str,
@@ -145,6 +191,26 @@ pub(super) fn run(
     let id = uuid::Uuid::new_v4().to_string();
     let mut request = json!({"protocol":1,"request_id":id,"action":"invoke",
         "kind":call.kind,"name":call.name,"text":call.text,"config":config,"storage":storage});
+    let channel = match call.services {
+        Some(services) if call.kind == "command" => {
+            let list = manifest.allows("llm.get_available_models");
+            let generate = manifest.allows("llm.generate");
+            if list || generate {
+                request["services"] = json!({"generate": generate && services.model.is_some()});
+                if list {
+                    request["services"]["models"] =
+                        json!(services.model.into_iter().collect::<Vec<_>>());
+                }
+            }
+            services.model.filter(|_| generate).map(|model| Channel {
+                id: &id,
+                model,
+                generate: services.generate,
+            })
+        }
+        Some(_) => return Err(INVALID),
+        None => None,
+    };
     if let Some(arguments) = call.arguments {
         request["arguments"] = arguments.clone();
     }
@@ -212,6 +278,7 @@ pub(super) fn run(
         .tempdir()?;
     let root = tmp.path();
     std::fs::write(root.join("plugin.py"), &package.code)?;
+    std::fs::write(root.join("aionema_plugin.py"), SDK)?;
     let mut command = process(python);
     if let Some(proof) = &package.upstream {
         super::compat::verify(package)?;
@@ -225,13 +292,12 @@ pub(super) fn run(
             command.env("AIONEMA_PYTHON_SITE", site);
         }
     } else {
-        std::fs::write(root.join("aionema_plugin.py"), SDK)?;
         command.arg("-c").arg(BOOT).arg(root);
         if let Some(site) = site {
             command.arg(site);
         }
     }
-    let bytes = worker(command, root, payload)?;
+    let bytes = worker(command, root, payload, channel)?;
     let result: Outcome = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     if result.protocol != 1
         || result.request_id != id
@@ -303,11 +369,16 @@ pub(super) fn inspect(
         "AIONEMA_PYTHON_DISTRIBUTIONS",
         dependencies::imports(requirements),
     );
-    worker(cmd, dir.path(), vec![])
+    worker(cmd, dir.path(), vec![], None)
         .map_err(|_| HostError::Bad("当前插件需要尚未支持的模块、配置或接口，未安装。"))
 }
 
-fn worker(mut command: Command, root: &Path, payload: Vec<u8>) -> Result<Vec<u8>, HostError> {
+fn worker(
+    mut command: Command,
+    root: &Path,
+    payload: Vec<u8>,
+    channel: Option<Channel<'_>>,
+) -> Result<Vec<u8>, HostError> {
     let mut child = command
         .current_dir(root)
         .env("HOME", root)
@@ -320,38 +391,78 @@ fn worker(mut command: Command, root: &Path, payload: Vec<u8>) -> Result<Vec<u8>
         .map_err(|_| FAILURE)?;
     let mut input = child.stdin.take().ok_or(FAILURE)?;
     let output = child.stdout.take().ok_or(FAILURE)?;
-    let (writer, reader) = mpsc::sync_channel(1);
+    // Each frame has a separate bound. A command may ask for one authorized
+    // service result, then must return its final outcome and close stdout.
+    let interactive = channel.is_some();
+    let (feed, replies) = mpsc::sync_channel::<Vec<u8>>(1);
+    let (writer, reader) = mpsc::sync_channel(2);
     std::thread::spawn(move || {
-        let _ = input.write_all(&payload);
+        if input.write_all(&payload).is_ok() && interactive {
+            if let Ok(reply) = replies.recv() {
+                let _ = input.write_all(&reply);
+            }
+        }
     });
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if output.take(65537).read_to_end(&mut bytes).is_ok() {
-            let _ = writer.send(bytes);
+        let mut output = BufReader::new(output);
+        for _ in 0..3 {
+            let mut row = Vec::new();
+            match output.by_ref().take(65537).read_until(b'\n', &mut row) {
+                Ok(0) => {
+                    let _ = writer.send(None);
+                    return;
+                }
+                Ok(_) if row.len() <= 65536 && row.last() == Some(&b'\n') => {
+                    if writer.send(Some(row)).is_err() {
+                        return;
+                    }
+                }
+                _ => return,
+            }
         }
     });
     let started = Instant::now();
-    let limit = Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return Err(FAILURE),
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(HostError::Bad("插件执行超时，结果未提交。"));
+    const TIMEOUT: HostError = HostError::Bad("插件执行超时，结果未提交。");
+    let result = (|| {
+        let mut limit = Duration::from_secs(5);
+        let next = |limit: Duration| {
+            reader
+                .recv_timeout(limit.saturating_sub(started.elapsed()))
+                .map_err(|e| match e {
+                    mpsc::RecvTimeoutError::Timeout => TIMEOUT,
+                    mpsc::RecvTimeoutError::Disconnected => FAILURE,
+                })
+        };
+        let mut row = next(limit)?.ok_or(FAILURE)?;
+        if let Some(channel) = channel {
+            if serde_json::from_slice::<Value>(&row).is_ok_and(|v| v.get("action").is_some()) {
+                let service_start = Instant::now();
+                let reply = channel.answer(&row)?;
+                // The provider enforces its own timeout. Only time spent in
+                // the worker counts toward the five-second plugin deadline.
+                limit += service_start.elapsed();
+                feed.send(reply).map_err(|_| FAILURE)?;
+                row = next(limit)?.ok_or(FAILURE)?;
             }
         }
+        drop(feed);
+        if next(limit)?.is_some() {
+            return Err(INVALID);
+        }
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(row),
+                Ok(Some(_)) | Err(_) => return Err(FAILURE),
+                Ok(None) if started.elapsed() < limit => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                _ => return Err(TIMEOUT),
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    let bytes = reader
-        .recv_timeout(limit.saturating_sub(started.elapsed()))
-        .map_err(|_| FAILURE)?;
-    if bytes.len() > 65536
-        || bytes.last() != Some(&b'\n')
-        || bytes.iter().filter(|b| **b == b'\n').count() != 1
-    {
-        return Err(INVALID);
-    }
-    Ok(bytes)
+    result
 }

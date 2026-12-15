@@ -584,6 +584,8 @@ def native(package):
         assert (folder / "sdk" / "python" / "aionema_plugin" / "__main__.py").is_file()
         assert (folder / "sdk" / "python" / "aionema_plugin" / "dependencies.py").is_file()
         assert (folder / "sdk" / "python" / "examples" / "compass" / "build_wheels.py").is_file()
+        assert (folder / "sdk" / "python" / "examples" / "fieldnote" / "manifest.json").is_file()
+        assert (folder / "sdk" / "python" / "examples" / "fieldnote" / "plugin.py").is_file()
         assert (folder / "sdk" / "python" / "examples" / "filters" / "manifest.json").is_file()
         assert (folder / "sdk" / "python" / "examples" / "filters" / "plugin.py").is_file()
         assert (folder / "sdk" / "python" / "examples" / "units" / "manifest.json").is_file()

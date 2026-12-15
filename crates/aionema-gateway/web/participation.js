@@ -130,7 +130,7 @@
   };
   const totals = {
     messages: uiText("收件", "Messages"),
-    planning: uiText("外部规划次数", "External planning attempts"),
+    planning: uiText("外部模型调用", "External model calls"),
     delivered: uiText("已投递", "Delivered"),
     held: uiText("已拦下回复", "Replies held"),
     uncertain: uiText("投递待确认", "Delivery uncertain"),
@@ -474,6 +474,12 @@
             : uiText(`保留 ${stats.kept}/${stats.total} 项`, `Kept ${stats.kept}/${stats.total}`)));
         }
         if (parts.length) summary.append(el("p", parts.join("　"), "meta"));
+      }
+      if (record.plugin_model) {
+        const { plugin, model, status } = record.plugin_model;
+        const result = status === "completed" ? uiText("生成完成", "Generated")
+          : status === "unavailable" ? uiText("生成失败", "Generation failed") : toolStatuses[status];
+        summary.append(el("p", [plugin, model, result].filter(Boolean).join(" · "), "meta"));
       }
       if (record.tool) {
         const { plugin, name, status, calls } = record.tool;

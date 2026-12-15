@@ -15,6 +15,7 @@
 | 图片描述与以图搜图 · Read and match pictures | [图文记忆](guides/chat.zh-CN.md#visual-memory) | [Visual memory](guides/chat.en.md#visual-memory) |
 | 补建历史图片索引 · Rebuild a picture index | [范围、授权和进度](guides/chat.zh-CN.md#visual-rebuild) | [Scope, permissions and progress](guides/chat.en.md#visual-rebuild) |
 | 图文识别纠错 · Correct an image observation | [修订、模拟与主线确认](guides/chat.zh-CN.md#visual-corrections) | [Edit, simulate and confirm](guides/chat.en.md#visual-corrections) |
+| 插件调用模型 · Plugin generation | [用命令整理观察笔记](guides/plugins.zh-CN.md#model-service) | [Write a field note with a command](guides/plugins.en.md#model-service) |
 | 插件依赖 · Plugin dependencies | [准备独立环境与离线示例](guides/plugins.zh-CN.md#dependencies) | [Private packages and offline setup](guides/plugins.en.md#dependencies) |
 | 目录筛选 · Catalog filters | [筛选本轮检索和学习提案](guides/plugins.zh-CN.md#catalog-filters) | [Filter recall and learning proposals](guides/plugins.en.md#catalog-filters) |
 | 规划工具 · Planner tools | [让模型使用只读工具](guides/plugins.zh-CN.md#planner-tools) | [Let the planner use a read-only tool](guides/plugins.en.md#planner-tools) |

@@ -216,6 +216,8 @@
     storage: uiText("按来源读写插件数据", "Read and write plugin data by source"),
     "config.get": uiText("读取插件配置", "Read plugin settings"),
     "send.text": uiText("发送文本", "Send text"),
+    "llm.get_available_models": uiText("读取已绑定的模型名称", "Read the assigned model ID"),
+    "llm.generate": uiText("用已绑定的模型生成文本", "Generate text with the assigned model"),
   };
   const bytes = (text) => new TextEncoder().encode(text).length;
   const sourceName = (item) =>
@@ -1384,6 +1386,11 @@
         : trigger(kind)?.input ?? uiText("模拟输入", "Simulated input");
       hint.textContent = editor
         ? uiText("修改样例后试运行，查看每一项是否保留。调试不会改动目录。", "Edit the examples to see which items the filter keeps. The catalog stays unchanged.")
+        : kind === "command" && d.item.capabilities.includes("llm.generate")
+        ? uiText(
+            "试运行使用模拟模型和临时空存储，不会向模型服务商发送请求。",
+            "This test uses a mock model and empty temporary storage. It makes no provider request.",
+          )
         : isObserver(kind)
         ? uiText(
             "用合成事件和已保存的配置调试订阅。",
@@ -1510,6 +1517,11 @@
       el("p", item.description || uiText("暂无说明", "No description")),
       metadata(item),
     );
+    if (item.capabilities.includes("llm.generate"))
+      body.append(el("p", uiText(
+        "每条插件命令最多调用一次当前人格的规划模型。请求计入模型用量，可能产生费用。",
+        "Each command can call this Life’s planner once. Requests count toward model usage and may incur a charge.",
+      ), "small"));
     hookAccess(body, item);
     observerAccess(body, d);
     if (candidate)

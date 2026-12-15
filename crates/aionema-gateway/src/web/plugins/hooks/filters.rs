@@ -28,6 +28,7 @@ impl Chain<'_> {
                 owner,
                 &runner::Storage::new(),
                 runner::Invocation {
+                    services: None,
                     kind,
                     name: &component.name,
                     candidates: Some(&view),

@@ -276,10 +276,16 @@ async fn invoke(
         } else {
             vec![]
         };
+        // A preview never connects to a provider, even with a live binding.
+        let mut simulate = |_| Ok("Simulated model response".to_string());
         let out = app.plugins.execute(
             &install,
             &storage,
             runner::Invocation {
+                services: (data.kind == "command").then_some(runner::Services {
+                    model: Some("simulated"),
+                    generate: &mut simulate,
+                }),
                 candidates: candidates.as_deref(),
                 kind: &data.kind,
                 name: &data.name,
@@ -323,14 +329,14 @@ pub(super) fn plan(
     let settings = app.settings()?;
     let admitted = settings.with_registry(db, None, |c, _, db| {
         let snap = db.snapshot()?;
-        let key = snap.birth().life_id.to_string();
-        if scope.platform != "console"
-            && !app.local_simulation
-            && !snap
-                .model_binding(scope)?
-                .target
-                .is_some_and(|p| p.provider != "local")
-        {
+        let life = snap.birth().life_id;
+        let key = life.to_string();
+        let pin = snap
+            .model_binding(scope)?
+            .target
+            .filter(|p| p.provider != "local");
+        let tuning = config::Settings::tuning_version(c, life)?;
+        if scope.platform != "console" && !app.local_simulation && pin.is_none() {
             return Ok(None);
         }
         let Some(item) = market::resolve_command(c, &key, plugin, name)? else {
@@ -341,20 +347,56 @@ pub(super) fn plan(
         else {
             return Ok(None);
         };
-        Ok(Some((key, item, claim)))
+        Ok(Some((life, item, claim, pin, tuning)))
     })?;
-    let Some((key, item, claim)) = admitted else {
+    let Some((life, item, mut claim, pin, tuning)) = admitted else {
         db.skip_chat_decision(scope, id, &WallClock)?;
         return Ok(());
     };
+    let key = life.to_string();
+    let service = item.package().manifest.allows("llm.generate")
+        || item.package().manifest.allows("llm.get_available_models");
+    let check = |c: &Connection| -> Result<(), HostError> {
+        let fresh = market::resolve_command(c, &key, plugin, name)?.ok_or(StoreError::Stale)?;
+        if fresh.generation != item.generation {
+            return Err(StoreError::Stale.into());
+        }
+        if let Some(target) = pin.as_ref().filter(|_| service) {
+            if config::Settings::tuning_version(c, life)? != tuning
+                || config::Settings::registry(c)?.get(&target.name) != Some(target)
+            {
+                return Err(StoreError::Stale.into());
+            }
+        }
+        Ok(())
+    };
+    let text = claim.text.clone();
+    let storage = claim.storage.clone();
+    let mut generate = |params| {
+        let target = pin.as_ref().ok_or(StoreError::Stale)?;
+        let model = app.settings()?.with_plugin_host(|c| {
+            check(c)?;
+            config::Settings::connect_pin(c, life, target, scope, None)
+        })?;
+        let current = || {
+            app.settings()
+                .and_then(|mut s| s.with_plugin_host(check))
+                .is_ok()
+        };
+        Ok(db.generate_for_plugin(&mut claim, target, model, params, &WallClock, current)?)
+    };
     let result = app.plugins.execute(
         &item,
-        &claim.storage,
+        &storage,
         runner::Invocation {
+            services: Some(runner::Services {
+                model: pin.as_ref().map(|p| p.model.as_str()),
+                generate: &mut generate,
+            }),
             candidates: None,
             kind: "command",
-            name: &claim.name,
-            text: &claim.text,
+            name,
+            text: &text,
             arguments: None,
             roles: &[],
             group_id: None,
@@ -362,10 +404,7 @@ pub(super) fn plan(
         },
     )?;
     app.settings()?.with_plugin_host(|c| {
-        let fresh = market::resolve_command(c, &key, plugin, name)?.ok_or(StoreError::Stale)?;
-        if !fresh.enabled || fresh.generation != item.generation {
-            return Err(StoreError::Stale.into());
-        }
+        check(c)?;
         Ok(db.commit_plugin_command(claim, result.text, result.storage, &WallClock)?)
     })
 }

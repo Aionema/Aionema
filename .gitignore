@@ -78,6 +78,9 @@
 !/sdk/python/tests/
 !/sdk/python/tests/test_sdk.py
 !/sdk/python/examples/
+!/sdk/python/examples/fieldnote/
+!/sdk/python/examples/fieldnote/manifest.json
+!/sdk/python/examples/fieldnote/plugin.py
 !/sdk/python/examples/compass/
 !/sdk/python/examples/compass/manifest.json
 !/sdk/python/examples/compass/plugin.py
@@ -118,6 +121,7 @@
 !/crates/aionema-gateway/tests/plugins/mod.rs
 !/crates/aionema-gateway/tests/plugins/tools.rs
 !/crates/aionema-gateway/tests/plugins/filters.rs
+!/crates/aionema-gateway/tests/plugins/generation.rs
 !/crates/aionema-gateway/tests/plugins/dependencies.rs
 !/assets/screens/plugins.png
 !/docs/guides/adapter.en.md

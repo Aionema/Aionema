@@ -2,6 +2,7 @@
 
 #[cfg(feature = "ethos5m")]
 mod personality;
+pub mod plugin;
 pub mod tasks;
 mod wire;
 
@@ -675,7 +676,10 @@ impl ApiModel {
         if !self.scopes.contains(scope) {
             return Err(ProviderError::Scope.to_string());
         }
-        let mut body = self.profile.request(instructions, data);
+        self.quote_body(self.profile.request(instructions, data))
+    }
+
+    fn quote_body(&self, mut body: serde_json::Value) -> Result<TokenQuote, String> {
         let tokens = if let Some(tokenizer) = &self.tokenizer {
             tokenizer.count(&self.profile.model, &body)?
         } else {

@@ -63,6 +63,34 @@ python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
 
 聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名或命令名为宿主保留的 `source`、`knowledge` 时请用完整命令。明确的插件命令由宿主直接分派，跳过普通聊天钩子。工具和未指定订阅类型的事件可在调试面板手工运行。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。[平台接入](platforms.zh-CN.md)
 
+<a id="model-service"></a>
+
+## 用一条命令整理观察笔记
+
+在 `alpha.25` 源码的 [Field note 示例](../../sdk/python/examples/fieldnote/plugin.py)里，输入 `/fieldnote 河面上掠过两只雨燕`。插件将斜杠命令后的文字和一条写作要求交给当前人格的规划模型，取回一行观察记录。模型只收到插件组装的提示，恒宇不会自动附上聊天记录或人格档案。
+
+先用模拟回答试运行。命令从仓库根目录执行。
+
+```sh
+cd sdk/python
+python3 -m aionema_plugin run examples/fieldnote --text "两只雨燕，河面上" --model-response "河面上有两只雨燕。"
+python3 -m aionema_plugin pack examples/fieldnote -o fieldnote.aionema-plugin
+```
+
+导入包并启用 `demo.fieldnote`。在「调试组件」里输入观察内容即可看到固定的模拟结果。要得到实际回答，在「模型服务」[绑定规划模型](providers.zh-CN.md#switch-model)，到「会话」发送完整命令。这个示例在没有绑定模型或输入为空时保持沉默。聊天命令可能产生模型费用，调试和 SDK 的 `run` 使用模拟模型。
+
+| [清单权限](../../sdk/python/examples/fieldnote/manifest.json) | 命令中的用法 |
+| --- | --- |
+| `llm.get_available_models` | `ctx.llm.get_available_models()` 返回一个模型 ID 的列表，尚未绑定时返回空列表。 |
+| `llm.generate` | `ctx.llm.generate(prompt, model="", temperature=None, max_tokens=None)` 最多调用一次。模型名留空或填写当前绑定的 ID。 |
+| `reply` | 把 `result["response"]` 或处理后的文本作为回复候选返回，最多 4096 个 UTF-8 字节。 |
+
+`prompt` 可以是字符串，也可以是 1 至 32 项 `role` 与 `content` 组成的列表。首项可用 `system`，其余用 `user` 或 `assistant`，最后一项须为 `user`。正文合计最多 16 KiB。温度可选 0 至 2，输出上限只能调低。其余参数沿用模型配置。生成结果正文最多 16 KiB。宿主只提供模型 ID 和生成文本，凭据留在宿主。模型服务超时单独计算，插件本身限时 5 秒。
+
+兼容层支持 [MaiBot v2 的模型接口](https://docs.maibot.chat/develop/plugin/api-reference)中的这两种调用。使用 `await self.ctx.llm.get_available_models()` 或 `await self.ctx.llm.generate(...)`，在 `_manifest.json` 中分别声明用到的方法。生成成功时，`success` 为真，`model` 和 `model_name` 都是绑定的模型 ID，`reasoning` 为空字符串。模型权限只对显式命令生效。钩子、订阅和规划工具无法再次请求生成。
+
+宿主检查命令及其插件存储的来源。明确要求保密的内容不会通过这条接口发给模型。授权、配置或来源在请求期间变更时，旧结果会失效。严格调度还需要可用的计数器和足够额度。打开「发言记录」核对模型调用与最终投递，或[复现计量实验](research.zh-CN.md#model-service)。
+
 <a id="planner-tools"></a>
 
 ## 让模型自己查一次工具
@@ -159,6 +187,7 @@ python3 -m aionema_plugin run examples/starlight --kind event --name observe --t
 
 | 能力 | 用法和限制 |
 | --- | --- |
+| `llm.get_available_models` · `llm.generate` | [在显式命令里调用已绑定的模型](#model-service)。按用到的方法分别声明权限。 |
 | `planner_tool` | 允许带 `parameters` 的原生工具返回只读结果给外部模型。此结果无需 `reply` 权限。 |
 | `reply` | 命令、手动工具或事件返回文本候选。输入和返回文本分别最多 4096 个 UTF-8 字节。 |
 | `storage` | 通过 `ctx.storage` 提交字符串键值，最多 32 项，每个值最多 1024 字节，合计最多 16 KiB。 |

@@ -38,7 +38,9 @@
 
 **「我们攒了多少颗星？」** 启用星光插件后，Aster 可以自己查这个群的计数，再用自己的话回答。换个群，星星分开数，插件只装一次。[在 `alpha.25` 源码版试用规划工具](docs/guides/plugins.zh-CN.md#planner-tools)
 
-**从一条命令到一次完整对话。** 在市场里搜索并安装兼容的 MaiBot 插件，或用恒宇 Python SDK [筛选本轮记忆和学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、整理历史、补充规划提示、润色回复和拦截草稿。用 SDK 0.1.0-alpha.25 的[事件订阅](docs/guides/plugins.zh-CN.md#subscriptions)观察收件和投递结果。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于这个人格的全部会话。[插件市场与开发指南](docs/guides/plugins.zh-CN.md)
+**「河面上掠过两只雨燕。」** 用 [Field note 命令](docs/guides/plugins.zh-CN.md#model-service)把随手写下的片段整理成观察笔记。插件直接使用当前人格的模型，开发者无需再配一把密钥。
+
+**把自己的点子带进聊天。** 从[插件市场](docs/guides/plugins.zh-CN.md)安装兼容的 MaiBot 插件，或用 Python SDK 0.1.0-alpha.25 [筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
 
 ## 聊过的话，有迹可循
 

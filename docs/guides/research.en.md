@@ -64,6 +64,16 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - Turn learning and recommendations off independently. Check policy at observation and commitment. Invalid quotes, unsupported items and proposals for disabled categories stay out of filter input. Direct definitions still follow local learning settings.
 - Compare retained recall and proposal counts with actual writes and delivery. A hidden sticker cannot be sent from a history reference. Restart to verify the policy persists, then erase the source and verify removal of its dependent entries.
 
+<a id="model-service"></a>
+
+## Account for generation from a command
+
+With Python 3.10 or later, run `cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::generation` from the `alpha.25` source root. The fixture uses disposable Lives, the [Field note command](plugins.en.md#model-service) and loopback providers.
+
+1. Preview a command, then submit the same event twice. Compare OpenAI Responses, compatible Chat Completions and Gemini. Preview makes zero requests, and the duplicate events produce one generation. Check generation and delivery separately in **Reply log**.
+2. Disable and re-enable the plugin before the response arrives. The original request still costs 16 tokens, and its result is discarded. Compare a confidential command, which makes no model request.
+3. Set the daily allowance to 140. Reserve 12 input and up to 128 output tokens, then settle 16. The remaining 124 cannot cover an identical generation. Count token estimates separately from generations.
+
 <a id="planner-tools"></a>
 
 ## Separate tool selection from the final answer

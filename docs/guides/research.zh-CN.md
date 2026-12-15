@@ -64,6 +64,16 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - 分别关闭自动学习和目录推荐，检查收件时与提交时的设置。虚构出处、超出范围和被关闭类别的模型提案不会交给筛选器。原文里明确说出的定义仍由本机按设置学习。
 - 对照管理台的检索保留数、提案保留数、实际写入和投递结果。验证隐藏的表情不能凭历史摘要发出，重启不会丢失策略，擦除移除依赖该消息的学习条目。
 
+<a id="model-service"></a>
+
+## 核对显式命令的模型用量
+
+在 `alpha.25` 源码根目录使用 Python 3.10 或更新版本，运行 `cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::generation`。样本使用临时主体、[Field note 命令](plugins.zh-CN.md#model-service)和本机模拟模型。
+
+1. 先调试再发送同一事件两次，对照 OpenAI Responses、兼容 Chat Completions 和 Gemini。调试零请求，重复事件合计一次生成。发言记录分别显示插件生成和投递结果。
+2. 在模拟模型响应前停用再启用插件。原调用仍计 16 个 token，旧结果被丢弃。对照明确要求保密的命令，后者没有模型请求。
+3. 将每日总额设为 140。第一次预留输入 12 和最多输出 128，按实耗 16 结算。剩余 124 不足以支持同样的第二次生成。计数请求与生成分开核对。
+
 <a id="planner-tools"></a>
 
 ## 分开核对工具选择和续答

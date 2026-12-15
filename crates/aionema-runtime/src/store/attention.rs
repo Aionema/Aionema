@@ -512,7 +512,7 @@ impl Attention {
         ctx
     }
 
-    pub(super) fn book_tool_answer(
+    pub(super) fn book_generation(
         &mut self,
         scope: &Scope,
         at: i64,
