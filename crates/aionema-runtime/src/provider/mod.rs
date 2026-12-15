@@ -44,6 +44,12 @@ impl Provider {
         }
     }
 
+    /// Whether this protocol has an explicit, optional reasoning summary field.
+    /// Individual models may still decline a summary.
+    pub fn supports_reasoning_summary(self) -> bool {
+        matches!(self, Self::Openai | Self::Gemini)
+    }
+
     /// Default API root, if this protocol has one.
     pub fn base(self) -> Option<&'static str> {
         match self {
@@ -85,6 +91,7 @@ pub struct Profile {
     top_p: Option<serde_json::Number>,
     chat_token_field: Option<ChatTokenField>,
     reasoning: Option<Reasoning>,
+    reasoning_summary: Option<bool>,
 }
 
 fn output_limit() -> NonZeroU32 {
@@ -157,6 +164,10 @@ fn responses_efforts(model: &str) -> &'static [&'static str] {
 }
 
 impl Profile {
+    pub fn supports_reasoning_summary(&self) -> bool {
+        self.provider.supports_reasoning_summary()
+    }
+
     /// Levels exposed by this adapter for a model. An omitted setting always
     /// leaves the choice to the service. Show distinct levels, not aliases.
     pub fn supports_reasoning_effort(&self, effort: &str) -> bool {
@@ -227,6 +238,11 @@ impl Profile {
             && matches!(self.provider, Provider::Openai | Provider::Gemini)
         {
             return Err(Config("chat_token_field applies only to Chat Completions"));
+        }
+        if self.reasoning_summary.is_some() && !self.supports_reasoning_summary() {
+            return Err(Config(
+                "reasoning summaries require OpenAI Responses or Gemini",
+            ));
         }
         if self
             .reasoning
@@ -691,7 +707,9 @@ impl ApiModel {
         if !self.scopes.contains(scope) {
             return Err(ProviderError::Scope);
         }
-        let body = self.profile.request(instructions, data);
+        let body =
+            self.profile
+                .turn_request(instructions, data, turn.is_some_and(|c| c.chat.is_some()));
         let response = self.post(self.endpoint.clone(), &body)?;
         let result = self.profile.decode(&self.label, template, &response)?;
         if let Some(ctx) = turn {
@@ -705,11 +723,12 @@ impl ApiModel {
         scope: &Scope,
         instructions: &str,
         data: &str,
+        chat: bool,
     ) -> Result<TokenQuote, String> {
         if !self.scopes.contains(scope) {
             return Err(ProviderError::Scope.to_string());
         }
-        self.quote_body(self.profile.request(instructions, data))
+        self.quote_body(self.profile.turn_request(instructions, data, chat))
     }
 
     fn quote_body(&self, mut body: serde_json::Value) -> Result<TokenQuote, String> {
@@ -832,12 +851,20 @@ impl Model for ApiModel {
             let data = self
                 .writer_payload(writer, input)
                 .map_err(|e| e.to_string())?;
-            return writer
-                .model
-                .quote_payload(&input.question.scope, chat_roles::WRITE, &data);
+            return writer.model.quote_payload(
+                &input.question.scope,
+                chat_roles::WRITE,
+                &data,
+                true,
+            );
         }
         let (_, instructions, data) = self.planner_payload(input).map_err(|e| e.to_string())?;
-        self.quote_payload(&input.question.scope, &instructions, &data)
+        self.quote_payload(
+            &input.question.scope,
+            &instructions,
+            &data,
+            input.chat.is_some(),
+        )
     }
 
     fn decide(&mut self, input: &Context) -> Result<Choice, String> {
@@ -912,7 +939,7 @@ impl crate::store::reflection::Reflector for ApiModel {
             return Err(ProviderError::Scope.to_string());
         }
         let data = serde_json::to_string(i).map_err(|_| "could not encode reflection input")?;
-        self.quote_payload(&i.scope, REFLECT_TEMPLATE, &data)
+        self.quote_payload(&i.scope, REFLECT_TEMPLATE, &data, false)
     }
     fn generate(
         &mut self,

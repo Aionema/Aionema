@@ -150,6 +150,7 @@ window.modelTasks = (() => {
       if (values.top_p != null) text.push("Top P " + number.format(values.top_p));
       text.push(number.format(values.max_output_tokens ?? 1024) + " tokens");
       if (values.reasoning_effort) text.push(uiText("思考 ", "Effort ") + values.reasoning_effort);
+      if (values.reasoning_summary && chatRole(task)) text.push(uiText("请求摘要", "Summary requested"));
     }
     text.push(uiText("超时 ", "Timeout ") + number.format(values.timeout_seconds ?? 60) + " s");
     return text.join(" · ");

@@ -27,6 +27,8 @@ pub(crate) struct Parameters {
     timeout_seconds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reasoning_summary: Option<bool>,
 }
 
 impl Parameters {
@@ -36,6 +38,7 @@ impl Parameters {
             top_p: self.top_p.or(parent.top_p),
             max_output_tokens: self.max_output_tokens.or(parent.max_output_tokens),
             timeout_seconds: self.timeout_seconds.or(parent.timeout_seconds),
+            reasoning_summary: self.reasoning_summary.or(parent.reasoning_summary),
             reasoning_effort: self
                 .reasoning_effort
                 .clone()
@@ -60,6 +63,7 @@ impl Parameters {
             "top_p":config["top_p"],
             "max_output_tokens":config["max_output_tokens"],
             "timeout_seconds":config["timeout_seconds"],
+            "reasoning_summary":config["reasoning_summary"],
             "reasoning_effort":config["reasoning"]["effort"]
         }))
         .map_err(|_| INVALID)
@@ -169,6 +173,7 @@ impl ModelTuning {
             "max_output_tokens",
             "timeout_seconds",
             "reasoning",
+            "reasoning_summary",
         ] {
             fields.remove(field);
         }
@@ -200,6 +205,9 @@ impl ModelTuning {
     }
 
     pub fn set_default(&mut self, task: &str, values: Parameters) -> Result<(), HostError> {
+        if values.reasoning_summary.is_some() && !matches!(task, "chat" | "replyer") {
+            return Err(INVALID);
+        }
         let row = self.defaults.get_mut(task).ok_or(INVALID)?;
         if matches!(task, "text_embedding" | "image_embedding")
             && (values.temperature.is_some()
@@ -220,14 +228,16 @@ impl ModelTuning {
         role: Option<&str>,
         values: Parameters,
     ) -> Result<(), HostError> {
-        if let Some(effort) = &values.reasoning_effort {
-            if !self
-                .profile(c, pin)?
-                .profile
-                .supports_reasoning_effort(effort)
-            {
-                return Err(HostError::Bad("该模型不支持所选思考力度。"));
-            }
+        let model = self.profile(c, pin)?;
+        if values.reasoning_summary.is_some() && !model.profile.supports_reasoning_summary() {
+            return Err(INVALID);
+        }
+        if values
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(|effort| !model.profile.supports_reasoning_effort(effort))
+        {
+            return Err(HostError::Bad("该模型不支持所选思考力度。"));
         }
         let row = Override {
             generation: pin.generation.clone(),
@@ -320,6 +330,9 @@ impl TunedProfile {
             .inherit(&self.overrides)
             .inherit(&self.provider_defaults)
             .inherit(&defaults);
+        if !self.profile.supports_reasoning_summary() {
+            values.reasoning_summary = None;
+        }
         values.timeout_seconds.get_or_insert(60);
         values.max_output_tokens.get_or_insert(1024);
         values.reasoning_effort = values

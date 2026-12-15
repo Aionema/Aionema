@@ -147,6 +147,22 @@ pub(super) fn chat_candidate(
 type WireResult<T> = Result<T, ProviderError>;
 
 impl Profile {
+    // Keep summary requests out of vision, embeddings, reflection and plugin generation.
+    // The returned summary travels only through the operator projection.
+    pub(super) fn turn_request(&self, instructions: &str, input: &str, chat: bool) -> Value {
+        let mut body = self.request(instructions, input);
+        if chat && self.reasoning_summary == Some(true) {
+            match self.provider {
+                Provider::Openai => body["reasoning"]["summary"] = json!("auto"),
+                Provider::Gemini => {
+                    body["generationConfig"]["thinkingConfig"]["includeThoughts"] = json!(true)
+                }
+                _ => {}
+            }
+        }
+        body
+    }
+
     pub(super) fn request(&self, instructions: &str, input: &str) -> Value {
         let limit = self.max_output_tokens.get();
         let mut body = match self.provider {

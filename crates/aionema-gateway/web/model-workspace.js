@@ -18,6 +18,7 @@ window.modelWorkspace = (() => {
     openai_compatible: "",
     qwen: "",
   };
+  const summary = window.modelTuning.summary;
   const roles = {
     planner: t("规划", "Planner"),
     replyer: t("回复", "Replyer"),
@@ -164,7 +165,7 @@ window.modelWorkspace = (() => {
 
   function fields(parent, label, name, input, hint) {
     const wrap = el("label", undefined, "model-field");
-    input.id = "ml-" + name;
+    input.id = (parent.closest("#model-form") ? "standalone-" : "ml-") + name;
     input.name = name;
     wrap.htmlFor = input.id;
     wrap.append(el("span", label), input);
@@ -189,6 +190,18 @@ window.modelWorkspace = (() => {
     if (selected != null) select.value = selected;
     return fields(parent, label, name, select);
   }
+  // Editing a standalone connection must preserve its explicit chat preference.
+  const standaloneForm = document.getElementById("model-form");
+  const standaloneSummary = selectField(standaloneForm.querySelector(".model-override-fields"),
+    summary.label, "reasoning_summary", summary.options());
+  function syncStandalone() {
+    const protocol = standaloneForm.elements.namedItem("provider").value;
+    standaloneSummary.disabled = standaloneSummary.parentElement.hidden = !summary.supports(protocol);
+    if (standaloneSummary.disabled) standaloneSummary.value = "";
+  }
+  standaloneForm.elements.namedItem("provider").addEventListener("change", syncStandalone);
+  standaloneForm.addEventListener("reset", () => queueMicrotask(syncStandalone));
+  syncStandalone();
   function generationFields(parent, current, provider, inherited = {}) {
     const block = el("fieldset", undefined, "model-defaults");
     block.append(
@@ -224,25 +237,37 @@ window.modelWorkspace = (() => {
       }
       return box;
     });
-    block.append(grid);
+    const request = selectField(grid, summary.label, "reasoning_summary",
+      summary.options(inherited.reasoning_summary), current?.reasoning_summary);
+    const help = el("p", summary.hint, "small");
+    block.append(grid, help);
     parent.append(block);
+    function protocol(key) {
+      request.parentElement.hidden = request.disabled = help.hidden = !summary.supports(key);
+      if (request.disabled) request.value = "";
+    }
     return {
-      update(data = {}) {
+      protocol,
+      update(data = {}, key) {
+        protocol(key);
+        request.options[0].text = summary.options(data.reasoning_summary)[""];
         for (const box of inputs) box.placeholder = data[box.name] ?? t("继承", "Inherit");
       },
       collect() {
         const data = {};
         for (const box of inputs)
           if (box.value.trim()) data[box.name] = box.type === "number" ? box.valueAsNumber : box.value.trim();
+        if (!request.disabled && request.value) data.reasoning_summary = request.value === "true";
         return data;
       },
     };
   }
   function parameterNote(values = {}) {
-    return settings
+    const parts = settings
       .filter(([key]) => values[key] != null)
-      .map(([key, label]) => label + " " + values[key])
-      .join(" · ");
+      .map(([key, label]) => label + " " + values[key]);
+    if (values.reasoning_summary != null) parts.push(summary.label + " " + summary.text(values.reasoning_summary));
+    return parts.join(" · ");
   }
   function primary(text, action) {
     return button(text, action, "primary");
@@ -581,10 +606,14 @@ window.modelWorkspace = (() => {
     }
     if (!prior) suggest();
     base.required = !endpoints[protocol.value];
-    protocol.onchange = suggest;
     base.oninput = clear.onchange = requirements;
     requirements();
     const parameters = generationFields(c.form, prior?.defaults, true);
+    parameters.protocol(protocol.value);
+    protocol.onchange = () => {
+      suggest();
+      parameters.protocol(protocol.value);
+    };
     c.form.append(c.alert, c.form.querySelector(".model-save-actions"));
     if (prior?.model_count)
       c.hint(
@@ -677,7 +706,7 @@ window.modelWorkspace = (() => {
       options.replaceChildren();
       response.textContent = "";
       found.querySelector("select")?.remove();
-      overrides.update(active?.defaults);
+      overrides.update(active?.defaults, active?.provider);
     };
     provider.onchange = refreshSource;
     refreshSource();
@@ -743,6 +772,7 @@ window.modelWorkspace = (() => {
         })) {
           if (form.elements.namedItem(field)) form.elements.namedItem(field).value = value ?? "";
         }
+        syncStandalone();
         form.elements.namedItem("name").readOnly = true;
         const key = form.elements.namedItem("key");
         key.required = prior.has_key;

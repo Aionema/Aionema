@@ -97,6 +97,66 @@ pub(super) fn remote(text: &str) -> Value {
 }
 
 #[test]
+fn summary_preferences_are_inherited_per_role_and_never_used_for_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let life = h.info()["life"].clone();
+    let (_socket, base) = listen();
+    let provider = |kind: &str| {
+        h.post(
+            PROVIDER,
+            json!({"life":life,"name":kind,"provider":kind,
+        "base_url":base,"key":KEY,"defaults":{"reasoning_summary":true,"reasoning_effort":"low"}}),
+        )
+    };
+    assert_eq!(provider("openai_compatible").status(), 400);
+    let account = accepted(provider("openai"))["providers"][0].clone();
+    let registry = add(&h, &account, "plan", "test-model", json!({}));
+    let generation = registry["models"][0]["generation"].clone();
+    add(
+        &h,
+        &account,
+        "no-summary",
+        "test-model",
+        json!({"reasoning_summary":false}),
+    );
+    let tuning = accepted(h.get("/api/model-tuning"));
+    let row = |v: &Value, name: &str| {
+        v["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap()["effective"]
+            .clone()
+    };
+    for task in ["chat", "replyer"] {
+        assert_eq!(row(&tuning, "plan")[task]["reasoning_summary"], true);
+        assert_eq!(row(&tuning, "no-summary")[task]["reasoning_summary"], false);
+    }
+    for task in ["vision", "text_embedding", "image_embedding"] {
+        assert!(
+            row(&tuning, "plan")[task]
+                .get("reasoning_summary")
+                .is_none()
+        );
+        assert_eq!(h.post("/api/model-tuning",json!({
+            "life":life,"version":tuning["version"],"task":task,"values":{"reasoning_summary":true}
+        })).status(),400);
+    }
+    let change = |version: &Value, values: Value| {
+        accepted(h.post("/api/model-tuning",json!({
+        "life":life,"version":version,"task":"replyer","name":"plan","generation":generation,"values":values
+    })))
+    };
+    let updated = change(&tuning["version"], json!({"reasoning_summary":false}));
+    assert_eq!(row(&updated, "plan")["chat"]["reasoning_summary"], true);
+    assert_eq!(row(&updated, "plan")["replyer"]["reasoning_summary"], false);
+    let restored = change(&updated["version"], json!({}));
+    assert_eq!(row(&restored, "plan")["replyer"]["reasoning_summary"], true);
+}
+
+#[test]
 fn shared_credentials_feed_chat_and_embeddings_and_rotation_retires_both() {
     let dir = tempfile::tempdir().unwrap();
     let h = Host::start(dir.path());

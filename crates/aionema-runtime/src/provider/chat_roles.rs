@@ -132,9 +132,10 @@ impl ApiModel {
         let instructions = format!(
             "{prompt}\nThis is a fixed connectivity test. Return exactly {{\"choice\":\"reply\",\"text\":\"Ready\"}}."
         );
-        let body = self.profile.request(
+        let body = self.profile.turn_request(
             &instructions,
             r#"{"question":{"text":"Hello"},"chat":{"subject_name":"Test"},"reply_draft":"Ready"}"#,
+            true,
         );
         let response = self.post(self.endpoint.clone(), &body)?;
         let (answer, call) = self

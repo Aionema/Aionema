@@ -9,6 +9,18 @@ window.modelTuning = (() => {
     text_embedding: uiText("文字向量", "Text embeddings"),
     image_embedding: uiText("图片向量", "Image embeddings"),
   };
+  const summary = {
+    label: uiText("推理摘要", "Reasoning summary"),
+    supports: (provider) => provider === "openai" || provider === "gemini",
+    options: (inherited) => ({
+      "": uiText("继承", "Inherit") + (inherited == null ? "" : " · " + summary.text(inherited)),
+      true: summary.text(true),
+      false: summary.text(false),
+    }),
+    text: (on) => on ? uiText("请求", "Request") : uiText("不请求", "Do not request"),
+    hint: uiText("聊天时向 OpenAI Responses 或 Gemini 请求摘要。模型返回后，可在消息的调用记录中查看。",
+      "Request a summary from OpenAI Responses or Gemini in chat. If provided, it appears in the message’s call history."),
+  };
   const fields = {
     temperature: { label: uiText("温度", "Temperature"), min: 0, max: 2 },
     top_p: { label: "Top P", min: 0, max: 1 },
@@ -17,6 +29,7 @@ window.modelTuning = (() => {
       min: 1, max: 131072, unit: "tokens", fallback: 1024,
     },
     reasoning_effort: { label: uiText("思考力度", "Reasoning effort") },
+    reasoning_summary: { label: summary.label, fallback: false },
     timeout_seconds: {
       label: uiText("超时", "Timeout"),
       min: 1, max: 600, unit: uiText("秒", "seconds"), fallback: 60,
@@ -76,12 +89,15 @@ window.modelTuning = (() => {
     const label = el("label", field.label);
     const efforts = model?.reasoning_efforts;
     const choice = key === "reasoning_effort" && Array.isArray(efforts);
-    const input = el(choice ? "select" : "input");
+    const isSummary = key === "reasoning_summary";
+    const input = el(choice || isSummary ? "select" : "input");
     input.id = "model-tuning-" + key;
     input.name = key;
     label.htmlFor = input.id;
     const empty = model ? uiText("继承", "Inherit") : field.fallback == null ? sources.api : sources.host;
-    if (choice) {
+    if (isSummary) {
+      for (const [value, name] of Object.entries(summary.options())) input.append(new Option(name, value));
+    } else if (choice) {
       input.append(new Option(empty, ""));
       for (const effort of efforts) input.append(new Option(effort, effort));
       if (initial && !efforts.includes(initial)) input.append(new Option(initial, initial));
@@ -169,10 +185,13 @@ window.modelTuning = (() => {
     form.append(preview, heading);
     for (const [key, field] of Object.entries(fields)) {
       if (embedding(s.task) && key !== "timeout_seconds") continue;
+      if (key === "reasoning_summary" &&
+          (s.task === "vision" || (model && !summary.supports(model.provider)))) continue;
       const control = setting(key, field, model, initial[key]);
       controls.set(key, control);
       form.append(control.row);
     }
+    if (controls.has("reasoning_summary")) form.append(el("small", summary.hint, "small"));
     const footer = el("footer");
     const clear = button(uiText("全部清空", "Clear all"), () => {
       for (const { input } of controls.values()) input.value = "";
@@ -199,14 +218,16 @@ window.modelTuning = (() => {
       let dirty = false;
       for (const [key, { input, result }] of controls) {
         if (input.value !== "")
-          values[key] = input.type === "number" ? input.valueAsNumber : input.value;
+          values[key] = key === "reasoning_summary" ? input.value === "true"
+            : input.type === "number" ? input.valueAsNumber : input.value;
         const changed = values[key] !== (initial[key] ?? undefined);
         dirty ||= changed;
         if (!input.validity.valid) {
           result.textContent = uiText("请检查输入", "Check value");
           continue;
         }
-        if (!task || (embedding(task) && key !== "timeout_seconds")) {
+        if (!task || (embedding(task) && key !== "timeout_seconds") ||
+            (key === "reasoning_summary" && (task === "vision" || (profile && !summary.supports(profile.provider))))) {
           result.textContent = uiText("不适用", "Not applicable");
           continue;
         }
@@ -231,12 +252,13 @@ window.modelTuning = (() => {
           continue;
         }
         // The server owns the current effective value. Recompute just the draft.
-        const value = !changed && effective ? effective[key] : param;
+        const value = !changed && effective ? effective[key] ?? fields[key].fallback : param;
         if (value == null) {
           result.textContent = sources.api;
           continue;
         }
-        const text = typeof value === "number" ? numbers.format(value) : value;
+        const text = key === "reasoning_summary" ? summary.text(value)
+          : typeof value === "number" ? numbers.format(value) : value;
         result.replaceChildren(el("strong", text), el("small", sources[source]));
       }
       clear.disabled = !Object.keys(values).length;
@@ -342,6 +364,7 @@ window.modelTuning = (() => {
     return sync(current);
   }
   return {
+    summary,
     profile(profile, opener) {
       if (profile?.name)
         return open({ name: profile.name, generation: profile.generation }, opener);

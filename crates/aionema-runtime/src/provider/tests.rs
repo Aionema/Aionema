@@ -13,6 +13,58 @@ fn profile(provider: &str) -> Profile {
 }
 
 #[test]
+fn public_summary_requests_are_opt_in_and_apply_only_to_chat() {
+    for (provider, model, field, on) in [
+        ("openai", "test-model", "/reasoning/summary", json!("auto")),
+        (
+            "gemini",
+            "gemini-3.1-pro-preview",
+            "/generationConfig/thinkingConfig/includeThoughts",
+            json!(true),
+        ),
+    ] {
+        for setting in [None, Some(false), Some(true)] {
+            for effort in [None, Some(json!({"effort":"low"}))] {
+                let profile: Profile=serde_json::from_value(json!({
+                    "provider":provider,"model":model,"reasoning_summary":setting,"reasoning":effort,
+                })).unwrap();
+                profile.endpoint().unwrap();
+                let body = profile.turn_request("instructions", "input", true);
+                assert_eq!(body.pointer(field), (setting == Some(true)).then_some(&on));
+                assert!(
+                    profile
+                        .turn_request("instructions", "input", false)
+                        .pointer(field)
+                        .is_none()
+                );
+                assert!(
+                    profile
+                        .request("instructions", "input")
+                        .pointer(field)
+                        .is_none()
+                );
+                if effort.is_some() {
+                    if provider == "openai" {
+                        assert_eq!(body["reasoning"]["effort"], "low");
+                    } else {
+                        assert_eq!(
+                            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                            "LOW"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for provider in ["openai_compatible", "qwen", "deepseek"] {
+        let p: Profile=serde_json::from_value(json!({
+            "provider":provider,"model":"test-model","base_url":"https://example.invalid/v1","reasoning_summary":true
+        })).unwrap();
+        assert!(p.endpoint().is_err());
+    }
+}
+
+#[test]
 fn sampling_and_reasoning_follow_the_selected_wire_protocol() {
     for (provider, model, effort, expected) in [
         (

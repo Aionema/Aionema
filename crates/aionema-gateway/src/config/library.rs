@@ -160,7 +160,10 @@ impl Account {
 /// The caller holds the same settings writer lock across all child rotations.
 pub(crate) fn save_provider(c: &Connection, input: ProviderEdit) -> Result<(), HostError> {
     input.defaults.validate()?;
-    if !label(&input.name, 80) {
+    if !label(&input.name, 80)
+        || (input.defaults.reasoning_summary.is_some()
+            && !input.provider.supports_reasoning_summary())
+    {
         return Err(INVALID);
     }
     let protocol = input.provider.name();

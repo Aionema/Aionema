@@ -3153,6 +3153,7 @@ modal("model-form", "model-dialog", async (f) => {
   const config = { provider: f.provider, model: f.model.trim() };
   if (f.base_url.trim()) config.base_url = f.base_url.trim();
   if (f.effort.trim()) config.reasoning = { effort: f.effort.trim() };
+  if (f.reasoning_summary) config.reasoning_summary = f.reasoning_summary === "true";
   for (const key of ["temperature","top_p","max_output_tokens","timeout_seconds"])
     if (f[key]?.trim()) config[key] = Number(f[key]);
   const profiles = await api("/api/profiles", "POST", {

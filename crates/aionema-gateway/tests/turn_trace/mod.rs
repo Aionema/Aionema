@@ -201,6 +201,14 @@ fn an_authorized_tool_turn_shows_two_models_and_an_argument_shape_only() {
     let room = info["rooms"][0]["id"].as_str().unwrap();
     let planner = install(&h, "plan", "openai");
     let writer = install(&h, "writer", "gemini");
+    let tune = accepted(h.get("/api/model-tuning"));
+    accepted(h.post(
+        "/api/model-tuning",
+        json!({
+            "life":info["life"],"version":tune["version"],"task":"chat",
+            "values":{"reasoning_summary":true}
+        }),
+    ));
     bindings::activate_initial(&h, room, "plan");
     let roles = accepted(h.get("/api/model-tasks/chat"));
     let profile = roles["profiles"]
@@ -209,7 +217,7 @@ fn an_authorized_tool_turn_shows_two_models_and_an_argument_shape_only() {
         .iter()
         .find(|p| p["name"] == "writer")
         .unwrap();
-    let (probe, _, _) = exchange(&writer, "200 OK", "", gemini("Ready"), || {
+    let (probe, _, probe_body) = exchange(&writer, "200 OK", "", gemini("Ready"), || {
         accepted(h.post(
             "/api/model-tasks/chat/probe",
             json!({
@@ -218,6 +226,11 @@ fn an_authorized_tool_turn_shows_two_models_and_an_argument_shape_only() {
             }),
         ))
     });
+    assert_eq!(
+        probe_body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+        true
+    );
+    assert!(!probe.to_string().contains("Public Gemini summary"));
     accepted(h.post(
         "/api/model-tasks/chat/bind",
         json!({
@@ -232,12 +245,18 @@ fn an_authorized_tool_turn_shows_two_models_and_an_argument_shape_only() {
     manage("install");
     manage("enable");
     let request = responses(json!({"choice":"tool","tool":1,"arguments":{"value":5,"unit":"km"}}));
-    let ((result, _, second), _, _) = exchange(&planner, "200 OK", "", request, || {
+    let ((result, _, second), _, first) = exchange(&planner, "200 OK", "", request, || {
         exchange(&writer, "200 OK", "", gemini("About three miles."), || {
             h.send(room, "convert", "Convert five kilometres", None)
         })
     });
     assert_eq!(result["decision"]["reply"], "About three miles.");
+    assert_eq!(first["reasoning"]["summary"], "auto");
+    assert_eq!(
+        second["generationConfig"]["thinkingConfig"]["includeThoughts"],
+        true
+    );
+    assert!(!result.to_string().contains("Public Gemini summary"));
     assert!(!second.to_string().contains(NOTE));
     let path = trace(room, "convert");
     let report = accepted(h.get(&path));
