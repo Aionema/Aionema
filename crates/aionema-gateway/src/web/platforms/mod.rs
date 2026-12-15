@@ -310,7 +310,19 @@ pub(super) fn deliver(
         Some(OutboundImage {
             mime,
             content,
-            handle: ledger.platform_media(&action.scope, &media.digest)?,
+            // An equal digest in a previous platform upload need not be the
+            // same kind of attachment. Send the actual plugin bytes.
+            handle: if ledger
+                .snapshot()?
+                .trace()
+                .iter()
+                .rev()
+                .any(|row| row.event == action.question && row.plugin_image.is_some())
+            {
+                None
+            } else {
+                ledger.platform_media(&action.scope, &media.digest)?
+            },
         })
     } else {
         None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 from dataclasses import dataclass
 import json
@@ -12,7 +13,7 @@ import sys
 from types import MappingProxyType
 from typing import BinaryIO, Callable, Iterator, Mapping, MutableMapping
 
-__all__ = ["Candidate", "Config", "Context", "Event", "HookResult", "LLM", "Message", "Messages", "Plugin", "PluginError", "Storage"]
+__all__ = ["Candidate", "Config", "Context", "Event", "HookResult", "Image", "LLM", "Message", "Messages", "Plugin", "PluginError", "Storage"]
 __release__ = "0.1.0-alpha.25"
 # Wheel names and Python metadata use the normalized PEP 440 spelling.
 __version__ = __release__.replace("-alpha.", "a")
@@ -26,6 +27,8 @@ _STATUSES = ("uncertain", "delivered", "rejected", "suppressed")
 _KINDS = ("command", "tool", "event", *_HOOKS, *_EVENTS)
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _OUTPUT_LIMIT = 64 * 1024
+_IMAGE_LIMIT = 2 * 1024 * 1024
+_IMAGE_BASE64 = 4 * ((_IMAGE_LIMIT + 2) // 3)
 _INPUT_LIMIT = 256 * 1024
 _CONFIG_LIMIT = 128 * 1024
 _MAX_PARAMETERS = 12
@@ -504,7 +507,26 @@ def _check_hook_output(kind: str, original: str, roles: tuple[str, ...], result:
                  and omit == sorted(set(omit)), "omit must list increasing eligible positions")
 
 
-Handler = Callable[[Context], HookResult | str | None]
+@dataclass(frozen=True)
+class Image:
+    """Return one encoded image from a command, with an optional caption."""
+
+    data: bytes
+    caption: str = ""
+    kind: str = "image"
+
+    def frame(self) -> dict:
+        _require(self.kind in ("image", "emoji"), "expected image or emoji")
+        _require(type(self.data) is bytes and 0 < len(self.data) <= _IMAGE_LIMIT,
+                 "image must contain at most 2 MiB of bytes")
+        _require(self.data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"))
+                 or (self.data.startswith(b"RIFF") and self.data[8:12] == b"WEBP"),
+                 "expected PNG, JPEG, GIF or WebP")
+        _text(self.caption, 4096, "image caption")
+        return {"kind": self.kind, "data": base64.b64encode(self.data).decode("ascii")}
+
+
+Handler = Callable[[Context], Image | HookResult | str | None]
 
 
 class Plugin:
@@ -604,6 +626,10 @@ class Plugin:
             "storage": {} if is_planner else dict(storage),
             "logs": logs,
         }
+        if isinstance(result, Image):
+            _require(kind == "command", "only commands can propose an image")
+            response["image"] = result.frame()
+            result = result.caption
         if is_hook:
             proposal = result if isinstance(result, HookResult) else HookResult(text=result)
             _require(type(proposal.blocked) is bool and type(proposal.omit) in (tuple, list),
@@ -618,7 +644,8 @@ class Plugin:
         response["text"] = "" if result is None else _text(result, 16384 if kind in _POST_HOOKS else 4096, "text candidate")
         if is_hook:
             _check_hook_output(kind, text, roles, response, len(candidates))
-        _require(len(_encode(response)) + 1 <= _OUTPUT_LIMIT, "response exceeds 64 KiB")
+        extra_bytes = len(response.get("image", {}).get("data", ""))
+        _require(len(_encode(response)) + 1 <= _OUTPUT_LIMIT + extra_bytes, "response exceeds 64 KiB before media")
         return response
 
     def serve(self, pipe: BinaryIO | None = None, *, host_call: _HostCall | None = None) -> None:

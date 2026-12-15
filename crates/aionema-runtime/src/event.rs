@@ -635,6 +635,10 @@ pub struct Trace {
     pub stage: Stage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<crate::store::plugins::FilterReport>,
+    /// Scoped output of an explicit command. Only a confirmed receipt
+    /// makes this attachment visible in the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_image: Option<MediaRef>,
     /// Ordered references the planner could choose from, retained only
     /// with a topic outcome. No copy of the conversation text is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]

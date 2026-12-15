@@ -33,7 +33,11 @@ async fn handler(
     body: Bytes,
 ) -> AxumResponse {
     let path = uri.path().to_owned();
-    let data: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let data: Value = serde_json::from_slice(&body).unwrap_or_else(|_|{
+        if path.ends_with("/sendPhoto") && headers.get("content-type").and_then(|v|v.to_str().ok()).is_some_and(|v|v.starts_with("multipart/form-data;")){
+            json!({"png":body.windows(8).any(|w|w==b"\x89PNG\r\n\x1a\n"),"caption":String::from_utf8_lossy(&body).contains("4 → 16")})
+        }else{Value::Null}
+    });
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok())
         == Some("Bearer synthetic-onebot-api-key");
     let file_id = data
@@ -788,4 +792,61 @@ fn initiative_quotes_the_onebot_source_and_opens_a_telegram_topic_without_a_fake
     assert_eq!(sent[1].1["message_thread_id"], 55);
     assert!(sent[1].1.get("reply_parameters").is_none());
     assert_eq!(sent[1].1["text"], "Shall we look at the moon?");
+}
+
+#[test]
+fn plugin_image_uses_the_original_onebot_and_telegram_destinations_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = PlatformServer::start(&dir.path().join("unused"));
+    let h = Host::with_env(
+        dir.path(),
+        &[
+            ("AIONEMA_ONEBOT_API_BASE", server.url.clone()),
+            ("AIONEMA_ONEBOT_SELF_ID", "42".into()),
+            ("AIONEMA_ONEBOT_SECRET", QQ_SECRET.into()),
+            (
+                "AIONEMA_ONEBOT_ACCESS_TOKEN",
+                "synthetic-onebot-api-key".into(),
+            ),
+            ("AIONEMA_TELEGRAM_BOT_TOKEN", BOT_TOKEN.into()),
+            ("AIONEMA_TELEGRAM_WEBHOOK_SECRET", TG_SECRET.into()),
+            ("AIONEMA_TELEGRAM_USERNAME", "asterbot".into()),
+            ("AIONEMA_TELEGRAM_API_BASE", server.url.clone()),
+        ],
+    );
+    if !crate::plugins::images::install(&h) {
+        return;
+    }
+    for room in [
+        json!({"platform":"onebot","account":"42","conversation":"77"}),
+        json!({"platform":"telegram","account":"123456","conversation":"-77"}),
+    ] {
+        h.post("/api/rooms", room).error_for_status().unwrap();
+    }
+    let command = "/sparkline 4 7 6 12 10 16";
+    let mut update = telegram_message(44);
+    update["text"] = json!(command);
+    for _ in 0..2 {
+        let response = signed_qq(&h, qq(43, json!(command)))
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap();
+        assert!(response["status"]["delivered"].is_string(), "{response}");
+        let result = tg(&h, update.clone());
+        assert!(result["status"]["delivered"].is_string(), "{result}");
+    }
+    assert_eq!(server.count("/send_group_msg"), 1);
+    assert_eq!(server.count("/sendPhoto"), 1);
+    let requests = server.api.requests.lock().unwrap();
+    let qq = &requests[0].1;
+    assert_eq!(qq["group_id"], 77);
+    assert_eq!(qq["message"][1]["data"]["text"], "4 → 16");
+    assert!(
+        qq["message"][2]["data"]["file"]
+            .as_str()
+            .unwrap()
+            .starts_with("base64://iVBOR")
+    );
+    assert_eq!(requests[1].1, json!({"png":true,"caption":true}));
 }

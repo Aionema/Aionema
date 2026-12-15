@@ -60,6 +60,25 @@ pub(super) fn verify_media(tx: &Transaction<'_>, scope: &Scope, m: &MediaRef) ->
     Ok(())
 }
 
+pub(super) fn store_media(
+    tx: &Transaction<'_>,
+    state: &mut Snapshot,
+    scope: &Scope,
+    m: &MediaRef,
+    bytes: &[u8],
+) -> Result<()> {
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO chat_media VALUES (?1,?2,?3,?4)",
+        params![serde_json::to_string(scope)?, m.digest, m.mime, bytes],
+    )?;
+    if inserted > 0 {
+        if let Some(a) = &mut state.attention {
+            a.charge_bytes(scope, m.bytes)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn retire_media(tx: &Transaction<'_>, state: &Snapshot, id: &str) -> Result<()> {
     let Some(event) = state.event(id) else {
         return Ok(());
@@ -85,7 +104,11 @@ pub(super) fn retire_media(tx: &Transaction<'_>, state: &Snapshot, id: &str) -> 
             v.basis == aionema_memory::learning::Basis::Inherited
                 && v.media.as_ref().is_some_and(|m| m.digest == media.digest)
         });
-    if !used && !inherited {
+    let output = state
+        .subject
+        .output_images()
+        .any(|(scope, m)| scope == &event.scope && m.digest == media.digest);
+    if !used && !inherited && !output {
         tx.execute(
             "DELETE FROM chat_media WHERE scope=?1 AND digest=?2",
             params![serde_json::to_string(&event.scope)?, media.digest],
@@ -309,20 +332,7 @@ impl Ledger {
                 return Err(Error::Scope.into());
             }
             if let (Some(m), Some(bytes)) = (&media, &input.attachment) {
-                let inserted = tx.execute(
-                    "INSERT OR IGNORE INTO chat_media VALUES (?1,?2,?3,?4)",
-                    params![
-                        serde_json::to_string(&input.scope)?,
-                        m.digest,
-                        m.mime,
-                        bytes
-                    ],
-                )?;
-                if inserted > 0 {
-                    if let Some(a) = &mut s.attention {
-                        a.charge_bytes(&input.scope, m.bytes)?;
-                    }
-                }
+                store_media(tx,s,&input.scope,m,bytes)?;
             }
             if let Some(link)=&input.reply_to {
                 if link.platform_message.len()>200 || link.event.as_ref().is_some_and(|id|s.event(id).is_none_or(|e|e.scope!=input.scope)){

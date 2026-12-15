@@ -116,6 +116,7 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
         {
             row.stage = crate::Stage::Cancelled;
             row.offered_topics = None;
+            row.plugin_image = None;
             row.topic = None;
         }
     }

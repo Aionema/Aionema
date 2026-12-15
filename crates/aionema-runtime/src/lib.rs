@@ -224,6 +224,7 @@ impl Subject {
         };
         self.trace.push(Trace {
             filters: None,
+            plugin_image: None,
             offered_topics: None,
             commitments: None,
             commitment_slot: None,

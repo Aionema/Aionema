@@ -90,13 +90,20 @@ fn dependencies(subject: &mut Subject, id: &str) -> (BTreeSet<String>, BTreeSet<
     }
 }
 
-fn purge_unreferenced_media(
+pub(super) fn purge_unreferenced_media(
     tx: &Transaction<'_>,
     state: &Snapshot,
     scope: &Scope,
     encoded: &str,
 ) -> Result<usize> {
     let mut keep = state.subject.library.media_digests(scope);
+    keep.extend(
+        state
+            .subject
+            .output_images()
+            .filter(|(room, _)| *room == scope)
+            .map(|(_, m)| m.digest.clone()),
+    );
     for e in state
         .subject
         .events

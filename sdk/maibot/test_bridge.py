@@ -118,7 +118,7 @@ def create_plugin():
 
 
 class BridgeTests(unittest.TestCase):
-    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, model_call=None, history_call=None, **values):
+    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, model_call=None, history_call=None, image=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
@@ -170,6 +170,9 @@ class BridgeTests(unittest.TestCase):
         output = json.loads(result.stdout)
         if not probe:
             fields = {"protocol", "request_id", "text", "storage", "logs"}
+            if image is not None:
+                fields.add("image")
+                self.assertEqual(output["image"], image)
             if request["kind"] == "filter_history":
                 fields.add("omit")
             elif request["kind"] in {"before_send", "after_reply"}:
@@ -229,6 +232,19 @@ class BridgeTests(unittest.TestCase):
         ]:
             with self.subTest(bad=bad[:40]):
                 self.call(bad, probe=True, ok=False)
+
+    def test_image_candidates_stay_in_the_invoking_stream(self):
+        picture = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPwWDAbiBggFAApFgYNBnY7IQAAAABJRU5ErkJggg=="
+        for kind in ("image", "emoji"):
+            call = f'await self.ctx.send.{kind}("{picture}", kwargs["stream_id"])'
+            code = source(call)
+            self.assertEqual(self.call(code, probe=True)["capabilities"], ["send." + kind])
+            self.assertEqual(self.call(code, image={"kind": kind, "data": picture})["text"], "")
+            self.call(code.replace('kwargs["stream_id"]', '"other"'), ok=False)
+            self.call(code.replace(picture, "not a picture"), ok=False)
+            self.call(source(call + "\n" + call), ok=False)
+            self.call(handler(call), probe=True, ok=False)
+        self.call(source("await self.ctx.send.image('x', 'local-command', url='no')"), probe=True, ok=False)
 
     def test_command_history_can_only_read_the_current_stream(self):
         code = source("""

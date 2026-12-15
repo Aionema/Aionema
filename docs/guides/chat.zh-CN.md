@@ -24,7 +24,7 @@ cargo run --locked -p aionema-gateway --features ethos5m --bin aionema -- serve
 
 **一个 LifeId 共用一套设置。** 在「模型服务」里添加并保存配置，首次绑定时点「使用此服务」。该主体已有和未来的群聊、私聊都会使用这个模型。更换服务时，选一个会话提供获准的比较样本。确认切换、回退或解绑都对整个主体生效。替换已绑定的服务配置或密钥后，需要重新绑定。密钥留在本机，和主体档案分开。[模型比较、切换与回退](providers.zh-CN.md#switch-model)
 
-同一个主体也共用[持续人格](ethos.zh-CN.md#live-personality)、[学习设置](#catalog-settings)和[插件](plugins.zh-CN.md)。部署者在「插件」中安装、授权、启停或配置一次即可。每个会话仍分别核对原文访问和消息发送权限，插件业务数据也按来源隔离。
+同一个主体也共用[持续人格](ethos.zh-CN.md#live-personality)、[学习设置](#catalog-settings)和[插件](plugins.zh-CN.md)。部署者在「插件」中安装、授权、启停或配置一次即可。每个会话仍分别核对原文访问和消息发送权限，插件业务数据也按来源隔离。可以先试 [`/sparkline 4 7 6 12 10 16`](plugins.zh-CN.md#command-images)，直接收到一张小图。
 
 **日常对话需要绑定外部模型。** QQ、Telegram 和聊天桥接在未绑定时仅收件和本地学习。绑定后，即使没有点名，获准的普通群消息也会交给该模型判断是否回复，可能产生费用。调用失败不使用本地话术代答。[人格与规划分工](ethos.zh-CN.md#live-personality)
 

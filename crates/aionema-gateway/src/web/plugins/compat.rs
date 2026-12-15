@@ -232,6 +232,8 @@ pub(super) fn eligible(item: &catalog::Entry) -> bool {
                         v.as_str(),
                         Some(
                             "send.text"
+                                | "send.image"
+                                | "send.emoji"
                                 | "config.get"
                                 | "llm.generate"
                                 | "llm.get_available_models"
@@ -335,13 +337,13 @@ pub(super) fn checked_release(
         String::from_utf8(bytes).map_err(|_| CHANGED)
     })?;
     if analysis.capabilities.iter().any(|cap| {
-        (cap.starts_with("llm.") || cap.starts_with("message."))
+        (cap.starts_with("llm.") || cap.starts_with("message.") || cap.starts_with("send."))
             && !original["capabilities"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|x| x == cap))
     }) {
         return Err(HostError::Bad(
-            "插件清单缺少所需的模型或历史消息权限，未安装。",
+            "插件清单缺少所需的模型、历史消息或图片权限，未安装。",
         ));
     }
     if analysis.capabilities.iter().any(|cap| cap == "reply")

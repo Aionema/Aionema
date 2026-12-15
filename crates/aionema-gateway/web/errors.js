@@ -124,7 +124,7 @@
     ["无法读取发布版本的清单与入口文件。请检查网络或插件结构。", "Couldn’t read the release manifest or entry point. Check the network and plugin structure."],
     ["请填写最多 32 条 user 或 assistant 示例消息，合计不超过 16 KiB。", "Provide up to 32 sample user or assistant messages totaling 16 KiB or less."],
     ["请填写非空的模拟模型回答，最多 16 KiB。", "Enter a mock response of up to 16 KiB."],
-    ["插件清单缺少所需的模型或历史消息权限，未安装。", "Installation stopped because the manifest lacks a required model or message permission."],
+    ["插件清单缺少所需的模型、历史消息或图片权限，未安装。", "Installation stopped because the manifest lacks a required model, message or image permission."],
     ["插件未声明发送文本的权限，未安装。", "Installation stopped because the plugin didn’t declare permission to send text."],
     ["无法解析模块，单个插件最多加载 8 个同目录 Python 文件。", "Couldn’t resolve the module. Each plugin can load up to eight Python files from the same folder."],
     ["请选择模拟回执状态。", "Choose a simulated receipt status."],

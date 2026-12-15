@@ -63,6 +63,27 @@ Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → D
 
 In chat, use `/plugin-id:command arguments`. A unique enabled command also accepts `/starlight Mira` or `/birthday`. Use the qualified form for duplicate names and for commands named `source` or `knowledge`, which the host reserves. Explicit commands go directly to their handler and bypass ordinary chat hooks. Tools and events without an explicit subscription run in the debugger. For live platforms, bind an external model to the life and grant the originating conversation permission to send. [Platform setup](platforms.en.md)
 
+<a id="command-images"></a>
+
+## Reply with a chart
+
+Send `/sparkline 4 7 6 12 10 16` for a chart captioned with the first and last values. The [Sparkline example](../../sdk/python/examples/sparkline/plugin.py) runs locally using the Python standard library. Enter 2–32 numbers separated by commas or spaces.
+
+From the `alpha.25` source root, save an image with `--image-out`. The console prints the size and SHA-256. Choose a new filename on each run.
+
+```sh
+cd sdk/python
+python3 -m aionema_plugin run examples/sparkline --text "4 7 6 12 10 16" --image-out chart.png
+python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
+```
+
+Import and enable `demo.sparkline`. Open **Test a component**, enter `4 7 6 12 10 16`, and select **Run once** for a local preview. In chat the image and caption share one delivery. The console displays the image after confirmation. A plugin reply does not trigger vision processing or automatic sticker learning.
+
+- Declare `send.image` in the [manifest](../../sdk/python/examples/sparkline/manifest.json) and return `Image(encoded_bytes, caption="4 → 16")` from the command. Captions also need `reply`. For `Image(encoded_bytes, kind="emoji")`, declare `send.emoji`.
+- One command may return one PNG, JPEG, GIF or WebP up to 2 MiB and 4096 pixels per side. The SDK checks the signature and size. The host decodes and validates the file. Supply encoded bytes directly. Paths and URLs are unsupported.
+- [MaiBot v2](https://docs.maibot.chat/develop/plugin/api-reference) commands can call `await self.ctx.send.image(image_data, stream_id)` or `await self.ctx.send.emoji(emoji_data, stream_id)` with standard Base64 and the command’s `stream_id`. Emoji travel as images. Acceptance of a candidate leaves delivery pending. Check **Reply log** for confirmation.
+- QQ uses an image segment in OneBot. Telegram uploads a photo, animation or document according to format and limits captions to 1024 UTF-16 code units. [Platform setup](platforms.en.md) · [Local delivery verification](research.en.md#command-images)
+
 <a id="plugin-history"></a>
 
 ## Catch up on a conversation
@@ -212,6 +233,7 @@ Each invocation runs independently. The tool returns 3 because you supplied it t
 
 | Capability | Usage and limits |
 | --- | --- |
+| `send.image` · `send.emoji` | [Return one image from a command](#command-images). A caption requires `reply`. |
 | `message.get_recent` · `message.build_readable` | [Read a bounded window of this chat and format the lines locally](#plugin-history). |
 | `llm.get_available_models` · `llm.generate` | [Use the assigned model in a command](#model-service). Each method requires its own permission. |
 | `planner_tool` | Allow native tools with `parameters` to return a read-only result to the planner. This result needs no `reply` permission. |

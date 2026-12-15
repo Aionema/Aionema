@@ -294,7 +294,11 @@ impl Package {
                 (matches!(c.as_str(), "reply" | "storage" | "log")
                     || (matches!(
                         c.as_str(),
-                        "llm.generate" | "llm.get_available_models" | "message.get_recent"
+                        "llm.generate"
+                            | "llm.get_available_models"
+                            | "message.get_recent"
+                            | "send.image"
+                            | "send.emoji"
                     ) && m.components.iter().any(|entry| entry.kind == "command"))
                     || (c == "message.build_readable" && m.allows("message.get_recent"))
                     || (c == "planner_tool"

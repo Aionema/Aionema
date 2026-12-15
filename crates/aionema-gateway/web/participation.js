@@ -96,6 +96,7 @@
   const decisions = {
     reply: uiText("回复", "Reply"),
     sticker: uiText("发送表情", "Send sticker"),
+    image: uiText("图片回复", "Image reply"),
     decline: uiText("婉拒", "Decline"),
     silence: uiText("保持沉默", "Stay silent"),
     wait: uiText("等待", "Wait"),

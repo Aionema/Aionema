@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from aionema_plugin import HookResult, Plugin, PluginError, Storage, __release__, __version__
+from aionema_plugin import HookResult, Image, Plugin, PluginError, Storage, __release__, __version__
 from build_sdk import build_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +18,7 @@ OBSERVER = ROOT / "examples" / "observer"
 UNITS = ROOT / "examples" / "units"
 FILTERS = ROOT / "examples" / "filters"
 COMPASS = ROOT / "examples" / "compass"
+SPARKLINE = ROOT / "examples" / "sparkline"
 CATCHUP = ROOT / "examples" / "catchup"
 FIELDNOTE = ROOT / "examples" / "fieldnote"
 
@@ -36,7 +37,7 @@ class PluginTests(unittest.TestCase):
         self.assertRegex(__release__, r"^0\.\d+\.\d+-alpha\.\d+$")
         self.assertEqual(self.cli("--version").decode().strip(), __release__)
         self.assertEqual(__version__, __release__.replace("-alpha.", "a"))
-        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS, COMPASS, CATCHUP, FIELDNOTE):
+        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS, COMPASS, CATCHUP, SPARKLINE, FIELDNOTE):
             self.assertEqual(json.loads((sample / "manifest.json").read_bytes())["version"], __release__)
         with tempfile.TemporaryDirectory() as temp:
             wheel = build_wheel(temp)
@@ -86,6 +87,31 @@ class PluginTests(unittest.TestCase):
             with self.assertRaises(PluginError):
                 plugin.invoke(dict(request, services=bad), host_call=simulate)
         self.assertEqual(len(calls), 1)
+
+    def test_image_proposals_are_bounded_and_can_be_previewed_offline(self):
+        for image in (Image(b"not an image"), Image(b"GIF89a", kind="video"),
+                      Image(b"GIF89a" + bytes(2097152)), Image(b"GIF89a", caption="x" * 4097)):
+            with self.assertRaises(PluginError):
+                image.frame()
+        plugin = Plugin()
+        plugin.tool("test")(lambda ctx: Image(b"GIF89a"))
+        with self.assertRaises(PluginError):
+            plugin.invoke(dict(protocol=1, request_id="x", action="invoke", kind="tool", name="test",
+                               text="", config={}, storage={}))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "spark.aionema-plugin"
+            output = Path(temp) / "chart.png"
+            self.cli("pack", SPARKLINE, "-o", path)
+            args = ("run", path, "--text", "4 7 6 12 10 16", "--image-out", output)
+            preview = json.loads(self.cli(*args))
+            self.assertEqual(preview["text"], "4 → 16")
+            self.assertEqual(preview["image"]["bytes"], output.stat().st_size)
+            self.assertTrue(output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+            self.cli(*args, success=False)
+            package = json.loads(path.read_bytes())
+            package["manifest"]["capabilities"] = ["send.emoji", "reply"]
+            path.write_text(json.dumps(package), encoding="utf-8")
+            self.cli("run", path, "--text", "1 2", success=False)
 
     def test_command_history_is_a_single_read_and_keeps_roles(self):
         plugin = Plugin()

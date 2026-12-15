@@ -84,6 +84,9 @@
 !/sdk/python/examples/catchup/
 !/sdk/python/examples/catchup/manifest.json
 !/sdk/python/examples/catchup/plugin.py
+!/sdk/python/examples/sparkline/
+!/sdk/python/examples/sparkline/manifest.json
+!/sdk/python/examples/sparkline/plugin.py
 !/sdk/python/examples/compass/
 !/sdk/python/examples/compass/manifest.json
 !/sdk/python/examples/compass/plugin.py
@@ -126,6 +129,7 @@
 !/crates/aionema-gateway/tests/plugins/filters.rs
 !/crates/aionema-gateway/tests/plugins/generation.rs
 !/crates/aionema-gateway/tests/plugins/history.rs
+!/crates/aionema-gateway/tests/plugins/images.rs
 !/crates/aionema-gateway/tests/plugins/dependencies.rs
 !/assets/screens/plugins.png
 !/docs/guides/adapter.en.md

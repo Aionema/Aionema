@@ -356,6 +356,7 @@ pub(super) fn media_references(state: &Snapshot) -> Result<BTreeSet<(String, Str
         .versions()
         .filter_map(|v| Some((&v.scope, v.media.as_ref()?)));
     messages
+        .chain(state.subject.output_images())
         .chain(items)
         .map(|(scope, media)| Ok((serde_json::to_string(scope)?, media.digest.clone())))
         .collect()

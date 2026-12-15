@@ -117,6 +117,20 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
         let ordinary = personality::ordinary_message(e);
         let initiative = matches!(e.kind, EventKind::Initiative { .. });
         require(row.topic.is_some() == row.offered_topics.is_some())?;
+        if let Some(media) = &row.plugin_image {
+            require(
+                matches!(
+                    row.stage,
+                    Stage::Decision {
+                        choice: crate::Choice::Reply(_),
+                        model_call: None,
+                        ..
+                    }
+                ) && matches!(e.kind, EventKind::Message { .. })
+                    && crate::store::plugins::command(&e.text).is_some(),
+            )?;
+            validation::media_ref(db, &e.scope, media)?;
+        }
         if let (Some(topic), Some(offered)) = (&row.topic, &row.offered_topics) {
             // Only observations and confirmed deliveries preceding the input
             // can be offered as topic candidates, even at identical times.

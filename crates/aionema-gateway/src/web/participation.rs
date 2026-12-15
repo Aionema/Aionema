@@ -339,6 +339,9 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
                 records[i].filters = Some(stats);
             }
             records[i].observe(&row.stage, at);
+            if row.plugin_image.is_some() {
+                records[i].decision = Some("image");
+            }
             continue;
         }
         if row.stage != Stage::Observed || withdrawn.contains(id) {

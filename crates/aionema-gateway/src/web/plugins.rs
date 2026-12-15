@@ -371,9 +371,11 @@ async fn invoke(
             return Err(StoreError::Stale.into());
         }
         // Interactive trials leave storage and the outbound queue unchanged.
-        Ok(Json(
-            json!({"text":out.text,"logs":out.logs,"blocked":out.blocked,"omit":out.omit}),
-        ))
+        let mut preview=json!({"text":out.text,"logs":out.logs,"blocked":out.blocked,"omit":out.omit});
+        if let Some(image)=out.image {
+            preview["image"]=json!({"mime":image.payload.media().mime,"data":STANDARD.encode(image.payload.bytes())});
+        }
+        Ok(Json(preview))
     })
     .await
 }
@@ -480,7 +482,13 @@ pub(super) fn plan(
     )?;
     app.settings()?.with_plugin_host(|c| {
         check(c)?;
-        Ok(db.commit_plugin_command(claim, result.text, result.storage, &WallClock)?)
+        Ok(db.commit_plugin_output(
+            claim,
+            result.text,
+            result.storage,
+            result.image.map(|i| i.payload),
+            &WallClock,
+        )?)
     })
 }
 

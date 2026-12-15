@@ -63,6 +63,27 @@ python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
 
 聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名或命令名为宿主保留的 `source`、`knowledge` 时请用完整命令。明确的插件命令由宿主直接分派，跳过普通聊天钩子。工具和未指定订阅类型的事件可在调试面板手工运行。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。[平台接入](platforms.zh-CN.md)
 
+<a id="command-images"></a>
+
+## 用命令返回一张图
+
+在聊天里发送 `/sparkline 4 7 6 12 10 16`，查看带有首尾数值的折线图。[Sparkline 示例](../../sdk/python/examples/sparkline/plugin.py)只使用 Python 标准库，在本机绘图。输入 2 至 32 个数字，用逗号或空格分隔。
+
+从 `alpha.25` 源码根目录运行以下命令。`--image-out` 将图片写入新文件，终端输出大小和 SHA-256。再次运行时换一个文件名。
+
+```sh
+cd sdk/python
+python3 -m aionema_plugin run examples/sparkline --text "4 7 6 12 10 16" --image-out chart.png
+python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
+```
+
+导入并启用 `demo.sparkline`。打开「调试组件」，输入 `4 7 6 12 10 16`，点「运行一次」。预览只在调试面板显示。发到会话时，图片和说明属于同一次投递。管理台在收到确认后显示图片。该图片不会自动进入表情目录或触发识图。
+
+- 在[清单](../../sdk/python/examples/sparkline/manifest.json)声明 `send.image`，在命令函数中返回 `Image(encoded_bytes, caption="4 → 16")`。附加说明文字还需要 `reply` 权限。返回 `Image(encoded_bytes, kind="emoji")` 时声明 `send.emoji`。
+- 每条命令最多一张图片。PNG、JPEG、GIF 或 WebP 原始文件不超过 2 MiB，宽高各不超过 4096 像素。SDK 检查文件头和大小，宿主还会解码并校验。只传编码后的文件字节，不传路径或网址。
+- [MaiBot v2](https://docs.maibot.chat/develop/plugin/api-reference) 可使用 `await self.ctx.send.image(image_data, stream_id)` 或 `await self.ctx.send.emoji(emoji_data, stream_id)`，其中图片是标准 Base64，目标使用命令的 `stream_id`。表情作为图片投递。返回值表示已接收候选，实际送达以「发言记录」为准。
+- QQ 使用 OneBot 图片段。Telegram 按格式上传照片、动画或文档，说明文字按 Telegram 的 1024 个 UTF-16 代码单元限制处理。凭据及部署步骤见[平台接入](platforms.zh-CN.md)。[图片投递验收](research.zh-CN.md#command-images)
+
 <a id="plugin-history"></a>
 
 ## 回顾刚才的对话
@@ -212,6 +233,7 @@ python3 -m aionema_plugin run examples/starlight --kind event --name observe --t
 
 | 能力 | 用法和限制 |
 | --- | --- |
+| `send.image` · `send.emoji` | [命令最多回复一张图片](#command-images)。有说明文字时另需 `reply`。 |
 | `message.get_recent` · `message.build_readable` | [读取当前会话的近期文字，在本机排成对话](#plugin-history)。 |
 | `llm.get_available_models` · `llm.generate` | [在显式命令里调用已绑定的模型](#model-service)。按用到的方法分别声明权限。 |
 | `planner_tool` | 允许带 `parameters` 的原生工具返回只读结果给外部模型。此结果无需 `reply` 权限。 |

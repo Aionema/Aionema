@@ -64,6 +64,14 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - Turn learning and recommendations off independently. Check policy at observation and commitment. Invalid quotes, unsupported items and proposals for disabled categories stay out of filter input. Direct definitions still follow local learning settings.
 - Compare retained recall and proposal counts with actual writes and delivery. A hidden sticker cannot be sent from a history reference. Restart to verify the policy persists, then erase the source and verify removal of its dependent entries.
 
+<a id="command-images"></a>
+
+## Verify image replies from plugins
+
+Use Python 3.10 or later and run `cargo test --locked --offline -p aionema-gateway --features ethos5m --test console -- plugins::images platforms::plugin_image` at the `alpha.25` source root.
+
+The [Sparkline command](plugins.en.md#command-images) renders the same series into a PNG. Compare media before and after preview, the delivered chart, a second source, the sticker catalog and a restored archive. Erasing the command removes access to the chart in the original chat. Submitting the same inbound event twice to each local OneBot and Telegram fixture produces one image and caption per platform.
+
 <a id="plugin-history"></a>
 
 ## Inspect what a recap can read

@@ -3,6 +3,7 @@ mod dependencies;
 mod filters;
 mod generation;
 mod history;
+pub(super) mod images;
 mod tools;
 
 use super::*;

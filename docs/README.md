@@ -15,6 +15,7 @@
 | 图片描述与以图搜图 · Read and match pictures | [图文记忆](guides/chat.zh-CN.md#visual-memory) | [Visual memory](guides/chat.en.md#visual-memory) |
 | 补建历史图片索引 · Rebuild a picture index | [范围、授权和进度](guides/chat.zh-CN.md#visual-rebuild) | [Scope, permissions and progress](guides/chat.en.md#visual-rebuild) |
 | 图文识别纠错 · Correct an image observation | [修订、模拟与主线确认](guides/chat.zh-CN.md#visual-corrections) | [Edit, simulate and confirm](guides/chat.en.md#visual-corrections) |
+| 插件图片 · Image replies | [把数字画成折线图](guides/plugins.zh-CN.md#command-images) | [Reply with a chart](guides/plugins.en.md#command-images) |
 | 对话回顾 · Chat recaps | [用命令回顾近期对话](guides/plugins.zh-CN.md#plugin-history) | [Catch up on a conversation](guides/plugins.en.md#plugin-history) |
 | 插件调用模型 · Plugin generation | [用命令整理观察笔记](guides/plugins.zh-CN.md#model-service) | [Write a field note with a command](guides/plugins.en.md#model-service) |
 | 插件依赖 · Plugin dependencies | [准备独立环境与离线示例](guides/plugins.zh-CN.md#dependencies) | [Private packages and offline setup](guides/plugins.en.md#dependencies) |

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import builtins
 import importlib.util
 import inspect
@@ -91,7 +92,7 @@ open_connection start_server run_in_executor subprocess socket system Popen
 os sys builtins io importlib import_module exec_module load_module module_from_spec spec_from_file_location
 write_bytes write_text read_bytes read_text unlink touch mkdir rmdir rename open
 """.split())
-CONTEXT = {"config": {"get", "get_all"}, "send": {"text"},
+CONTEXT = {"config": {"get", "get_all"}, "send": {"text", "image", "emoji"},
            "llm": {"generate", "get_available_models"},
            "message": {"get_recent", "build_readable"},
            "logger": {"debug", "info", "warning", "warn", "error", "exception", "critical"},
@@ -281,7 +282,7 @@ class Plan:
         require(1 <= len(self.components) <= 16)
         require(len(self.fields) <= 16)
         self.settings({})
-        if any(cap.startswith(("llm.", "message.")) for cap in self.capabilities):
+        if any(cap.startswith(("llm.", "message.", "send.")) for cap in self.capabilities):
             require(any(kind == "command" for kind, _ in self.components))
             self.check_command_services()
         if "message.build_readable" in self.capabilities:
@@ -290,7 +291,9 @@ class Plan:
             self.notes.add("One history read per command, current chat only. Up to 32 texts in 24 hours, no account IDs.")
         if any(cap.startswith("llm.") for cap in self.capabilities):
             self.notes.add("Commands share the assigned model. At most one text generation per invocation.")
-        self.notes.add("Static interface check only. Trusted local code, one invocation, one text candidate at most.")
+        if self.capabilities.intersection({"send.image", "send.emoji"}):
+            self.notes.add("A command can return one image up to 2 MiB. Emoji are delivered as images.")
+        self.notes.add("Static interface check only. One invocation, one reply candidate at most.")
         if any(kind in ("tool", "event") for kind, _ in self.components):
             self.notes.add("Tools and untyped events support manual simulation only.")
         if any(kind in EVENT_ARGS for kind, _ in self.components):
@@ -394,8 +397,10 @@ class Plan:
                         require(chain[2] in CONTEXT[chain[1]])
                         if chain[1] in ("llm", "message"):
                             self.capabilities.add(chain[1] + "." + chain[2])
-                    if chain[1] in {"logger", "storage", "send"}:
-                        self.capabilities.add({"logger": "log", "storage": "storage", "send": "reply"}[chain[1]])
+                        if chain[1] == "send":
+                            self.capabilities.add("reply" if chain[2] == "text" else "send." + chain[2])
+                    if chain[1] in {"logger", "storage"}:
+                        self.capabilities.add({"logger": "log", "storage": "storage"}[chain[1]])
                 if chain and aliases.get(chain[0], "").endswith(".logger"):
                     self.capabilities.add("log")
             if isinstance(node, ast.Call):
@@ -413,7 +418,12 @@ class Plan:
                             <= {"prompt", "model", "temperature", "max_tokens"})
                 if operation == ["llm", "get_available_models"]:
                     require(not node.args and not node.keywords)
-                if attributes(node.func)[-2:] == ["send", "text"]:
+                if operation in (["send", "image"], ["send", "emoji"]):
+                    self.capabilities.add(".".join(operation))
+                    require(len(node.args) <= 2 and {arg.arg for arg in node.keywords}
+                            <= {operation[1] + "_data", "stream_id", "return_details"})
+                if operation == ["send", "text"]:
+                    self.capabilities.add("reply")
                     keywords = {arg.arg for arg in node.keywords}
                     require(keywords <= {"text", "stream_id", "return_details"} | TOOL_HINTS)
                     if keywords & (TOOL_HINTS | {"return_details"}):
@@ -640,6 +650,10 @@ class Plan:
             if kind == "delivery_recorded":
                 component["delivered_only"] = True
             self.capabilities.add(kind)
+        elif kind == "command" and any(isinstance(n, ast.Call) and
+                attributes(n.func)[-2:] in (["send", "image"], ["send", "emoji"]) for n in body):
+            # Text returned after an image is a local handler result, not a second reply.
+            pass
         elif kind != "event" or any(isinstance(n, ast.Return) and n.value is not None
                                     and self.literal(n.value) is not None for n in body):
             self.capabilities.add("reply")
@@ -659,7 +673,8 @@ class Plan:
             seen.add(fn)
             for node in (n for line in fn.body for n in ast.walk(line)):
                 if isinstance(node, ast.Attribute):
-                    require(attributes(node)[-2:] not in (["ctx", "llm"], ["ctx", "message"]))
+                    require(attributes(node)[-2:] not in (["ctx", "llm"], ["ctx", "message"],
+                                                          ["send", "image"], ["send", "emoji"]))
                 elif isinstance(node, ast.Call):
                     chain = attributes(node.func)
                     if chain[:1] == ["self"] and len(chain) == 2:
@@ -799,7 +814,7 @@ class Logger:
 
 
 class Candidate:
-    """Collect a single text proposal. No streams or delivery endpoints are opened."""
+    """Collect one candidate. Only the host validates and delivers it."""
 
     active = False
     rejected = False
@@ -808,6 +823,29 @@ class Candidate:
 
     def __init__(self, kind):
         self.kind = kind
+        self.picture = None
+
+    async def image(self, image_data, stream_id, **options):
+        return self._picture("image", image_data, stream_id, options)
+
+    async def emoji(self, emoji_data, stream_id, **options):
+        return self._picture("emoji", emoji_data, stream_id, options)
+
+    def _picture(self, kind, data, stream, options):
+        try:
+            require(self.active and self.kind == "command" and stream == STREAM and self.message is None
+                    and type(stream) is str and type(data) is str and 0 < len(data) <= 4 * ((2 * 1024 * 1024 + 2) // 3)
+                    and set(options) <= {"return_details"} and type(options.get("return_details", False)) is bool)
+            decoded = base64.b64decode(data, validate=True)
+            require(0 < len(decoded) <= 2 * 1024 * 1024)
+        except Exception:
+            self.rejected = True
+            raise Unsupported() from None
+        self.picture = {"kind": kind, "data": data}
+        self.message = ""
+        if options.get("return_details"):
+            return {"sent": False, "simulated": True, "message_id": None}
+        return True
 
     async def text(self, text, stream_id, **options):
         # A simulated tool can declare history preferences. They do not
@@ -1328,6 +1366,9 @@ async def invoke(plan, request, pipe):
     else:
         answer = result_text(kind, value, send.message)
     require(not answer or "reply" in plan.capabilities)
+    if send.picture is not None:
+        require("send." + send.picture["kind"] in plan.capabilities and kind == "command")
+        outcome["image"] = send.picture
     return outcome | {"text": answer}
 
 
@@ -1349,8 +1390,9 @@ def main():
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        response = encode(asyncio.run(invoke(plan, request, channel)))
-        require(len(response) < 65536)
+        result = asyncio.run(invoke(plan, request, channel))
+        response = encode(result)
+        require(len(response) < 65536 + len(result.get("image", {}).get("data", "")))
         channel.write(response + b"\n")
 
 

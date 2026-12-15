@@ -38,7 +38,7 @@
 
 **「我们攒了多少颗星？」** 启用星光插件后，Aster 可以自己查这个群的计数，再用自己的话回答。换个群，星星分开数，插件只装一次。[在 `alpha.25` 源码版试用规划工具](docs/guides/plugins.zh-CN.md#planner-tools)
 
-**「刚才说好几点集合？」** [`/catchup`](docs/guides/plugins.zh-CN.md#plugin-history) 用两句话回顾这个群的近况，区分已经约好的事和还在讨论的建议。再用 [`/fieldnote`](docs/guides/plugins.zh-CN.md#model-service) 整理沿途的观察。两个示例都使用当前人格已绑定的模型。
+**「刚才说好几点集合？」** [`/catchup`](docs/guides/plugins.zh-CN.md#plugin-history) 用两句话回顾这个群的近况，区分已经约好的事和还在讨论的建议。用 [`/fieldnote`](docs/guides/plugins.zh-CN.md#model-service) 整理沿途的观察，再把每天的记录用 [`/sparkline`](docs/guides/plugins.zh-CN.md#command-images) 画成一张折线图。
 
 **把自己的点子带进聊天。** 从[插件市场](docs/guides/plugins.zh-CN.md)安装兼容的 MaiBot 插件，或用 Python SDK 0.1.0-alpha.25 [筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
 

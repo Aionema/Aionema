@@ -26,6 +26,7 @@ pub(crate) struct Transcript<'a> {
     lines: Vec<Line<'a>>,
     positions: BTreeMap<(&'a str, bool), usize>,
     sources: BTreeSet<&'a str>,
+    outputs: BTreeMap<&'a str, &'a MediaRef>,
 }
 
 impl<'a> Transcript<'a> {
@@ -60,6 +61,7 @@ impl<'a> Transcript<'a> {
             lines: Vec::new(),
             positions: BTreeMap::new(),
             sources: BTreeSet::new(),
+            outputs: BTreeMap::new(),
         };
         let mut replies = BTreeMap::new();
         let mut tools = BTreeMap::new();
@@ -177,6 +179,9 @@ impl<'a> Transcript<'a> {
                         view.restore_topic(row);
                     }
                     if choice.message().is_some() {
+                        if let Some(media) = &row.plugin_image {
+                            view.outputs.insert(id, media);
+                        }
                         replies.insert(id, (choice, usable));
                     }
                 }
@@ -355,6 +360,7 @@ impl<'a> Transcript<'a> {
             }
             Some(choice) => {
                 let media = match choice {
+                    Choice::Reply(_) => self.outputs.get(event.id.as_str()).map(|m| (*m).clone()),
                     Choice::Sticker { digest, .. } => self
                         .subject
                         .library

@@ -8,12 +8,14 @@ use std::collections::BTreeMap;
 mod filters;
 mod generation;
 mod history;
+mod images;
 use crate::LineRef;
 pub use filters::{Candidate, FilterCount, FilterReport};
 use history::Sources;
 pub(crate) use history::append_answers;
 pub use history::{Message, Recent};
 pub(super) use history::{append_sources, history_valid};
+pub use images::Image;
 
 pub type Storage = BTreeMap<String, String>;
 
@@ -196,10 +198,10 @@ pub struct CommandClaim {
     read: bool,
 }
 
-struct Answer(String);
+struct Answer(String, bool);
 impl Model for Answer {
     fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
-        Ok(if self.0.trim().is_empty() {
+        Ok(if self.0.trim().is_empty() && !self.1 {
             Choice::Silence
         } else {
             Choice::Reply(std::mem::take(&mut self.0))
@@ -428,6 +430,18 @@ impl Ledger {
         storage: Storage,
         clock: &impl Clock,
     ) -> Result<()> {
+        self.commit_plugin_output(claim, reply, storage, None, clock)
+    }
+
+    /// Accept at most one validated attachment alongside a text candidate.
+    pub fn commit_plugin_output(
+        &mut self,
+        claim: CommandClaim,
+        reply: String,
+        storage: Storage,
+        image: Option<Image>,
+        clock: &impl Clock,
+    ) -> Result<()> {
         let scope = claim.scope.clone();
         let id = &claim.event;
         self.change_in_room(clock, "plugin_result", &scope, |tx, state, at| {
@@ -454,8 +468,13 @@ impl Ledger {
             {
                 return Err(Error::InvalidEvent.into());
             }
-            let turn = state.subject.prepare_turn(id, at, &mut Answer(reply))?;
+            let turn = state
+                .subject
+                .prepare_turn(id, at, &mut Answer(reply, image.is_some()))?;
             state.subject.finish_turn(id, at, turn)?;
+            if let Some(image) = image {
+                image.attach(tx, state, &scope, id)?;
+            }
             let mut basis = claim.basis;
             if let Some(queued) = state.subject.outbox.get_mut(id) {
                 queued.plugin_sources.clone_from(&basis);
@@ -549,6 +568,7 @@ pub(super) fn retire(
     operation: &str,
     scope: Option<&Scope>,
 ) -> Result<()> {
+    images::retire(tx, state)?;
     if !matches!(
         operation,
         "observe"

@@ -1488,6 +1488,14 @@ dialog::backdrop {
   padding: 12px;
   margin: 0;
 }
+#plugin-output img {
+  display: block;
+  max-width: 100%;
+  max-height: 23svh;
+  margin-block: 10px;
+  border-radius: 6px;
+  object-fit: contain;
+}
 #plugin-output dl {
   margin: 8px 0 0;
 }

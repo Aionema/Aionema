@@ -216,6 +216,8 @@
     storage: uiText("按来源读写插件数据", "Read and write plugin data by source"),
     "config.get": uiText("读取插件配置", "Read plugin settings"),
     "send.text": uiText("发送文本", "Send text"),
+    "send.image": uiText("在触发命令的会话回复一张图片", "Reply with one image in the triggering chat"),
+    "send.emoji": uiText("以图片形式回复一个表情", "Reply with one emoji image"),
     "llm.get_available_models": uiText("读取已绑定的模型名称", "Read the assigned model ID"),
     "message.get_recent": uiText("读取触发命令的会话近期文字", "Read recent text in the triggering chat"),
     "message.build_readable": uiText("将已读取的文字排成对话", "Format the retrieved text as a dialogue"),
@@ -1261,10 +1263,18 @@
       uiText("运行日志", "Runtime logs"),
       data.logs.join("\n") || uiText("无日志", "No logs"),
     );
-    output.replaceChildren(
-      el("strong", status, data.blocked ? "feedback" : "plugin-state"),
-      rows,
-    );
+    output.replaceChildren(el("strong", status, data.blocked ? "feedback" : "plugin-state"));
+    if (data.image) {
+      const bytes = Uint8Array.from(atob(data.image.data), (char) => char.charCodeAt(0));
+      const image = el("img");
+      const source = URL.createObjectURL(new Blob([bytes], { type: data.image.mime }));
+      image.alt = data.text || uiText("插件图片预览", "Plugin image preview");
+      image.onload = image.onerror = () => URL.revokeObjectURL(source);
+      image.src = source;
+      output.append(image);
+      add(uiText("图片", "Image"), data.image.mime + " · " + bytes.length.toLocaleString() + " B");
+    }
+    output.append(rows);
   }
   function historyEditor(clearPreview) {
     const container = el("div", undefined, "plugin-history");
@@ -1620,6 +1630,11 @@
       el("p", item.description || uiText("暂无说明", "No description")),
       metadata(item),
     );
+    if (item.capabilities.some((cap) => cap === "send.image" || cap === "send.emoji"))
+      body.append(el("p", uiText(
+        "每条命令可回复一张 PNG、JPEG、GIF 或 WebP 图片，最大 2 MiB。试运行只显示预览。",
+        "Each command can return one PNG, JPEG, GIF or WebP up to 2 MiB. Test runs only show a preview.",
+      ), "small"));
     if (item.capabilities.includes("message.get_recent"))
       body.append(el("p", uiText(
         "每条命令可读取当前会话过去 24 小时内最多 32 条文字，包括已送达的回复。插件不会收到账号标识或附件。",

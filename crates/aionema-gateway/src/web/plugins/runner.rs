@@ -2,7 +2,6 @@
 //! clean environment limit accidental leakage. They do not sandbox Python.
 use super::{package::*, *};
 use aionema_runtime::{ToolParameter, provider::plugin::Generate};
-use serde::Serialize;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -35,9 +34,49 @@ pub(super) const INVALID_ARGUMENTS: HostError =
     HostError::Bad("工具参数必须是符合清单的 JSON 对象。");
 pub(super) type Storage = std::collections::BTreeMap<String, String>;
 
-#[derive(Deserialize, Serialize)]
+const FRAME_LIMIT: usize = 65536;
+const IMAGE_BASE64: usize = 4 * MAX_MEDIA.div_ceil(3);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageFrame {
+    kind: String,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "ImageFrame")]
+pub(super) struct Attachment {
+    capability: String,
+    pub payload: commands::Image,
+}
+
+impl TryFrom<ImageFrame> for Attachment {
+    type Error = &'static str;
+    fn try_from(frame: ImageFrame) -> Result<Self, Self::Error> {
+        let capability = match frame.kind.as_str() {
+            "image" => "send.image",
+            "emoji" => "send.emoji",
+            _ => return Err("unknown media kind"),
+        };
+        if frame.data.len() > IMAGE_BASE64 {
+            return Err("image exceeds 2 MiB");
+        }
+        let bytes = STANDARD
+            .decode(frame.data)
+            .map_err(|_| "invalid media encoding")?;
+        Ok(Self {
+            capability: capability.into(),
+            payload: commands::Image::from_bytes(bytes).map_err(|_| "invalid image")?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Outcome {
+    #[serde(default)]
+    pub image: Option<Attachment>,
     protocol: u8,
     request_id: String,
     pub text: String,
@@ -127,6 +166,9 @@ struct Channel<'a> {
 
 impl Channel<'_> {
     fn answer(&mut self, row: &[u8]) -> Result<Vec<u8>, HostError> {
+        if row.len() > FRAME_LIMIT {
+            return Err(INVALID);
+        }
         let call: HostCall = serde_json::from_slice(row).map_err(|_| INVALID)?;
         if call.protocol != 1 || call.request_id != self.id || call.action != "host_call" {
             return Err(INVALID);
@@ -327,9 +369,16 @@ pub(super) fn run(
             command.arg(site);
         }
     }
-    let bytes = worker(command, root, payload, channel)?;
+    let images =
+        call.kind == "command" && (manifest.allows("send.image") || manifest.allows("send.emoji"));
+    let bytes = worker(command, root, payload, channel, images)?;
     let result: Outcome = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-    if result.protocol != 1
+    if result
+        .image
+        .as_ref()
+        .is_some_and(|image| !images || !manifest.allows(&image.capability))
+        || (bytes.len() > FRAME_LIMIT && result.image.is_none())
+        || result.protocol != 1
         || result.request_id != id
         || result.text.len()
             > if matches!(call.kind, "after_reply" | "before_send") {
@@ -399,7 +448,7 @@ pub(super) fn inspect(
         "AIONEMA_PYTHON_DISTRIBUTIONS",
         dependencies::imports(requirements),
     );
-    worker(cmd, dir.path(), vec![], None)
+    worker(cmd, dir.path(), vec![], None, false)
         .map_err(|_| HostError::Bad("当前插件需要尚未支持的模块、配置或接口，未安装。"))
 }
 
@@ -408,6 +457,7 @@ fn worker(
     root: &Path,
     payload: Vec<u8>,
     channel: Option<Channel<'_>>,
+    images: bool,
 ) -> Result<Vec<u8>, HostError> {
     let mut child = command
         .current_dir(root)
@@ -437,14 +487,23 @@ fn worker(
     });
     std::thread::spawn(move || {
         let mut output = BufReader::new(output);
+        let max = if images {
+            FRAME_LIMIT + IMAGE_BASE64
+        } else {
+            FRAME_LIMIT
+        };
         for _ in 0..4 {
             let mut row = Vec::new();
-            match output.by_ref().take(65537).read_until(b'\n', &mut row) {
+            match output
+                .by_ref()
+                .take((max + 1) as u64)
+                .read_until(b'\n', &mut row)
+            {
                 Ok(0) => {
                     let _ = writer.send(None);
                     return;
                 }
-                Ok(_) if row.len() <= 65536 && row.last() == Some(&b'\n') => {
+                Ok(_) if row.len() <= max && row.last() == Some(&b'\n') => {
                     if writer.send(Some(row)).is_err() {
                         return;
                     }

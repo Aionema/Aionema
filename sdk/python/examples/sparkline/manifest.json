@@ -1,0 +1,26 @@
+{
+  "format": "aionema.plugin.v1",
+  "id": "demo.sparkline",
+  "name": "Sparkline",
+  "version": "0.1.0-alpha.25",
+  "author": "Aionema",
+  "license": "AGPL-3.0-only",
+  "settings": [],
+  "description": "Plot a short sequence of numbers as a PNG in the current chat.",
+  "tags": [
+    "example",
+    "image",
+    "chart"
+  ],
+  "components": [
+    {
+      "kind": "command",
+      "name": "sparkline",
+      "description": "Try /sparkline 4 7 6 12 10 16"
+    }
+  ],
+  "capabilities": [
+    "send.image",
+    "reply"
+  ]
+}

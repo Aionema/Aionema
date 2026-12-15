@@ -64,6 +64,14 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - 分别关闭自动学习和目录推荐，检查收件时与提交时的设置。虚构出处、超出范围和被关闭类别的模型提案不会交给筛选器。原文里明确说出的定义仍由本机按设置学习。
 - 对照管理台的检索保留数、提案保留数、实际写入和投递结果。验证隐藏的表情不能凭历史摘要发出，重启不会丢失策略，擦除移除依赖该消息的学习条目。
 
+<a id="command-images"></a>
+
+## 验证插件图片投递
+
+在 `alpha.25` 源码根目录使用 Python 3.10 或更新版本，运行 `cargo test --locked --offline -p aionema-gateway --features ethos5m --test console -- plugins::images platforms::plugin_image`。
+
+[折线图命令](plugins.zh-CN.md#command-images)用同一串数字生成 PNG。比较调试前后媒体库、管理台送达图片、另一来源的查询、表情目录和档案恢复副本。擦除命令后检查原会话已无法读取图片。重复向本机 OneBot 与 Telegram 端点提交同一入站事件，两个模拟平台各收到一次图片和说明。
+
 <a id="plugin-history"></a>
 
 ## 检查插件回顾的取材范围

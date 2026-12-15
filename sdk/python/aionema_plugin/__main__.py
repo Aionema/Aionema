@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
+import hashlib
 from importlib.resources import files
 import json
 import os
@@ -15,7 +17,7 @@ import tempfile
 import unicodedata
 
 from . import (
-    PluginError, Storage, _ARGUMENT_KINDS, _AUDIENCES, _CONFIG_LIMIT, _EVENTS, _HOOKS, _INPUT_LIMIT, _KINDS,
+    Image, _IMAGE_BASE64, PluginError, Storage, _ARGUMENT_KINDS, _AUDIENCES, _CONFIG_LIMIT, _EVENTS, _HOOKS, _INPUT_LIMIT, _KINDS,
     _MAX_PARAMETERS, _OUTPUT_LIMIT, _STATUSES, _check_hook_output, _decode, _encode, _event_input, _event_kind,
     _FILTERS, _filter_input, _hook_input, _input_text, _key, _order, _require, _setting, _text, _tool_input, __release__,
 )
@@ -123,7 +125,7 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
     for tag in tags:
         _label(tag, "tag", 40)
     stages = (*_HOOKS, *_EVENTS)
-    services = ("llm.generate", "llm.get_available_models", "message.get_recent", "message.build_readable")
+    services = ("send.image", "send.emoji", "llm.generate", "llm.get_available_models", "message.get_recent", "message.build_readable")
     allowed = ("reply", "storage", "log", "planner_tool", *stages, *services)
     caps = _list(m["capabilities"], "capabilities", len(allowed))
     _require(all(cap in allowed for cap in caps)
@@ -382,11 +384,22 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
             cwd=directory, env=environment, timeout=5, check=False,
         )
     _require(child.returncode == 0, "plugin process failed")
-    _require(len(child.stdout) <= _OUTPUT_LIMIT and child.stdout.count(b"\n") == 1
+    can_send_image = args.kind == "command" and bool({"send.image", "send.emoji"}.intersection(caps))
+    limit = _OUTPUT_LIMIT + (_IMAGE_BASE64 if can_send_image else 0)
+    _require(len(child.stdout) <= limit and child.stdout.count(b"\n") == 1
              and child.stdout.endswith(b"\n"), "invalid response frame")
     result = _decode(child.stdout)
     _fields(result, "protocol request_id text storage logs", "response",
-            optional="blocked omit" if is_hook else "")
+            optional="blocked omit" if is_hook else "image" if can_send_image else "")
+    picture = None
+    if "image" in result:
+        image = result["image"]
+        _fields(image, "kind data", "image")
+        _require("send." + image["kind"] in caps, "image capability not declared")
+        picture = base64.b64decode(image["data"], validate=True)
+        _require(Image(picture, result["text"], image["kind"]).frame() == image, "invalid image candidate")
+    _require(len(child.stdout) <= _OUTPUT_LIMIT + len(result.get("image", {}).get("data", "")),
+             "response exceeds 64 KiB before media")
     _require(type(result["protocol"]) is int and result["protocol"] == 1
              and result["request_id"] == request["request_id"], "response does not match request")
     _text(result["text"], 16384 if args.kind in ("before_send", "after_reply") else 4096, "text candidate")
@@ -403,6 +416,12 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
         _require(not result["text"] or "reply" in caps, "reply capability not declared")
     _require(not result["storage"] or "storage" in caps, "storage capability not declared")
     _require(not result["logs"] or "log" in caps, "log capability not declared")
+    if args.image_out is not None:
+        _require(picture is not None, "command returned no image")
+        with args.image_out.open("xb") as file:
+            file.write(picture)
+        result["image"] = {"kind": image["kind"], "bytes": len(picture),
+                           "sha256": hashlib.sha256(picture).hexdigest()}
     return _encode(result)
 
 
@@ -427,6 +446,7 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--kind", choices=_KINDS, default="command")
             cmd.add_argument("--name", help="default to the first component by order for this kind")
             cmd.add_argument("--text", default="", help="synthetic input text")
+            cmd.add_argument("--image-out", type=Path, help="save an image result to a new file")
             cmd.add_argument("--history", help="mock history as a JSON list of role and text objects")
             cmd.add_argument("--model-response", help="mock text for a command using llm.generate")
             cmd.add_argument("--arguments", help="JSON object for a planner tool (default {})")
