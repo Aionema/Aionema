@@ -233,6 +233,7 @@ function clearBirthReview(session, keepFile = false) {
     session.abort = null;
   }
   if (!keepFile) $("birth-file").value = "";
+  $("birth-cancel").hidden = true;
   replace("birth-summary");
 }
 
@@ -263,6 +264,20 @@ function renderBirthMethod() {
     [uiText("其中待核实", "Pending review"), review.pending_review],
     [uiText("跳过", "Skipped"), review.skipped],
   ]) items.append(el("dt", label), el("dd", String(value)));
+  if (review.messages_total) items.append(
+    el("dt", uiText("检查消息", "Messages checked")),
+    el("dd", review.messages_scanned.toLocaleString(uiLocale()) + " / " + review.messages_total.toLocaleString(uiLocale())),
+  );
+  if (review.media_skipped) items.append(
+    el("dt", uiText("未导入媒体", "Media omitted")), el("dd", String(review.media_skipped)),
+  );
+  if (review.truncated) {
+    $("birth-summary").append(el("p", uiText(
+      "本次为部分导入。按消息编号从新到旧选取，只处理所列消息和人设。更早的消息及其派生资料不会导入。",
+      "Partial import. Only the persona and the listed messages, starting with the highest message IDs, will be processed. Older messages and their derived records are excluded.",
+    ), "feedback"));
+    $("setup-label").textContent=uiText("确认部分导入并创建","Create with partial import");
+  }
   const note = el("p", uiText(
     "原会话分别保存在本机。待核实的消息经管理员确认后才可用于回答。平台账号和插件需重新设置。",
     "Chats stay separate and local. Messages awaiting review enter replies only after an administrator confirms them. Set up accounts and plugins separately."
@@ -291,6 +306,14 @@ async function changeBirthMethod(importing) {
 
 $("setup-blank").onclick = () => changeBirthMethod(false);
 $("setup-maibot").onclick = () => changeBirthMethod(true);
+$("birth-cancel").onclick = () => {
+  if (!setupSession?.abort) return;
+  clearBirthReview(setupSession);
+  setupBusy(false);
+  renderBirthMethod();
+  setupNotice(uiText("已取消检查。", "Backup check canceled."));
+  $("birth-file").focus();
+};
 $("birth-file").onchange = async () => {
   const file = $("birth-file").files[0], s = setupSession;
   if (!s?.owner || !s.importing || !file) return;
@@ -300,14 +323,15 @@ $("birth-file").onchange = async () => {
   clearBirthReview(s, true);
   const controller = new AbortController();
   s.abort = controller;
+  $("birth-cancel").hidden = false;
   const active = () => s === setupSession && s.abort === controller;
   setupBusy(true);
   setupNotice(uiText("正在核对本地备份…", "Checking the backup…"));
   try {
     if (last) await api("/api/setup/maibot/cancel","POST",{ticket:last}).catch(()=>{});
     if (!active()) return;
-    if (!/\.zip$/i.test(file.name) || !file.size || file.size > 128 * 1024 * 1024)
-      throw new Error(uiText("请选择不超过 128 MiB 的 ZIP 备份。","Choose a ZIP backup up to 128 MiB."));
+    if (!/\.zip$/i.test(file.name) || !file.size || file.size > 4 * 1024 ** 3)
+      throw new Error(uiText("请选择不超过 4 GiB 的 ZIP 备份。","Choose a ZIP backup up to 4 GiB."));
     const response = await request("/api/setup/maibot/inspect", "POST", file, controller.signal);
     const review = await response.json();
     if (!active()) return;
@@ -335,6 +359,7 @@ $("birth-file").onchange = async () => {
   } finally {
     if (active()) {
       s.abort = null;
+      $("birth-cancel").hidden = true;
       setupBusy(false);
       renderBirthMethod();
       if (s.review) $("setup-name").focus();

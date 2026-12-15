@@ -45,6 +45,80 @@ fn member_count(bytes: &[u8]) -> Result<usize> {
     }
     Ok(count as usize)
 }
+pub(crate) mod backup;
+
+fn inventory<R: Read + std::io::Seek>(
+    zip: &mut ZipArchive<R>,
+    count: usize,
+    max_total: u64,
+    max_database: u64,
+) -> Result<BTreeMap<String, u64>> {
+    if zip.len() != count || zip.offset() != 0 {
+        return Err(bad("ambiguous ZIP member directory"));
+    }
+    let mut members = BTreeMap::new();
+    let mut sum = 0u64;
+    let mut ranges = Vec::with_capacity(count);
+    let central = zip.central_directory_start();
+    for i in 0..count {
+        let item = zip.by_index_raw(i)?;
+        let name = std::str::from_utf8(item.name_raw())
+            .map_err(|_| bad("unsupported member name encoding"))?;
+        let path = name.strip_suffix('/').unwrap_or(name);
+        if path.is_empty()
+            || path.len() > 1024
+            || path.contains(['\\', ':'])
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+            || item.is_symlink()
+            || (item.is_dir() && item.size() != 0)
+            || (!item.is_dir() && item.unix_mode().is_some_and(|m| m & 0o170000 == 0o040000))
+            || item.encrypted()
+            || item
+                .unix_mode()
+                .is_some_and(|m| !matches!(m & 0o170000, 0 | 0o100000 | 0o040000))
+        {
+            return Err(bad("unsupported archive member type or name"));
+        }
+        if !matches!(
+            item.compression(),
+            CompressionMethod::Stored | CompressionMethod::Deflated
+        ) {
+            return Err(bad("unsupported ZIP compression"));
+        }
+        let limit = if name == crate::instance::DATABASE {
+            max_database
+        } else {
+            MAX_MEMBER
+        };
+        if item.size() > limit {
+            return Err(bad("ZIP member exceeds the supported size"));
+        }
+        let end = item
+            .data_start()
+            .and_then(|offset| offset.checked_add(item.compressed_size()))
+            .ok_or(Error::Zip)?;
+        if end > central || item.header_start() >= end {
+            return Err(Error::Zip);
+        }
+        ranges.push((item.header_start(), end));
+        sum = sum.checked_add(item.size()).ok_or(Error::Zip)?;
+        if sum > max_total {
+            return Err(bad("ZIP members exceed the expansion limit"));
+        }
+        if !item.is_dir() && members.insert(name.into(), item.size()).is_some() {
+            return Err(bad("duplicate ZIP member"));
+        }
+    }
+    // Include each local header. Sorting keeps the overlap check O(n log n)
+    // even for backups with tens of thousands of unrelated media files.
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(bad("overlapping archive members"));
+    }
+    Ok(members)
+}
+
 pub struct Archive<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
     pub members: BTreeMap<String, u64>,
@@ -56,49 +130,7 @@ impl<'a> Archive<'a> {
 
     fn open_counted(bytes: &'a [u8], count: usize) -> Result<Self> {
         let mut zip = ZipArchive::new(Cursor::new(bytes))?;
-        if zip.len() != count || zip.offset() != 0 {
-            return Err(bad("ambiguous ZIP member directory"));
-        }
-        let mut members = BTreeMap::new();
-        let mut sum = 0u64;
-        for i in 0..count {
-            let item = zip.by_index_raw(i)?;
-            let name = std::str::from_utf8(item.name_raw())
-                .map_err(|_| bad("unsupported member name encoding"))?;
-            let path = name.strip_suffix('/').unwrap_or(name);
-            if path.is_empty()
-                || path.len() > 1024
-                || path.contains(['\\', ':'])
-                || path.chars().any(char::is_control)
-                || path.split('/').any(|p| matches!(p, "" | "." | ".."))
-                || item.is_symlink()
-                || item.encrypted()
-                || item
-                    .unix_mode()
-                    .is_some_and(|m| !matches!(m & 0o170000, 0 | 0o100000 | 0o040000))
-            {
-                return Err(bad("unsupported archive member type or name"));
-            }
-            if !matches!(
-                item.compression(),
-                CompressionMethod::Stored | CompressionMethod::Deflated
-            ) {
-                return Err(bad("unsupported ZIP compression"));
-            }
-            if item.size() > MAX_MEMBER {
-                return Err(bad("ZIP member exceeds 256 MiB"));
-            }
-            sum = sum.checked_add(item.size()).ok_or(Error::Zip)?;
-            if sum > MAX_TOTAL {
-                return Err(bad("ZIP members exceed 1 GiB"));
-            }
-            if !item.is_dir() && members.insert(name.into(), item.size()).is_some() {
-                return Err(bad("duplicate ZIP member"));
-            }
-        }
-        if zip.has_overlapping_files()? {
-            return Err(bad("overlapping archive members"));
-        }
+        let members = inventory(&mut zip, count, MAX_TOTAL, MAX_MEMBER)?;
         Ok(Self { zip, members })
     }
     /// Native V1 uses two regular entries with complete, matching local headers.

@@ -9,28 +9,46 @@ pub(super) struct Snapshot {
     tables: BTreeMap<String, bool>,
     remaining_rows: usize,
     remaining_bytes: usize,
+    pub sample: Option<Window>,
 }
 impl Snapshot {
     pub fn open(bytes: &[u8], out: &mut Intake, max_rows: usize) -> Result<Self> {
-        if !bytes.starts_with(b"SQLite format 3\0") || bytes.len() < 100 {
+        let dir = crate::birth::private_dir()?;
+        std::fs::File::create(dir.path().join("snapshot.db"))?.write_all(bytes)?;
+        Self::open_private(dir, out, max_rows, None)
+    }
+
+    pub fn open_private(
+        dir: tempfile::TempDir,
+        out: &mut Intake,
+        max_rows: usize,
+        sample: Option<Window>,
+    ) -> Result<Self> {
+        let path = dir.path().join("snapshot.db");
+        let mut file = std::fs::File::open(&path)?;
+        let len = file.metadata()?.len();
+        let mut bytes = [0u8; 100];
+        if len < 100 {
+            return Err(bad("invalid MaiBot SQLite snapshot"));
+        }
+        file.read_exact(&mut bytes)?;
+        if !bytes.starts_with(b"SQLite format 3\0") {
             return Err(bad("invalid MaiBot SQLite snapshot"));
         }
         let size = u16::from_be_bytes([bytes[16], bytes[17]]);
-        let page_size = if size == 1 { 65536 } else { usize::from(size) };
-        let pages = u32::from_be_bytes(bytes[28..32].try_into().expect("SQLite header")) as usize;
+        let page_size = if size == 1 { 65536 } else { u64::from(size) };
+        let pages = u64::from(u32::from_be_bytes(
+            bytes[28..32].try_into().expect("SQLite header"),
+        ));
         if !(512..=65536).contains(&page_size)
             || !page_size.is_power_of_two()
-            || bytes.len() % page_size != 0
             || bytes[24..28] != bytes[92..96]
-            || pages != bytes.len() / page_size
+            || pages * page_size != len
         {
             return Err(bad(
                 "incomplete SQLite snapshot or inconsistent database header",
             ));
         }
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("snapshot.db");
-        std::fs::File::create(&path)?.write_all(bytes)?;
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -42,6 +60,9 @@ impl Snapshot {
         conn.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cell_size_check=ON;",
         )?;
+        if sample.is_some() {
+            conn.execute_batch("PRAGMA mmap_size=0; PRAGMA cache_size=-8192;")?;
+        }
         let mut tables = BTreeMap::new();
         let mut stmt = conn.prepare(
             "SELECT name, type='table' AND upper(substr(ltrim(sql),1,13))='CREATE TABLE '
@@ -69,6 +90,7 @@ impl Snapshot {
             tables,
             remaining_rows: max_rows.min(50_000),
             remaining_bytes: 64 * 1024 * 1024,
+            sample,
         })
     }
     pub fn rows(
@@ -78,6 +100,11 @@ impl Snapshot {
         required: &[&str],
         optional: &[&str],
     ) -> Result<Vec<Value>> {
+        // The image inventory has no source evidence, so it cannot produce
+        // a projection in a first-run import. Never decompress its payloads.
+        if self.sample.is_some() && table == "images" {
+            return Ok(vec![]);
+        }
         // Every table and column name supplied by the caller is a literal from this adapter.
         if self.tables.get(table) != Some(&true) {
             out.note("missing_or_unsupported_table", table);
@@ -116,14 +143,26 @@ impl Snapshot {
             })
             .collect::<Vec<_>>()
             .join(",");
+        let recent = table == "mai_messages" && self.sample.is_some();
+        let (limit, order) = if let Some(window) = self.sample.as_mut().filter(|_| recent) {
+            let total: i64 = self.conn.query_row(
+                "SELECT count(*) FROM mai_messages NOT INDEXED",
+                [],
+                |row| row.get(0),
+            )?;
+            window.total = total.try_into().map_err(|_| bad("invalid message count"))?;
+            (window.limit.min(self.remaining_rows), "DESC")
+        } else {
+            (self.remaining_rows + 1, "ASC")
+        };
         let query = format!(
-            "SELECT {selected} FROM \"{table}\" NOT INDEXED ORDER BY \"{}\" LIMIT ?",
+            "SELECT {selected} FROM \"{table}\" NOT INDEXED ORDER BY \"{}\" {order} LIMIT ?",
             required[0]
         );
         let mut stmt = self.conn.prepare(&query)?;
-        let mut rows = stmt.query([self.remaining_rows as i64 + 1])?;
+        let mut rows = stmt.query([limit as i64])?;
         let mut values = vec![];
-        while let Some(row) = rows.next()? {
+        'rows: while let Some(row) = rows.next()? {
             self.remaining_rows = self
                 .remaining_rows
                 .checked_sub(1)
@@ -135,6 +174,9 @@ impl Snapshot {
                     ValueRef::Text(s) | ValueRef::Blob(s) => s.len(),
                     _ => 8,
                 };
+                if recent && size > self.remaining_bytes {
+                    break 'rows;
+                }
                 self.remaining_bytes = self
                     .remaining_bytes
                     .checked_sub(size)
@@ -158,6 +200,59 @@ impl Snapshot {
             }
             values.push(Value::Object(item));
         }
+        if let Some(window) = self.sample.as_mut().filter(|_| recent) {
+            window.scanned = values.len();
+            window.truncated = window.scanned < window.total;
+            values.reverse();
+        }
         Ok(values)
+    }
+
+    /// Check identity collisions with *older* messages without materializing
+    /// message bodies or trusting an index supplied by the archive.
+    pub fn check_older(
+        &self,
+        first: &Value,
+        selected: &BTreeSet<[String; 4]>,
+        ambiguous: &mut BTreeSet<[String; 4]>,
+    ) -> Result<()> {
+        if !self.sample.is_some_and(|s| s.truncated) {
+            return Ok(());
+        }
+        let id = first["id"]
+            .as_i64()
+            .ok_or_else(|| bad("invalid SQLite row identity"))?;
+        let has_account: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('mai_messages')
+             WHERE name='account_id')",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(if has_account {
+            "SELECT session_id,platform,account_id,message_id
+             FROM mai_messages NOT INDEXED WHERE id < ?1"
+        } else {
+            "SELECT session_id,platform,NULL,message_id
+             FROM mai_messages NOT INDEXED WHERE id < ?1"
+        })?;
+        let mut rows = stmt.query([id])?;
+        while let Some(row) = rows.next()? {
+            let mut key: [String; 4] = Default::default();
+            for (i, piece) in key.iter_mut().enumerate() {
+                match row.get_ref(i)? {
+                    ValueRef::Null => {}
+                    ValueRef::Text(s) if s.len() <= 256 * 1024 => {
+                        *piece = std::str::from_utf8(s)
+                            .map_err(|_| bad("SQLite text must be UTF-8"))?
+                            .to_owned();
+                    }
+                    _ => return Err(bad("unexpected message identity field")),
+                }
+            }
+            if selected.contains(&key) {
+                ambiguous.insert(key);
+            }
+        }
+        Ok(())
     }
 }

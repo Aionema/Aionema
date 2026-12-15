@@ -90,6 +90,10 @@
                   <label id="birth-label" for="birth-file">MaiBot 数据备份</label>
                   <input id="birth-file" type="file" accept=".zip,application/zip" aria-describedby="birth-hint" />
                   <p class="small" id="birth-hint">选择 MaiBot「数据管理」导出的 ZIP。仅导入人设和聊天资料。</p>
+                  <details id="birth-limits"><summary>备份大小与导入范围</summary>
+                    <p>ZIP 上限 4 GiB，数据库上限 2 GiB。大型备份请为服务端预留 6 GiB 临时空间。优先读取最近 10,000 条消息，预检结果会列出实际范围。</p>
+                  </details>
+                  <button type="button" class="quiet" id="birth-cancel" hidden>取消检查</button>
                   <div id="birth-summary" aria-live="polite"></div>
                 </section>
                 <label for="setup-name">主体名称</label>

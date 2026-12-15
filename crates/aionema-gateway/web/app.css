@@ -3615,3 +3615,8 @@ dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 #birth-summary dt {color: var(--muted);}
+
+#birth-limits {font-size:13px;color:var(--muted);margin:10px 0;}
+#birth-limits summary {cursor:pointer;color:var(--action);font-weight:550}
+#birth-cancel {min-height:44px}
+#birth-summary .feedback {color:var(--notice-ink);padding:10px 12px;border-radius:8px;background:var(--notice)}

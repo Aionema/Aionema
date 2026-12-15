@@ -33,6 +33,49 @@ fn append(out: &mut Intake, keys: &mut BTreeSet<String>, child: Intake, name: &s
     Ok(())
 }
 
+type Parts = BTreeMap<String, (u64, u64)>;
+
+pub(super) fn inventory(members: &BTreeMap<String, u64>, manifest: &Value) -> Result<Parts> {
+    if manifest["format_version"] != 1 {
+        return Err(bad("unsupported WebUI backup version"));
+    }
+    let included: Vec<String> = serde_json::from_value(manifest["included"].clone())
+        .map_err(|_| bad("invalid backup parts"))?;
+    let mut parts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for p in &included {
+        if !PARTS.contains(&p.as_str()) || parts.insert(p.clone(), (0, 0)).is_some() {
+            return Err(bad("invalid or duplicate backup part"));
+        }
+    }
+    if JOURNALS
+        .iter()
+        .any(|name| members.get(*name).is_some_and(|size| *size > 0))
+    {
+        return Err(open_journal());
+    }
+    for (name, size) in members {
+        if name == "manifest.json" {
+            continue;
+        }
+        let (part, _) = name
+            .split_once('/')
+            .ok_or_else(|| bad("unexpected top-level backup file"))?;
+        let stats = parts
+            .get_mut(part)
+            .ok_or_else(|| bad("undeclared backup part"))?;
+        stats.0 += 1;
+        stats.1 += *size;
+    }
+    for (p, (count, bytes)) in &parts {
+        if manifest["parts"][p]["file_count"].as_u64() != Some(*count)
+            || manifest["parts"][p]["total_bytes"].as_u64() != Some(*bytes)
+        {
+            return Err(bad("backup part sizes disagree with manifest"));
+        }
+    }
+    Ok(parts)
+}
+
 pub(super) fn scan(
     archive: Archive<'_>,
     hash: String,
@@ -55,25 +98,10 @@ fn scan_parts(
     max_rows: usize,
     include_exchanges: bool,
 ) -> Result<Intake> {
-    if manifest["format_version"] != 1 {
-        return Err(bad("unsupported WebUI backup version"));
-    }
-    let included: Vec<String> = serde_json::from_value(manifest["included"].clone())
-        .map_err(|_| bad("invalid backup parts"))?;
-    let mut parts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for p in &included {
-        if !PARTS.contains(&p.as_str()) || parts.insert(p.clone(), (0, 0)).is_some() {
-            return Err(bad("invalid or duplicate backup part"));
-        }
-    }
+    let parts = inventory(&archive.members, manifest)?;
+    let included = &manifest["included"];
     let mut out = Intake::new(hash, "maibot-data-archive", 1);
     let mut keys = BTreeSet::new();
-    if JOURNALS
-        .iter()
-        .any(|name| archive.members.get(*name).is_some_and(|size| *size > 0))
-    {
-        return Err(open_journal());
-    }
     let mut resources = BTreeSet::new();
     let mut db_hash = None;
     if archive.members.contains_key(instance::DATABASE) {
@@ -92,18 +120,13 @@ fn scan_parts(
         append(&mut out, &mut keys, child, instance::DATABASE)?;
     }
     let mut skipped = BTreeMap::<String, usize>::new();
-    for (name, size) in archive.members.clone() {
+    for name in archive.members.keys().cloned().collect::<Vec<_>>() {
         if name == "manifest.json" {
             continue;
         }
         let (part, relative) = name
             .split_once('/')
             .ok_or_else(|| bad("unexpected top-level backup file"))?;
-        let stats = parts
-            .get_mut(part)
-            .ok_or_else(|| bad("undeclared backup part"))?;
-        stats.0 += 1;
-        stats.1 += size;
         if name == instance::DATABASE || resources.contains(&name) || !include_exchanges {
             continue;
         }
@@ -151,13 +174,6 @@ fn scan_parts(
             crate::inspect("bot_config.toml", &bytes)?
         };
         append(&mut out, &mut keys, child, &name)?;
-    }
-    for (p, (count, bytes)) in &parts {
-        if manifest["parts"][p]["file_count"].as_u64() != Some(*count)
-            || manifest["parts"][p]["total_bytes"].as_u64() != Some(*bytes)
-        {
-            return Err(bad("backup part sizes disagree with manifest"));
-        }
     }
     for (part, n) in skipped {
         out.note("inventory_only", &format!("{part} ({n})"));

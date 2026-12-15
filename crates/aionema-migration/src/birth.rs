@@ -1,5 +1,6 @@
-//! First-run intake of a MaiBot WebUI backup. Only the elected persona,
-//! bounded database projections, and their referenced media survive review.
+//! First-run intake of a MaiBot WebUI backup. The HTTP upload selects the
+//! current persona and scoped database records. Unscoped media stays outside
+//! the review ledger and the operator's confirmed Life.
 use super::*;
 use aionema_life::{BirthProfile, Grant, Scope};
 use aionema_runtime::{
@@ -11,6 +12,24 @@ use transfer::{Mapping, Route};
 pub const UPLOAD_LIMIT: usize = 128 * 1024 * 1024;
 const EXPANDED_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_ROOMS: usize = 1024;
+pub const STREAM_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+const MESSAGE_LIMIT: usize = 10_000;
+
+mod upload;
+pub use upload::Upload;
+
+/// Restrict the directory itself before SQLite creates the database and
+/// any transient journal files. The archive never supplies a local path.
+pub(crate) fn private_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("aionema-intake-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
 
 /// Aggregate projections only. Never return message text, source IDs, arbitrary
 /// manifest values or archived configuration fields to the setup page.
@@ -27,6 +46,11 @@ pub struct Summary {
     pub archived: usize,
     pub pending_review: usize,
     pub skipped: usize,
+    pub truncated: bool,
+    pub message_limit: usize,
+    pub messages_total: usize,
+    pub messages_scanned: usize,
+    pub media_skipped: usize,
 }
 
 /// The reviewed selection is immutable and travels only within this process.
@@ -53,6 +77,8 @@ fn version(value: &str) -> Option<String> {
     .then(|| value.to_owned())
 }
 
+/// A small, already-buffered input. The first-run HTTP route uses [Upload]
+/// and never forwards an entire archive to this convenience function.
 pub fn inspect(bytes: &[u8], studio: Scope, clock: &impl Clock) -> Result<Reviewed> {
     if bytes.len() > UPLOAD_LIMIT || !bytes.starts_with(b"PK") {
         return Err(bad("expected a MaiBot WebUI ZIP of at most 128 MiB"));
@@ -74,14 +100,45 @@ pub fn inspect(bytes: &[u8], studio: Scope, clock: &impl Clock) -> Result<Review
     } else {
         (None, None)
     };
+    let source = backup::scan_birth(archive, sha(bytes), &manifest)?;
+    let scanned = source
+        .entries
+        .iter()
+        .filter(|row| row.item.category == "legacy-message")
+        .count();
+    let window = instance::Window {
+        total: scanned,
+        scanned,
+        limit: 50_000,
+        truncated: false,
+    };
+    assemble(source, nickname, profile, studio, clock, window, 0)
+}
+
+fn assemble(
+    mut source: Intake,
+    nickname: Option<String>,
+    profile: Option<Entry>,
+    studio: Scope,
+    clock: &impl Clock,
+    window: instance::Window,
+    media_skipped: usize,
+) -> Result<Reviewed> {
+    if studio.platform != "console" || studio.audience != Audience::Group {
+        return Err(bad("a local group workspace is required"));
+    }
     let suggested_name = nickname
         .as_deref()
         .and_then(name)
         .or_else(|| name(profile.as_ref()?.item.metadata["selected_profile"].as_str()?));
-    let mut source = backup::scan_birth(archive, sha(bytes), &manifest)?;
     let mut summary = Summary {
         sha256: source.source.sha256.clone(),
-        maibot_version: version(bundle::string(&manifest, "maibot_version")),
+        maibot_version: version(bundle::string(&source.source.manifest, "maibot_version")),
+        message_limit: window.limit,
+        messages_total: window.total,
+        messages_scanned: window.scanned,
+        truncated: window.truncated,
+        media_skipped,
         suggested_name,
         persona: profile.is_some(),
         ..Summary::default()
@@ -156,7 +213,7 @@ pub fn inspect(bytes: &[u8], studio: Scope, clock: &impl Clock) -> Result<Review
         grants,
         summary,
     };
-    let temp = tempfile::tempdir()?;
+    let temp = crate::birth::private_dir()?;
     let mut draft = Ledger::create(
         temp.path().join("preview.db"),
         reviewed.profile("Preview"),

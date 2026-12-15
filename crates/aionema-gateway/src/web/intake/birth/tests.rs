@@ -271,3 +271,33 @@ async fn birth_backup_cancel_expiry_and_blank_creation_preserve_the_first_winner
         "Blank"
     );
 }
+
+#[tokio::test]
+async fn birth_backup_upload_rejects_bad_sizes_and_never_relies_on_content_length() {
+    let stream = futures_util::stream::iter(FIXTURE.chunks(37).map(Ok::<_, std::io::Error>));
+    let input = spool(Request::new(Body::from_stream(stream)))
+        .await
+        .unwrap();
+    let review = input.inspect(default_scope(), &WallClock).unwrap();
+    let summary = review.summary();
+    assert_eq!(summary.sha256, format!("{:x}", Sha256::digest(FIXTURE)));
+    assert_eq!(summary.message_limit, 10_000);
+    assert_eq!((summary.messages_total, summary.messages_scanned), (5, 5));
+    assert!(!summary.truncated);
+    assert_eq!(summary.media_skipped, 1);
+    for declared in [0, birth::STREAM_LIMIT + 1, FIXTURE.len() as u64 + 1] {
+        let mut req = Request::new(Body::from(FIXTURE));
+        req.headers_mut()
+            .insert(header::CONTENT_LENGTH, declared.into());
+        assert!(spool(req).await.is_err());
+    }
+    let stream = futures_util::stream::iter([
+        Ok(&FIXTURE[..8]),
+        Err(std::io::Error::other("connection closed")),
+    ]);
+    assert!(
+        spool(Request::new(Body::from_stream(stream)))
+            .await
+            .is_err()
+    );
+}

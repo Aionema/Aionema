@@ -178,3 +178,164 @@ api_key="test-key-never-copy"
     );
     assert!(inspect(&empty, studio(), &Now).is_err());
 }
+
+fn stream(bytes: &[u8], limit: usize) -> Result<Reviewed> {
+    let mut upload = Upload::new()?;
+    for chunk in bytes.chunks(97) {
+        upload.push(chunk)?;
+    }
+    upload.inspect_recent(studio(), &Now, limit)
+}
+
+#[test]
+fn streamed_birth_samples_the_latest_ids_and_checks_collisions_outside_the_window() {
+    let review = stream(FIXTURE, 3).unwrap();
+    let stats = review.summary();
+    assert!(stats.truncated);
+    assert_eq!(
+        (
+            stats.messages_total,
+            stats.messages_scanned,
+            stats.message_limit
+        ),
+        (5, 3, 3)
+    );
+    assert_eq!(stats.sha256, sha(FIXTURE));
+    assert_eq!(stats.media_skipped, 1);
+    assert!(review.source.images.is_empty());
+    assert_eq!((stats.imported, stats.pending_review), (1, 2));
+    assert!(
+        !review
+            .source
+            .entries
+            .iter()
+            .any(|e| e.item.key == "instance/mai_messages/1")
+    );
+    assert!(
+        review
+            .source
+            .entries
+            .iter()
+            .any(|e| e.item.key == "instance/mai_messages/5")
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("fixture.db");
+    std::fs::write(&path, database()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE mai_messages SET message_id='m-1' WHERE id=2", [])
+        .unwrap();
+    drop(db);
+    let bytes = archive(
+        &[("data/MaiBot.db", &std::fs::read(path).unwrap())],
+        "1.4.9",
+    );
+    let review = stream(&bytes, 4).unwrap();
+    let duplicate = review
+        .source
+        .entries
+        .iter()
+        .find(|row| row.item.key == "instance/mai_messages/2")
+        .unwrap();
+    assert!(
+        duplicate
+            .unresolved
+            .iter()
+            .any(|r| r == "duplicate_source_message")
+    );
+    assert_eq!(duplicate.item.status, Status::PendingReview);
+    assert!(review.summary().skipped > 0);
+}
+
+#[test]
+fn streamed_birth_validates_skipped_members_and_rejects_malformed_directories() {
+    let db = database();
+    for path in [
+        "data/../../outside",
+        "logs/../config",
+        "plugins/./test",
+        "config/c:\\bad",
+        "data/MaiBot.db-wal",
+    ] {
+        let zip = archive(&[("data/MaiBot.db", &db), (path, b"unsafe")], "1.4.9");
+        assert!(stream(&zip, 5).is_err(), "{path}");
+    }
+    let offsets: Vec<_> = FIXTURE
+        .windows(4)
+        .enumerate()
+        .filter(|(_, part)| *part == b"PK\x01\x02")
+        .map(|(i, _)| i)
+        .collect();
+    let mut overlap = FIXTURE.to_vec();
+    let second = offsets[1];
+    let first = offsets[0];
+    overlap[second + 42..second + 46].copy_from_slice(&FIXTURE[first + 42..first + 46]);
+    assert!(stream(&overlap, 5).is_err());
+    let mut oversized = FIXTURE.to_vec();
+    oversized[second + 24..second + 28].copy_from_slice(&(2_147_483_649u32).to_le_bytes());
+    assert!(stream(&oversized, 5).is_err());
+    assert!(stream(&FIXTURE[..FIXTURE.len() - 1], 5).is_err());
+    let mut fake = FIXTURE.to_vec();
+    fake[first + 28..first + 30].copy_from_slice(&65535u16.to_le_bytes());
+    assert!(stream(&fake, 5).is_err());
+}
+
+#[test]
+fn streamed_birth_accepts_large_inventories_without_opening_media_or_loading_plugins() {
+    let db = database();
+    let names: Vec<_> = (0..4_100)
+        .map(|id| format!("data/media/{id}.png"))
+        .collect();
+    let mut files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), b"unrelated".as_slice()))
+        .collect();
+    files.push(("data/MaiBot.db", &db));
+    let bytes = archive(&files, "1.4.9");
+    assert!(inspect(&bytes, studio(), &Now).is_err());
+    let result = stream(&bytes, 10_000).unwrap();
+    assert_eq!(result.summary().media_skipped, 4100);
+    assert!(!result.summary().truncated);
+    assert_eq!(result.summary().messages_scanned, 5);
+    assert!(result.source.images.is_empty());
+}
+
+#[test]
+fn streamed_birth_checks_zip64_counts_before_reading_members() {
+    let end = FIXTURE.len() - 22;
+    assert_eq!(&FIXTURE[end..end + 4], b"PK\x05\x06");
+    let mut bytes = FIXTURE[..end].to_vec();
+    let count = u16::from_le_bytes(FIXTURE[end + 10..end + 12].try_into().unwrap()) as u64;
+    let size = u32::from_le_bytes(FIXTURE[end + 12..end + 16].try_into().unwrap()) as u64;
+    let offset = u32::from_le_bytes(FIXTURE[end + 16..end + 20].try_into().unwrap()) as u64;
+    bytes.extend(b"PK\x06\x06");
+    bytes.extend(44u64.to_le_bytes());
+    bytes.extend([45, 0, 45, 0]);
+    bytes.extend([0; 8]);
+    for value in [count, count, size, offset] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(b"PK\x06\x07");
+    bytes.extend([0; 4]);
+    bytes.extend((end as u64).to_le_bytes());
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(&FIXTURE[end..end + 8]);
+    bytes.extend([255; 4]);
+    bytes.extend(&FIXTURE[end + 12..]);
+    assert_eq!(stream(&bytes, 10).unwrap().summary().messages_scanned, 5);
+    for pos in [24, 32] {
+        bytes[end + pos..end + pos + 8].copy_from_slice(&100_001u64.to_le_bytes());
+    }
+    assert!(stream(&bytes, 10).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn streamed_birth_uses_private_sqlite_staging() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = private_dir().unwrap();
+    let path = dir.path().to_owned();
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    drop(dir);
+    assert!(!path.exists());
+}

@@ -412,10 +412,47 @@ pub(super) fn scan(
     bytes: &[u8],
     current: bool,
     max_rows: usize,
-    mut file: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
+    file: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
 ) -> Result<Intake> {
     let mut out = Intake::new(sha(bytes), "maibot-instance-db", 1);
     let mut db = Snapshot::open(bytes, &mut out, max_rows)?;
+    project(&mut db, out, current, file)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Window {
+    pub total: usize,
+    pub scanned: usize,
+    pub limit: usize,
+    pub truncated: bool,
+}
+
+pub(super) fn scan_private(
+    dir: tempfile::TempDir,
+    digest: String,
+    current: bool,
+    limit: usize,
+) -> Result<(Intake, Window)> {
+    let mut out = Intake::new(digest, "maibot-instance-db", 1);
+    let mut db = Snapshot::open_private(
+        dir,
+        &mut out,
+        50_000,
+        Some(Window {
+            limit,
+            ..Window::default()
+        }),
+    )?;
+    let result = project(&mut db, out, current, |_| Ok(None))?;
+    Ok((result, db.sample.ok_or(Error::Zip)?))
+}
+
+fn project(
+    db: &mut Snapshot,
+    mut out: Intake,
+    current: bool,
+    mut file: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
+) -> Result<Intake> {
     let before = out.source.notes.len();
     let mut copies = BTreeMap::new();
     for r in db.rows(
@@ -478,6 +515,9 @@ pub(super) fn scan(
             ambiguous.insert(id);
         }
     }
+    if let Some(first) = messages.first() {
+        db.check_older(first, &seen, &mut ambiguous)?;
+    }
     drop(seen);
     for r in messages {
         let key = source_key("mai_messages", &r["id"].to_string());
@@ -496,6 +536,11 @@ pub(super) fn scan(
             current && checked_copy_ledger,
             conflict,
         )?;
+    }
+    if db.sample.is_some_and(|window| window.truncated) {
+        // Partial histories cannot establish complete provenance for derived
+        // tables, including jargon with evidence outside the selected window.
+        return Ok(out);
     }
     for r in db.rows(
         &mut out,

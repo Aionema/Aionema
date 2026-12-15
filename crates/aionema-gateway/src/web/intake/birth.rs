@@ -41,6 +41,58 @@ fn check(app: &App, op: &config::Operator) -> Result<(), HostError> {
     Ok(())
 }
 
+// Read with backpressure into an anonymous file. The worker never parses a
+// partial upload, and dropping the request closes the channel and the spool.
+async fn spool(request: Request) -> Result<birth::Upload, HostError> {
+    use axum::body::Bytes;
+    use futures_util::StreamExt;
+    const SIZE: HostError = HostError::Bad("首次导入的 ZIP 文件上限为 4 GiB。");
+    let declared = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .map(|h| {
+            h.to_str()
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or(SIZE)
+        })
+        .transpose()?;
+    if declared.is_some_and(|size| size > birth::STREAM_LIMIT) {
+        return Err(SIZE);
+    }
+    let (send, mut input) = tokio::sync::mpsc::channel::<Bytes>(2);
+    let worker = tokio::task::spawn_blocking(move || -> Result<_, HostError> {
+        let mut upload = birth::Upload::new()?;
+        while let Some(bytes) = input.blocking_recv() {
+            upload.push(&bytes)?;
+        }
+        Ok(upload)
+    });
+    let mut received = 0u64;
+    let mut stream = request.into_body().into_data_stream();
+    while let Some(next) = tokio::time::timeout(Duration::from_secs(120), stream.next())
+        .await
+        .map_err(|_| HostError::Bad("上传超时，请重新选择 ZIP 文件。"))?
+    {
+        let mut data = next.map_err(|_| HostError::Bad("无法读取 ZIP 文件。"))?;
+        received = received
+            .checked_add(data.len() as u64)
+            .filter(|n| *n <= birth::STREAM_LIMIT)
+            .ok_or(SIZE)?;
+        while !data.is_empty() {
+            let bytes = data.split_to(data.len().min(128 * 1024));
+            send.send(bytes)
+                .await
+                .map_err(|_| HostError::Bad("无法暂存 ZIP，请检查临时目录空间。"))?;
+        }
+    }
+    drop(send);
+    if declared.is_some_and(|n| n != received) {
+        return Err(HostError::Bad("上传不完整，请重新选择 ZIP 文件。"));
+    }
+    worker.await.map_err(|_| HostError::Bad("档案暂存失败。"))?
+}
+
 async fn inspect(
     State(app): State<App>,
     Extension(who): Extension<EditorIdentity>,
@@ -56,15 +108,9 @@ async fn inspect(
         .clone()
         .try_acquire_owned()
         .map_err(|_| HostError::Bad("已有档案正在检查，请稍后再试。"))?;
-    let bytes = tokio::time::timeout(
-        Duration::from_secs(180),
-        axum::body::to_bytes(request.into_body(), birth::UPLOAD_LIMIT),
-    )
-    .await
-    .map_err(|_| HostError::Bad("上传超时，请重新选择 ZIP 文件。"))?
-    .map_err(|_| HostError::Bad("无法读取 ZIP 文件，上传上限为 128 MiB。"))?;
+    let upload = spool(request).await?;
     let (review, permit) = blocking(move || {
-        let reviewed = birth::inspect(&bytes, default_scope(), &WallClock)?;
+        let reviewed = upload.inspect(default_scope(), &WallClock)?;
         Ok((reviewed, permit))
     })
     .await?;

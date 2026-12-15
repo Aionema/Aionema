@@ -4,7 +4,11 @@
 (() => {
   const english = new Map([
     ["上传超时，请重新选择 ZIP 文件。", "Upload timed out. Select the ZIP again."],
-    ["无法读取 ZIP 文件，上传上限为 128 MiB。", "Select a ZIP no larger than 128 MiB."],
+    ["首次导入的 ZIP 文件上限为 4 GiB。", "Select a ZIP no larger than 4 GiB."],
+    ["无法读取 ZIP 文件。", "Could not read the backup ZIP."],
+    ["档案暂存失败。", "Could not stage the backup."],
+    ["无法暂存 ZIP，请检查临时目录空间。", "Check the free space in the server’s temporary directory."],
+    ["上传不完整，请重新选择 ZIP 文件。", "Upload incomplete. Select the ZIP again."],
     ["请先确认本次导入。", "Confirm the import first."],
     ["已有档案正在检查，请稍后再试。", "A backup review is already running. Try again shortly."],
     ["这条消息已无法引用，请重新选择。", "This message is no longer available to quote. Choose another message."],
@@ -189,6 +193,11 @@
   ]);
 
   const chinese = new Map([
+    ["invalid or oversized backup ZIP directory", "请使用完整的 MaiBot ZIP 备份，最多 100,000 个文件。"],
+    ["backup upload exceeds 4 GiB", "首次导入的 ZIP 文件上限为 4 GiB。"],
+    ["SQLite source exceeds adapter row limit", "备份数据行过多，请选择较小的备份。"],
+    ["selected SQLite data exceeds 64 MiB", "所选资料超过 64 MiB，请缩小导入范围。"],
+    ["unrecognized MaiBot SQLite schema", "无法识别备份中的 MaiBot 数据库格式。"],
     ["expected a MaiBot WebUI ZIP of at most 128 MiB", "请选择不超过 128 MiB 的 MaiBot WebUI 备份。"],
     ["expanded backup exceeds 512 MiB", "解压后超过 512 MiB，请缩小备份。"],
     ["expected a MaiBot WebUI data backup, format version 1", "请选择 MaiBot「数据管理」导出的第 1 版 ZIP 备份。"],
