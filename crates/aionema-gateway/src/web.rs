@@ -1087,6 +1087,7 @@ pub fn router(app: App) -> Router {
             .route("/api/rooms/{room}/messages", post(send))
             .route("/api/profiles", post(save_profile))
             .route("/api/profiles/active", post(select_profile))
+            .merge(platforms::controls())
             .merge(binding::routes())
             .merge(branches::routes())
             .merge(intake::routes())
@@ -1294,11 +1295,29 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/connections.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/connections.css"),
+                )
+            }),
+        )
+        .route(
             "/app.js",
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/connections.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/connections.js"),
                 )
             }),
         )

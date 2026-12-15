@@ -2,7 +2,10 @@ use super::*;
 use hmac::{Hmac, Mac};
 
 pub(super) struct Onebot {
-    base: Url,
+    id: Uuid,
+    peer: Option<socket::Peer>,
+    snowluma: bool,
+    base: Option<Url>,
     pub(super) account: String,
     secret: String,
     token: Option<String>,
@@ -29,7 +32,10 @@ impl Onebot {
             .map(std::fs::canonicalize)
             .transpose()?;
         Ok(Some(Self {
-            base,
+            id: Uuid::new_v4(),
+            peer: None,
+            snowluma: false,
+            base: Some(base),
             account,
             secret,
             token: var("AIONEMA_ONEBOT_ACCESS_TOKEN"),
@@ -37,7 +43,36 @@ impl Onebot {
             origins,
         }))
     }
+    pub(super) fn websocket(
+        peer: socket::Peer,
+        account: String,
+        snowluma: bool,
+        origins: Vec<String>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            peer: Some(peer),
+            account,
+            snowluma,
+            origins,
+            base: None,
+            secret: String::new(),
+            token: None,
+            media_dir: None,
+        }
+    }
+    pub(super) fn close(&self) {
+        if let Some(peer) = &self.peer {
+            peer.close()
+        }
+    }
+    pub(super) fn ready(&self) -> bool {
+        self.peer.as_ref().is_none_or(|p| !p.is_closed())
+    }
     pub fn authenticate(&self, h: &HeaderMap, body: &[u8]) -> Result<(), HostError> {
+        if self.peer.is_some() || self.secret.is_empty() {
+            return Err(HostError::Forbidden);
+        }
         let hex = h
             .get("x-signature")
             .and_then(|v| v.to_str().ok())
@@ -57,12 +92,20 @@ impl Onebot {
             .verify_slice(&mac)
             .map_err(|_| HostError::Unauthorized)
     }
-    fn post(&self, http: &Client, method: &str, body: Value) -> RequestBuilder {
-        let mut req = http.post(endpoint(&self.base, &[method])).json(&body);
+    fn call(&self, http: &Client, method: &str, body: Value) -> Result<Value, HostError> {
+        if let Some(peer) = &self.peer {
+            return peer.call(method, body);
+        }
+        let mut req = http
+            .post(endpoint(
+                self.base.as_ref().ok_or(HostError::Platform)?,
+                &[method],
+            ))
+            .json(&body);
         if let Some(k) = &self.token {
             req = req.bearer_auth(k);
         }
-        req
+        api(req)
     }
     pub(super) fn scope(&self, e: &Value, group: bool) -> Result<Scope, HostError> {
         Ok(Scope {
@@ -90,6 +133,12 @@ impl Onebot {
             return Err(HostError::Forbidden);
         }
         let scope = self.scope(&e, e["notice_type"] == "group_recall")?;
+        if !app.platforms.current(&scope, self.id) {
+            return Err(StoreError::Stale.into());
+        }
+        if !app.platforms.current(&scope, self.id) {
+            return Err(StoreError::Stale.into());
+        }
         let mut ledger = app.ledger()?;
         let remote = number(&e["message_id"])?;
         let target = event_id(&scope, &remote)?;
@@ -223,6 +272,9 @@ fn cq(mut s: &str) -> Vec<Value> {
 }
 
 impl Driver for Onebot {
+    fn id(&self) -> Uuid {
+        self.id
+    }
     fn image(&self, http: &Client, source: &InboundImage) -> Result<Option<ImageData>, HostError> {
         let InboundImage::Onebot { file, url } = source else {
             return Err(HostError::Bad("invalid OneBot media"));
@@ -247,6 +299,44 @@ impl Driver for Onebot {
                 return Err(HostError::Platform);
             }
             bytes(r, MAX_MEDIA)?
+        } else if let Some(peer) = &self.peer {
+            // The adapter and Aionema may run on different machines. Accept
+            // inline bytes or an explicitly allowed URL, never a remote path.
+            if file.is_empty()
+                || file.len() > 512
+                || file.contains(['/', '\\', ':'])
+                || matches!(file.as_str(), "." | "..")
+            {
+                return Ok(None);
+            }
+            let info = peer.call("get_image", json!({"file":file}))?;
+            if info["status"] != "ok" || info["retcode"] != 0 {
+                return Ok(None);
+            }
+            let data = &info["data"];
+            if let Some(encoded) = data["base64"]
+                .as_str()
+                .or_else(|| data["file"].as_str()?.strip_prefix("base64://"))
+            {
+                decode(Some(encoded.into()))?.unwrap_or_default()
+            } else if let Some(url) = data["url"]
+                .as_str()
+                .and_then(|s| Url::parse(s).ok())
+                .filter(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && self.origins.contains(&u.origin().ascii_serialization())
+                })
+            {
+                let r = http.get(url).send().map_err(|_| HostError::Platform)?;
+                if !r.status().is_success() {
+                    return Ok(None);
+                }
+                bytes(r, MAX_MEDIA)?
+            } else {
+                return Ok(None);
+            }
         } else if let Some(root) = &self.media_dir {
             if file.is_empty()
                 || file.len() > 256
@@ -255,7 +345,7 @@ impl Driver for Onebot {
             {
                 return Ok(None);
             }
-            let info = api(self.post(http, "get_image", json!({"file":file})))?;
+            let info = self.call(http, "get_image", json!({"file":file}))?;
             let Some(f) = info["data"]["file"].as_str() else {
                 return Ok(None);
             };
@@ -303,7 +393,7 @@ impl Driver for Onebot {
         };
         let key = if group { "group_id" } else { "user_id" };
         let body = json!({key:dest,"message":segments});
-        match api(self.post(
+        match self.call(
             http,
             if group {
                 "send_group_msg"
@@ -311,11 +401,32 @@ impl Driver for Onebot {
                 "send_private_msg"
             },
             body,
-        )) {
-            Ok(v) if v["status"] == "ok" && v["retcode"] == 0 => number(&v["data"]["message_id"])
-                .map_or(Receipt::Unknown, |id| {
-                    Receipt::Delivered(stamp(&a.scope, &id))
-                }),
+        ) {
+            Ok(v) if v["status"] == "ok" && v["retcode"] == 0 => {
+                let Ok(id) = number(&v["data"]["message_id"]) else {
+                    return Receipt::Unknown;
+                };
+                if group && self.snowluma {
+                    let Some(mid) = id.parse::<i64>().ok() else {
+                        return Receipt::Unknown;
+                    };
+                    let Ok(check) = self.call(http, "get_msg", json!({"message_id":mid})) else {
+                        return Receipt::Unknown;
+                    };
+                    let detail = &check["data"];
+                    // A cached local echo can have a valid ID but no server sequence.
+                    let seq = detail["message_seq"].as_i64();
+                    if check["retcode"] != 0
+                        || check["status"] != "ok"
+                        || number(&detail["message_id"]).ok().as_ref() != Some(&id)
+                        || number(&detail["group_id"]).ok().as_ref() != Some(&a.scope.conversation)
+                        || !seq.is_some_and(|s| s > 0)
+                    {
+                        return Receipt::Unknown;
+                    }
+                }
+                Receipt::Delivered(stamp(&a.scope, &id))
+            }
             Ok(v) if v["status"] == "failed" => {
                 Receipt::Rejected("OneBot rejected the action".into())
             }

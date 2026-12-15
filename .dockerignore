@@ -18,7 +18,9 @@
 !crates/aionema-gateway/web/
 !crates/aionema-gateway/web/index.html
 !crates/aionema-gateway/web/app.css
+!crates/aionema-gateway/web/connections.css
 !crates/aionema-gateway/web/app.js
+!crates/aionema-gateway/web/connections.js
 !crates/aionema-gateway/web/visual-memory.js
 !crates/aionema-gateway/web/visual-edits.js
 !crates/aionema-gateway/web/visual-memory.css

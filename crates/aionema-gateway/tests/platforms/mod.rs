@@ -1,5 +1,6 @@
 //! Both ends of every platform connection are local; no real chat account is involved.
 
+mod connections;
 use super::*;
 use axum::{
     Router,
@@ -45,6 +46,7 @@ async fn handler(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    let offset = data["offset"].as_i64().unwrap_or(0);
     let index = {
         let mut log = api.requests.lock().unwrap();
         log.push((path.clone(), data, auth));
@@ -73,6 +75,31 @@ async fn handler(
             .into_response();
     }
     let mode = api.mode.load(Ordering::SeqCst);
+    if path.ends_with("/getMe") {
+        return axum::Json(
+            json!({"ok":true,"result":{"id":123456,"is_bot":true,"username":"VegaBot"}}),
+        )
+        .into_response();
+    }
+    if path.ends_with("/getWebhookInfo") {
+        let url = if mode == 7 {
+            "https://example.invalid/already-configured"
+        } else {
+            ""
+        };
+        return axum::Json(json!({"ok":true,"result":{"url":url}})).into_response();
+    }
+    if path.ends_with("/getUpdates") {
+        let mut message = telegram_message(91);
+        message["text"] = json!("Hello");
+        message["reply_to_message"] = json!({"message_id":88,"from":{"id":123456}});
+        let updates = if offset <= 77 {
+            json!([{"update_id":77,"message":message}])
+        } else {
+            json!([])
+        };
+        return axum::Json(json!({"ok":true,"result":updates})).into_response();
+    }
     if path.ends_with("/getFile") {
         return axum::Json(json!({"ok":true,"result":{"file_path":if file_id=="known-photo"{"photos/fixture.png"}else{"stickers/fixture.webp"}}}))
             .into_response();

@@ -2,6 +2,7 @@ use super::*;
 use reqwest::blocking::multipart::{Form, Part};
 
 pub(super) struct Telegram {
+    id: Uuid,
     base: Url,
     token: String,
     secret: String,
@@ -34,6 +35,7 @@ impl Telegram {
                 .unwrap_or("https://api.telegram.org"),
         )?;
         Ok(Some(Self {
+            id: Uuid::new_v4(),
             base,
             account: account.into(),
             username: var("AIONEMA_TELEGRAM_USERNAME")
@@ -42,7 +44,25 @@ impl Telegram {
             secret,
         }))
     }
+    pub(super) fn polling(
+        base: Url,
+        token: String,
+        account: String,
+        username: Option<String>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            base,
+            token,
+            account,
+            username,
+            secret: String::new(),
+        }
+    }
     pub fn authenticate(&self, h: &HeaderMap) -> Result<(), HostError> {
+        if self.secret.is_empty() {
+            return Err(HostError::Forbidden);
+        }
         let actual = h
             .get("x-telegram-bot-api-secret-token")
             .and_then(|v| v.to_str().ok())
@@ -54,7 +74,7 @@ impl Telegram {
         }
         Ok(())
     }
-    fn method(&self, method: &str) -> Url {
+    pub(super) fn method(&self, method: &str) -> Url {
         endpoint(&self.base, &[&format!("bot{}", self.token), method])
     }
     fn mentioned(&self, m: &Value, text: &str) -> bool {
@@ -207,6 +227,9 @@ impl Telegram {
     }
 }
 impl Driver for Telegram {
+    fn id(&self) -> Uuid {
+        self.id
+    }
     fn image(&self, http: &Client, source: &InboundImage) -> Result<Option<ImageData>, HostError> {
         let InboundImage::Telegram { kind, file_id } = source else {
             return Err(HostError::Bad("invalid Telegram media"));

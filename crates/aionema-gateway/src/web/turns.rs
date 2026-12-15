@@ -26,7 +26,11 @@ impl Drop for Reservation {
 pub(super) enum Target {
     Console(EditorIdentity),
     Bridge,
-    Platform { remote: String, media: &'static str },
+    Platform {
+        remote: String,
+        media: &'static str,
+        connection: uuid::Uuid,
+    },
 }
 
 pub(super) enum Step {
@@ -197,9 +201,13 @@ impl Target {
                                "status":status, "waiting":waiting}),
                 ))
             }
-            Self::Platform { remote, media } => {
+            Self::Platform {
+                remote,
+                media,
+                connection,
+            } => {
                 let status = if let Some(action) = action {
-                    platforms::deliver(app, ledger, action, Some(&remote))?
+                    platforms::deliver_on(app, ledger, action, Some(&remote), Some(connection))?
                 } else {
                     ledger.delivery_status(id)?
                 };

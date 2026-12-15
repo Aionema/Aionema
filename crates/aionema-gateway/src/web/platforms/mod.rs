@@ -11,37 +11,12 @@ use reqwest::{
 };
 use std::{io::Read, time::Duration};
 
-#[derive(Default)]
-pub(super) struct Platforms {
-    onebot: Option<onebot::Onebot>,
-    telegram: Option<telegram::Telegram>,
-}
-impl Platforms {
-    pub(super) fn ready_for(&self, scope: &Scope) -> bool {
-        match scope.platform.as_str() {
-            "onebot" => self
-                .onebot
-                .as_ref()
-                .is_some_and(|d| d.account == scope.account),
-            "telegram" => self
-                .telegram
-                .as_ref()
-                .is_some_and(|d| d.account == scope.account),
-            _ => false,
-        }
-    }
-
-    pub(super) fn accounts(&self) -> Value {
-        json!({"onebot":self.onebot.as_ref().map(|d|&d.account),"telegram":self.telegram.as_ref().map(|d|&d.account)})
-    }
-
-    pub(super) fn environment() -> Result<Self, HostError> {
-        Ok(Self {
-            onebot: onebot::Onebot::environment()?,
-            telegram: telegram::Telegram::environment()?,
-        })
-    }
-}
+mod connections;
+mod socket;
+mod stream;
+pub(super) use connections::{Platforms, controls};
+use std::sync::Arc;
+use uuid::Uuid;
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
@@ -131,7 +106,8 @@ struct OutboundImage {
     content: Vec<u8>,
     handle: Option<(String, String)>,
 }
-trait Driver {
+trait Driver: Send + Sync {
+    fn id(&self) -> Uuid;
     fn image(&self, http: &Client, source: &InboundImage) -> Result<Option<ImageData>, HostError>;
     fn deliver(
         &self,
@@ -141,7 +117,14 @@ trait Driver {
         image: Option<&OutboundImage>,
     ) -> Receipt;
 }
+struct Disconnected;
+impl Sender for Disconnected {
+    fn send(&mut self, _: &Action) -> Receipt {
+        Receipt::Rejected("connection changed".into())
+    }
+}
 struct Deliver<'a> {
+    platforms: &'a Platforms,
     driver: &'a dyn Driver,
     http: &'a Client,
     original: Option<&'a str>,
@@ -149,6 +132,9 @@ struct Deliver<'a> {
 }
 impl Sender for Deliver<'_> {
     fn send(&mut self, a: &Action) -> Receipt {
+        if !self.platforms.current(&a.scope, self.driver.id()) {
+            return Receipt::Rejected("connection changed".into());
+        }
         self.driver
             .deliver(self.http, a, self.original, self.image.as_ref())
     }
@@ -159,9 +145,13 @@ fn process(
     prior: sources::Arrival,
     mut msg: Incoming,
 ) -> Result<turns::Step, HostError> {
+    if !app.platforms.current(&msg.scope, driver.id()) {
+        return Err(StoreError::Stale.into());
+    }
     let mut ledger = app.ledger()?;
     let state = ledger.snapshot()?;
     if !state.grants().iter().any(|g| g.scope == msg.scope) {
+        app.platforms.discover(&msg.scope, driver.id());
         return Ok(turns::Step::Complete(Json(
             json!({"accepted":false,"reason":"unregistered_scope"}),
         )));
@@ -254,6 +244,9 @@ fn process(
         } else {
             plugins::Batch::default()
         };
+        if !app.platforms.current(&msg.scope, driver.id()) {
+            return Err(StoreError::Stale.into());
+        }
         let inserted = ledger.receive_chat_at_version(
             ChatInput {
                 id: id.clone(),
@@ -288,6 +281,7 @@ fn process(
         msg.scope,
         id,
         turns::Target::Platform {
+            connection: driver.id(),
             remote: msg.id,
             media: media_status,
         },
@@ -300,9 +294,23 @@ pub(super) fn deliver(
     action: &Action,
     original: Option<&str>,
 ) -> Result<Option<DeliveryStatus>, HostError> {
-    if !app.platforms.ready_for(&action.scope) {
-        return Err(HostError::Forbidden);
-    }
+    deliver_on(app, ledger, action, original, None)
+}
+
+pub(super) fn deliver_on(
+    app: &App,
+    ledger: &mut Ledger,
+    action: &Action,
+    original: Option<&str>,
+    expected: Option<Uuid>,
+) -> Result<Option<DeliveryStatus>, HostError> {
+    let Some(driver) = app
+        .platforms
+        .driver(&action.scope)
+        .filter(|d| expected.is_none_or(|id| id == d.id()))
+    else {
+        return handoff(app, ledger, &action.question, &mut Disconnected);
+    };
     let data = if let Some(media) = &action.media {
         let (mime, content) = ledger
             .chat_media(&action.scope, &media.digest)?
@@ -328,21 +336,13 @@ pub(super) fn deliver(
         None
     };
     let http = client()?;
-    let driver: &dyn Driver = match action.scope.platform.as_str() {
-        "onebot" => app.platforms.onebot.as_ref().ok_or(HostError::Forbidden)?,
-        "telegram" => app
-            .platforms
-            .telegram
-            .as_ref()
-            .ok_or(HostError::Forbidden)?,
-        _ => return Err(HostError::Forbidden),
-    };
     handoff(
         app,
         ledger,
         &action.question,
         &mut Deliver {
-            driver,
+            platforms: &app.platforms,
+            driver: driver.as_ref(),
             http: &http,
             original,
             image: data,
@@ -355,35 +355,37 @@ async fn qq(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, HostError> {
-    let d = app.platforms.onebot.as_ref().ok_or(HostError::Forbidden)?;
+    let Some(connections::Link::Qq(d)) = app.platforms.callback(connections::Kind::Onebot) else {
+        return Err(HostError::Forbidden);
+    };
     d.authenticate(&headers, &body)?;
     let event: Value =
         serde_json::from_slice(&body).map_err(|_| HostError::Bad("invalid OneBot event"))?;
-    // Let an authenticated withdrawal invalidate an in-flight model request.
-    // A recall racing the initial media download still needs to wait for the
-    // original observation to commit, so retry that case in normal turn order.
+    incoming_qq(app, d, event).await
+}
+
+async fn incoming_qq(
+    app: App,
+    d: Arc<onebot::Onebot>,
+    event: Value,
+) -> Result<Json<Value>, HostError> {
+    if !app.platforms.event(connections::Kind::Onebot, d.id()) {
+        return Err(StoreError::Stale.into());
+    }
+    // Process a withdrawal immediately if it can invalidate an in-flight
+    // request. Otherwise recheck after any initial observation has committed.
     if onebot::Onebot::is_recall(&event) {
         let host = app.clone();
         let recall = event.clone();
-        let result = blocking(move || {
-            host.platforms
-                .onebot
-                .as_ref()
-                .expect("configured driver")
-                .recall(&host, recall)
-        })
-        .await?;
+        let driver = d.clone();
+        let result = blocking(move || driver.recall(&host, recall)).await?;
         if result.0["reason"] != "unobserved_message" {
             return Ok(result);
         }
         let turn = app.serial.clone().lock_owned().await;
         return blocking(move || {
             let _turn = turn;
-            app.platforms
-                .onebot
-                .as_ref()
-                .expect("configured driver")
-                .recall(&app, event)
+            d.recall(&app, event)
         })
         .await;
     }
@@ -394,38 +396,35 @@ async fn qq(
     } else {
         None
     };
-    turns::run(app, room, move |app, prior| {
-        app.platforms
-            .onebot
-            .as_ref()
-            .expect("configured driver")
-            .handle(app, event, prior)
-    })
-    .await
+    turns::run(app, room, move |app, prior| d.handle(app, event, prior)).await
 }
+
 async fn tg(
     State(app): State<App>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, HostError> {
-    let d = app
-        .platforms
-        .telegram
-        .as_ref()
-        .ok_or(HostError::Forbidden)?;
+    let Some(connections::Link::Tg(d)) = app.platforms.callback(connections::Kind::Telegram) else {
+        return Err(HostError::Forbidden);
+    };
     d.authenticate(&headers)?;
     let update: Value =
         serde_json::from_slice(&body).map_err(|_| HostError::Bad("invalid Telegram update"))?;
+    incoming_tg(app, d, update).await
+}
+async fn incoming_tg(
+    app: App,
+    d: Arc<telegram::Telegram>,
+    update: Value,
+) -> Result<Json<Value>, HostError> {
+    if !app.platforms.event(connections::Kind::Telegram, d.id()) {
+        return Err(StoreError::Stale.into());
+    }
     let Some(event) = d.incoming(&update)? else {
         return Ok(Json(json!({"accepted":false,"reason":"ignored_update"})));
     };
     turns::run(app, Some(room_id(&event.scope)), move |app, prior| {
-        process(
-            app,
-            app.platforms.telegram.as_ref().expect("configured driver"),
-            prior,
-            event,
-        )
+        process(app, d.as_ref(), prior, event)
     })
     .await
 }

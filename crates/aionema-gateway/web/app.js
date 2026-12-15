@@ -269,6 +269,7 @@ function loginView() {
   status("");
   resumeView = null;
   submittedChats.clear();
+  window.platformConnections?.close();
   window.modelTasks.reset();
   window.visualMemory.reset();
   store.owner = store.dailyReady = false;
@@ -552,6 +553,7 @@ function navigate(view) {
   if (store.continuity && !(view === "library" && store.room))
     view = "continuity";
   if (!store.continuity && view === "continuity") view = "chat";
+  if (store.view === "platforms" && view !== "platforms") window.platformConnections?.close();
   if (store.view === "chat" && view === "models") status("");
   if (store.view === "models" && view !== "models") personality.closeReadout();
   store.view = view;
@@ -3451,59 +3453,19 @@ $("room-form").elements.platform.addEventListener("change", (e) => {
 });
 
 function renderPlatforms() {
-  const options = [
-    {
-      id: "onebot",
-      name: "QQ · OneBot v11",
-      path: "/platforms/onebot",
-      keys: "AIONEMA_ONEBOT_API_BASE · AIONEMA_ONEBOT_SELF_ID · AIONEMA_ONEBOT_SECRET",
-      note: uiText("在 OneBot 端填写带签名的 HTTP POST 回调地址。", "Set the signed HTTP POST callback URL in OneBot."),
-    },
-    {
-      id: "telegram",
-      name: "Telegram Bot API",
-      path: "/platforms/telegram",
-      keys: "AIONEMA_TELEGRAM_BOT_TOKEN · AIONEMA_TELEGRAM_WEBHOOK_SECRET · AIONEMA_TELEGRAM_USERNAME",
-      note: uiText(
-        "在 Telegram 端登记 HTTPS webhook，回调密钥须与宿主一致。",
-        "Register an HTTPS webhook in Telegram. Use the same callback secret as the host.",
-      ),
-    },
-  ];
-  replace(
-    "platform-list",
-    ...options.map((spec) => {
-      const card = el("article", undefined, "platform-card"),
-        account = store.platforms?.[spec.id];
-      const header = el("div", undefined, "rowhead");
-      header.append(
-        el("h2", spec.name),
-        el("span", account ? uiText("配置已载入", "Configured") : uiText("等待配置", "Awaiting setup"), "kind"),
-      );
-      card.append(header);
-      if (account) {
-        const count = store.rooms.filter(
-          (r) => r.scope.platform === spec.id && r.scope.account === account,
-        ).length;
-        card.append(el("p", uiText(
-          `平台账号 ${account} · 已登记 ${count} 个会话`,
-          `Platform account ${account} · ${count} registered chat${count === 1 ? "" : "s"}`,
-        )));
-      }
-      card.append(el("p", spec.note), el("code", spec.path, "callback-path"));
-      const details = el("details");
-      details.append(
-        el("summary", uiText("部署环境变量", "Deployment environment variables")),
-        el("p", spec.keys, "detail-text small"),
-      );
-      card.append(details);
-      const register = button(uiText("登记会话", "Register chat"), () => openRegistration(spec.id), "register-room");
-      register.disabled = !canManageLife();
-      card.append(register);
-      return card;
-    }),
-  );
+  window.platformConnections.open();
 }
+
+window.openPlatformRoom = ({ platform, account, conversation, direct, topic }) => {
+  if (!canManageLife() || store.view !== "platforms") return;
+  openRegistration(platform);
+  const fields = $("room-form").elements;
+  if (account) fields.account.value = account;
+  if (conversation) fields.conversation.value = conversation;
+  fields.audience.value = direct ? "direct" : "group";
+  if (platform === "telegram" && topic) fields.topic.value = topic;
+  updateRoomNote();
+};
 
 const reflectKinds = {
   consolidation: uiText("巩固", "Consolidation"),

@@ -80,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let app = App::new(data.clone(), std::env::var("AIONEMA_GATEWAY_TOKEN").ok())?;
             let listener = tokio::net::TcpListener::bind(bind).await?;
+            let _connections = app.start_connections()?;
             let rebuild = app.start_visual_rebuild_worker();
             let initiatives = app.start_initiative_worker();
             println!(
