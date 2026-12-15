@@ -695,6 +695,7 @@
       const pair = (p) => "MaiBot " + p.host + " · SDK " + p.sdk;
       const range = (r) => r.min_version + " – " + r.max_version;
       pairs.push([uiText("适配版本", "Adapter target"), pair(item.maibot)]);
+      pairs.push([uiText("兼容层通信", "Adapter protocol"), "MessagePack RPC · 1.0.0"]);
       pairs.push([uiText("声明的宿主范围", "Declared host range"), range(item.maibot.host_range)]);
       pairs.push([uiText("声明的 SDK 范围", "Declared SDK range"), range(item.maibot.sdk_range)]);
       if (item.update_maibot)

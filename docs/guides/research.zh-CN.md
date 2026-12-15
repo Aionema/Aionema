@@ -64,6 +64,21 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - 分别关闭自动学习和目录推荐，检查收件时与提交时的设置。虚构出处、超出范围和被关闭类别的模型提案不会交给筛选器。原文里明确说出的定义仍由本机按设置学习。
 - 对照管理台的检索保留数、提案保留数、实际写入和投递结果。验证隐藏的表情不能凭历史摘要发出，重启不会丢失策略，擦除移除依赖该消息的学习条目。
 
+<a id="maibot-rpc"></a>
+
+## 验证兼容插件的通信与授权
+
+在源码根目录用 Python 3.10 或更新版本执行本机实验。
+
+```sh
+python3 -B -S -m unittest discover -s crates/aionema-gateway/python
+cargo test --locked --offline -p aionema-gateway --features ethos5m --lib web::plugins
+```
+
+[兼容桥](plugins.zh-CN.md#maibot-rpc)采用 [MaiBot 1.3.19 的帧格式](https://github.com/Mai-with-u/MaiBot/blob/c6429547af711555e3d4d1b8d04b413572cb616c/src/plugin_runtime/transport/base.py)和 [1.4.9 消息结构](https://github.com/Mai-with-u/MaiBot/blob/8bcdd666dc6e490b41cadf0dd31532882bdea623/src/plugin_runtime/protocol/envelope.py)中的共有字段。前四个字节为大端消息长度。数据限于字符串键、数值、布尔值、空值、列表和映射，图片使用 Base64。静态分析单独读取源码，无需执行插件。
+
+对比 1.3 和 1.4 的注册声明、健康检查与实际命令。让命令依次读取历史、生成文本，并验证另一个钩子独立拦截发送。再核对错误请求编号、重复键、非法长度、服务失败与未确认关停。结果只适用于已映射的组件和本地通信子集。
+
 <a id="command-images"></a>
 
 ## 验证插件图片投递

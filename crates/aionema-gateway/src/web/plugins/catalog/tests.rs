@@ -212,3 +212,92 @@ def create_plugin():
         assert!(invoke(&package).is_err());
     }
 }
+
+#[test]
+fn one_rpc_invocation_can_read_history_then_ask_the_assigned_planner() {
+    use super::super::{compat, runner};
+    let Some(python) = runner::detect() else {
+        return;
+    };
+    let code = r#"from maibot_sdk import Command, MaiBotPlugin, HookHandler
+class Orbit(MaiBotPlugin):
+    @Command("brief", pattern=r"^/brief$")
+    async def brief(self, chat_id):
+        rows = await self.ctx.message.get_recent(chat_id, limit=4)
+        answer = await self.ctx.llm.generate(rows[0]["processed_plain_text"], max_tokens=50)
+        return answer["response"]
+
+    @HookHandler("send_service.before_send", name="filter")
+    async def guard(self, message):
+        return {"action": "abort"}
+
+def create_plugin():
+    return Orbit()
+"#;
+    let mut entry = release("1.0.0");
+    entry["manifest"]["capabilities"] = json!(["send.text", "llm.generate", "message.get_recent"]);
+    let snapshot = fixture(vec![entry], json!([]), json!([])).unwrap();
+    let item = &snapshot.items[0];
+    let package = compat::inspect_release(item, &python, |name, _| {
+        Ok(match name {
+            "_manifest.json" => serde_json::to_vec(&item.manifest).unwrap(),
+            "plugin.py" => code.as_bytes().to_vec(),
+            _ => panic!("unexpected module"),
+        })
+    })
+    .unwrap();
+    let mut calls = Vec::new();
+    let mut dispatch = |req| match req {
+        runner::Service::Recent(query) => {
+            assert_eq!(query.limit, 4);
+            calls.push("history");
+            Ok(runner::ServiceResult::History(vec![
+                super::super::commands::Message {
+                    role: "user",
+                    at_ms: 1000,
+                    text: "Bridge at seven?".into(),
+                },
+            ]))
+        }
+        runner::Service::Generate(params) => {
+            assert!(params.valid_for("sky"));
+            calls.push("generate");
+            Ok(runner::ServiceResult::Text(
+                "A meeting was suggested.".into(),
+            ))
+        }
+    };
+    let config = package.manifest.defaults();
+    let run = |kind, name, services| {
+        runner::run(
+            &python,
+            None,
+            &package,
+            &config,
+            &Default::default(),
+            runner::Invocation {
+                services,
+                candidates: None,
+                kind,
+                name,
+                text: "",
+                arguments: None,
+                roles: &[],
+                group_id: None,
+                event: None,
+            },
+        )
+    };
+    let outcome = run(
+        "command",
+        "brief",
+        Some(runner::Services {
+            model: Some("sky"),
+            call: &mut dispatch,
+        }),
+    )
+    .unwrap();
+    assert_eq!(outcome.text, "A meeting was suggested.");
+    assert!(run("before_send", "filter", None).unwrap().blocked);
+    assert_eq!(calls, ["history", "generate"]);
+}

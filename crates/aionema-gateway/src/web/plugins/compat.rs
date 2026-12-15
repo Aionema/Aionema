@@ -143,7 +143,15 @@ fn valid_module(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !matches!(
             lower.as_str(),
-            "plugin" | "bridge" | "aionema_plugin" | "con" | "prn" | "aux" | "nul"
+            "plugin"
+                | "bridge"
+                | "aionema_plugin"
+                | "aionema_msgpack"
+                | "aionema_rpc"
+                | "con"
+                | "prn"
+                | "aux"
+                | "nul"
         )
         && !(lower.len() == 4
             && (lower.starts_with("com") || lower.starts_with("lpt"))
@@ -482,6 +490,8 @@ mod tests {
             "C:\\file",
             "plugin",
             "bRiDgE",
+            "aionema_msgpack",
+            "aionema_rpc",
             "Con",
             "__init__",
             "Filter_Core",

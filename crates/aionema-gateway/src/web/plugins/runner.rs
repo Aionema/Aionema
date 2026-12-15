@@ -1,5 +1,7 @@
 //! Single-use worker for explicitly trusted code. Process separation and a
 //! clean environment limit accidental leakage. They do not sandbox Python.
+mod msgpack;
+mod rpc;
 use super::{package::*, *};
 use aionema_runtime::{ToolParameter, provider::plugin::Generate};
 use std::{
@@ -20,6 +22,8 @@ with os.fdopen(os.dup(1),'wb') as pipe,open(os.devnull,'wb') as sink:
     import plugin
     plugin.plugin.serve(pipe)
 "#;
+const TIMEOUT_MESSAGE: &str = "插件执行超时，结果未提交。";
+const TIMEOUT: HostError = HostError::Bad(TIMEOUT_MESSAGE);
 const FAILURE: HostError =
     HostError::Bad("插件运行失败。请检查 Python 版本、插件入口、声明的能力与配置。");
 const INVALID: HostError = HostError::Bad("插件返回的内容超出授权或格式不正确，已拒绝结果。");
@@ -166,7 +170,18 @@ impl Channel<'_> {
         if call.protocol != 1 || call.request_id != self.id || call.action != "host_call" {
             return Err(INVALID);
         }
-        let result = match (call.method.as_str(), call.params) {
+        let result = self.dispatch(&call.method, call.params)?;
+        let mut bytes = serde_json::to_vec(&json!({
+            "protocol":1,"request_id":self.id,"action":"host_result","result":result
+        }))?;
+        if bytes.len() >= 65536 {
+            return Err(INVALID);
+        }
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+    fn dispatch(&mut self, method: &str, params: Service) -> Result<Value, HostError> {
+        let result = match (method, params) {
             ("llm.generate", Service::Generate(params)) => {
                 let model = self
                     .model
@@ -187,14 +202,7 @@ impl Channel<'_> {
             }
             _ => return Err(INVALID),
         };
-        let mut bytes = serde_json::to_vec(&json!({
-            "protocol":1,"request_id":self.id,"action":"host_result","result":result
-        }))?;
-        if bytes.len() >= 65536 {
-            return Err(INVALID);
-        }
-        bytes.push(b'\n');
-        Ok(bytes)
+        Ok(result)
     }
 }
 
@@ -336,15 +344,15 @@ pub(super) fn run(
         }
         request["hook"] = json!({"roles":call.roles, "group_id":call.group_id});
     }
-    let mut payload = serde_json::to_vec(&request)?;
-    payload.push(b'\n');
     let tmp = tempfile::Builder::new()
         .prefix("aionema-worker-")
         .tempdir()?;
     let root = tmp.path();
     std::fs::write(root.join("plugin.py"), &package.code)?;
     let mut command = process(python);
-    if let Some(proof) = &package.upstream {
+    let images =
+        call.kind == "command" && (manifest.allows("send.image") || manifest.allows("send.emoji"));
+    let bytes = if let Some(proof) = &package.upstream {
         super::compat::verify(package)?;
         write_modules(root, &proof.modules)?;
         std::fs::write(root.join("bridge.py"), BRIDGE)?;
@@ -356,6 +364,15 @@ pub(super) fn run(
         if let Some(site) = site {
             command.env("AIONEMA_PYTHON_SITE", site);
         }
+        rpc::worker(
+            command,
+            root,
+            manifest,
+            &proof.contract,
+            request,
+            channel,
+            images,
+        )?
     } else {
         let runtime = package.runtime.as_ref().ok_or(INVALID)?;
         std::fs::write(root.join("aionema_plugin.py"), &runtime.source)?;
@@ -363,10 +380,10 @@ pub(super) fn run(
         if let Some(site) = site {
             command.arg(site);
         }
-    }
-    let images =
-        call.kind == "command" && (manifest.allows("send.image") || manifest.allows("send.emoji"));
-    let bytes = worker(command, root, payload, channel, images)?;
+        let mut payload = serde_json::to_vec(&request)?;
+        payload.push(b'\n');
+        worker(command, root, payload, channel, images)?
+    };
     let result: Outcome = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     if result
         .image
@@ -455,14 +472,8 @@ pub(super) fn inspect(
         .map_err(|_| HostError::Bad("当前插件需要尚未支持的模块、配置或接口，未安装。"))
 }
 
-fn worker(
-    mut command: Command,
-    root: &Path,
-    payload: Vec<u8>,
-    channel: Option<Channel<'_>>,
-    images: bool,
-) -> Result<Vec<u8>, HostError> {
-    let mut child = command
+fn spawn(mut command: Command, root: &Path) -> Result<std::process::Child, HostError> {
+    command
         .current_dir(root)
         .env("HOME", root)
         .env("TMPDIR", root)
@@ -471,7 +482,17 @@ fn worker(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|_| FAILURE)?;
+        .map_err(|_| FAILURE)
+}
+
+fn worker(
+    command: Command,
+    root: &Path,
+    payload: Vec<u8>,
+    channel: Option<Channel<'_>>,
+    images: bool,
+) -> Result<Vec<u8>, HostError> {
+    let mut child = spawn(command, root)?;
     let mut input = child.stdin.take().ok_or(FAILURE)?;
     let output = child.stdout.take().ok_or(FAILURE)?;
     // One history read and one generation, each in a bounded frame. The
@@ -516,7 +537,6 @@ fn worker(
         }
     });
     let started = Instant::now();
-    const TIMEOUT: HostError = HostError::Bad("插件执行超时，结果未提交。");
     let result = (|| {
         let mut limit = Duration::from_secs(5);
         let next = |limit: Duration| {

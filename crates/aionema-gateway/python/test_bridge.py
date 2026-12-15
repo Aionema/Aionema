@@ -1,15 +1,23 @@
 """Contract checks with self-contained, synthetic source only."""
 
+import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 
+from aionema_msgpack import encode_frame, read_frame
+
 BRIDGE = Path(__file__).with_name("bridge.py").resolve()
+PLUGIN = "synthetic.demo"
+RUNNER = "test-runner"
+TOKEN = "test-token"
+VERSION = "1.0.0"
 EXAMPLE = r'''
 from __future__ import annotations
 from maibot_sdk import Command, EventHandler, Field, MaiBotPlugin, PluginConfigBase
@@ -78,9 +86,43 @@ def handler(body, point="send_service.before_send"):
     return source(body, f'@HookHandler("{point}", name="test")')
 
 
-def host_reply(result, **overrides):
-    frame = dict(protocol=1, request_id="synthetic", action="host_result", result=result)
-    return json.dumps(frame | overrides).encode() + b"\n"
+def envelope(number, method, plugin, payload, kind="request"):
+    return dict(protocol_version="1.0.0", request_id=number, message_type=kind, method=method,
+                plugin_id=plugin, payload=payload, error=None, timestamp_ms=0,
+                timeout_ms=5000 if kind == "request" else 0)
+
+
+def host_reply(result, number=4, **overrides):
+    frame = envelope(number, "cap.call", PLUGIN, dict(success=True, result=result), "response")
+    return encode_frame(frame | overrides)
+
+
+def component_kind(kind):
+    if kind in ("event", "message_observed", "delivery_recorded"):
+        return "event_handler"
+    return kind if kind in ("command", "tool") else "hook"
+
+
+def host_frames_for(profile, request, replies, fault):
+    args = request.copy()
+    name = args.pop("name")
+    component = component_kind(args["kind"])
+    method = "plugin.emit_event" if component == "event_handler" else "plugin.invoke_" + component
+    hello = dict(accepted=True, host_version=profile[0], reason="")
+    frames = [
+        envelope(1, "runner.hello", "", hello, "response"),
+        envelope(2, "plugin.register_components", PLUGIN, dict(accepted=True), "response"),
+        envelope(3, "runner.ready", "", dict(accepted=True), "response"),
+        envelope(101, "plugin.health", "", {}),
+        envelope(102, method, PLUGIN, dict(component_name=name, args=args)),
+        envelope(103, "plugin.shutdown", "", dict(reason="completed", drain_timeout_ms=0)),
+    ]
+    if fault and isinstance(fault[1], dict):
+        frames[fault[0]].update(fault[1])
+    wire = list(map(encode_frame, frames))
+    if fault and callable(fault[1]):
+        wire[fault[0]] = fault[1](wire[fault[0]])
+    return method, b"".join(wire[:-1]) + replies + wire[-1]
 
 
 LINE = dict(role="user", text="Two swifts", at_ms=1234000)
@@ -126,7 +168,8 @@ def create_plugin():
 
 class BridgeTests(unittest.TestCase):
     def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None,
-             model_call=None, history_call=None, host_frames=None, image=None, profile=("1.4.11", "2.24.0"), **values):
+             model_call=None, history_call=None, host_frames=None, image=None, profile=("1.4.11", "2.24.0"),
+             fault=None, report=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
@@ -136,8 +179,7 @@ class BridgeTests(unittest.TestCase):
                 sibling.write_text(textwrap.dedent(body), encoding="utf-8")
                 files.add(sibling)
             args = [sys.executable, "-I", "-B", "-S", "-X", "utf8", str(BRIDGE)]
-            request = dict(protocol=1, request_id="synthetic", action="invoke", kind="command",
-                           name="test", text="", config={}, storage={})
+            request = dict(kind="command", name="test", text="", config={}, storage={})
             request.update(values)
             if probe:
                 args.append("inspect")
@@ -146,43 +188,89 @@ class BridgeTests(unittest.TestCase):
             env.pop("AIONEMA_PYTHON_SITE", None)
             if site is not None:
                 env["AIONEMA_PYTHON_SITE"] = str(site)
-            frames = json.dumps(request).encode() + b"\n"
-            if host_frames is None:
-                host_frames = b""
+            frames = b""
+            calls = []
+            if not probe:
+                env.update(AIONEMA_RPC_PLUGIN=PLUGIN, AIONEMA_RPC_VERSION=VERSION,
+                           AIONEMA_RPC_RUNNER=RUNNER, AIONEMA_RPC_TOKEN=TOKEN)
                 if history_call:
-                    host_frames += host_reply(dict(messages=[LINE]))
+                    calls.append(("message.get_recent", history_call, dict(messages=[LINE])))
                 if model_call:
-                    host_frames += host_reply(GENERATION)
-            frames += host_frames
+                    calls.append(("llm.generate", model_call, GENERATION))
+                if host_frames is None:
+                    host_frames = b"".join(host_reply(reply, i) for i, (_, _, reply) in enumerate(calls, 4))
+                method, frames = host_frames_for(profile, request, host_frames, fault)
             result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6, env=env, input=frames)
-            if history_call:
-                frame, result.stdout = result.stdout.split(b"\n", 1)
-                self.assertEqual(json.loads(frame), dict(protocol=1, request_id="synthetic", action="host_call",
-                                                        method="message.get_recent", params=history_call))
-            if model_call:
-                frame, result.stdout = result.stdout.split(b"\n", 1)
-                self.assertEqual(json.loads(frame), dict(protocol=1, request_id="synthetic", action="host_call",
-                                                        method="llm.generate", params=model_call))
             self.assertEqual(set(Path(tmp).iterdir()), files)
-        if not ok:
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, b"")
+            self.assertNotIn(b"secret-marker", result.stdout)
             self.assertNotIn(b"secret-marker", result.stderr)
+        if probe:
+            self.assertEqual(result.stdout.count(b"\n"), int(ok))
+            if not ok:
+                self.assertEqual(result.stdout, b"")
+                return
+            return json.loads(result.stdout)
+
+        stream = io.BytesIO(result.stdout)
+        received = []
+        while stream.tell() < len(result.stdout):
+            received.append(read_frame(stream))
+        startup = ["runner.hello", "plugin.register_components", "runner.ready", "plugin.health"]
+        expected = startup + ["cap.call"] * len(calls)
+        if ok:
+            expected += [method, "plugin.shutdown"]
+        elif fault:
+            index = fault[0]
+            expected = (startup + [method])[:index + int(index < 3)]
+        elif not calls:
+            expected = startup[:len(received)]
+        self.assertEqual([f["method"] for f in received], expected)
+        if not ok and len(received) < 4:
             return
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.count(b"\n"), 1)
-        output = json.loads(result.stdout)
-        if not probe:
-            fields = {"protocol", "request_id", "text", "storage", "logs"}
-            if image is not None:
-                fields.add("image")
-                self.assertEqual(output["image"], image)
-            if request["kind"] == "filter_history":
-                fields.add("omit")
-            elif request["kind"] in {"before_send", "after_reply"}:
-                fields.add("blocked")
-            self.assertEqual(set(output), fields)
-            self.assertEqual((output["request_id"], output["protocol"]), ("synthetic", 1))
+
+        def check(index, number, plugin, payload, kind="request"):
+            actual = received[index]
+            self.assertGreater(actual["timestamp_ms"], 0)
+            self.assertEqual(actual | {"timestamp_ms": 0}, envelope(number, expected[index], plugin, payload, kind))
+
+        check(0, 1, "", dict(runner_id=RUNNER, sdk_version=profile[1], session_token=TOKEN))
+        registration = received[1]["payload"]
+        components = []
+        metadata = report["components"] if report else [c["metadata"] for c in registration["components"]]
+        for meta in metadata:
+            entry = dict(name=meta["name"], component_type=component_kind(meta["kind"]), plugin_id=PLUGIN,
+                         metadata=meta, chat_scope="all", allowed_session=[])
+            if profile[0].startswith("1.4."):
+                entry["platforms"] = []
+            components.append(entry)
+        capabilities = report["capabilities"] if report else registration["capabilities_required"]
+        check(1, 2, PLUGIN, dict(plugin_id=PLUGIN, plugin_version=VERSION, components=components,
+                                 capabilities_required=capabilities))
+        check(2, 3, "", dict(loaded_plugins=[PLUGIN], failed_plugins=[]))
+        uptime = received[3]["payload"]["uptime_ms"]
+        self.assertIs(type(uptime), int)
+        self.assertGreaterEqual(uptime, 0)
+        check(3, 101, "", dict(healthy=True, loaded_plugins=[PLUGIN], uptime_ms=uptime), "response")
+        for i, (capability, params, _) in enumerate(calls, 4):
+            check(i, i, PLUGIN, dict(capability=capability, args=params))
+        if not ok:
+            return
+        output = received[-2]["payload"]["result"]
+        check(-2, 102, PLUGIN, dict(success=True, result=output), "response")
+        check(-1, 103, "", dict(acknowledged=True), "response")
+        fields = {"text", "storage", "logs"}
+        if image is not None:
+            fields.add("image")
+            self.assertEqual(output["image"], image)
+        if request["kind"] == "filter_history":
+            fields.add("omit")
+        elif request["kind"] in {"before_send", "after_reply"}:
+            fields.add("blocked")
+        self.assertEqual(set(output), fields)
         return output
 
     def test_declared_python_imports_are_local_to_the_worker(self):
@@ -193,7 +281,8 @@ class BridgeTests(unittest.TestCase):
         self.call(code, packages="aionema-example-bearing", ok=False)
         with tempfile.TemporaryDirectory() as tmp:
             module = Path(tmp) / "aionema_example_bearing.py"
-            module.write_text('def direction(angle): return "NE" if angle == 45 else "N"', encoding="utf-8")
+            module.write_text('import os\nassert not any(k.startswith("AIONEMA_RPC_") for k in os.environ)\n'
+                              'def direction(angle): return "NE" if angle == 45 else "N"', encoding="utf-8")
             self.call(code, site=tmp, ok=False)
             result = self.call(code, packages="aionema-example-bearing", site=tmp)
             self.assertEqual(result["text"], "NE")
@@ -210,6 +299,38 @@ class BridgeTests(unittest.TestCase):
         self.call(hook, profile=modern, probe=True)
         self.assertTrue(self.call(hook, profile=modern, kind="before_send",
                                   text="draft", hook=HOOK)["blocked"])
+
+    def test_registration_matches_static_report_and_profile(self):
+        for profile in (("1.3.19", "2.20.0"), ("1.4.11", "2.24.0")):
+            report = self.call(EXAMPLE, probe=True, profile=profile)
+            self.call(EXAMPLE, name="greet", text="Mira", profile=profile, report=report)
+        code = handler("return None")
+        self.call(code, kind="before_send", hook=HOOK, report=self.call(code, probe=True))
+        self.call(OBSERVERS, name="watch", kind="message_observed", event=MESSAGE,
+                  report=self.call(OBSERVERS, probe=True))
+
+    def test_session_rejects_mismatches_before_loading_plugin(self):
+        # Loading the module prematurely would exit successfully.
+        code = "raise SystemExit(0)\n" + source('return "ok"')
+        for fault in (
+            (0, dict(payload=dict(accepted=True, host_version="1.3.19", reason=""))),
+            (0, dict(payload=dict(accepted=1, host_version="1.4.11", reason=""))),
+            (0, dict(error={"message": "refused"})), (0, dict(request_id=3)),
+            (1, dict(plugin_id="another")), (1, dict(payload=dict(accepted=False))),
+            (1, dict(method="runner.ready")), (2, dict(message_type="request")),
+            (2, dict(payload=dict(accepted=True, extra=False))),
+            (3, dict(method="plugin.shutdown")), (3, dict(plugin_id=PLUGIN)),
+            (3, dict(payload=dict(unexpected=True))), (4, dict(request_id=101)),
+            (4, dict(plugin_id="another")), (4, dict(method="plugin.invoke_tool")),
+            (4, lambda frame: (256 * 1024 + 1).to_bytes(4, "big") + frame[4:]),
+        ):
+            with self.subTest(fault=fault):
+                self.call(code, fault=fault, ok=False)
+
+    def test_shutdown_must_complete_the_session(self):
+        for bad in (dict(request_id=102), dict(plugin_id=PLUGIN), dict(method="plugin.health"),
+                    dict(payload=dict(reason="completed", drain_timeout_ms=False))):
+            self.call(source('return "ok"'), fault=(5, bad), ok=False)
 
     def test_analysis_is_static_and_bounded(self):
         # Even a pre-declaration exception cannot run in inspection mode.
@@ -262,6 +383,8 @@ class BridgeTests(unittest.TestCase):
             self.call(source(call + "\n" + call), ok=False)
             self.call(handler(call), probe=True, ok=False)
         self.call(source("await self.ctx.send.image('x', 'local-command', url='no')"), probe=True, ok=False)
+        larger = source('await self.ctx.send.image("AAAA"*20000, kwargs["stream_id"])')
+        self.call(larger, image={"kind": "image", "data": "AAAA"*20000})
 
     def test_command_history_can_only_read_the_current_stream(self):
         code = source("""
@@ -341,11 +464,13 @@ return out["response"]""")
                       services=dict(generate=True), ok=False)
 
     def test_command_rejects_invalid_host_frames_and_model_results(self):
-        code = source('await self.ctx.llm.generate("birds", "sky")\nreturn "ok"')
+        code = source('try:\n    await self.ctx.llm.generate("birds", "sky")\nexcept Exception:\n    pass\nreturn "ok"')
         params = dict(prompt="birds", model="sky", temperature=None, max_tokens=None)
-        for bad in (host_reply(GENERATION, protocol=True), host_reply(GENERATION, request_id="other"),
-                    host_reply(GENERATION, action="host_call"), host_reply(GENERATION, extra=True),
-                    host_reply(GENERATION).rstrip(), b" "*65536 + host_reply(GENERATION),
+        for bad in (host_reply(GENERATION).replace(b"1.0.0", b"2.0.0"), host_reply(GENERATION, request_id=5),
+                    host_reply(GENERATION, method="runner.ready"), host_reply(GENERATION, plugin_id="other"),
+                    host_reply(GENERATION, error=dict(message="refused")),
+                    host_reply(GENERATION, payload=dict(success=True, result=GENERATION, extra=True)),
+                    host_reply(GENERATION)[:4], host_reply(dict(GENERATION, response="x"*65536)),
                     host_reply(dict(GENERATION, reasoning="secret-marker")),
                     host_reply(dict(GENERATION, model="other", model_name="other")),
                     host_reply(dict(GENERATION, response="x"*16385))):
@@ -363,6 +488,7 @@ return out["response"]""")
         modules["words"] += '\nraise RuntimeError("secret-marker")'
         self.assertEqual(self.call(plugin, modules=modules, probe=True)["capabilities"], ["reply"])
         for bad in ["from .sub.package import key", "from . import bridge", "from . import plugin",
+                    "from . import aionema_msgpack", "from . import aionema_rpc",
                     "from .__hidden import value", "from . import aux", "from . import LPT1",
                     "from . import café", "from .words import *", "from . import a,b,c,d,e,f,g,h,i",
                     "import importlib", "import sys", "__import__('core')"]:
@@ -454,8 +580,13 @@ class Config(PluginConfigBase):
         self.assertEqual((changed["text"], changed["blocked"]), ("hello", False))
         self.assertEqual(self.call(plugin, hook=HOOK, config=config, **params)["text"], "xyzhello")
         for bad in [{"groups": ["a"] * 65}, {"words": ["字" * 86]}, {"words": [4]},
-                    {"rate": True}, {"rate": 1.01}, {"rate": float("inf")}, {"rate": float("nan")}]:
+                    {"rate": True}, {"rate": 1.01}]:
             self.call(plugin, hook=HOOK, config=bad, ok=False, **params)
+        # A conforming sender cannot encode non-finite floats. Corrupt the wire instead.
+        for bad in (float("inf"), float("nan")):
+            def nonfinite(frame):
+                return frame.replace(struct.pack(">Bd", 0xcb, 0.5), struct.pack(">Bd", 0xcb, bad))
+            self.call(plugin, hook=HOOK, config={"rate": 0.5}, fault=(4, nonfinite), ok=False, **params)
         for bad in ["lambda: [3]", "lambda: read()", "lambda: list(read())", "lambda: 1e500"]:
             altered = modules["config"].replace("lambda: list(DEFAULTS)", bad)
             self.call(plugin, modules={"config": altered}, probe=True, ok=False)

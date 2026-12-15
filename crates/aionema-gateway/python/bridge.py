@@ -11,6 +11,7 @@ import ast
 import asyncio
 import base64
 import builtins
+from contextlib import contextmanager
 import inspect
 import json
 import math
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from types import MappingProxyType, ModuleType, SimpleNamespace
 import warnings
 
@@ -25,7 +27,7 @@ STREAM = "local-command"
 FRAME_LIMIT = 65536
 NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-RESERVED_MODULE = re.compile(r"plugin|bridge|aionema_plugin|con|prn|aux|nul|(?:com|lpt)[0-9]", re.I)
+RESERVED_MODULE = re.compile(r"plugin|bridge|aionema_(?:plugin|msgpack|rpc)|con|prn|aux|nul|(?:com|lpt)[0-9]", re.I)
 KINDS = {"Command": "command", "Tool": "tool"}
 HANDLERS = KINDS.keys() | {"EventHandler", "HookHandler"}
 SKIP = {"HomeCard", "API", "Action", "LLMProvider", "MessageGateway"}
@@ -112,7 +114,8 @@ IMPORT_NAMES = {"pillow": "PIL", "beautifulsoup4": "bs4", "pyyaml": "yaml",
                 "pycryptodome": "Crypto", "python-dotenv": "dotenv",
                 "rapidfuzz": "rapidfuzz", "msgpack": "msgpack"}
 DECLARED = {IMPORT_NAMES.get(d, d.replace("-", "_")) for d in DISTRIBUTIONS}
-DECLARED -= sys.stdlib_module_names | {"maibot_sdk", "aionema_plugin", "plugin", "bridge", "pydantic"}
+DECLARED -= sys.stdlib_module_names | {"maibot_sdk", "aionema_plugin", "aionema_msgpack", "aionema_rpc",
+                                       "plugin", "bridge", "pydantic"}
 
 
 def declared(module):
@@ -1212,11 +1215,24 @@ def storage(data):
     return {key(k): text(v, 1024) for k, v in data.items()}
 
 
-def parse(plan, raw):
-    require(len(raw) <= 256 * 1024 and raw.endswith(b"\n"))
-    request = decode(raw)
-    fields = {"protocol", "request_id", "action", "kind", "name", "text", "config", "storage"}
+def component_type(kind):
+    if kind in HOOK_ARGS:
+        return "hook"
+    if kind in EVENT_ARGS or kind == "event":
+        return "event_handler"
+    require(kind in ("command", "tool"))
+    return kind
+
+
+def parse(plan, frame):
+    payload = frame["payload"]
+    require(payload.keys() == {"component_name", "args"} and type(payload["args"]) is dict)
+    request = payload["args"]
+    fields = {"kind", "text", "config", "storage"}
     kind = request["kind"]
+    component = component_type(kind)
+    method = "plugin.emit_event" if component == "event_handler" else "plugin.invoke_" + component
+    require(frame["method"] == method and (kind, payload["component_name"]) in plan.components)
     if kind == "command" and any(cap.startswith(("llm.", "message.")) for cap in plan.capabilities):
         fields.add("services")
         services = request["services"]
@@ -1251,9 +1267,8 @@ def parse(plan, raw):
         require(request["text"] == "" if kind == "filter_history" else not roles)
         require(group is None or (kind == "before_send" and text(group, 1024).strip()))
     require(request.keys() == fields)
-    require(type(request["protocol"]) is int and request["protocol"] == 1
-            and request["action"] == "invoke" and text(request["request_id"], 512).strip())
-    require((request["kind"], request["name"]) in plan.components)
+    request["name"] = payload["component_name"]
+    request["request_id"] = str(frame["request_id"])
     text(request["text"], 16384 if kind in HOOK_ARGS or kind == "message_observed" else 4096)
     request["config"] = plan.settings(request["config"])
     request["storage"] = storage(request["storage"])
@@ -1261,21 +1276,97 @@ def parse(plan, raw):
     return request
 
 
-def host_call(pipe, request_id, method, **params):
-    """Exchange one bounded service frame over the worker's private channel."""
-    frame = encode(dict(protocol=1, request_id=request_id, action="host_call",
-                        method=method, params=params)) + b"\n"
-    require(len(frame) <= FRAME_LIMIT)
-    pipe.write(frame)
-    pipe.flush()
-    raw = sys.stdin.buffer.readline(FRAME_LIMIT + 1)
-    require(len(raw) <= FRAME_LIMIT and raw.endswith(b"\n"))
-    reply = decode(raw.decode("utf-8"))
-    require(reply.keys() == {"protocol", "request_id", "action", "result"}
-            and type(reply["protocol"]) is int and reply["protocol"] == 1
-            and reply["request_id"] == request_id and reply["action"] == "host_result"
-            and type(reply["result"]) is dict)
-    return reply["result"]
+class Session:
+    """Single invocation on two independent, synchronous RPC request sequences."""
+
+    def __init__(self, pipe):
+        self.started = time.monotonic_ns()
+        self.pipe = pipe
+        self.input = sys.stdin.buffer
+        self.sequence = 0
+        self.host_ids = set()
+        self.active = None
+
+    def send(self, message_type, request_id, method, plugin_id, payload, limit=FRAME_LIMIT):
+        frame = dict(protocol_version="1.0.0", message_type=message_type, request_id=request_id,
+                     method=method, plugin_id=plugin_id, payload=payload, error=None,
+                     timestamp_ms=time.time_ns() // 1_000_000, timeout_ms=5000 if message_type == "request" else 0)
+        self.pipe.write(self.codec.encode_frame(frame, limit))
+        self.pipe.flush()
+
+    def ask(self, method, plugin_id, payload):
+        self.sequence += 1
+        self.send("request", self.sequence, method, plugin_id, payload)
+        reply = self.codec.read_frame(self.input, FRAME_LIMIT)
+        require(reply["message_type"] == "response" and reply["error"] is None
+                and reply["request_id"] == self.sequence and reply["plugin_id"] == plugin_id
+                and reply["method"] == method)
+        return reply["payload"]
+
+    def receive(self, plugin_id, limit=FRAME_LIMIT):
+        frame = self.codec.read_frame(self.input, limit)
+        require(frame["message_type"] == "request" and frame["error"] is None
+                and frame["plugin_id"] == plugin_id and frame["request_id"] not in self.host_ids)
+        self.host_ids.add(frame["request_id"])
+        return frame
+
+    def answer(self, request, payload, limit=FRAME_LIMIT):
+        self.send("response", request["request_id"], request["method"], request["plugin_id"], payload, limit)
+
+    def start(self, plan):
+        token, runner, self.plugin, version = (os.environ.pop("AIONEMA_RPC_" + key)
+                                               for key in ("TOKEN", "RUNNER", "PLUGIN", "VERSION"))
+        require(all(value.strip() for value in (token, runner, self.plugin, version)))
+        # The host installs this file alongside the bridge. Neither inspection
+        # nor plugin module discovery imports the transport or any plugin code.
+        import importlib.util
+        path = Path(__file__).resolve().with_name("aionema_msgpack.py")
+        spec = importlib.util.spec_from_file_location("aionema_msgpack", path)
+        self.codec = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = self.codec
+        spec.loader.exec_module(self.codec)
+
+        hello = self.ask("runner.hello", "", dict(runner_id=runner, sdk_version=SDK_VERSION, session_token=token))
+        require(hello.keys() == {"accepted", "host_version", "reason"} and hello["accepted"] is True
+                and hello["host_version"] == HOST_VERSION and hello["reason"] == "")
+        report = plan.report()
+        components = []
+        for meta in report["components"]:
+            entry = dict(name=meta["name"], component_type=component_type(meta["kind"]), plugin_id=self.plugin,
+                         chat_scope="all", allowed_session=[], metadata=meta)
+            if HOST_VERSION.startswith("1.4."):
+                entry["platforms"] = []
+            components.append(entry)
+        registration = dict(plugin_id=self.plugin, plugin_version=version, components=components,
+                            capabilities_required=report["capabilities"])
+        reply = self.ask("plugin.register_components", self.plugin, registration)
+        require(reply.keys() == {"accepted"} and reply["accepted"] is True)
+        ready = self.ask("runner.ready", "", dict(loaded_plugins=[self.plugin], failed_plugins=[]))
+        require(ready.keys() == {"accepted"} and ready["accepted"] is True)
+        health = self.receive("")
+        require(health["method"] == "plugin.health" and not health["payload"])
+        uptime = (time.monotonic_ns() - self.started) // 1_000_000
+        self.answer(health, dict(healthy=True, loaded_plugins=[self.plugin], uptime_ms=uptime))
+
+    @contextmanager
+    def capability(self, request_id, method, **params):
+        require(self.active == request_id)
+        # A failed exchange invalidates the invocation even if the plugin catches the exception.
+        self.active = None
+        reply = self.ask("cap.call", self.plugin, dict(capability=method, args=params))
+        require(reply.keys() == {"success", "result"} and reply["success"] is True
+                and type(reply["result"]) is dict)
+        yield reply["result"]
+        self.active = request_id
+
+    def finish(self):
+        shutdown = self.receive("")
+        payload = shutdown["payload"]
+        require(shutdown["method"] == "plugin.shutdown" and payload.keys() == {"reason", "drain_timeout_ms"}
+                and payload["reason"] == "completed" and type(payload["drain_timeout_ms"]) is int
+                and payload["drain_timeout_ms"] == 0)
+        self.answer(shutdown, dict(acknowledged=True))
+        require(self.input.read(1) == b"")
 
 
 def check_prompt(prompt):
@@ -1292,7 +1383,7 @@ def check_prompt(prompt):
     require(prompt[-1]["role"] == "user")
 
 
-def command_services(request, pipe):
+def command_services(request, session):
     """Expose the command's grants. Reading and generating each spend one host call."""
     config = request["services"]
     models = config.get("models")
@@ -1312,42 +1403,41 @@ def command_services(request, pipe):
         require(max_tokens is None or (type(max_tokens) is int and 0 < max_tokens < 2**32))
         check_prompt(prompt)
         can_generate = False
-        result = host_call(pipe, request["request_id"], "llm.generate", prompt=prompt,
-                           model=model, temperature=temperature, max_tokens=max_tokens)
-        require(result.keys() == {"success", "model", "model_name", "response", "reasoning"}
-                and result["success"] is True and result["reasoning"] == ""
-                and type(result["model"]) is str and result["model"].strip()
-                and result["model_name"] == result["model"]
-                and (not model or model == result["model"])
-                and (models is None or result["model"] in models)
-                and text(result["response"], 16384).strip())
-        return result
+        with session.capability(request["request_id"], "llm.generate", prompt=prompt,
+                                model=model, temperature=temperature, max_tokens=max_tokens) as result:
+            require(result.keys() == {"success", "model", "model_name", "response", "reasoning"}
+                    and result["success"] is True and result["reasoning"] == ""
+                    and type(result["model"]) is str and result["model"].strip()
+                    and result["model_name"] == result["model"]
+                    and (not model or model == result["model"])
+                    and (models is None or result["model"] in models)
+                    and text(result["response"], 16384).strip())
+            return result
 
     async def get_recent(chat_id, limit=10, *, hours=24, limit_mode="latest", filter_mai=False):
         nonlocal can_read
         require(can_read and chat_id == STREAM and limit_mode == "latest" and type(filter_mai) is bool)
         require(type(limit) is int and 1 <= limit <= 100 and type(hours) in (int, float) and 0 <= hours <= 24)
         can_read = False
-        result = host_call(pipe, request["request_id"], "message.get_recent",
-                           limit=limit, hours=hours, include_replies=not filter_mai)
-        require(result.keys() == {"messages"} and type(result["messages"]) is list
-                and len(result["messages"]) <= min(limit, 32))
-        messages = []
-        remaining = 16384
-        for i, row in enumerate(result["messages"]):
-            require(type(row) is dict and row.keys() == {"role", "text", "at_ms"}
-                    and (row["role"] == "user" or (not filter_mai and row["role"] == "assistant"))
-                    and type(row["at_ms"]) is int and -(2**63) <= row["at_ms"] < 2**63
-                    and text(row["text"], remaining).strip())
-            remaining -= len(row["text"].encode())
-            messages.append(dict(message_id=f"local-{i}", session_id=STREAM, platform="local",
-                                 timestamp=str(row["at_ms"] / 1000), processed_plain_text=row["text"],
-                                 role=row["role"], message_info={},
-                                 raw_message=[{"type": "text", "data": row["text"]}]))
-        return messages
+        with session.capability(request["request_id"], "message.get_recent",
+                                limit=limit, hours=hours, include_replies=not filter_mai) as result:
+            require(result.keys() == {"messages"} and type(result["messages"]) is list
+                    and len(result["messages"]) <= min(limit, 32))
+            messages = []
+            remaining = 16384
+            for i, row in enumerate(result["messages"]):
+                require(type(row) is dict and row.keys() == {"role", "text", "at_ms"}
+                        and (row["role"] == "user" or (not filter_mai and row["role"] == "assistant"))
+                        and type(row["at_ms"]) is int and -(2**63) <= row["at_ms"] < 2**63
+                        and text(row["text"], remaining).strip())
+                remaining -= len(row["text"].encode())
+                messages.append(dict(message_id=f"local-{i}", session_id=STREAM, platform="local",
+                                     timestamp=str(row["at_ms"] / 1000), processed_plain_text=row["text"],
+                                     role=row["role"], message_info={},
+                                     raw_message=[{"type": "text", "data": row["text"]}]))
+            return messages
 
     async def build_readable(messages, *, replace_bot_name=True, timestamp_mode="relative", truncate=False):
-        import time
         require(config.get("readable") and type(messages) is list and len(messages) <= 32
                 and type(replace_bot_name) is bool and type(truncate) is bool
                 and timestamp_mode in (None, "relative", "normal"))
@@ -1375,9 +1465,9 @@ def command_services(request, pipe):
     return services
 
 
-async def invoke(plan, request, pipe):
+async def invoke(plan, request, session):
     kind, name = request["kind"], request["name"]
-    services = command_services(request, pipe) if "services" in request else {}
+    services = command_services(request, session) if "services" in request else {}
     logger = Logger(hook=kind in HOOK_ARGS)
     facade(logger)
     loader = Loader(plan.sources)
@@ -1414,6 +1504,7 @@ async def invoke(plan, request, pipe):
     kwargs = arguments(fn, *tags[0], request)
     await call(plugin.on_load)
     try:
+        session.active = request["request_id"]
         vars(ctx).update(services)
         send.active = kind not in HOOK_ARGS and kind not in EVENT_ARGS
         timeout = options.get("timeout_ms", 0) if kind in HOOK_ARGS or kind in EVENT_ARGS else 0
@@ -1427,14 +1518,15 @@ async def invoke(plan, request, pipe):
             require(asyncio.get_running_loop().time() - started <= limit)
         else:
             value = await call(fn, **kwargs)
+        require(session.active == request["request_id"])
     finally:
+        session.active = None
         send.active = False
         for service in services:
             vars(ctx).pop(service, None)
         await call(plugin.on_unload)
     require(not send.rejected and (not logger.lines or "log" in plan.capabilities))
-    outcome = dict(protocol=1, request_id=request["request_id"],
-                   storage=storage(request["storage"]), logs=logger.lines)
+    outcome = dict(storage=storage(request["storage"]), logs=logger.lines)
     if kind in EVENT_ARGS:
         require(value is None and send.message is None and not outcome["storage"])
         return outcome | {"text": ""}
@@ -1464,19 +1556,22 @@ def main():
         sys.stdout.buffer.write(response + b"\n")
         return
     require(not plan.missing)
-    site = os.environ.pop("AIONEMA_PYTHON_SITE", None)
-    if DISTRIBUTIONS:
-        require(site and os.path.isabs(site) and os.path.isdir(site))
-        sys.path.append(site)
-    request = parse(plan, sys.stdin.buffer.readline(256 * 1024 + 1))
     with os.fdopen(os.dup(1), "wb") as channel:
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        result = asyncio.run(invoke(plan, request, channel))
-        response = encode(result)
-        require(len(response) < FRAME_LIMIT + len(result.get("image", {}).get("data", "")))
-        channel.write(response + b"\n")
+        session = Session(channel)
+        session.start(plan)
+        frame = session.receive(session.plugin, 256 * 1024)
+        request = parse(plan, frame)
+        site = os.environ.pop("AIONEMA_PYTHON_SITE", None)
+        if DISTRIBUTIONS:
+            require(site and os.path.isabs(site) and os.path.isdir(site))
+            sys.path.append(site)
+        result = asyncio.run(invoke(plan, request, session))
+        limit = FRAME_LIMIT + len(result.get("image", {}).get("data", ""))
+        session.answer(frame, dict(success=True, result=result), limit)
+        session.finish()
 
 
 if __name__ == "__main__":

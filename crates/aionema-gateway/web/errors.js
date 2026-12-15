@@ -154,6 +154,8 @@
     ["插件返回的内容超出授权或格式不正确，已拒绝结果。", "The host rejected the plugin result because its format was invalid or it exceeded the granted permissions."],
     ["请选择已注册的组件。消息和钩子输入上限为 16 KiB，其他组件为 4 KiB。", "Choose a registered component. Message and hook inputs allow 16 KiB, other components 4 KiB."],
     ["当前插件需要尚未支持的模块、配置或接口，未安装。", "Installation stopped because this plugin requires an unsupported module, setting or interface."],
+    ["MaiBot 兼容桥未能确认版本或注册组件，请核对插件详情中的适配版本。", "MaiBot adapter handshake or registration failed. Check the adapter target in plugin details."],
+    ["MaiBot 兼容桥未完成关停，已丢弃本次结果。", "The MaiBot adapter failed to close cleanly. The result was discarded."],
     ["插件执行超时，结果未提交。", "Plugin execution timed out. The result was discarded."],
     ["本机插件正在运行，请稍后再试。", "A local plugin is running. Try again shortly."],
     ["运行插件需要 Python 3.10 或更新版本。", "Plugins require Python 3.10 or later."],

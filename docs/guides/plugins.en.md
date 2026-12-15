@@ -179,6 +179,16 @@ Aionema matches both inclusive ranges in the [v2 manifest](https://docs.maibot.c
 
 The adapter exposes `maibot_sdk.__version__` and supports importing `HookResult` from SDK 2.22.0 onward. Actual APIs and dependencies undergo separate checks. Inspection, invocation, updates and renewed authorization use the pinned pair. The details explain missing, reversed or unsupported ranges. Withdrawn, blocked and archived releases remain unavailable.
 
+<a id="maibot-rpc"></a>
+
+### Troubleshoot adapter communication
+
+Check **Adapter target** and **Adapter protocol** in the MaiBot plugin details. Live invocations use MessagePack RPC 1.0.0. The bundled codec runs on Python 3.10+ over private pipes between the host and one worker. This needs no extra port, MaiBot service or separate `msgpack` installation.
+
+- **Handshake or registration failed.** Compare the installed commit, plugin version and components. The host checks registration against the inspected declarations before sharing command, hook, tool or event inputs.
+- **Invocation failed.** Reproduce the issue with synthetic inputs in **Test a component**. The worker has five seconds of execution time. Model service time is separate. Only authorized commands can request a scoped chat window and an assigned model generation, once each.
+- **Shutdown failed.** The host discards the candidate. Check **Reply log** for usage and delivery status. A provider may still charge for a completed request. Native plugins continue using [native protocol 1](https://github.com/Aionema/Aionema-SDK/blob/main/docs/protocol.md). [Reproduce the adapter checks](research.en.md#maibot-rpc)
+
 ### Verified upstream releases
 
 The links point to the exact source revisions exercised with synthetic input. A badge covers the listed behavior for that release. A newer release needs its own check.

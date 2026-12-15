@@ -41,6 +41,7 @@
 !crates/aionema-gateway/python/starlight.aionema-plugin
 !crates/aionema-gateway/python/dependencies.py
 !crates/aionema-gateway/python/bridge.py
+!crates/aionema-gateway/python/aionema_msgpack.py
 !assets/
 !assets/brand/
 !assets/brand/aionema.svg

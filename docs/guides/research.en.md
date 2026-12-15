@@ -64,6 +64,21 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - Turn learning and recommendations off independently. Check policy at observation and commitment. Invalid quotes, unsupported items and proposals for disabled categories stay out of filter input. Direct definitions still follow local learning settings.
 - Compare retained recall and proposal counts with actual writes and delivery. A hidden sticker cannot be sent from a history reference. Restart to verify the policy persists, then erase the source and verify removal of its dependent entries.
 
+<a id="maibot-rpc"></a>
+
+## Verify adapter communication and grants
+
+Run from the source root with Python 3.10 or later.
+
+```sh
+python3 -B -S -m unittest discover -s crates/aionema-gateway/python
+cargo test --locked --offline -p aionema-gateway --features ethos5m --lib web::plugins
+```
+
+The [adapter](plugins.en.md#maibot-rpc) uses the common fields of [MaiBot 1.3.19 framing](https://github.com/Mai-with-u/MaiBot/blob/c6429547af711555e3d4d1b8d04b413572cb616c/src/plugin_runtime/transport/base.py) and [1.4.9 envelopes](https://github.com/Mai-with-u/MaiBot/blob/8bcdd666dc6e490b41cadf0dd31532882bdea623/src/plugin_runtime/protocol/envelope.py). A four-byte big-endian prefix gives the message size. The payload supports string keys, numbers, booleans, nulls, lists and maps. Images use Base64. Static inspection parses source independently of worker execution.
+
+Compare registration, health and invocation across both versions. Have a command read history and request a generation, then check a separate blocking hook. Exercise mismatched IDs, duplicate keys, invalid sizes, failed services and unconfirmed shutdown. The findings cover the mapped components and local transport subset.
+
 <a id="command-images"></a>
 
 ## Verify image replies from plugins

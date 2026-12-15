@@ -42,7 +42,7 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 **Give Aster a new command.** Use the standalone [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) to [write your first Python command](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md). Test it locally, bundle it with its runtime and [import one file into the `alpha.25` source build](docs/guides/plugins.en.md#native-package). You can also [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions).
 
-Search the [marketplace](docs/guides/plugins.en.md) by [MaiBot 1.3, 1.4 or SDK version](docs/guides/plugins.en.md#maibot-versions), review permissions and install compatible plugins. Each plugin has [its own Python packages](docs/guides/plugins.en.md#dependencies). Enable it once for the whole Life.
+Search the [marketplace](docs/guides/plugins.en.md) by [MaiBot 1.3, 1.4 or SDK version](docs/guides/plugins.en.md#maibot-versions), review permissions and install compatible plugins. The [adapter](docs/guides/plugins.en.md#maibot-rpc) runs locally. Each plugin can use [its own Python packages](docs/guides/plugins.en.md#dependencies). Enable it once for the whole Life.
 
 ## A conversation that leaves a record
 
