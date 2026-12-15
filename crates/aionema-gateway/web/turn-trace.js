@@ -288,6 +288,10 @@ window.turnTrace = (() => {
         body.append(topics);
       }
       body.append(channelValues(q.channels));
+      if (number(q.personality_adjusted) && q.personality_adjusted > 0)
+        facts(body, [t("规则调整候选 ", "Rule adjustments ") + format.format(q.personality_adjusted)]);
+      if (number(q.personality_observed) && q.personality_observed > 0)
+        facts(body, [t("仅观察，顺序不变 · ", "Observed without reordering · ") + format.format(q.personality_observed)]);
       facts(body, [
         t("已过滤 ", "Filtered ") + format.format(q.filtered),
         t("已去重 ", "Duplicates removed ") + format.format(q.duplicates),

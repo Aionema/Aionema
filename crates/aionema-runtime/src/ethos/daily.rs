@@ -219,6 +219,35 @@ fn signal(
     Some((current, snapshot.change))
 }
 
+/// Decode only an exact, consent-bound daily checkpoint. No input is
+/// encoded, no transition is run and no replacement cache is produced.
+pub(crate) fn frozen_ranking(
+    model: &Ethos5M,
+    binding: &str,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    bytes: &[u8],
+    observe: bool,
+) -> Option<super::memory_ranking::Frozen> {
+    let checked = checked_snapshot(model, binding, scope, events, bytes)?;
+    let z = model.readout(&checked.state).ok()?;
+    let readings = aionema_life::memory_rank::Signals {
+        affect: affect(model, &z).ok()?,
+        change: checked.change,
+        z: z.try_into().ok()?,
+    };
+    let mut frozen = super::memory_ranking::Frozen::new(readings);
+    if observe {
+        for (sequence, unit) in checked.history.shared_rows() {
+            let event = events.get(sequence as usize - 1)?;
+            if event.scope == *scope {
+                frozen.remember(&event.id, &event.text, unit);
+            }
+        }
+    }
+    Some(frozen)
+}
+
 fn checked_snapshot(
     model: &Ethos5M,
     binding: &str,
@@ -1016,6 +1045,33 @@ mod tests {
             current_signal(&model, "fixture", &room, &events, Some(&cache)).unwrap(),
             Some(expected)
         );
+    }
+
+    #[test]
+    fn memory_ranker_reads_only_an_exact_checkpoint_and_never_replays_a_miss() {
+        let model = synthetic_model();
+        let mut events = [event(0, "mint"), event(1, "basil")];
+        events[0].scope.conversation = "other".into();
+        let (expected, cache) = incremental(
+            &model,
+            projection(),
+            "fixture",
+            &room(),
+            &events,
+            None,
+            encode,
+        )
+        .unwrap();
+        let frozen = frozen_ranking(&model, "fixture", &room(), &events, &cache, true).unwrap();
+        assert_eq!(frozen.state.affect, expected.affect);
+        assert_eq!(frozen.state.change, expected.change);
+        assert!(frozen.vector(&events[0].id, "mint").is_none());
+        assert!(frozen.vector(&events[1].id, "basil").is_some());
+        assert!(frozen.vector(&events[1].id, "changed").is_none());
+        assert!(frozen_ranking(&model, "other", &room(), &events, &cache, true).is_none());
+        assert!(frozen_ranking(&model, "fixture", &room(), &events[..1], &cache, true).is_none());
+        events[0].text = "corrected".into();
+        assert!(frozen_ranking(&model, "fixture", &room(), &events, &cache, true).is_none());
     }
 
     #[test]

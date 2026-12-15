@@ -243,6 +243,8 @@ pub struct JournalEntry {
 pub struct Ledger {
     connection: Connection,
     dense_query: Option<recall::dense::Query>,
+    #[cfg(feature = "ethos5m")]
+    memory_ranking: Option<crate::ethos::memory_ranking::MemoryRanking>,
 }
 
 impl Ledger {
@@ -373,6 +375,8 @@ impl Ledger {
         Ok(Self {
             connection,
             dense_query: None,
+            #[cfg(feature = "ethos5m")]
+            memory_ranking: None,
         })
     }
     fn configure(mut connection: Connection) -> Result<Self> {
@@ -388,6 +392,8 @@ impl Ledger {
         Ok(Self {
             connection,
             dense_query: None,
+            #[cfg(feature = "ethos5m")]
+            memory_ranking: None,
         })
     }
 

@@ -26,6 +26,10 @@ pub(crate) struct ReadMeta {
     pub pictures: Vec<RecordRef>,
     pub historical: bool,
     pub known_at: i64,
+    #[serde(default)]
+    pub personality_adjusted: usize,
+    #[serde(default)]
+    pub personality_observed: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -622,7 +626,7 @@ fn search(
     s: &Snapshot,
     ctx: &Context,
     tool: Option<&MemoryQuery>,
-    query: Option<&dense::Query>,
+    host: Option<&Ledger>,
     images: Option<(&crate::VisualBasis, &[visual::VisualItem])>,
     at: i64,
 ) -> Result<Option<TurnRecall>> {
@@ -749,7 +753,7 @@ fn search(
             &visible,
             &docs,
             db,
-            query,
+            host.and_then(|h| h.dense_query.as_ref()),
             &mut policy,
             started,
             at,
@@ -771,6 +775,23 @@ fn search(
         }
         channels
     };
+    #[cfg(feature = "ethos5m")]
+    if let Some(rank) = host
+        .and_then(|h| h.memory_ranking.as_ref())
+        .filter(|v| v.is_current())
+    {
+        meta.personality_adjusted =
+            rank.apply_ranked(&r, &r.authority, &records, &channels, &mut policy);
+        meta.personality_observed = rank.diagnostics().map_or(0, |v| v.count);
+        if !rank.is_current() {
+            policy.personality_enabled = false;
+            for signal in policy.signals.values_mut() {
+                signal.personality = None;
+            }
+            meta.personality_adjusted = 0;
+            meta.personality_observed = 0;
+        }
+    }
     let mut decision = policy::select(&r, &r.authority, &records, &channels, &policy, at)
         .map_err(|_| StoreError::Budget("memory selection"))?;
     meta.recall = decision.recall;
@@ -904,7 +925,7 @@ impl Ledger {
             {
                 return Err(StoreError::Stale);
             }
-            let result = search(&tx, &live, ctx, None, self.dense_query.as_ref(), images, at)?;
+            let result = search(&tx, &live, ctx, None, Some(self), images, at)?;
             tx.commit()?;
             Ok(result)
         };

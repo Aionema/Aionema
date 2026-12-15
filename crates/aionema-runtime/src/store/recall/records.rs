@@ -469,6 +469,7 @@ pub(in crate::store) fn report(
             .collect();
         out.push(
             json!({"mode":mode,"trigger":trace.trigger,"operation":trace.operation,
+            "personality_adjusted":meta.personality_adjusted,"personality_observed":meta.personality_observed,
             "topics":topics,"channels":trace.channels,"candidates":candidates,"empty":trace.empty,
             "tokens":trace.tokens,"elapsed_ms":trace.elapsed_ms,"filtered":meta.filtered,
             "duplicates":meta.duplicates,"recall":meta.recall}),

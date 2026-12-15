@@ -134,6 +134,15 @@ fn eligible(db: &Connection, state: &Snapshot, scope: &Scope) -> Result<Vec<Memo
 }
 
 impl Ledger {
+    /// Hold a frozen, local readout only while executing the bound turn.
+    #[cfg(feature = "ethos5m")]
+    pub fn set_memory_ranking(
+        &mut self,
+        ranking: Option<crate::ethos::memory_ranking::MemoryRanking>,
+    ) {
+        self.memory_ranking = ranking;
+    }
+
     /// A query belongs to one planning stack frame and cannot survive restart.
     pub fn with_memory_query<T>(
         &mut self,

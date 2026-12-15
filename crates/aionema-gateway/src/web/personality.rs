@@ -293,6 +293,15 @@ pub(super) fn routes() -> Router<App> {
 }
 
 pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), HostError> {
+    #[cfg(feature = "ethos5m")]
+    db.set_memory_ranking(None);
+    let response = plan_once(app, db, scope, id);
+    #[cfg(feature = "ethos5m")]
+    db.set_memory_ranking(None);
+    response
+}
+
+fn plan_once(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), HostError> {
     let (version, model) = chat_roles::resolve(app, db, scope)?;
     let state = db.snapshot()?;
     if !state.needs_plan(id) {
@@ -353,6 +362,8 @@ fn with_state(
             "当前人格模型与授权版本不符或不可用，已停止本轮决策。",
         ))?;
     let (basis, readout) = db.personality_readout(bundle, scope, id, revision)?;
+    let ranking = memory_ranker::prepare(app, db, scope, id, &basis);
+    db.set_memory_ranking(ranking);
     model
         .with_personality(basis, &readout)
         .map_err(|_| HostError::Forbidden)

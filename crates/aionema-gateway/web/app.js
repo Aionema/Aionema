@@ -1943,6 +1943,7 @@ const personality = (() => {
       )
         throw new Error(uiText("设置已变化，请重新核对。", "Settings changed. Review them again."));
       display(s, result);
+      window.memoryRanker?.render();
       if (dialog.open) {
         dialog.close();
         status("");

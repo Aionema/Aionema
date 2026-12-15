@@ -53,6 +53,7 @@ window.modelWorkspace = (() => {
   }
   function stop() {
     window.localReranker.reset();
+    window.memoryRanker?.reset();
     session?.controller.abort();
     session = null;
     board.inert = board.hidden = true;
@@ -128,6 +129,7 @@ window.modelWorkspace = (() => {
       renderModelComparison();
     } else if (page === "memory") {
       window.denseMemory.render();
+      window.memoryRanker?.render();
       window.visualMemory.render();
       personality.load();
     } else {

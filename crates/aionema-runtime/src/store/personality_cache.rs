@@ -335,3 +335,74 @@ fn save_checkpoint(
     )?;
     Ok(())
 }
+
+#[cfg(feature = "ethos5m")]
+impl Ledger {
+    /// Prepare a single-use ranking context after the normal daily readout.
+    /// No cache, incomplete history and one-turn confidential inputs all
+    /// preserve the base ordering. The caller owns the local control lease.
+    pub fn memory_ranking(
+        &self,
+        bundle: &aionema_life::ethos::e5::Bundle,
+        basis: &personality::PersonalityBasis,
+        observe: Option<std::sync::Arc<crate::ethos::memory_ranking::Verified>>,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+        now: fn() -> i64,
+    ) -> Result<Option<crate::ethos::memory_ranking::MemoryRanking>> {
+        use crate::ethos::memory_ranking::MemoryRanking;
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        let scope = &basis.scope;
+        let id = &basis.event;
+        let access = state.source_access(scope)?;
+        if !state.needs_plan(id)
+            || state.subject.social.holds.contains_key(id)
+            || access.mode != access::Mode::Active
+            || basis.binding_sha256 != bundle.descriptor.binding_sha256
+            || observe.as_ref().is_some_and(|model| !model.matches(bundle))
+        {
+            return Ok(None);
+        }
+        state.check_personality_basis(id, Some(state.subject.model_version(scope)), Some(basis))?;
+        let settings = state.personality(scope)?;
+        let events = state.personality_events(scope, id)?;
+        let Some(watermark) = state
+            .trace()
+            .iter()
+            .position(|row| row.event == *id && row.stage == crate::Stage::Observed)
+        else {
+            return Ok(None);
+        };
+        // A timer uses the latest cache without adding a frame. Never bind a
+        // later observation to an earlier timer, even at an identical clock tick.
+        if events.last().is_none_or(|last| {
+            !state.trace()[..=watermark]
+                .iter()
+                .any(|row| row.event == last.id && row.stage == crate::Stage::Observed)
+        }) {
+            return Ok(None);
+        }
+        let Some(bytes) = load_checkpoint(&tx, &settings, &events)? else {
+            return Ok(None);
+        };
+        let Some(frozen) = crate::ethos::daily::frozen_ranking(
+            bundle.core.model(),
+            &basis.binding_sha256,
+            scope,
+            &events,
+            &bytes,
+            observe.is_some(),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(MemoryRanking::new(
+            basis.clone(),
+            watermark as u64,
+            access.version as u64,
+            frozen,
+            observe,
+            Box::new(current),
+            now,
+        )))
+    }
+}

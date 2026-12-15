@@ -15,6 +15,7 @@ mod intake;
 mod learning_settings;
 mod life_archive;
 mod local_reranker;
+mod memory_ranker;
 mod memory_workspace;
 mod model_library;
 mod model_tasks;
@@ -75,6 +76,8 @@ pub struct App {
     initiative_ready: Arc<tokio::sync::Notify>,
     #[cfg(feature = "ethos5m")]
     ethos: Arc<ethos::Backend>,
+    #[cfg(feature = "ethos5m")]
+    ranker: Arc<memory_ranker::Assets>,
 }
 impl App {
     pub fn new(data: PathBuf, gateway_token: Option<String>) -> Result<Self, HostError> {
@@ -94,9 +97,13 @@ impl App {
             return Err(HostError::Bad("adapter token needs at least 24 characters"));
         }
         let plugins = Arc::new(plugins::Host::new(&data));
+        #[cfg(feature = "ethos5m")]
+        let ethos = Arc::new(ethos::Backend::configured(shadow, &data));
         let app = Self {
             #[cfg(feature = "ethos5m")]
-            ethos: Arc::new(ethos::Backend::configured(shadow, &data)),
+            ranker: Arc::new(memory_ranker::Assets::configured(shadow, ethos.bundle())),
+            #[cfg(feature = "ethos5m")]
+            ethos,
             data,
             shadow,
             instance_marker,
@@ -1139,6 +1146,7 @@ pub fn router(app: App) -> Router {
             .merge(intake::routes())
             .merge(learning_settings::routes())
             .merge(memory_workspace::routes())
+            .merge(memory_ranker::routes())
             .merge(model_library::routes())
             .merge(model_tasks::routes())
             .merge(chat_roles::routes())
@@ -1297,6 +1305,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/participation.js"),
+                )
+            }),
+        )
+        .route(
+            "/memory-ranker.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/memory-ranker.css"),
+                )
+            }),
+        )
+        .route(
+            "/memory-ranker.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/memory-ranker.js"),
                 )
             }),
         )

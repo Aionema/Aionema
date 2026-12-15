@@ -79,6 +79,8 @@
 !/crates/aionema-gateway/web/life-archive.js
 !/crates/aionema-gateway/web/life-branches.js
 !/crates/aionema-gateway/web/learning-settings.js
+!/crates/aionema-gateway/web/memory-ranker.js
+!/crates/aionema-gateway/web/memory-ranker.css
 !/crates/aionema-gateway/web/memory-workspace.js
 !/crates/aionema-gateway/web/memory-workspace.css
 !/crates/aionema-gateway/web/participation.js
