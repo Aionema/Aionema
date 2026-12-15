@@ -51,11 +51,17 @@ pub struct Descriptor {
 }
 
 pub struct LoadedCore {
+    config_sha256: Option<String>,
     model: Ethos5M,
     descriptor: Descriptor,
 }
 
 impl LoadedCore {
+    /// Digest of the exact validated inference configuration file.
+    pub fn config_sha256(&self) -> Option<&str> {
+        self.config_sha256.as_deref()
+    }
+
     pub fn model(&self) -> &Ethos5M {
         &self.model
     }
@@ -673,6 +679,7 @@ fn load_core(bundle: &Bundle) -> Result<LoadedCore> {
     }
     let model = bundle.model()?;
     Ok(LoadedCore {
+        config_sha256: bundle.manifest.artifacts.get(CONFIG).cloned(),
         descriptor: bundle.descriptor(&model)?,
         model,
     })

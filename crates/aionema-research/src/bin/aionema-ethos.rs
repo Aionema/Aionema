@@ -1,4 +1,6 @@
 //! Local shadow inference for a pinned, frozen Ethos-5M model.
+#[path = "aionema-ethos/export.rs"]
+mod export;
 #[path = "aionema-ethos/text.rs"]
 mod text;
 
@@ -15,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const CHECKPOINT_LIMIT: u64 = 128 * 1024 * 1024;
-const HELP: &str = "aionema-ethos describe\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE [E5_DIR]\naionema-ethos verify-text BUNDLE E5_DIR\naionema-ethos example-text\naionema-ethos replay-text BUNDLE E5_DIR REQUEST.json [--include-features]\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
+const HELP: &str = "aionema-ethos describe\naionema-ethos export-memory-ranker BUNDLE E5_DIR NEW_DIRECTORY [--lives-per-family N]\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE [E5_DIR]\naionema-ethos verify-text BUNDLE E5_DIR\naionema-ethos example-text\naionema-ethos replay-text BUNDLE E5_DIR REQUEST.json [--include-features]\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
 
 fn read<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
     let file = File::open(path)?;
@@ -77,6 +79,18 @@ fn run(args: &[OsString]) -> Result<Value> {
         return Err(HELP.into());
     };
     match (command.to_str(), args) {
+        (Some("export-memory-ranker"), [core, e5, output]) => export::run(
+            Path::new(core),
+            Path::new(e5),
+            Path::new(output),
+            export::LIVES,
+        ),
+        (Some("export-memory-ranker"), [core, e5, output, flag, count])
+            if flag == "--lives-per-family" =>
+        {
+            let count = count.to_str().ok_or(HELP)?.parse()?;
+            export::run(Path::new(core), Path::new(e5), Path::new(output), count)
+        }
         (Some("example"), []) => Ok(example()),
         (Some("describe"), []) => Ok(json!({"architecture":"GRU-multiscale-delta-plasticity",
             "parameters":PARAMETERS.iter().map(|p|json!({"name":p.name,"shape":p.shape})).collect::<Vec<_>>(),

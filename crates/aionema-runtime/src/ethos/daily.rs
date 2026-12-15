@@ -2,6 +2,7 @@
 //! The caller owns consent and the exact scope. This module has no planner, action or sender.
 
 pub mod intervention;
+pub mod ranking;
 
 use super::{
     Error, EventInput, Result, require,

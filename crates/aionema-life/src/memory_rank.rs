@@ -1,5 +1,7 @@
 //! Memory Ranker v1 input contract. These local features never enter the
 //! conversation model, the action head, a plugin message or a Life archive.
+pub mod features;
+
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA: &str = "aionema-memory-ranker-features-v1";
