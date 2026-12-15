@@ -175,6 +175,13 @@ fn independent_wheels_recheck_the_release_and_survive_restart_and_rollback() {
     let enabled = shown(&h, COMPASS);
     let invoke = json!({"key":enabled["key"],"version_token":enabled["version_token"],"kind":"command","name":"compass","text":"45"});
     assert_eq!(h.post(INVOKE, invoke).status(), 400);
+    assert_eq!(h.post(MANAGE, action(&enabled, "reload")).status(), 400);
+    let history = diagnostics(&h, &enabled);
+    assert_eq!(history["entries"][0]["kind"], "reload");
+    assert_eq!(history["entries"][0]["status"], "environment");
+    assert_eq!(history["health"]["last_preview"]["status"], "environment");
+    assert_eq!(history["health"]["failures"], 0);
+    assert!(!history.to_string().contains("unexpected.txt"));
     manage(&h, COMPASS, "disable");
     manage(&h, COMPASS, "prepare");
     manage(&h, COMPASS, "enable");

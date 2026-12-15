@@ -108,6 +108,24 @@ fn command_models_use_only_the_bound_profile_and_one_call_per_event() {
         );
         assert_eq!(report["today"]["planning"], 1);
         assert_eq!(report["today"]["known_tokens"], 16);
+        let history = diagnostics(&host, &item(&host));
+        let health = &history["health"];
+        assert_eq!(health["state"], "healthy");
+        assert_eq!(health["calls"], 1);
+        assert_eq!(health["model_calls"], 1);
+        assert_eq!(health["known_tokens"], 16);
+        assert_eq!(health["last_preview"]["status"], "ok");
+        assert_eq!(health["last_preview"]["model_calls"], 0);
+        for hidden in [
+            "swifts",
+            "river",
+            "preview only",
+            "Simulated model response",
+            "synthetic-private-key",
+            &room,
+        ] {
+            assert!(!history.to_string().contains(hidden));
+        }
         assert!(!report.to_string().contains("Two swifts"));
     }
 }
@@ -194,5 +212,9 @@ fn command_models_reserve_and_settle_the_shared_budget() {
     let day = budget.days.values().last().unwrap();
     assert_eq!((day.tokens, day.calls), (16, 1));
     assert_eq!(log(&host, &room)["records"][0]["outcome"], "budget");
+    let history = diagnostics(&host, &item(&host));
+    assert_eq!(history["health"]["state"], "degraded");
+    assert_eq!(history["health"]["last_failure"]["status"], "budget");
+    assert_eq!(history["health"]["known_tokens"], 16);
     assert_eq!(model.count(), 1);
 }

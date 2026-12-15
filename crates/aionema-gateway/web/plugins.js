@@ -292,6 +292,7 @@
   }
   function clearDetail() {
     detail?.invocation?.abort();
+    detail?.stopHistory?.();
     discardReview(detail);
     detail = null;
     replace("plugin-body");
@@ -454,6 +455,83 @@
         : "")
     );
   }
+  const healthLabels = {
+    unavailable: uiText("版本不可用", "Version unavailable"),
+    disabled: uiText("已停用", "Disabled"),
+    python: uiText("缺少 Python", "Python unavailable"),
+    dependencies: uiText("需准备依赖", "Package setup required"),
+    idle: uiText("等待调用", "Idle"),
+    healthy: uiText("运行正常", "Healthy"),
+    degraded: uiText("运行异常", "Degraded"),
+  };
+  const callModes = {
+    live: uiText("实际调用", "Live"),
+    preview: uiText("试运行", "Test run"),
+    lifecycle: uiText("管理操作", "Management"),
+  };
+  const lifecycleLabels = {
+    install: uiText("安装", "Install"),
+    restore: uiText("安装并恢复", "Install and restore"),
+    enable: uiText("启用", "Enable"),
+    disable: uiText("停用", "Disable"),
+    configure: uiText("保存配置", "Save settings"),
+    prepare: uiText("准备依赖", "Prepare packages"),
+    update: uiText("更新", "Update"),
+    rollback: uiText("回退", "Rollback"),
+    clear_data: uiText("清空数据", "Clear data"),
+    remove: uiText("卸载", "Uninstall"),
+    reload: uiText("重载", "Reload"),
+    withdraw: uiText("版本撤下", "Version withdrawal"),
+  };
+  const callStatus = {
+    ok: uiText("完成", "Completed"),
+    blocked: uiText("已拦截", "Blocked"),
+    timeout: uiText("超时", "Timed out"),
+    invalid: uiText("结果无效", "Invalid result"),
+    busy: uiText("插件忙", "Busy"),
+    stale: uiText("旧结果已丢弃", "Stale result discarded"),
+    failed: uiText("失败", "Failed"),
+    model: uiText("模型调用失败", "Model request failed"),
+    budget: uiText("额度不足", "Insufficient budget"),
+    environment: uiText("依赖环境异常", "Package environment error"),
+    python: uiText("Python 不可用", "Python unavailable"),
+    dropped: uiText("队列丢弃", "Dropped from queue"),
+    revoked: uiText("授权已撤销", "Permission revoked"),
+  };
+  const callAdvice = {
+    timeout: uiText("检查组件和模型服务的响应时间。", "Check component and model response times."),
+    invalid: uiText("核对组件返回格式和所需权限。", "Check the component’s output format and required permissions."),
+    busy: uiText("等待当前调用结束后再试。", "Wait for the current call to finish and try again."),
+    failed: uiText("核对配置，用模拟输入试运行组件。", "Check settings and test the component with sample input."),
+    model: uiText("在模型服务中检查绑定的规划模型及连接。", "Check the assigned planner and its connection in Models."),
+    budget: uiText("在来源与用量中核对主体和会话额度。", "Check Life and chat budgets in Sources & usage."),
+    environment: uiText("停用插件后重新准备依赖。", "Disable the plugin and rebuild its packages."),
+    python: uiText("安装 Python 3.10 或更新版本，再重启恒宇。", "Install Python 3.10 or later and restart Aionema."),
+    dropped: uiText("检查订阅组件耗时和消息频率。", "Check how long subscriptions take and how often messages arrive."),
+  };
+  const failedCall = (entry) => !["ok", "blocked", "stale", "revoked"].includes(entry.status);
+  const needsAttention = (health) =>
+    ["unavailable", "python", "dependencies", "degraded"].includes(health.state);
+  function cardHealth(line, health) {
+    const failure = health.last_failure;
+    const parts = health.state === "disabled" ? [] : [healthLabels[health.state]];
+    if (failure) parts.push(uiText("最近失败 · ", "Last failure · ") + callStatus[failure.status], date(failure.at));
+    line.textContent = parts.join(" · ");
+    line.hidden = !parts.length;
+    line.classList.toggle("plugin-health-issue", needsAttention(health));
+  }
+  function callName(entry) {
+    if (entry.mode === "lifecycle") return lifecycleLabels[entry.kind] || entry.kind;
+    const type = trigger(entry.kind)?.label || components[entry.kind] || entry.kind;
+    return [type, entry.component].filter(Boolean).join(" · ");
+  }
+  function modelUsage(calls, tokens) {
+    if (!calls) return "";
+    const count = calls + uiText(" 次插件模型请求", calls === 1 ? " plugin model request" : " plugin model requests");
+    const usage = tokens == null ? uiText("用量未知", "Usage unknown")
+      : uiText("已知 ", "") + tokens.toLocaleString(uiLocale()) + uiText(" tokens", " known tokens");
+    return count + " · " + usage;
+  }
   function card(s, item) {
     const row = el("article", undefined, "plugin-card"),
       top = el("div", undefined, "rowhead"),
@@ -478,7 +556,14 @@
     );
     if (item.maibot)
       row.append(el("p", "MaiBot " + item.maibot.host + " · SDK " + item.maibot.sdk, "small"));
-    if (item.installed) row.append(el("strong", installation(item), "plugin-state"));
+    if (item.installed) {
+      row.append(el("strong", installation(item), "plugin-state"));
+      if (item.health) {
+        const line = el("p", undefined, "plugin-health-line small");
+        cardHealth(line, item.health);
+        row.append(line);
+      }
+    }
     else if (item.status !== "compatible" && item.reason)
       row.append(el("p", catalogNotice(item.reason), "plugin-reason"));
     else if (!verified && item.capabilities.length)
@@ -548,26 +633,26 @@
       el("span", storageSummary(archive)));
     return info;
   }
-  function clearControl(label, description, commit, id) {
-    const box = el("div", undefined, "plugin-clear-control");
+  function confirmation(label, description, commit, id, confirmLabel, style) {
+    const box = el("div", undefined, "plugin-confirmation");
     const prompt = el("div");
     prompt.hidden = true;
     const open = button(label, () => {
       open.hidden = true;
       prompt.hidden = false;
       cancel.focus();
-    }, "plugin-danger");
+    }, style);
     const cancel = button(uiText("取消", "Cancel"), () => {
       prompt.hidden = true;
       open.hidden = false;
       open.focus();
     });
-    const confirm = button(uiText("确认清空", "Confirm clear"), () => {
+    const confirm = button(confirmLabel, () => {
       if (prompt.hidden) return;
       prompt.hidden = true;
       open.hidden = false;
       commit();
-    }, "plugin-danger");
+    }, style);
     open.id = id + "-open";
     confirm.id = id + "-confirm";
     const note = el("p", description);
@@ -577,6 +662,11 @@
     actions.append(cancel, confirm);
     prompt.append(note, actions);
     box.append(open, prompt);
+    return box;
+  }
+  function clearControl(label, description, commit, id) {
+    const box = confirmation(label, description, commit, id, uiText("确认清空", "Confirm clear"), "plugin-danger");
+    box.classList.add("plugin-clear-control");
     return box;
   }
   function clearRetained() {
@@ -735,8 +825,10 @@
       if (dialog.open && detail) {
         const updated = data.items.find((v) => v.key === detail.item.key);
         if (!updated) dialog.close();
-        else if (refresh === detail && updated.version_token === detail.item.version_token)
+        else if (refresh === detail && updated.version_token === detail.item.version_token) {
           detail.renderObservers(updated);
+          detail.renderHealth?.(updated.health);
+        }
         else show(s, updated, success);
       }
       if (!dialog.open) {
@@ -1040,6 +1132,169 @@
       );
     }
     return fields;
+  }
+  function callRow(entry) {
+    const row = el("li");
+    const top = el("div", undefined, "rowhead");
+    const state = el("span", callStatus[entry.status] || entry.status, "plugin-badge");
+    state.classList.toggle("plugin-health-issue", failedCall(entry));
+    top.append(el("strong", callModes[entry.mode] + " · " + callName(entry)), state);
+    const meta = [
+      new Date(entry.at).toLocaleString(uiLocale()), entry.version,
+      entry.room ? uiText("会话短码 ", "Chat code ") + entry.room : "",
+      entry.elapsed_ms.toLocaleString(uiLocale()) + " ms",
+      modelUsage(entry.model_calls, entry.tokens),
+    ];
+    row.append(top, el("p", meta.filter(Boolean).join(" · "), "small"));
+    if (failedCall(entry) && callAdvice[entry.status])
+      row.append(el("p", callAdvice[entry.status], "small"));
+    return row;
+  }
+  function renderHealth(d, container, health, allowed) {
+    const { item } = d;
+    container.replaceChildren();
+    item.health = health;
+    if (!health) return;
+    const heading = el("div", undefined, "rowhead");
+    const title = el("h3", uiText("运行状态", "Health"));
+    const badge = el("span", healthLabels[health.state], "plugin-badge");
+    badge.classList.toggle("compatible", health.state === "healthy");
+    badge.classList.toggle("plugin-health-issue", needsAttention(health));
+    title.append(" ", badge);
+    heading.append(title);
+    if (allowed && item.enabled && d.session.python && ["idle", "healthy", "degraded"].includes(health.state)) {
+      const reload = confirmation(uiText("重载插件", "Reload plugin"), uiText(
+        "重载会检查当前安装、配置和依赖。保留插件数据和授权范围，丢弃在途结果并重新计数。历史消息不会重放。",
+        "Reloading checks the installation, settings and packages. Data and permissions stay in place. Pending results are discarded and counters restart. Messages are not replayed.",
+      ), () => {
+        if (item.health === health)
+          confirmedAction(d, "reload", {}, uiText("已重载，调用统计已重新计数。", "Plugin reloaded. Call counters restarted."));
+      }, "plugin-reload", uiText("确认重载", "Confirm reload"), "quiet");
+      heading.append(reload);
+    }
+    container.append(heading);
+    const counts = [
+      uiText("当前授权 · 最近实际调用 " + health.calls + " 次",
+        "Current authorization · " + health.calls + (health.calls === 1 ? " recent live call" : " recent live calls")),
+      uiText("失败 " + health.failures + " 次", health.failures + " failed"),
+      modelUsage(health.model_calls, health.known_tokens),
+    ];
+    container.append(el("p", counts.filter(Boolean).join(" · "), "small"));
+    const hint = {
+      unavailable: uiText("核对目录状态和可用版本。", "Check the catalog status and available versions."),
+      python: callAdvice.python,
+      dependencies: item.enabled ? callAdvice.environment
+        : uiText("准备此插件的独立依赖后再启用。", "Prepare this plugin’s packages before enabling it."),
+    }[health.state];
+    if (hint) container.append(el("p", hint, "plugin-health-issue"));
+    const last = (label, entry) =>
+      [label, date(entry.at), callName(entry), callStatus[entry.status]].join(" · ");
+    if (health.last && !failedCall(health.last))
+      container.append(el("p", last(uiText("最近调用", "Last live call"), health.last), "small"));
+    if (health.last_failure) {
+      const entry = health.last_failure;
+      const line = el("p", last(uiText("最近失败", "Last failure"), entry), "plugin-health-issue");
+      if (!hint && callAdvice[entry.status]) line.append(" ", callAdvice[entry.status]);
+      container.append(line);
+    }
+    if (health.last_preview)
+      container.append(el("p", last(uiText("最近试运行", "Last test run"), health.last_preview), "small"));
+    const card = Array.from(list.children).find((row) => row.dataset.key === item.key);
+    const line = card?.querySelector(".plugin-health-line");
+    if (line) cardHealth(line, health);
+  }
+  function activityPanel(d, allowed) {
+    const { item, session: s } = d;
+    const section = el("section", undefined, "plugin-activity");
+    const health = el("div");
+    health.id = "plugin-health";
+    d.renderHealth = (value) => renderHealth(d, health, value, allowed);
+    d.renderHealth(item.health);
+    const box = el("details");
+    box.id = "plugin-history";
+    const controls = el("div", undefined, "rowhead");
+    const filter = el("select");
+    filter.id = "plugin-history-filter";
+    filter.setAttribute("aria-label", uiText("筛选调用与管理记录", "Filter call and management history"));
+    for (const [value, label] of Object.entries({
+      all: uiText("全部记录", "All entries"), failures: uiText("仅失败", "Failures only"), ...callModes,
+    })) filter.append(new Option(label, value));
+    const refresh = button(uiText("刷新记录", "Refresh history"), () => read());
+    refresh.id = "plugin-history-refresh";
+    controls.append(filter, refresh);
+    const note = el("p", undefined, "small");
+    const state = el("p", undefined, "small");
+    state.setAttribute("role", "status");
+    const lost = el("p", undefined, "feedback");
+    const rows = el("ol");
+    rows.id = "plugin-history-list";
+    rows.tabIndex = 0;
+    rows.setAttribute("aria-label", uiText("调用与管理记录，最新在前", "Call and management history, newest first"));
+    box.append(el("summary", uiText("调用与管理记录", "Call and management history")), controls, note, state, lost, rows);
+    section.append(health, box);
+    let entries = [];
+    function render() {
+      const mode = filter.value;
+      const visible = entries.filter((entry) => mode === "all" ||
+        (mode === "failures" ? failedCall(entry) : entry.mode === mode));
+      rows.replaceChildren(...visible.map(callRow));
+      rows.hidden = !visible.length;
+      message(state, visible.length ? uiText("显示 ", "Showing ") + visible.length + " / " + entries.length
+        : entries.length ? uiText("没有匹配的记录", "No matching entries") : uiText("暂无记录", "No history yet"));
+    }
+    function clear() {
+      d.historyQuery?.abort();
+      d.historyQuery = null;
+      entries = [];
+      rows.replaceChildren();
+      rows.hidden = true;
+      note.textContent = lost.textContent = state.textContent = "";
+      rows.removeAttribute("aria-busy");
+      refresh.disabled = filter.disabled = false;
+    }
+    async function read() {
+      if (detail !== d || !dialog.open || !box.open || d.review || d.historyQuery || !active(s) || s.busy) return;
+      clear();
+      const controller = new AbortController();
+      d.historyQuery = controller;
+      const valid = () => active(s) && detail === d && dialog.open && box.open &&
+        d.historyQuery === controller && !controller.signal.aborted;
+      refresh.disabled = filter.disabled = true;
+      rows.setAttribute("aria-busy", "true");
+      message(state, uiText("正在读取记录…", "Loading history…"));
+      try {
+        const response = await request(s.base + "/history", "POST",
+          { key: item.key, version_token: item.version_token }, controller.signal);
+        const data = await response.json();
+        if (!valid()) return;
+        d.renderHealth(data.health);
+        entries = data.entries;
+        note.textContent = uiText(
+          "同一来源最近 " + data.limit + " 条，含旧版本与旧授权。调用完成后的送达情况见发言记录。用量仅含插件直接请求的模型生成。",
+          "Latest " + data.limit + " entries from this source, including past versions and authorizations. Check the Reply log for delivery. Usage covers only model generation requested by this plugin.",
+        );
+        if (data.lost > 0) lost.textContent = uiText(
+          "本次启动以来，本机有 " + data.lost + " 条诊断记录未能保存。",
+          "Unsaved diagnostic entries on this host since startup · " + data.lost,
+        );
+        render();
+      } catch (error) {
+        if (valid() && !stale(error)) message(state, uiError(error.message), true);
+      } finally {
+        if (valid()) {
+          d.historyQuery = null;
+          rows.removeAttribute("aria-busy");
+          refresh.disabled = filter.disabled = false;
+        }
+      }
+    }
+    filter.onchange = render;
+    box.ontoggle = () => box.open ? read() : clear();
+    d.stopHistory = () => {
+      clear();
+      box.open = false;
+    };
+    return section;
   }
   function observerStats(c, records) {
     const record = records?.find((r) => r.kind === c.kind && r.name === c.name);
@@ -1353,7 +1608,7 @@
       return keep?.checked ? { data_policy: "keep" } : null;
     };
   }
-  function confirmedDataAction(d, action, fields, success) {
+  function confirmedAction(d, action, fields, success) {
     if (detail !== d || !dialog.open || d.review || d.session.busy || !active(d.session)) return;
     const { key, version_token } = d.item;
     return write(d.session, "manage", { key, version_token, action, confirm: true, ...fields }, success);
@@ -1366,7 +1621,7 @@
       clearControl(uiText("清空数据并停用", "Clear data and disable"), uiText(
         "确认停用此插件并永久清空它在所有会话中保存的数据？",
         "Disable this plugin and permanently clear its stored data for every chat?",
-      ), () => confirmedDataAction(d, "clear_data", {}, uiText("已清空插件数据并停用。", "Data cleared and plugin disabled.")),
+      ), () => confirmedAction(d, "clear_data", {}, uiText("已清空插件数据并停用。", "Data cleared and plugin disabled.")),
       "plugin-clear-data"));
     return section;
   }
@@ -1383,7 +1638,7 @@
       const selected = choices.findIndex((choice) => choice.checked);
       if (selected < 0 || restore.disabled) return;
       const archive = d.item.restorable[selected];
-      confirmedDataAction(d, "install", { data_policy: "restore", restore_token: archive.token },
+      confirmedAction(d, "install", { data_policy: "restore", restore_token: archive.token },
         uiText("已安装并恢复插件数据。请核对权限后启用。", "Plugin installed and data restored. Review permissions before enabling."));
     });
     restore.id = "plugin-restore";
@@ -1592,6 +1847,7 @@
     const expected = rollback ? item.rollback_version : item.update_version;
     const download = !rollback && remoteUpdate(item);
     d.stopDebug?.();
+    d.stopHistory?.();
     discardReview(d);
     message(feedback, "");
     const target = { key: item.key, version_token: item.version_token };
@@ -1719,7 +1975,7 @@
       if (prompt.hidden) return;
       const policy = readPolicy();
       if (!policy) return;
-      confirmedDataAction(d, "remove", policy, policy.data_policy === "keep"
+      confirmedAction(d, "remove", policy, policy.data_policy === "keep"
         ? uiText("已卸载。可在“已保留的数据”中查看记录。", "Uninstalled. Find the saved copy under Retained data.")
         : uiText("已卸载。", "Uninstalled."));
     }, "plugin-danger");
@@ -2278,8 +2534,9 @@
     body.append(
       heading,
       el("p", item.publication?.notes?.[uiLocale()] || item.description || uiText("暂无说明", "No description")),
-      metadata(item),
     );
+    if (item.installed || item.has_history) body.append(activityPanel(d, allowed));
+    body.append(metadata(item));
     if (item.source === "aionema" && (item.publication || item.update_publication || item.releases?.length))
       body.append(publications(item));
     if (item.development) {
@@ -2510,6 +2767,7 @@
     const interrupted = list.inert;
     stopSearch(s);
     detail?.stopDebug?.();
+    detail?.stopHistory?.();
     if (detail?.allowIndex) {
       detail.allowIndex.checked = false;
       const prepare = $("plugin-prepare");
@@ -2528,6 +2786,7 @@
       operation === "registry" ? uiText("正在同步恒宇目录…", "Syncing the Aionema catalog…")
         : operation === "refresh" ? uiText("正在同步 MaiBot 目录信息…", "Syncing the MaiBot catalog…")
         : body.action === "pin" ? uiText("正在读取默认分支的提交号…", "Reading the default branch commit…")
+        : body.action === "reload" ? uiText("正在检查安装、配置和依赖…", "Checking the installation, settings and dependencies…")
         : body.action === "prepare" ? uiText("正在准备独立依赖，最长 120 秒…", "Preparing private packages. This can take up to 120 seconds…")
         : uiText("正在处理…", "Working…"),
     );

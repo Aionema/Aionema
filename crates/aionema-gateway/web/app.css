@@ -1415,6 +1415,7 @@ dialog::backdrop {
   user-select: all;
 }
 #plugins-retained summary,
+#plugin-history summary,
 .plugin-release-history summary,
 .plugin-review summary {
   padding-block: 10px;
@@ -1424,6 +1425,7 @@ dialog::backdrop {
   font-weight: 600;
 }
 #plugins-retained summary:focus-visible,
+#plugin-history summary:focus-visible,
 .plugin-release-history summary:focus-visible,
 .plugin-review summary:focus-visible {
   outline: 3px solid var(--action);
@@ -1453,7 +1455,7 @@ dialog::backdrop {
 .plugin-data-options p {
   margin: 4px 0 10px;
 }
-.plugin-clear-control {
+.plugin-confirmation {
   min-width: 0;
 }
 .plugin-clear-control p {
@@ -1491,6 +1493,51 @@ dialog::backdrop {
 }
 #plugin-restore {
   margin-top: 10px;
+}
+.plugin-activity {
+  font-size: 14px;
+}
+.plugin-activity p {
+  margin: 5px 0;
+}
+.plugin-health-issue {
+  color: var(--danger);
+}
+.plugin-badge.plugin-health-issue {
+  background: var(--notice);
+  color: var(--notice-ink);
+}
+#plugin-health h3 .plugin-badge {
+  display: inline-block;
+  vertical-align: middle;
+}
+#plugin-health .plugin-confirmation p {
+  margin-bottom: 10px;
+}
+#plugin-history {
+  border-bottom: 1px solid var(--line);
+}
+#plugin-history-filter {
+  width: auto;
+  max-width: 100%;
+}
+#plugin-history-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-block-size: min(52svh, 32rem);
+  overflow: auto;
+}
+#plugin-history-list li {
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+#plugin-dialog #plugin-history-list .rowhead {
+  gap: 4px 10px;
+}
+#plugin-history-list strong {
+  flex: 1 1 12em;
 }
 .plugin-review h4,
 .plugin-review p {

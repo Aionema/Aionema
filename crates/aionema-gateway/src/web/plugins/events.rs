@@ -42,6 +42,8 @@ impl Notice {
 }
 
 pub(super) struct Listener {
+    pub key: String,
+    pub version: String,
     pub plugin: String,
     pub generation: String,
     pub name: String,
@@ -49,6 +51,7 @@ pub(super) struct Listener {
 }
 
 struct Job {
+    room: String,
     life: LifeId,
     source: String,
     revision: i64,
@@ -101,12 +104,15 @@ impl Batch {
         if state.birth().life_id != life || !state.allows_chat_hooks(id) {
             return;
         }
+        let Some(event) = state.event(id) else { return };
+        let room = diagnostics::room(&life.to_string(), &event.scope);
         let kind = if status.is_some() { DELIVERY } else { OBSERVED };
         for listener in listeners {
             if listener.delivered_only && status != Some("delivered") {
                 continue;
             }
             let job = Job {
+                room: room.clone(),
                 life,
                 source: id.to_owned(),
                 revision,
@@ -215,6 +221,10 @@ impl Observers {
         counters.last_status = job.status;
     }
 
+    fn dropped(&self, app: &App, job: &Job) {
+        self.record(job, ResultKind::Dropped);
+        app.plugins.log.record(Some(job.record()), Status::Dropped);
+    }
     fn push(&self, app: &App, job: Job) {
         let sender = self.queue.get_or_init(|| {
             let (send, recv) = mpsc::sync_channel(BACKLOG);
@@ -230,26 +240,42 @@ impl Observers {
             if let Err(mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) =
                 sender.try_send(job)
             {
-                self.record(&job, ResultKind::Dropped);
+                self.dropped(app, &job);
             }
         } else {
-            self.record(&job, ResultKind::Dropped);
+            self.dropped(app, &job);
         }
+    }
+}
+
+impl Job {
+    fn record(&self) -> Record {
+        Record::subscriber(
+            &self.life.to_string(),
+            &self.listener,
+            self.kind,
+            &self.room,
+        )
     }
 }
 
 fn worker(host: Weak<Host>, data: PathBuf, recv: mpsc::Receiver<Job>) {
     for job in recv {
         let Some(host) = host.upgrade() else { break };
-        let result = observe(&host, &data, &job).unwrap_or(ResultKind::Failed);
+        let record = job.record();
+        let (result, status) = match observe(&host, &data, &job) {
+            Ok(ResultKind::Completed) => (ResultKind::Completed, Status::Ok),
+            Ok(ResultKind::Dropped) => (ResultKind::Dropped, Status::Stale),
+            Ok(ResultKind::Failed) => (ResultKind::Failed, Status::Failed),
+            Err(error) => (ResultKind::Failed, Status::from_error(&error)),
+        };
+        host.log.record(Some(record), status);
         host.observers.record(&job, result);
     }
 }
 
 fn observe(host: &Host, data: &Path, job: &Job) -> Result<ResultKind, HostError> {
-    let python = host
-        .python()
-        .ok_or(HostError::Bad("订阅需要 Python 3.10 或更新版本。"))?;
+    let python = host.python().ok_or(HostError::Bad(NO_PYTHON))?;
     let db = Ledger::open_read_only(life_path(data))?;
     let mut settings = config::Settings::open(&config::Settings::path(data))?;
     let listener = &job.listener;

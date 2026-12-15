@@ -45,6 +45,14 @@ fn review_request(item: &Value) -> Value {
     json!({"key":item["key"],"version_token":item["version_token"]})
 }
 
+fn diagnostics(host: &Host, item: &Value) -> Value {
+    host.post("/api/plugins/history", review_request(item))
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap()
+}
+
 fn review(host: &Host, item: &Value) -> Value {
     host.post("/api/plugins/review", review_request(item))
         .error_for_status()
@@ -134,6 +142,11 @@ fn owner_can_import_and_install_without_python_but_cannot_bypass_authorization()
             .unwrap(),
     );
     assert_eq!(host.get(LIST).status(), 403);
+    assert_eq!(
+        host.post("/api/plugins/history", review_request(item))
+            .status(),
+        403
+    );
     assert_eq!(
         host.post("/api/plugins/review", review_request(item))
             .status(),
@@ -499,4 +512,60 @@ fn subscriptions_follow_committed_messages_and_receipt_changes_only() {
     );
     host.send(&room, "next", "Hello", None);
     wait_observers(&host, 1, 1);
+}
+
+#[test]
+fn reloading_a_plugin_preserves_data_and_starts_a_new_health_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let data = listing(&host);
+    if data["python"] != true {
+        return;
+    }
+    let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_string();
+    let installed = change(&host, &data["items"][0], "install");
+    assert_eq!(installed["health"]["state"], "disabled");
+    let enabled = change(&host, &installed, "enable");
+    assert_eq!(enabled["health"]["state"], "idle");
+    let greet = |host: &Host, id: &str| {
+        host.send(&room, id, "/starlight Vesper", None)["decision"]["reply"].clone()
+    };
+    assert_eq!(greet(&host, "one"), "你好，Vesper！ ✦ 1");
+    let current = diagnostics(&host, &enabled);
+    assert_eq!(current["health"]["state"], "healthy");
+    assert_eq!(current["entries"][0]["kind"], "command");
+    assert_eq!(current["entries"][0]["room"].as_str().unwrap().len(), 12);
+    let mut unconfirmed = action(&enabled, "reload");
+    unconfirmed["confirm"] = json!(false);
+    assert!(host.post(MANAGE, unconfirmed).status().is_client_error());
+    let new = change(&host, &enabled, "reload");
+    assert_eq!(new["enabled"], true);
+    assert_eq!(new["health"]["calls"], 0);
+    assert_eq!(new["storage"]["rooms"], 1);
+    assert_eq!(host.post(INVOKE, count(&enabled)).status(), 409);
+    assert_eq!(greet(&host, "one"), "你好，Vesper！ ✦ 1");
+    assert_eq!(greet(&host, "two"), "你好，Vesper！ ✦ 2");
+    drop(host);
+    let host = Host::start(dir.path());
+    let info = diagnostics(&host, &new);
+    assert_eq!(info["health"]["calls"], 1);
+    assert_eq!(info["entries"][1]["kind"], "reload");
+    assert_eq!(info["lost"], 0);
+    for hidden in [
+        "Vesper",
+        "Star count updated",
+        "你好",
+        room.as_str(),
+        "generation",
+        "config",
+    ] {
+        assert!(!info.to_string().contains(hidden));
+    }
+    let mut remove = action(&new, "remove");
+    remove["data_policy"] = json!("clear");
+    assert_eq!(host.post(MANAGE, remove).status(), 204);
+    let absent = listing(&host)["items"][0].clone();
+    assert!(absent["health"].is_null());
+    assert_eq!(absent["has_history"], true);
+    assert_eq!(diagnostics(&host, &absent)["entries"][0]["kind"], "remove");
 }

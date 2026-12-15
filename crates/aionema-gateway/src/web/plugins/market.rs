@@ -57,6 +57,9 @@ pub(super) struct Install {
     source: String,
 }
 impl Install {
+    pub(super) fn key(&self) -> String {
+        key(&self.source, self.id())
+    }
     pub fn package(&self) -> &Package {
         &self.current.package
     }
@@ -185,7 +188,8 @@ pub(super) fn subscribers(
 ) -> Result<Vec<events::Listener>, HostError> {
     let mut stmt = c.prepare(
         "SELECT plugin,json_extract(record,'$.generation'),json_extract(entry.value,'$.name'),
-         coalesce(json_extract(entry.value,'$.delivered_only'),0)
+         coalesce(json_extract(entry.value,'$.delivered_only'),0),
+         json_extract(record,'$.source'),json_extract(record,'$.current.package.manifest.version')
          FROM plugin_installs,json_each(record,'$.current.package.manifest.components') AS entry
          WHERE life=?1 AND json_extract(record,'$.enabled')=1
          AND json_extract(entry.value,'$.kind')=?2 ORDER BY plugin,entry.key",
@@ -193,6 +197,8 @@ pub(super) fn subscribers(
     let rows = stmt.query_map(params![life, kind], |r| {
         Ok(events::Listener {
             plugin: r.get(0)?,
+            key: key(&r.get::<_, String>(4)?, &r.get::<_, String>(0)?),
+            version: r.get(5)?,
             generation: r.get(1)?,
             name: r.get(2)?,
             delivered_only: r.get(3)?,
@@ -262,6 +268,7 @@ pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), Hos
             installed.enabled = false;
             installed.generation = uuid::Uuid::new_v4().to_string();
             save(c, &life, &installed)?;
+            Record::action(&life, &installed, "withdraw").save(c, Status::Revoked)?;
         }
     }
     // A withdrawn or rewritten listing cannot silently regain a pin if
@@ -313,6 +320,7 @@ pub(super) fn refresh_registry(c: &Connection, new: &registry::Snapshot) -> Resu
             item.enabled = false;
             item.generation = uuid::Uuid::new_v4().to_string();
             save(c, &life, &item)?;
+            Record::action(&life, &item, "withdraw").save(c, Status::Revoked)?;
         }
     }
     Ok(())
@@ -587,6 +595,17 @@ impl Listing {
                                 && e.commit != p.commit
                         })
                 }))
+    }
+
+    fn report(&self, c: &Connection, life: &str, python: bool) -> Result<Value, HostError> {
+        diagnostics::report(
+            c,
+            life,
+            &self.key(),
+            self.installed.as_ref(),
+            matches!(self.status.as_str(), "compatible" | "inspected"),
+            python,
+        )
     }
 
     fn upgrade(&self) -> bool {
@@ -983,6 +1002,10 @@ pub(super) fn search(
         .take(PAGE)
         .map(|i| {
             let mut view = i.view(life, observers, source)?;
+            let mut report = i.report(c, life, python)?;
+            view["health"] = report["health"].take();
+            view["has_history"] =
+                json!(report["entries"].as_array().is_some_and(|e| !e.is_empty()));
             view["storage"] = json!(
                 i.installed
                     .as_ref()
@@ -996,6 +1019,18 @@ pub(super) fn search(
         json!({"registry":list.registry,"retained":inventory.retained(None),"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,
         "refreshed_at":list.refreshed,"python":python}),
     )
+}
+
+pub(super) fn history(
+    c: &Connection,
+    life: &str,
+    key: &str,
+    token: &str,
+    python: bool,
+) -> Result<Value, HostError> {
+    Market::load(c, life)?
+        .locate(life, key, token)?
+        .report(c, life, python)
 }
 
 pub(super) fn preview_candidate(
@@ -1099,6 +1134,23 @@ pub(super) fn checked_change(
     )?;
     changes["storage"] = json!(inventory.summary(&old, Some((&package, origin.as_ref()))));
     Ok((package, changes))
+}
+
+pub(super) fn attempt(
+    c: &Connection,
+    life: &str,
+    data: &Manage,
+) -> Result<Option<Record>, HostError> {
+    match data.action.as_str() {
+        "reload" | "prepare" | "enable" => {
+            let item = Market::load(c, life)?.locate(life, &data.key, &data.version_token)?;
+            Ok(item
+                .installed
+                .as_ref()
+                .map(|install| Record::action(life, install, &data.action)))
+        }
+        _ => Ok(None),
+    }
 }
 
 pub(super) fn for_dependencies(
@@ -1231,6 +1283,7 @@ pub(super) fn manage(
                 params![life, id],
             )?;
             if let Some(item) = row.installed.take() {
+                Record::action(life, &item, "remove").save(c, Status::Ok)?;
                 retired.extend(item.current.environment);
                 retired.extend(item.previous.and_then(|r| r.environment));
             }
@@ -1249,6 +1302,12 @@ pub(super) fn manage(
                     host.environments
                         .verify(&item, host.python().ok_or(dependencies::MISSING)?)?;
                     item.enabled = true;
+                }
+                "reload" if m.confirm && item.enabled && m.config.is_none() => {
+                    // Workers are per invocation. Verify the exact files and
+                    // rotate the grant so no previous callback can commit.
+                    host.environments
+                        .verify(&item, host.python().ok_or(HostError::Bad(NO_PYTHON))?)?;
                 }
                 "disable" if item.enabled => item.enabled = false,
                 "clear_data" if m.confirm && m.config.is_none() => {
@@ -1302,5 +1361,11 @@ pub(super) fn manage(
     install.generation = uuid::Uuid::new_v4().to_string();
     install.check()?;
     save(c, life, &install)?;
+    let kind = if m.restore_token.is_some() {
+        "restore"
+    } else {
+        m.action.as_str()
+    };
+    Record::action(life, &install, kind).save(c, Status::Ok)?;
     Ok((id, retired))
 }

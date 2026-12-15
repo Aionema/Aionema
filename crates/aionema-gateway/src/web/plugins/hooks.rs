@@ -25,6 +25,7 @@ struct Chain<'a> {
     app: &'a App,
     life: aionema_life::LifeId,
     id: &'a str,
+    scope: &'a Scope,
     generation: String,
     items: Vec<Install>,
     shared: OnceCell<Vec<String>>,
@@ -69,6 +70,39 @@ impl Chain<'_> {
         })
     }
 
+    fn run(
+        &self,
+        revision: i64,
+        owner: &Install,
+        storage: &runner::Storage,
+        call: runner::Invocation<'_>,
+    ) -> Result<runner::Outcome, HostError> {
+        let record = Record::component(
+            &self.life.to_string(),
+            owner,
+            Some(self.scope),
+            call.kind,
+            call.name,
+        );
+        let tool = call.kind == "tool";
+        let result = self
+            .app
+            .plugins
+            .execute(owner, storage, call)
+            .and_then(|output| {
+                self.check(revision)?;
+                if tool && output.text.trim().is_empty() {
+                    return Err(runner::INVALID);
+                }
+                Ok(output)
+            });
+        self.app
+            .plugins
+            .log
+            .record(record, Status::outcome(&result));
+        result
+    }
+
     fn invoke(
         &self,
         revision: i64,
@@ -79,7 +113,8 @@ impl Chain<'_> {
         group_id: Option<&str>,
     ) -> Result<runner::Outcome, HostError> {
         self.check(revision)?;
-        self.app.plugins.execute(
+        self.run(
+            revision,
             owner,
             &runner::Storage::new(),
             runner::Invocation {
@@ -310,9 +345,8 @@ impl<M: Model> Model for Planner<'_, M> {
         self.chain.check(revision).map_err(|_| ToolStatus::Stale)?;
         let out = self
             .chain
-            .app
-            .plugins
-            .execute(
+            .run(
+                revision,
                 owner,
                 &storage,
                 runner::Invocation {
@@ -327,11 +361,10 @@ impl<M: Model> Model for Planner<'_, M> {
                     event: None,
                 },
             )
-            .map_err(|_| ToolStatus::Failed)?;
-        self.chain.check(revision).map_err(|_| ToolStatus::Stale)?;
-        if out.text.trim().is_empty() {
-            return Err(ToolStatus::Failed);
-        }
+            .map_err(|error| match error {
+                HostError::Store(StoreError::Stale) => ToolStatus::Stale,
+                _ => ToolStatus::Failed,
+            })?;
         let evidence = ToolEvidence {
             plugin: tool.plugin.clone(),
             name: tool.name.clone(),
@@ -442,6 +475,7 @@ pub(in crate::web) fn decide(
     if let Some(generation) = generation(&items) {
         let chain = Chain {
             app,
+            scope: &snap.event(id).ok_or(StoreError::Stale)?.scope,
             id,
             life,
             items,

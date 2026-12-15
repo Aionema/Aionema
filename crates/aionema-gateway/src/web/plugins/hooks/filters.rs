@@ -24,7 +24,8 @@ impl Chain<'_> {
             }
             let view: Vec<_> = kept.iter().map(|&i| candidates[i].clone()).collect();
             self.check(revision)?;
-            let response = self.app.plugins.execute(
+            let response = self.run(
+                revision,
                 owner,
                 &runner::Storage::new(),
                 runner::Invocation {

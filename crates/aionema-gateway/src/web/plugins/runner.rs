@@ -22,11 +22,12 @@ with os.fdopen(os.dup(1),'wb') as pipe,open(os.devnull,'wb') as sink:
     import plugin
     plugin.plugin.serve(pipe)
 "#;
-const TIMEOUT_MESSAGE: &str = "插件执行超时，结果未提交。";
+pub(super) const TIMEOUT_MESSAGE: &str = "插件执行超时，结果未提交。";
 const TIMEOUT: HostError = HostError::Bad(TIMEOUT_MESSAGE);
 const FAILURE: HostError =
     HostError::Bad("插件运行失败。请检查 Python 版本、插件入口、声明的能力与配置。");
-const INVALID: HostError = HostError::Bad("插件返回的内容超出授权或格式不正确，已拒绝结果。");
+pub(super) const INVALID: HostError =
+    HostError::Bad("插件返回的内容超出授权或格式不正确，已拒绝结果。");
 pub(super) const INVALID_ARGUMENTS: HostError =
     HostError::Bad("工具参数必须是符合清单的 JSON 对象。");
 pub(super) type Storage = std::collections::BTreeMap<String, String>;

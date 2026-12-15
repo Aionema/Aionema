@@ -3,6 +3,8 @@
 mod catalog;
 mod compat;
 mod dependencies;
+mod diagnostics;
+use diagnostics::{Record, Status};
 mod events;
 pub(super) use events::{Batch, delivery};
 mod hooks;
@@ -21,7 +23,11 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+const BUSY: &str = "本机插件正在运行，请稍后再试。";
+const NO_PYTHON: &str = "运行插件需要 Python 3.10 或更新版本。";
+
 pub(super) struct Host {
+    log: diagnostics::Log,
     environments: dependencies::Manager,
     observers: events::Observers,
     reviews: review::Reviews,
@@ -32,6 +38,7 @@ pub(super) struct Host {
 impl Host {
     pub(super) fn new(data: &Path) -> Self {
         Self {
+            log: diagnostics::Log::new(data),
             environments: dependencies::Manager::new(data),
             observers: Default::default(),
             reviews: Default::default(),
@@ -53,10 +60,8 @@ impl Host {
         let _slot = self
             .executing
             .try_lock()
-            .map_err(|_| HostError::Bad("本机插件正在运行，请稍后再试。"))?;
-        let python = self
-            .python()
-            .ok_or(HostError::Bad("运行插件需要 Python 3.10 或更新版本。"))?;
+            .map_err(|_| HostError::Bad(BUSY))?;
+        let python = self.python().ok_or(HostError::Bad(NO_PYTHON))?;
         runner::run(
             python,
             self.environments.verify(installed, python)?.as_deref(),
@@ -228,50 +233,63 @@ async fn manage(
             Some(owner(&app, &who, |_, _, life| {
                 app.plugins.reviews.take(&who.login, life, &data)
             })?)
-        } else {
+        } else if data.action == "install" {
             let download = owner(&app, &who, |c, _, key| {
                 market::requested_release(c, key, &data)
             })?;
             download.map(|r| r.load(app.plugins.python())).transpose()?
-        };
-        // Download and resolve before the final compare-and-swap. No
-        // settings transaction is held while the installer runs.
-        let staged = if data.action == "prepare" {
-            let package = owner(&app, &who, |c, _, key| {
-                market::for_dependencies(c, key, &data)
-            })?;
-            let python = app
-                .plugins
-                .python()
-                .ok_or(HostError::Bad("运行插件需要 Python 3.10 或更新版本。"))?;
-            Some(app.plugins.environments.stage(
-                &package,
-                python,
-                data.dependency_source.ok_or(HostError::Forbidden)?,
-            )?)
         } else {
             None
         };
-        let retired = owner(&app, &who, |c, db, key| {
-            if data.action == "enable" && db.snapshot()?.lifecycle() != Lifecycle::Active {
-                return Err(HostError::Forbidden);
+        // Download and resolve before the final compare-and-swap. No
+        // settings transaction is held while the installer runs.
+        let attempt = if matches!(data.action.as_str(), "reload" | "prepare" | "enable") {
+            owner(&app, &who, |c, _, life| market::attempt(c, life, &data))?
+        } else {
+            None
+        };
+        let result = (|| -> Result<(), HostError> {
+            let staged = if data.action == "prepare" {
+                let package = owner(&app, &who, |c, _, key| {
+                    market::for_dependencies(c, key, &data)
+                })?;
+                let python = app.plugins.python().ok_or(HostError::Bad(NO_PYTHON))?;
+                Some(app.plugins.environments.stage(
+                    &package,
+                    python,
+                    data.dependency_source.ok_or(HostError::Forbidden)?,
+                )?)
+            } else {
+                None
+            };
+            let retired = owner(&app, &who, |c, db, key| {
+                if matches!(data.action.as_str(), "enable" | "reload")
+                    && db.snapshot()?.lifecycle() != Lifecycle::Active
+                {
+                    return Err(HostError::Forbidden);
+                }
+                let inventory = market::storage::Inventory::read(c, db, key)?;
+                let (_, retired) = market::manage(
+                    c,
+                    key,
+                    data,
+                    fetched,
+                    &app.plugins,
+                    staged.as_ref().map(|s| s.record.clone()),
+                    &inventory,
+                )?;
+                Ok(retired)
+            })?;
+            if let Some(staged) = staged {
+                staged.commit();
             }
-            let inventory = market::storage::Inventory::read(c, db, key)?;
-            let (_, retired) = market::manage(
-                c,
-                key,
-                data,
-                fetched,
-                &app.plugins,
-                staged.as_ref().map(|s| s.record.clone()),
-                &inventory,
-            )?;
-            Ok(retired)
-        })?;
-        if let Some(staged) = staged {
-            staged.commit();
+            app.plugins.environments.cleanup(retired);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            app.plugins.log.record(attempt, Status::from_error(&error));
+            return Err(error);
         }
-        app.plugins.environments.cleanup(retired);
         finish_cleanup(&app)
     })
     .await
@@ -313,10 +331,10 @@ async fn invoke(
                 if db.snapshot()?.lifecycle() != Lifecycle::Active {
                     return Err(HostError::Forbidden);
                 }
-                market::for_debug(c, key, &data.key, &data.version_token)
+                Ok((key.to_owned(),market::for_debug(c, key, &data.key, &data.version_token)?))
             })
         };
-        let install = prepare()?;
+        let (life,install) = prepare()?;
         let storage = runner::Storage::new();
         let arguments = if install
             .package()
@@ -410,6 +428,7 @@ async fn invoke(
                 Ok(ServiceResult::History(messages))
             }
         };
+        let record=Record::component(&life,&install,None,&data.kind,&data.name);
         let out = app.plugins.execute(
             &install,
             &storage,
@@ -435,11 +454,15 @@ async fn invoke(
                 group_id: None,
                 event: event.as_ref(),
             },
-        )?;
-        let fresh = prepare()?;
-        if fresh.generation != install.generation {
-            return Err(StoreError::Stale.into());
-        }
+        ).and_then(|out|{
+            let (_,fresh) = prepare()?;
+            if fresh.generation != install.generation {
+                return Err(StoreError::Stale.into());
+            }
+            Ok(out)
+        });
+        app.plugins.log.record(record,Status::outcome(&out));
+        let out=out?;
         // Interactive trials leave storage and the outbound queue unchanged.
         let mut preview=json!({"text":out.text,"logs":out.logs,"blocked":out.blocked,"omit":out.omit});
         if let Some(image)=out.image {
@@ -538,34 +561,49 @@ pub(super) fn plan(
             &mut claim, target, model, params, &WallClock, current,
         )?))
     };
-    let result = app.plugins.execute(
-        &item,
-        &storage,
-        runner::Invocation {
-            services: Some(runner::Services {
-                model: pin.as_ref().map(|p| p.model.as_str()),
-                call: &mut dispatch,
-            }),
-            candidates: None,
-            kind: "command",
-            name,
-            text: &text,
-            arguments: None,
-            roles: &[],
-            group_id: None,
-            event: None,
-        },
-    )?;
-    app.settings()?.with_plugin_host(|c| {
-        check(c)?;
-        Ok(db.commit_plugin_output(
-            claim,
-            result.text,
-            result.storage,
-            result.image.map(|i| i.payload),
-            &WallClock,
-        )?)
-    })
+    let mut record = Record::component(&key, &item, Some(scope), "command", name);
+    let result = app
+        .plugins
+        .execute(
+            &item,
+            &storage,
+            runner::Invocation {
+                services: Some(runner::Services {
+                    model: pin.as_ref().map(|p| p.model.as_str()),
+                    call: &mut dispatch,
+                }),
+                candidates: None,
+                kind: "command",
+                name,
+                text: &text,
+                arguments: None,
+                roles: &[],
+                group_id: None,
+                event: None,
+            },
+        )
+        .and_then(|result| {
+            app.settings()?.with_plugin_host(|c| {
+                check(c)?;
+                Ok(db.commit_plugin_output(
+                    claim,
+                    result.text,
+                    result.storage,
+                    result.image.map(|i| i.payload),
+                    &WallClock,
+                )?)
+            })
+        });
+    if service {
+        if let Some(rec) = record.as_mut() {
+            rec.meter(db, id, item.id());
+        }
+    }
+    let status = result
+        .as_ref()
+        .map_or_else(Status::from_error, |_| Status::Ok);
+    app.plugins.log.record(record, status);
+    result
 }
 
 pub(super) fn suppressed(c: &Connection, db: &mut Ledger, id: &str) -> Result<bool, HostError> {
@@ -598,6 +636,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/plugins/import", post(import))
         .route("/api/plugins/review", post(review::inspect))
         .route("/api/plugins/manage", post(manage))
+        .route("/api/plugins/history", post(diagnostics::history))
         .route("/api/plugins/data/clear", post(discard))
         .route("/api/plugins/invoke", post(invoke))
         .layer(DefaultBodyLimit::max(512 * 1024))

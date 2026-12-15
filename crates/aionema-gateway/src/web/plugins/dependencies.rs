@@ -15,9 +15,10 @@ const INSTALL: &str = include_str!(concat!(
     "/python/dependencies.py"
 ));
 pub(super) const MISSING: HostError = HostError::Bad("请先在插件详情中准备独立依赖。");
-const INVALID: HostError = HostError::Bad("插件依赖环境缺失或校验失败。请停用后重新准备。");
-const LIMIT: HostError = HostError::Bad("依赖环境超过 256 MiB 或 30000 个文件。");
-const FAILURE: HostError =
+pub(super) const INVALID: HostError =
+    HostError::Bad("插件依赖环境缺失或校验失败。请停用后重新准备。");
+pub(super) const LIMIT: HostError = HostError::Bad("依赖环境超过 256 MiB 或 30000 个文件。");
+pub(super) const FAILURE: HostError =
     HostError::Bad("无法准备插件依赖。请核对 Python 版本、包名和可用的 wheel。");
 pub(super) const BAD_SPEC: HostError =
     HostError::Bad("请使用不重复的 Python 包名和版本范围，最多 16 个依赖。");
