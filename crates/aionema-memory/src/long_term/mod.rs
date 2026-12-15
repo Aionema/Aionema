@@ -8,6 +8,7 @@ pub mod episode;
 pub mod graph;
 pub mod policy;
 mod recall;
+pub mod temporal;
 pub use recall::*;
 
 pub const CONTRACT: u16 = 1;

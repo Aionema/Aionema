@@ -378,3 +378,157 @@ fn credentials_are_never_kept_in_the_public_field_and_reassignment_retires_notes
     assert_eq!(notes(dir.path()), 0);
     assert!(!accepted(h.get(&path)).to_string().contains(NOTE));
 }
+
+#[test]
+fn active_memory_reads_show_approved_results_and_only_acknowledged_tickets() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let info = h.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    let other = accepted(h.post("/api/rooms", json!({"conversation":"Other","direct":true})));
+    h.send(
+        room,
+        "old",
+        "The observatory stores the amber notebook in the east cabinet.",
+        None,
+    );
+    h.send(
+        other["id"].as_str().unwrap(),
+        "other",
+        "Only this private room uses the amber notebook for private recipes.",
+        None,
+    );
+    let svc = bindings::Endpoint::scripted(
+        "memory",
+        vec![],
+        vec![
+            json!({"choice":"memory","operation":"memory.search","arguments":{"query":"amber notebook","limit":2}}),
+            json!(format!(
+                "```json\n{}\n```",
+                json!({"choice":"reply","text":"The east cabinet.","memory_citations":[1,99]})
+            )),
+        ],
+    );
+    svc.install(&h, "memory");
+    bindings::activate_initial(&h, room, "memory");
+    let path = format!("/api/rooms/{room}/options");
+    let opts = accepted(h.get(&path));
+    accepted(h.post(&path,json!({"life":info["life"],"version":opts["version"],"source_version":opts["source_version"],
+        "options":{"history_limit":0}})));
+    let response = h.send(room, "lookup", "Could you check our earlier notes?", None);
+    assert_eq!(svc.count(), 2, "{response}");
+    let payload = svc.last_chat_context();
+    let body = payload["chat"].to_string();
+    assert!(body.contains("east cabinet"), "{body}");
+    for forbidden in [
+        "private recipes",
+        "index_generation",
+        "native/",
+        "memory_tools",
+        "@memory",
+        "personality_delta",
+    ] {
+        assert!(!body.contains(forbidden), "{forbidden}: {body}");
+    }
+    assert_eq!(response["decision"]["reply"], "The east cabinet.");
+    let details = accepted(h.get(&trace(room, "lookup")));
+    let reads = details["recall"].as_array().unwrap();
+    assert_eq!(reads.len(), 2, "{details}");
+    let selected = reads[1]["candidates"].as_array().unwrap();
+    assert_eq!(
+        selected
+            .iter()
+            .filter(|v| v["cited"] == true && v["injected"] == true)
+            .count(),
+        1
+    );
+    assert!(
+        details["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["component"] == "memory.search")
+    );
+    assert!(!details.to_string().contains("private recipes"));
+}
+
+#[test]
+fn automatic_recall_crosses_only_the_approved_room_and_survives_a_silent_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let info = h.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    h.send(room, "profile", "我住在乌得勒支", None);
+    h.send(
+        room,
+        "flight",
+        "The night crew puts the amber notebook in the east cabinet.",
+        None,
+    );
+    let path = format!("/api/rooms/{room}/options");
+    let opts = accepted(h.get(&path));
+    accepted(h.post(&path,json!({"life":info["life"],"version":opts["version"],"source_version":opts["source_version"],
+        "options":{"history_limit":0}})));
+    let svc = bindings::Endpoint::scripted(
+        "memory",
+        vec![],
+        vec![
+            json!({"choice":"silence"}),
+            json!({"choice":"reply","text":"Hello"}),
+            json!({"choice":"silence"}),
+        ],
+    );
+    svc.install(&h, "memory");
+    bindings::activate_initial(&h, room, "memory");
+    h.send(
+        room,
+        "recall",
+        "Do you remember where the night crew puts the amber notebook?",
+        None,
+    );
+    let body = svc.last_chat_context();
+    let recalled = &body["chat"]["recollections"];
+    assert!(recalled.to_string().contains("east cabinet"), "{body}");
+    for key in [
+        "record",
+        "key",
+        "id",
+        "scope",
+        "actor",
+        "partition",
+        "generation",
+        "evidence",
+        "claimant",
+    ] {
+        assert!(recalled[0].get(key).is_none());
+    }
+    assert!(body["chat"]["history"].as_array().unwrap().is_empty());
+    let details = accepted(h.get(&trace(room, "recall")));
+    assert_eq!(details["recall"][0]["mode"], "automatic");
+    assert!(
+        details["recall"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["injected"] == true)
+    );
+    assert!(!details["recall"].to_string().contains("east cabinet"));
+    h.send(room, "greeting", "Hello!", None);
+    assert_eq!(svc.count(), 2);
+    assert!(
+        svc.last_chat_context()["chat"]["learned"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        svc.last_chat_context()["chat"]
+            .get("recollections")
+            .is_none()
+    );
+    h.send(room, "refuse", "别再提我的住址了", None);
+    let declined = svc.last_chat_context();
+    assert!(!declined.to_string().contains("乌得勒支"));
+    assert!(declined["chat"].get("memory_tools").is_none());
+    assert_eq!(svc.count(), 3);
+}

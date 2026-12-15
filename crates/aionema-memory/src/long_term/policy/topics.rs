@@ -26,7 +26,7 @@ pub(super) fn cooling(last: Option<i64>, now: i64, policy: &Policy) -> bool {
     last.is_some_and(|t| t > now || now.saturating_sub(t) < cooldown)
 }
 
-fn declined(query: &str) -> bool {
+pub(in crate::long_term) fn declined(query: &str) -> bool {
     let q = query
         .to_lowercase()
         .replace('’', "'")

@@ -148,6 +148,168 @@ window.turnTrace = (() => {
     return row;
   }
 
+  // Recall queries have their own order, independent of the model and
+  // delivery steps. Only render the bounded operator projection.
+  const recallModes = {
+    automatic: t("自动回忆", "Automatic recall"), tool: t("主动查询", "Tool query"),
+  };
+  const recallTriggers = {
+    explicit: t("明确请求", "Direct request"), implicit: t("上下文线索", "Context cue"),
+    spontaneous: t("自发回忆", "Spontaneous recall"),
+  };
+  const recallOperations = {
+    search: t("综合检索", "Search"), timeline: t("时间线", "Timeline"),
+    episode: t("经历", "Episode"), person: t("人物", "Person"),
+    relations: t("关系", "Relationships"), evidence: t("证据复核", "Evidence check"),
+    self_history: t("主体自传", "Life history"), commitments: t("承诺", "Commitments"),
+  };
+  const memoryKinds = {
+    episodic: t("情景", "Episode"), semantic: t("事实", "Fact"),
+    social: t("人物与关系", "People & relationships"), expressive: t("表达", "Expression"),
+    autobiographical: t("主体自传", "Life history"), prospective: t("目标与承诺", "Goals & commitments"),
+  };
+  const emptyReasons = {
+    no_evidence: t("没有匹配证据", "No matching evidence"),
+    budget: t("预算不足", "Insufficient budget"),
+    uncertain_identity: t("人物身份不明确", "Unclear identity"),
+    unrelated: t("相关性不足", "Low relevance"),
+    already_mentioned: t("近期已提及", "Recently mentioned"),
+    declined: t("已按要求跳过", "Skipped on request"),
+    unavailable: t("资料不可用", "Material unavailable"),
+  };
+  const exclusions = {
+    unrelated: emptyReasons.unrelated, budget: emptyReasons.budget,
+    cooling: emptyReasons.already_mentioned, unavailable: emptyReasons.unavailable,
+    withheld: t("不可披露", "Withheld"), archived: t("已冷存", "Archived"),
+    duplicate: t("与其他候选重复", "Duplicate candidate"),
+    conflict: t("冲突证据不全", "Incomplete counterevidence"),
+  };
+  const channels = [
+    t("精确", "Exact"), t("关键词", "Keyword"), t("向量", "Vector"),
+    t("情景", "Episode"), t("图谱", "Graph"), t("时间", "Time"), t("多模态", "Multimodal"),
+  ];
+  const validScore = (value) => number(value) && value <= 10000;
+  const validChannels = (values) => Array.isArray(values) && values.length === channels.length &&
+    values.every((v) => v === null || number(v));
+  function validCandidate(c) {
+    return lookup(memoryKinds, c?.kind) && typeof c.title === "string" &&
+      number(c.version) && c.version > 0 && validScore(c.base) && validScore(c.score) &&
+      Number.isSafeInteger(c.personality_delta) && Math.abs(c.personality_delta) <= 10000 &&
+      typeof c.injected === "boolean" && typeof c.cited === "boolean" &&
+      number(c.paths) && validChannels(c.ranks) &&
+      (c.excluded == null || lookup(exclusions, c.excluded));
+  }
+  function validRecall(q) {
+    return lookup(recallModes, q?.mode) && lookup(recallTriggers, q.trigger) &&
+      lookup(recallOperations, q.operation) && validScore(q.recall) &&
+      Array.isArray(q.topics) && q.topics.every((v) => typeof v === "string") &&
+      validChannels(q.channels) && Array.isArray(q.candidates) && q.candidates.every(validCandidate) &&
+      (q.empty == null || lookup(emptyReasons, q.empty)) &&
+      [q.tokens, q.filtered, q.duplicates].every(number) && Number.isFinite(q.elapsed_ms) && q.elapsed_ms >= 0;
+  }
+  function channelValues(values, ranks = false) {
+    const box = el("div", undefined, "turn-recall-metrics");
+    const title = ranks ? t("各路名次", "Rank by channel") : t("各路命中", "Hits by channel");
+    const grid = el("dl");
+    values.forEach((value, i) => {
+      const field = el("div");
+      const display = value === null ? t("未执行", "Not run") :
+        ranks && value === 0 ? t("未命中", "No hit") :
+        (ranks ? "#" : "") + format.format(value);
+      field.append(el("dt", channels[i]), el("dd", display));
+      grid.append(field);
+    });
+    box.append(el("strong", title), grid);
+    return box;
+  }
+  function disclosure(s, summary, draw, cls) {
+    const details = el("details", undefined, cls);
+    const content = el("div", undefined, "turn-recall-body");
+    details.append(summary, content);
+    details.ontoggle = () => {
+      content.replaceChildren();
+      if (!details.open || !details.isConnected || !opened.has(s)) return;
+      if (!available(s)) return collapse(s);
+      draw(content);
+    };
+    return details;
+  }
+  function candidateRow(s, item, candidates) {
+    const summary = el("summary");
+    const title = el("bdi", string(item.title) || memoryKinds[item.kind]);
+    summary.append(title);
+    const note = el("span", [
+      "v" + item.version,
+      item.injected ? t("已注入", "Injected") : t("未注入", "Not injected"),
+      item.cited ? t("已明确引用", "Explicitly cited") : t("无明确引用", "No explicit citation"),
+      lookup(exclusions, item.excluded),
+    ].filter(Boolean).join(" · "), "turn-step-meta");
+    summary.append(note);
+    const li = el("li");
+    li.append(disclosure(s, summary, (body) => {
+      const delta = item.personality_delta;
+      facts(body, [memoryKinds[item.kind], t("证据路径 ", "Evidence paths ") + format.format(item.paths)]);
+      facts(body, [
+        t("基础分 ", "Base ") + format.format(item.base),
+        t("人格增量 ", "Personality adjustment ") + (delta > 0 ? "+" : "") + format.format(delta),
+        t("排序分 ", "Final score ") + format.format(item.score),
+      ], "turn-recall-score");
+      // The visible score order can differ from selection priority. Count
+      // strictly higher scores so tied candidates share the same position.
+      const rank = (field) => 1 + candidates.filter((other) => other[field] > item[field]).length;
+      facts(body, [t("按分数排名 ", "Rank by score ") + "#" + rank("base") + " → #" + rank("score")]);
+      body.append(channelValues(item.ranks, true));
+    }, "turn-recall-candidate"));
+    return li;
+  }
+  function queryRow(s, q, i) {
+    const summary = el("summary");
+    summary.append(el("strong", (i + 1) + ". " + recallModes[q.mode] + " · " + recallOperations[q.operation]));
+    const counts = [
+      t("候选 ", "Candidates ") + format.format(q.candidates.length),
+      t("已注入 ", "Injected ") + format.format(q.candidates.filter((c) => c.injected).length),
+      t("明确引用 ", "Explicit citations ") + format.format(q.candidates.filter((c) => c.cited).length),
+    ];
+    summary.append(el("span", counts.join(" · "), "turn-step-meta"));
+    if (q.empty != null)
+      summary.append(el("span", t("未召回 · ", "No recall · ") + emptyReasons[q.empty], "turn-recall-empty"));
+    return disclosure(s, summary, (body) => {
+      facts(body, [recallTriggers[q.trigger],
+        t("触发分 ", "Recall score ") + format.format(q.recall) + " / " + format.format(10000),
+        format.format(q.elapsed_ms) + " ms"]);
+      if (q.topics.length) {
+        const topics = el("p", t("话题", "Topics"), "turn-recall-topics");
+        let prior = 0;
+        for (const topic of q.topics) {
+          const caption = topic === "current" ? t("当前消息", "Current message")
+            : topic === "prior" ? t("历史线索 ", "Earlier cue ") + ++prior : topic;
+          topics.append(el("bdi", caption));
+        }
+        body.append(topics);
+      }
+      body.append(channelValues(q.channels));
+      facts(body, [
+        t("已过滤 ", "Filtered ") + format.format(q.filtered),
+        t("已去重 ", "Duplicates removed ") + format.format(q.duplicates),
+      ]);
+      facts(body, [t("额外上下文估算 ", "Estimated extra context ") + format.format(q.tokens) + " tokens"]);
+      if (!q.candidates.length) return;
+      const list = el("ol", undefined, "turn-recall-candidates");
+      list.setAttribute("role", "list");
+      list.setAttribute("aria-label", t("候选记忆", "Candidate memories"));
+      list.append(...q.candidates.map((item) => candidateRow(s, item, q.candidates)));
+      body.append(list);
+    }, "turn-recall-query");
+  }
+  function appendRecall(s, queries) {
+    const group = el("section", undefined, "turn-recalls");
+    const heading = el("h3", t("回忆过程", "Memory recall"));
+    heading.id = s.panel.id + "-recall";
+    group.setAttribute("aria-labelledby", heading.id);
+    group.append(heading, ...queries.map((q, i) => queryRow(s, q, i)));
+    s.panel.append(group);
+  }
+
   function access(room) {
     const source = store.rooms.find((entry) => entry.id === room);
     return store.dailyReady && !store.continuity && !store.research && !$("workspace").hidden &&
@@ -224,12 +386,19 @@ window.turnTrace = (() => {
           !number(data.revision)) return collapse(s);
       if (data.state !== "available") return withhold(lookup(states, data.state) || states.revoked);
       const steps = Array.isArray(data.steps) ? data.steps.filter((step) => lookup(kinds, step?.kind)) : [];
-      if (!steps.length) return draw(t("本轮暂无可显示的步骤。", "No steps available for this turn."));
-      const timeline = el("ol", undefined, "turn-trace-list");
-      timeline.setAttribute("role", "list");
-      timeline.append(...steps.map(stepRow));
-      state.textContent = steps.length + t(" 个步骤", steps.length === 1 ? " step" : " steps");
-      s.panel.append(timeline);
+      const queries = Array.isArray(data.recall) ? data.recall.filter(validRecall) : [];
+      if (!steps.length && !queries.length)
+        return draw(t("本轮暂无可显示的步骤。", "No steps available for this turn."));
+      if (steps.length) {
+        const timeline = el("ol", undefined, "turn-trace-list");
+        timeline.setAttribute("role", "list");
+        timeline.append(...steps.map(stepRow));
+        state.textContent = steps.length + t(" 个步骤", steps.length === 1 ? " step" : " steps");
+        s.panel.append(timeline);
+      } else {
+        state.textContent = queries.length + t(" 次查询", queries.length === 1 ? " query" : " queries");
+      }
+      if (queries.length) appendRecall(s, queries);
     } catch (error) {
       if (!valid()) return;
       if (!available(s) || error.status === 401) return collapse(s);

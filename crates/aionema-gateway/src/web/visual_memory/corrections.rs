@@ -151,6 +151,7 @@ async fn context(
                     subject_name: db.snapshot()?.birth().profile.name.clone(),
                     tools: vec![],
                     tool_result: None,
+                    recall: None,
                     commitments: None,
                     topic: None,
                     follow_up_seconds: None,

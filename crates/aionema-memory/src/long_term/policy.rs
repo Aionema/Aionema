@@ -15,6 +15,7 @@ mod topics;
 
 pub use fusion::weights;
 pub use lifecycle::{Availability, Lifecycle, Reason, Stage};
+pub(super) use topics::declined;
 pub use topics::{Gate, Topic, trigger};
 
 /// Position in a channel is ordinal. Strength is an optional, independent

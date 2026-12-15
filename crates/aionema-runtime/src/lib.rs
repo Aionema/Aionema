@@ -62,6 +62,10 @@ struct Queued {
     /// Ordered storage dependencies followed by the invoking command.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     plugin_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recalled_answers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recall_proofs: Vec<String>,
     /// Original direction matters when a historical answer loses its sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     plugin_history: Vec<LineRef>,
@@ -440,7 +444,9 @@ impl Subject {
             EventKind::Question { key, .. } => key.as_ref(),
             _ => None,
         };
-        let lookup = self.retrieve_for(question);
+        let lookup = self.retrieve_for(question)
+            && !(matches!(question.kind, EventKind::Message { .. })
+                && aionema_memory::long_term::temporal::skip_recommendations(&question.text));
         let fact = key
             .filter(|_| lookup)
             .and_then(|k| self.memory.as_of(&question.scope, k, at, at))
@@ -493,6 +499,7 @@ impl Subject {
                 room_prompt: self.room_prompt(question),
                 tools: vec![],
                 tool_result: None,
+                recall: None,
                 commitments: self.commitment_context(question, view),
                 topic,
                 follow_up_seconds: self
@@ -607,7 +614,7 @@ impl Subject {
         {
             return Err(Error::Scope);
         }
-        let turn = self.prepare_turn(id, started, model)?;
+        let turn = self.prepare_turn(id, started, model, |_| Ok(()))?;
         let finished = if turn.is_some() { clock.now() } else { started };
         if finished < started {
             return Err(Error::Clock);
@@ -620,12 +627,14 @@ impl Subject {
         id: &str,
         at: i64,
         model: &mut impl Model,
+        prepare: impl FnOnce(&mut Context) -> Result<(), Error>,
     ) -> Result<Option<PlannedTurn>, Error> {
         if self.closed(id, at).is_some() {
             return Ok(None);
         }
-        let context = self.context(id, at);
-        let input_bytes = serde_json::to_vec(&context)?.len();
+        let mut context = self.context(id, at);
+        prepare(&mut context)?;
+        let input_bytes = serde_json::to_vec(&context)?.len() + context.recall_bytes();
         let decision = if let Some(reply) = self.control_feedback(id) {
             DecisionPlan {
                 tool: None,
@@ -664,7 +673,7 @@ impl Subject {
             return Err(Error::Model("unresolved tool request".into()));
         }
         let evidence = turn.context.evidence();
-        if self.context(id, at) != turn.context {
+        if !turn.context.matches_base(self.context(id, at)) {
             self.log(at, id, Stage::EvidenceChanged, evidence);
             return Ok(vec![]);
         }
@@ -768,6 +777,8 @@ impl Subject {
                     personality_version: self.personality_version(&context.question.scope),
                     personality_sources,
                     plugin_sources: Vec::new(),
+                    recalled_answers: vec![],
+                    recall_proofs: vec![],
                     plugin_history: Vec::new(),
                     plugin_id: None,
                     hook_generation: None,
@@ -887,6 +898,11 @@ impl Subject {
                 .unwrap_or(&queued.evidence)
             || decision.is_some_and(|row| {
                 let mut expected = context.reply_evidence();
+                for answer in &queued.recalled_answers {
+                    if !expected.contains(answer) {
+                        expected.push(answer.clone());
+                    }
+                }
                 store::plugins::append_answers(&mut expected, &queued.plugin_history);
                 row.reply_evidence != expected
             })

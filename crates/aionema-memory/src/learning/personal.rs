@@ -311,7 +311,9 @@ impl PersonalQuery {
                     .any(|claim| self.accepts(claim, speaker)))
     }
 
-    fn accepts(&self, claim: &Claim, speaker: &str) -> bool {
+    /// Test a single field of a versioned profile. A matching parent version
+    /// does not authorize unrelated clauses that happen to share its ID.
+    pub fn accepts(&self, claim: &Claim, speaker: &str) -> bool {
         claim.subject.as_deref() == Some(speaker)
             && matches!(
                 claim.basis,

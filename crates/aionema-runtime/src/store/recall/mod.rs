@@ -13,8 +13,13 @@ mod network;
 mod projection;
 pub mod rerank;
 pub use network::{Link, Map, Vertex};
+mod records;
+mod search;
 mod sparse;
 mod storage;
+pub(super) use records::{cite, delivery_current, record_auto, record_tool, report};
+pub use search::TurnRecall;
+pub(super) use search::{search_tool, tool_current};
 mod workspace;
 pub use workspace::{Browse, Erase};
 
@@ -77,12 +82,16 @@ impl Document {
         }
     }
 
-    fn recommendable(&self, s: &Snapshot) -> bool {
+    fn enabled(&self, s: &Snapshot) -> bool {
         let category = match self.origin {
             Origin::Catalog(k) => k,
             _ => LearnedKind::Memory,
         };
         s.subject.library.settings().category(category).use_catalog
+    }
+
+    fn recommendable(&self, s: &Snapshot) -> bool {
+        self.enabled(s)
             && self.record.status == Status::Current
             && self.record.known.until.is_none()
             && self

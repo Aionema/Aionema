@@ -846,7 +846,8 @@ impl Ledger {
         let personality = base.subject.personality_version(&topic.scope);
         let basis = model.personality_basis().cloned();
         base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
-        let ctx = Attention::context(&base.subject, topic, at);
+        let mut ctx = Attention::context(&base.subject, topic, at);
+        self.prepare_recall(&base, &mut ctx, at);
         let sources = base.outbound(&topic.scope, ctx.knowledge.iter().map(|k| &k.permit))?;
         super::editor::writable(&self.connection, &ctx.question.scope, at)?;
         let control = base.subject.control_feedback(id);
@@ -884,11 +885,12 @@ impl Ledger {
         model.planning_revision(quote_revision);
         // A provider can receive the entire prompt to count tokens. Honor
         // withdrawals even when they race acquisition of the planning slot.
-        if self.head_revision()? != quote_revision
-            && (!Self::participation_only(&self.connection, quote_revision)?
-                || !self
-                    .snapshot()?
-                    .same_initiative_input(&base, id, clock.now()))
+        if !self.recall_current(&ctx, clock.now())
+            || self.head_revision()? != quote_revision
+                && (!Self::participation_only(&self.connection, quote_revision)?
+                    || !self
+                        .snapshot()?
+                        .same_initiative_input(&base, id, clock.now()))
         {
             if hooks {
                 self.abandon_hook_claim(id, &nonce, clock)?;
@@ -914,7 +916,16 @@ impl Ledger {
         let reservation = self.change(clock, "reserve_model", |tx, state, at| {
             super::editor::writable(tx, &ctx.question.scope, at)?;
             state.active()?;
-            if !sources.current(state) || (initiative && !state.initiative_valid(id, at)) {
+            if !sources.current(state)
+                || (initiative && !state.initiative_valid(id, at))
+                || ctx
+                    .chat
+                    .as_ref()
+                    .and_then(|c| c.recall.as_ref())
+                    .is_some_and(|read| {
+                        !recall::tool_current(tx, state, &ctx, read, at).unwrap_or(false)
+                    })
+            {
                 return Err(StoreError::Stale);
             }
             if hooks {
@@ -943,7 +954,7 @@ impl Ledger {
                 || state.subject.room_generation(&topic.scope) != room_generation
                 || state.subject.model_version(&topic.scope) != binding
                 || current.version != topic.version
-                || Attention::context(&state.subject, current, at) != ctx
+                || !ctx.matches_base(Attention::context(&state.subject, current, at))
             {
                 return Err(StoreError::Stale);
             }
@@ -982,7 +993,8 @@ impl Ledger {
         // reservation before sending any context to the generation endpoint.
         model.planning_revision(reserved_revision);
         let now = clock.now();
-        let allowed = if now >= topic.deadline
+        let allowed = if !self.recall_current(&ctx, now)
+            || now >= topic.deadline
             || model.personality_basis() != basis.as_ref()
             || super::editor::locked(&self.connection, &topic.scope, now)?
         {
@@ -1012,7 +1024,7 @@ impl Ledger {
                         t.root == id
                             && t.claim.as_deref() == Some(&nonce)
                             && t.version == topic.version
-                            && Attention::context(&snapshot.subject, t, now) == ctx
+                            && ctx.matches_base(Attention::context(&snapshot.subject, t, now))
                     })
                 })
         };
@@ -1036,6 +1048,7 @@ impl Ledger {
             reserved,
             quote,
         });
+        let admitted_recall = model.memory_tools_enabled();
         let mut tool_sources = None;
         let mut composed = false;
         if let Ok(plan) = &mut generated {
@@ -1081,8 +1094,16 @@ impl Ledger {
         let chat_current = model.chat_current();
         self.change_in_room(clock, "settle_model", &topic.scope, |tx, state, at| {
             let visual_current = state.visual_current(tx, &topic.scope, model.visual_basis())?;
-            let authorized =
-                sources.current(state) && (!initiative || state.initiative_valid(id, at));
+            let automatic_current = ctx
+                .chat
+                .as_ref()
+                .and_then(|c| c.recall.as_ref())
+                .is_none_or(|r| recall::tool_current(tx, state, &ctx, r, at).unwrap_or(false));
+            let authorized = sources.current(state)
+                && (!initiative || state.initiative_valid(id, at))
+                && tool_sources
+                    .as_ref()
+                    .is_none_or(|read| read.current(tx, state, &ctx, at));
             let a = state.attention.as_mut().ok_or(StoreError::Stale)?;
             let mismatch = if let Some(b) = booking {
                 b.settle(a, &topic.scope, meter.as_ref(), allowed)?.0
@@ -1098,6 +1119,7 @@ impl Ledger {
             };
             if !authorized
                 || !chat_current
+                || !automatic_current
                 || !visual_current
                 || state.subject.learning_version() != learning
                 || state.subject.room_generation(&topic.scope) != room_generation
@@ -1111,7 +1133,7 @@ impl Ledger {
                 || super::editor::locked(tx, &ctx.question.scope, at)?
                 || state.lifecycle != Lifecycle::Active
                 || at >= a.topics[i].deadline
-                || Attention::context(&state.subject, &a.topics[i], at) != ctx
+                || !ctx.matches_base(Attention::context(&state.subject, &a.topics[i], at))
             {
                 if tool_sources.is_some() || composed {
                     if let Ok(ref p) = generated {
@@ -1179,7 +1201,12 @@ impl Ledger {
             a.topics[i].claim = None;
             let rest = plan.choice == Choice::Rest;
             let reply = plan.choice.message().is_some();
-            let bytes = serde_json::to_vec(&ctx)?.len();
+            let bytes = serde_json::to_vec(&ctx)?.len() + ctx.recall_bytes();
+            let automatic = ctx
+                .chat
+                .as_ref()
+                .and_then(|chat| chat.recall.clone())
+                .filter(|_| admitted_recall);
             let changes = state
                 .subject
                 .record_choice(id, at, ctx, plan, bytes, Some(deadline));
@@ -1203,13 +1230,16 @@ impl Ledger {
                 a.topics.remove(i);
             }
             state.attach_filters(id, model);
-            state.attach_tool(id, tool_sources);
             state.apply_commitments(id, changes, at);
             if rest {
                 Self::move_life(tx, state, Lifecycle::Resting, at)?;
             }
             state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
+            if let Some(read) = automatic.as_ref() {
+                recall::record_auto(tx, state, id, read)?;
+            }
+            state.attach_tool(tx, id, tool_sources)?;
             super::turn_trace::record(tx, state, id, notes)?;
             Ok(((), true))
         })?;

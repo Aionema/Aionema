@@ -36,6 +36,7 @@ pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()
     )?;
         sparse::prepare(tx)?;
     }
+    records::prepare(tx)?;
     dense::prepare(tx)?;
     rerank::prepare(tx)?;
     if version <= 27 {
@@ -51,6 +52,7 @@ pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()
 }
 
 pub(in crate::store) fn clear(tx: &Transaction<'_>) -> Result<()> {
+    records::clear(tx)?;
     dense::clear(tx)?;
     rerank::clear(tx)?;
     tx.execute_batch("DELETE FROM lm_views;")?;
@@ -215,6 +217,7 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool)
             access.mode == access::Mode::Active && !state.is_shadow(),
         )?;
     }
+    records::retire(tx, state, &partition, &docs, allowed)?;
     if !allowed {
         tx.execute("DELETE FROM lm_views WHERE partition=?1", [p])?;
     }

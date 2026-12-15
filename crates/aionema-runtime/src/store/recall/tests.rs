@@ -249,3 +249,230 @@ fn the_ledger_links_shared_episodes_to_receipts_not_drafts() {
             && d.record.evidence.iter().all(|e| e.event != "follow")));
     }
 }
+
+fn scoped_model(db: &mut Ledger) {
+    db.select_room_model(
+        &room(false),
+        0,
+        Some(binding::ModelRef {
+            name: "planner".into(),
+            generation: "one".into(),
+            provider: "synthetic".into(),
+            model: "fixed".into(),
+        }),
+        "owner",
+        &Timestamp(3),
+    )
+    .unwrap();
+}
+
+#[test]
+fn matching_a_mixed_profile_does_not_authorize_an_unrelated_clause() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life.db"));
+    scoped_model(&mut db);
+    let scope = room(false);
+    say(&mut db, "source", "我住在乌得勒支", false, 10);
+    let old = db
+        .snapshot()
+        .unwrap()
+        .catalog(&scope)
+        .into_iter()
+        .find(|i| i.kind == LearnedKind::Person)
+        .unwrap();
+    let mut who = EditorIdentity {
+        operator: "owner".into(),
+        login: "personal".into(),
+        expected_branch: None,
+    };
+    who.expected_branch = Some(
+        db.enable_maintenance(&who, &scope, 150, &Timestamp(20))
+            .unwrap()
+            .branch,
+    );
+    db.edit_catalog(
+        &who,
+        &scope,
+        &old.id,
+        Edit {
+            label: old.label.clone(),
+            detail: "我住在乌得勒支，也擅长修相机".into(),
+            expected_version: old.version,
+            reason: "two fields on one profile".into(),
+            image: None,
+        },
+        &Timestamp(21),
+    )
+    .unwrap();
+    say(&mut db, "ask", "我擅长什么？", false, 30);
+    let state = db.snapshot().unwrap();
+    let mut ctx = state.subject.context("ask", 31);
+    db.prepare_recall(&state, &mut ctx, 31);
+    let answer = &ctx.chat.as_ref().unwrap().recall.as_ref().unwrap().results;
+    assert_eq!(
+        answer.len(),
+        1,
+        "{:?} {:?}",
+        ctx.chat,
+        state.catalog(&scope)
+    );
+    assert!(answer[0].item.summary.contains("相机"));
+    assert!(!answer[0].item.summary.contains("乌得勒支"));
+}
+
+#[test]
+fn tool_time_filter_applies_to_every_channel_even_without_date_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life.db"));
+    scoped_model(&mut db);
+    say(
+        &mut db,
+        "first",
+        "Amber lantern near the old west pier",
+        false,
+        10,
+    );
+    say(
+        &mut db,
+        "second",
+        "Amber lantern by the bell tower",
+        false,
+        20,
+    );
+    say(&mut db, "ask", "Where did the lantern go?", false, 30);
+    let state = db.snapshot().unwrap();
+    let mut ctx = state.subject.context("ask", 31);
+    db.prepare_recall(&state, &mut ctx, 31);
+    for text in [None, Some("Amber lantern".to_owned())] {
+        let op = MemoryQuery {
+            operation: Operation::Timeline,
+            query: text,
+            from_ms: Some(18),
+            until_ms: Some(20),
+            kind: None,
+            limit: 4,
+            ticket: None,
+        };
+        let read = search_tool(&db.connection, &state, &ctx, &op, 31)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.results.len(), 1, "{read:?}");
+        assert!(read.results[0].item.summary.contains("bell tower"));
+        assert!(read.trace.channels[Channel::Time as usize].is_some_and(|n| n > 0));
+    }
+}
+
+#[test]
+fn a_recall_during_token_counting_prevents_the_provider_call() {
+    use crate::{Choice, Context, TokenQuote};
+    use std::cell::Cell;
+    struct Counter {
+        path: std::path::PathBuf,
+        counted: Cell<bool>,
+    }
+    impl Model for Counter {
+        fn token_quote(&self, ctx: &Context) -> std::result::Result<TokenQuote, String> {
+            let c = ctx.chat.as_ref().unwrap();
+            assert!(c.history.is_empty());
+            assert!(
+                c.recall
+                    .as_ref()
+                    .unwrap()
+                    .results
+                    .iter()
+                    .any(|r| r.item.summary.contains("east cabinet"))
+            );
+            self.counted.set(true);
+            let mut other = Ledger::open(&self.path).unwrap();
+            other
+                .recall_chat(
+                    Event {
+                        version: 1,
+                        id: "withdraw".into(),
+                        speaker: "alice".into(),
+                        scope: room(false),
+                        platform_time: None,
+                        text: "withdraw".into(),
+                        kind: EventKind::Withdraw {
+                            question: "stored".into(),
+                        },
+                    },
+                    &Timestamp(31),
+                )
+                .unwrap();
+            Ok(TokenQuote {
+                input: 100,
+                max_output: 30,
+            })
+        }
+        fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+            panic!("a withdrawn recollection reached generation")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life.db");
+    let mut db = start(&path);
+    let at = Timestamp(3);
+    db.configure_attention(
+        attention::Policy::MentionsOnly,
+        attention::Limits {
+            retained_bytes: 100000,
+            conversation_bytes: 80000,
+            checkpoint_bytes: 200000,
+            hot_bytes: 8192,
+            turn_tokens: 1000,
+            online_tokens_per_day: 1000,
+            calls_per_group_per_day: 4,
+            unaddressed_replies_per_group_per_day: 1,
+            background_jobs_per_day: 0,
+            background_tokens_per_day: 0,
+            batch_ms: 0,
+            window_ms: 1000,
+        },
+        &at,
+    )
+    .unwrap();
+    scoped_model(&mut db);
+    let who = EditorIdentity {
+        operator: "owner".into(),
+        login: "personal".into(),
+        expected_branch: None,
+    };
+    db.set_room_options(
+        &who,
+        &room(false),
+        options::Update {
+            life: db.snapshot().unwrap().birth().life_id,
+            version: 0,
+            source_version: 0,
+            options: options::Options {
+                history_limit: Some(0),
+                ..Default::default()
+            },
+        },
+        &at,
+    )
+    .unwrap();
+    say(
+        &mut db,
+        "stored",
+        "The amber notebook is in the east cabinet.",
+        false,
+        10,
+    );
+    say(
+        &mut db,
+        "query",
+        "Do you remember the amber notebook?",
+        false,
+        30,
+    );
+    let mut counter = Counter {
+        path,
+        counted: Cell::new(false),
+    };
+    let result = db.decide("query", &Timestamp(31), &mut counter);
+    assert!(counter.counted.get(), "{result:?}");
+    assert!(matches!(result, Err(StoreError::Stale)), "{result:?}");
+    assert!(!db.snapshot().unwrap().queued_reply("query"));
+}

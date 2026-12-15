@@ -27,7 +27,8 @@ pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
 pub mod study;
-mod tools;
+pub(crate) mod tools;
+pub use tools::memory::MemoryQuery;
 mod turn_trace;
 pub mod visual;
 
@@ -46,7 +47,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 30;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -850,7 +851,15 @@ impl Ledger {
         {
             return Err(StoreError::Stale);
         }
-        let mut turn = match base.subject.prepare_turn(id, started, model) {
+        let mut turn = match base.subject.prepare_turn(id, started, model, |ctx| {
+            if external {
+                self.prepare_recall(&base, ctx, started);
+                if !self.recall_current(ctx, clock.now()) {
+                    return Err(Error::Scope);
+                }
+            }
+            Ok(())
+        }) {
             Ok(turn) => turn,
             Err(error) => {
                 if reserved {
@@ -870,6 +879,7 @@ impl Ledger {
                 return Err(error.into());
             }
         };
+        let admitted_recall = model.memory_tools_enabled();
         let mut tool_sources = None;
         if let Some(t) = turn.as_mut() {
             if tools::needs_continuation(&t.decision, model) {
@@ -890,6 +900,10 @@ impl Ledger {
                 tool_sources = step.evidence;
             }
         }
+        let automatic = turn
+            .as_ref()
+            .and_then(|turn| turn.context.chat.as_ref()?.recall.clone())
+            .filter(|_| admitted_recall);
         let notes = turn_trace::take(model);
         let chat_current = model.chat_current();
         let accepted = self.change_in_room(clock, "decision", &scope, |tx, state, at| {
@@ -906,6 +920,13 @@ impl Ledger {
                         )?
                         .current(state));
             if stale
+                || automatic.as_ref().zip(turn.as_ref()).is_some_and(|(r, t)| {
+                    !recall::tool_current(tx, state, &t.context, r, at).unwrap_or(false)
+                })
+                || tool_sources
+                    .as_ref()
+                    .zip(turn.as_ref())
+                    .is_some_and(|(read, t)| !read.current(tx, state, &t.context, at))
                 || !chat_current
                 || (initiative && !state.initiative_valid(id, at))
                 || state.subject.learning_version() != base.subject.learning_version()
@@ -935,10 +956,13 @@ impl Ledger {
             state.subject.check_time(at)?;
             let changes = state.subject.finish_turn(id, at, turn)?;
             state.attach_filters(id, model);
-            state.attach_tool(id, tool_sources);
             state.apply_commitments(id, changes, at);
             state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
+            if let Some(read) = automatic.as_ref() {
+                recall::record_auto(tx, state, id, read)?;
+            }
+            state.attach_tool(tx, id, tool_sources)?;
             turn_trace::record(tx, state, id, notes)?;
             if let Some(queued) = state.subject.outbox.get_mut(id) {
                 queued.hook_generation = model.hook_generation().map(str::to_owned);

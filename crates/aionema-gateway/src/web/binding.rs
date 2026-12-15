@@ -163,6 +163,7 @@ impl StudyModel for Backend {
                 subject_name: name.clone(),
                 tools: vec![],
                 tool_result: None,
+                recall: None,
                 commitments: None,
                 topic: None,
                 follow_up_seconds: None,

@@ -152,6 +152,7 @@ impl Ledger {
                 a.claimed_for_delivery(id);
             }
             if !state.initiative_valid(id, at)
+                || !recall::delivery_current(tx, state, &queued, at).unwrap_or(false)
                 || !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())?
             {
                 state
@@ -201,6 +202,7 @@ impl Ledger {
                 Err(error) => return Err(error),
             }
             if !sources.current(state)
+                || !recall::delivery_current(tx, state, &queued, at).unwrap_or(false)
                 || super::editor::locked(tx, &queued.action.scope, at)?
                 || !state.initiative_valid(id, at)
                 || !state.visual_current(tx, &queued.action.scope, queued.visual_basis.as_ref())?

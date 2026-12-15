@@ -556,7 +556,7 @@ impl Ledger {
             }
             let turn = state
                 .subject
-                .prepare_turn(id, at, &mut Answer(reply, image.is_some()))?;
+                .prepare_turn(id, at, &mut Answer(reply, image.is_some()), |_| Ok(()))?;
             state.subject.finish_turn(id, at, turn)?;
             if let Some(image) = image {
                 image.attach(tx, state, &scope, id)?;

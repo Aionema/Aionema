@@ -4,14 +4,38 @@ use super::*;
 use crate::{Choice, Context, DecisionPlan, ModelCall, Stage, ToolEvidence, ToolStatus};
 use attention::Booking;
 
+pub(crate) mod memory;
+
 #[cfg(test)]
 mod tests;
+
+pub(super) enum Evidence {
+    Plugin(ToolEvidence),
+    Memory(Option<Box<recall::TurnRecall>>),
+}
+
+impl Evidence {
+    pub(super) fn current(
+        &self,
+        db: &Connection,
+        state: &Snapshot,
+        ctx: &Context,
+        at: i64,
+    ) -> bool {
+        match self {
+            Self::Memory(Some(read)) => {
+                recall::tool_current(db, state, ctx, read, at).unwrap_or(false)
+            }
+            Self::Memory(None) | Self::Plugin(_) => true,
+        }
+    }
+}
 
 pub(super) struct Continuation {
     pub revision: i64,
     pub booking: Option<Booking>,
     pub plan: DecisionPlan,
-    pub evidence: Option<ToolEvidence>,
+    pub evidence: Option<Evidence>,
 }
 
 pub(super) fn needs_continuation(plan: &DecisionPlan, model: &impl Model) -> bool {
@@ -65,6 +89,15 @@ impl Snapshot {
                 }
             }
         }
+        if let Some(chat) = ctx.chat.as_ref() {
+            if chat
+                .recall
+                .as_ref()
+                .is_some_and(|read| !recall::tool_current(tx, self, ctx, read, at).unwrap_or(false))
+            {
+                return Ok(false);
+            }
+        }
         let fresh = self.subject.context(id, at);
         Ok(fresh.question == ctx.question
             && fresh.knowledge == ctx.knowledge
@@ -85,9 +118,27 @@ impl Snapshot {
 
     /// The command history underlying a read-only snapshot remains an
     /// erasure and delivery dependency even if a later command clears it.
-    pub(super) fn attach_tool(&mut self, id: &str, evidence: Option<ToolEvidence>) {
-        let Some(tool) = evidence else {
-            return;
+    pub(super) fn attach_tool(
+        &mut self,
+        tx: &Connection,
+        id: &str,
+        evidence: Option<Evidence>,
+    ) -> Result<()> {
+        let tool = match evidence {
+            Some(Evidence::Memory(Some(read))) => {
+                if self
+                    .subject
+                    .trace
+                    .iter()
+                    .rev()
+                    .any(|r| r.event == id && matches!(r.stage, Stage::Decision { .. }))
+                {
+                    recall::record_tool(tx, self, id, &read)?;
+                }
+                return Ok(());
+            }
+            Some(Evidence::Plugin(tool)) => tool,
+            _ => return Ok(()),
         };
         let Some(row) = self
             .subject
@@ -96,7 +147,7 @@ impl Snapshot {
             .rev()
             .find(|r| r.event == id && matches!(r.stage, Stage::Decision { .. }))
         else {
-            return;
+            return Ok(());
         };
         plugins::append_sources(&mut row.evidence, &tool.sources, &tool.history);
         plugins::append_answers(&mut row.reply_evidence, &tool.history);
@@ -106,6 +157,7 @@ impl Snapshot {
             queued.plugin_id = Some(tool.plugin);
             queued.plugin_sources = tool.sources;
         }
+        Ok(())
     }
 }
 
@@ -145,15 +197,23 @@ impl Ledger {
         let call = first.model.as_ref().ok_or(StoreError::Stale)?;
         let request = first.tool.as_ref();
         let tool = request.is_some();
-        let selected = request.and_then(|r| r.resolve(model.tool_menu()));
+        let memory = request.and_then(|r| MemoryQuery::parse(ctx, r));
+        let plugin_tool = tool && memory.is_none();
+        let selected = request
+            .filter(|_| plugin_tool)
+            .and_then(|r| r.resolve(model.tool_menu()));
         let plugin = selected.map(|t| t.plugin.clone());
-        let name = selected.map(|t| t.name.clone());
-        let valid = if tool {
+        let name = selected
+            .map(|t| t.name.clone())
+            .or_else(|| memory.as_ref().map(|q| q.operation.tool().into()));
+        let valid = if memory.is_some() {
+            model.memory_tools_enabled()
+        } else if tool {
             selected.is_some() && ctx.allows_planner_tools() && model.hook_generation().is_some()
         } else {
             needs_continuation(first, model)
         };
-        let first_current = valid && current(model, tool);
+        let first_current = valid && current(model, plugin_tool);
         let operation = if tool {
             "planner_tool"
         } else {
@@ -221,20 +281,35 @@ impl Ledger {
             return Ok(None);
         };
         model.planning_revision(revision);
+        // Preserve the original context for settlement. Only this call sees
+        // new results, which carry their own evidence and authority stamp.
+        let mut answer = None;
         let prepared = (|| {
-            if !self.tool_current(ctx, revision, tool, model, deadline, clock) {
+            if !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock) {
                 return Err(ToolStatus::Stale);
             }
-            let evidence = if let Some(request) = request {
+            let evidence = if let Some(query) = &memory {
+                let result = self.read_memory(ctx, query, revision, deadline, clock, model)?;
+                if !self.tool_current(&result, revision, false, model, deadline, clock) {
+                    return Err(ToolStatus::Stale);
+                }
+                let read = result
+                    .chat
+                    .as_ref()
+                    .and_then(|chat| chat.recall.clone())
+                    .map(Box::new);
+                answer = Some(result);
+                Some(Evidence::Memory(read))
+            } else if let Some(request) = request {
                 let evidence = model.read_tool(ctx, request)?;
                 if Some(&evidence.plugin) != plugin.as_ref()
                     || Some(&evidence.name) != name.as_ref()
                     || evidence.sources.len() > 1024
-                    || !self.tool_current(ctx, revision, tool, model, deadline, clock)
+                    || !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock)
                 {
                     return Err(ToolStatus::Stale);
                 }
-                Some(evidence)
+                Some(Evidence::Plugin(evidence))
             } else {
                 None
             };
@@ -245,13 +320,18 @@ impl Ledger {
             }
             let quote = if booking.is_some() {
                 // Count the exact filtered request including the actual tool output.
-                Some(model.token_quote(ctx).map_err(|_| ToolStatus::Budget)?)
+                Some(
+                    model
+                        .token_quote(answer.as_ref().unwrap_or(ctx))
+                        .map_err(|_| ToolStatus::Budget)?,
+                )
             } else {
                 None
             };
             Ok((evidence, quote))
         })();
-        let current = current(model, tool);
+        let ctx = answer.as_ref().unwrap_or(ctx);
+        let current = current(model, plugin_tool);
         let reservation = self.change_in_room(
             clock,
             if tool {
@@ -272,7 +352,10 @@ impl Ledger {
                         return Ok((None, true));
                     }
                 };
-                if evidence.as_ref().is_some_and(|evidence| {
+                if evidence.as_ref().is_some_and(|entry| {
+                    let Evidence::Plugin(evidence) = entry else {
+                        return false;
+                    };
                     !plugins::history_valid(&state.subject, scope, &evidence.history)
                         || !evidence.sources.iter().all(|source| {
                             plugins::tool_source(&state.subject, scope, source, &evidence.plugin)
@@ -304,33 +387,33 @@ impl Ledger {
             return Ok(None);
         };
         model.planning_revision(revision);
-        let allowed = self.tool_current(ctx, revision, tool, model, deadline, clock);
+        let allowed = self.tool_current(ctx, revision, plugin_tool, model, deadline, clock);
         let second = allowed.then(|| model.plan(ctx).ok()).flatten();
-        let status = if !allowed || !self.tool_current(ctx, revision, tool, model, deadline, clock)
-        {
-            ToolStatus::Stale
-        } else if let Some(reply) = &second {
-            if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
-                ToolStatus::Invalid
-            } else if reply.tool.is_some() {
-                ToolStatus::Repeated
-            } else if reply
-                .model
-                .as_ref()
-                .is_none_or(|m| !same_service(call, m, model))
-                || self.snapshot()?.subject.validate_plan(reply, ctx).is_err()
-                || !reply.learning.is_empty()
-                || reply.knowledge.is_some()
-                || !reply.commitments.is_empty()
-                || matches!(reply.choice, crate::Choice::Sticker { .. })
-            {
-                ToolStatus::Invalid
+        let status =
+            if !allowed || !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock) {
+                ToolStatus::Stale
+            } else if let Some(reply) = &second {
+                if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
+                    ToolStatus::Invalid
+                } else if reply.tool.is_some() {
+                    ToolStatus::Repeated
+                } else if reply
+                    .model
+                    .as_ref()
+                    .is_none_or(|m| !same_service(call, m, model))
+                    || self.snapshot()?.subject.validate_plan(reply, ctx).is_err()
+                    || !reply.learning.is_empty()
+                    || reply.knowledge.is_some()
+                    || !reply.commitments.is_empty()
+                    || matches!(reply.choice, crate::Choice::Sticker { .. })
+                {
+                    ToolStatus::Invalid
+                } else {
+                    ToolStatus::Completed
+                }
             } else {
-                ToolStatus::Completed
-            }
-        } else {
-            ToolStatus::Unavailable
-        };
+                ToolStatus::Unavailable
+            };
         if status == ToolStatus::Completed {
             let mut plan = second.expect("accepted response");
             if !tool && matches!(plan.choice, Choice::Reply(_)) {

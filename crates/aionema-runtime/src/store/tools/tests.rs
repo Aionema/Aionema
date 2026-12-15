@@ -351,3 +351,5 @@ fn separate_writer_uses_the_remaining_turn_budget_and_never_sends_the_outline() 
         Stage::ReplyStopped(ToolStatus::Stale)
     );
 }
+
+mod native;

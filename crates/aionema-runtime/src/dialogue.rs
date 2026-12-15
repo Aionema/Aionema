@@ -54,6 +54,7 @@ impl Subject {
                 room_prompt: self.room_prompt(event),
                 tools: vec![],
                 tool_result: None,
+                recall: None,
                 commitments,
                 topic: None,
                 follow_up_seconds: None,

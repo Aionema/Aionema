@@ -90,10 +90,19 @@ pub(super) fn chat_candidate(
     let fields = obj
         .as_object_mut()
         .ok_or(ProviderError::Response("expected a chat choice object"))?;
+    if fields.get("choice").and_then(Value::as_str) == Some("memory") {
+        fields.remove("choice");
+        let request =
+            crate::store::tools::memory::decode(obj).unwrap_or_else(crate::ToolRequest::invalid);
+        return Ok((Choice::Silence, vec![], None, None, vec![], Some(request)));
+    }
     if fields.get("choice").and_then(Value::as_str) == Some("tool") {
         // Preserve the service meter on malformed or mixed requests.
         fields.remove("choice");
-        let request = serde_json::from_value(obj).unwrap_or_else(|_| crate::ToolRequest::invalid());
+        let request = serde_json::from_value::<crate::ToolRequest>(obj)
+            .ok()
+            .filter(|r| (1..=32).contains(&r.tool))
+            .unwrap_or_else(crate::ToolRequest::invalid);
         return Ok((Choice::Silence, vec![], None, None, vec![], Some(request)));
     }
     let commitments = fields

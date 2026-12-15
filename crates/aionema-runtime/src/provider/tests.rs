@@ -448,6 +448,7 @@ fn chat_context(scope: &Scope) -> Context {
             room_prompt: String::new(),
             tools: vec![],
             tool_result: None,
+            recall: None,
             commitments: None,
             pictures: Vec::new(),
             plugin_hints: Vec::new(),
@@ -819,3 +820,5 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
         ));
     }
 }
+
+mod memory_tools;

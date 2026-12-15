@@ -192,6 +192,16 @@ impl Chain<'_> {
             }
         }
         self.filter_recall(revision, chat, &mut request.consolidated)?;
+        // Native search cannot reintroduce a source removed by a history
+        // or recall filter. Never send new evidence to the plugin process.
+        if context.chat.as_ref().is_some_and(|prior| {
+            prior.history.len() != chat.history.len()
+                || prior.learned.len() != chat.learned.len()
+                || prior.recall != chat.recall
+                || context.consolidated.len() != request.consolidated.len()
+        }) {
+            chat.recall = None;
+        }
         if external && context.allows_planner_tools() {
             let mut bytes = 0;
             for (owner, component) in self.stage("tool") {
@@ -321,6 +331,34 @@ impl<M: Model> Model for Planner<'_, M> {
             .get()
             .and_then(|ctx| ctx.chat.as_ref())
             .map_or(&[], |chat| chat.tools.as_slice())
+    }
+
+    fn memory_tools_enabled(&self) -> bool {
+        self.external
+            && self
+                .prepared
+                .get()
+                .and_then(|ctx| ctx.chat.as_ref())
+                .is_some_and(|chat| chat.recall.is_some() && chat.tool_result.is_none())
+    }
+
+    fn memory_answer(&mut self, input: &Context) -> Result<(), ToolStatus> {
+        self.prepare(input).map_err(|_| ToolStatus::Stale)?;
+        if !self.memory_tools_enabled() {
+            return Err(ToolStatus::Stale);
+        }
+        let answer = input.chat.as_ref().ok_or(ToolStatus::Stale)?;
+        let cached = self
+            .prepared
+            .get_mut()
+            .and_then(|ctx| ctx.chat.as_mut())
+            .ok_or(ToolStatus::Stale)?;
+        cached.tools.clear();
+        cached.commitments = None;
+        cached.follow_up_seconds = None;
+        cached.recall.clone_from(&answer.recall);
+        cached.tool_result.clone_from(&answer.tool_result);
+        Ok(())
     }
 
     fn read_tool(

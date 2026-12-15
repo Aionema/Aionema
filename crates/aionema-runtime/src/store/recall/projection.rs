@@ -273,6 +273,11 @@ impl<'a> Sources<'a> {
                 {
                     let mut record = r.clone();
                     record.key.id = tag("claim", &format!("{}:{}", item.id, claim.source.part));
+                    for source in &mut record.evidence {
+                        if source.amendment.is_some() {
+                            source.amendment = Some(record.key.clone());
+                        }
+                    }
                     record.known.from = claim.recorded_at;
                     record.known.until = claim
                         .retired_at

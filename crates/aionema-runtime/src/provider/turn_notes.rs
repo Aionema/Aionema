@@ -1,6 +1,7 @@
 //! Optional, explicit provider output for an authorized local operator.
 //! Keep it separate from DecisionPlan, ModelCall and every subsequent prompt.
 use super::*;
+use aionema_memory::long_term::RecordRef;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -15,6 +16,7 @@ pub(crate) struct Recorded {
     pub scope: Scope,
     pub call: ModelCall,
     pub detail: Detail,
+    pub cited: Vec<RecordRef>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +159,48 @@ fn extract(provider: Provider, response: &Value, protected: &[&str]) -> Detail {
     }
 }
 
+/// Accept only the tickets actually issued to this call. No model-supplied
+/// string or opaque object ID goes into an audit row.
+pub(super) fn citations(ctx: &Context, text: &mut String) -> Vec<RecordRef> {
+    let Some(read) = ctx.chat.as_ref().and_then(|c| c.recall.as_ref()) else {
+        return vec![];
+    };
+    let body = text.trim();
+    let body = body
+        .strip_prefix("```json")
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(body);
+    let Ok(mut object) = serde_json::from_str::<Value>(body) else {
+        return vec![];
+    };
+    let Some(value) = object
+        .as_object_mut()
+        .and_then(|o| o.remove("memory_citations"))
+    else {
+        return vec![];
+    };
+    *text = object.to_string();
+    if object["choice"] != "reply" {
+        return vec![];
+    }
+    let Some(ids) = value.as_array().filter(|v| v.len() <= 16) else {
+        return vec![];
+    };
+    let mut keys = vec![];
+    for ticket in ids {
+        if let Some(row) = read
+            .results
+            .iter()
+            .find(|row| Some(u64::from(row.item.ticket)) == ticket.as_u64())
+        {
+            if !keys.contains(&row.key) {
+                keys.push(row.key.clone());
+            }
+        }
+    }
+    keys
+}
+
 impl ApiModel {
     pub(super) fn note_response(
         &self,
@@ -165,6 +209,7 @@ impl ApiModel {
         response: &Value,
         instructions: &str,
         data: &str,
+        cited: Vec<RecordRef>,
     ) {
         if ctx.chat.is_none() {
             return;
@@ -189,6 +234,12 @@ impl ApiModel {
         }
         if let Some(chat) = &ctx.chat {
             protected.extend(chat.plugin_hints.iter().map(String::as_str));
+            protected.extend(
+                chat.recall
+                    .iter()
+                    .flat_map(|turn| &turn.results)
+                    .map(|r| r.item.summary.as_str()),
+            );
             if let Some(tool) = &chat.tool_result {
                 protected.push(&tool.text);
                 if let Some(fields) = tool.arguments.as_object() {
@@ -208,6 +259,7 @@ impl ApiModel {
                 notes.0.clear();
             }
             notes.0.push(Recorded {
+                cited,
                 event: ctx.question.id.clone(),
                 scope: ctx.question.scope.clone(),
                 call: call.clone(),

@@ -135,6 +135,9 @@ pub(super) fn record(
     {
         return Ok(());
     }
+    if let Some(last) = notes.last() {
+        recall::cite(tx, s, id, &last.cited)?;
+    }
     let detail: Vec<_> = notes.into_iter().map(|n| n.detail).collect();
     let data = serde_json::to_string(&detail)?;
     if data.len() > 32 * 1024 {
@@ -323,6 +326,10 @@ impl Ledger {
             )
             .optional()?;
         let steps = projection::steps(&state, event, &extras, plugin.as_deref());
-        Ok(report(if allowed { "available" } else { "revoked" }, steps))
+        let mut data = report(if allowed { "available" } else { "revoked" }, steps);
+        if let Some(view) = data.as_mut().filter(|_| allowed) {
+            view["recall"] = recall::report(&tx, &state, scope, id)?;
+        }
+        Ok(data)
     }
 }

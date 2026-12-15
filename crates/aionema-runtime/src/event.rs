@@ -226,6 +226,9 @@ pub struct ThreadView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatView {
+    /// Host-only, transient retrieval and authorization proofs.
+    #[serde(skip)]
+    pub recall: Option<crate::store::recall::TurnRecall>,
     /// The Life's own display name, independent of optional personality engines.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subject_name: String,
@@ -286,6 +289,18 @@ pub struct Context {
 }
 
 impl Context {
+    pub(crate) fn matches_base(&self, mut fresh: Context) -> bool {
+        if let (Some(chat), Some(prior)) = (fresh.chat.as_mut(), self.chat.as_ref()) {
+            chat.recall.clone_from(&prior.recall);
+        }
+        fresh == *self
+    }
+    pub(crate) fn recall_bytes(&self) -> usize {
+        self.chat
+            .as_ref()
+            .and_then(|c| c.recall.as_ref())
+            .map_or(0, |r| r.trace.tokens as usize)
+    }
     /// Only an ordinary, non-confidential message in this source may delegate.
     pub fn allows_planner_tools(&self) -> bool {
         crate::store::personality::ordinary_message(&self.question)
@@ -507,6 +522,19 @@ pub trait Model {
     /// Verify that the exact plugin grant still holds outside the ledger lock.
     fn tool_current(&self) -> bool {
         false
+    }
+
+    /// Wrappers with a cached, filtered planner view must explicitly opt in.
+    fn memory_tools_enabled(&self) -> bool {
+        self.hook_generation().is_none()
+    }
+
+    /// Install only the native result on an already filtered view, if any.
+    fn memory_answer(&mut self, _input: &Context) -> Result<(), ToolStatus> {
+        if self.hook_generation().is_some() {
+            return Err(ToolStatus::Stale);
+        }
+        Ok(())
     }
 
     /// Read one explicitly authorized tool and prepare its result for the
