@@ -231,7 +231,7 @@ window.chatOptions = (() => {
         const head = el("thead"), body = el("tbody");
         head.append(headers);
         for (const [kind, label] of [["expression", t("表达", "Expressions")], ["jargon", t("黑话", "Slang")],
-            ["sticker", t("表情包", "Stickers")]]) {
+            ["sticker", t("表情包", "Stickers")], ["person", t("人物", "People")], ["memory", t("记忆", "Memories")]]) {
           const row = el("tr");
           const name = el("th", label);
           name.scope = "row";

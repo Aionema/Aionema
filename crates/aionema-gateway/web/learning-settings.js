@@ -9,7 +9,7 @@
   const reset = $("learning-settings-default");
   const save = $("learning-settings-save");
   const path = "/api/learning-settings";
-  const kinds = ["expression", "jargon", "sticker"];
+  const kinds = ["expression", "jargon", "sticker", "person", "memory"];
   const actions = [
     ["learn", uiText("自动学习", "Learn automatically")],
     ["use", uiText("回复时推荐", "Suggest for replies")],

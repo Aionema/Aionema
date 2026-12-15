@@ -153,7 +153,7 @@ fn view(
     }
     Ok(Json(json!({
         "life":state.birth().life_id,"operator":who.operator,"lifecycle":state.lifecycle(),
-        "now":now, "planner":planner(app.local_simulation), "learning":learning,
+        "now":now, "planner":planner(app.local_simulation), "learning":learning_settings::controls(learning),
         "today":today.overview()?, "budgets":{
             "initiative":{"used":used,"limit":limit,"enabled":enabled},
             "visual":visual, "strict":strict.map(|s|s.limits)

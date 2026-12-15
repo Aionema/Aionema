@@ -145,7 +145,7 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
                 ordinary
                     && matches!(e.kind, EventKind::Message { reply_to: None, .. })
                     && e.scope.audience == aionema_life::Audience::Group
-                    && aionema_memory::learning::PersonalQuery::parse(&e.text).is_none()
+                    && aionema_memory::learning::PersonalQuery::permits_archived_topic(&e.text)
                     && !aionema_memory::knowledge::confidential(&e.text)
                     && matches!(&row.stage, Stage::Decision {model_call,..} if !selected || model_call.is_some())
                     && offered.resolution != crate::TopicResolution::Selected

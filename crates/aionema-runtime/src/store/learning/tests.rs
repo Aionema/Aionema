@@ -594,3 +594,73 @@ fn filter_projections_follow_the_effective_write_and_include_no_extra_fields() {
 }
 
 mod maintenance;
+
+#[test]
+fn personal_and_memory_controls_preserve_old_encodings_and_filter_late_hints() {
+    let old = r#"{"expression":{"learn":true,"use":true},"jargon":{"learn":true,"use":true},"sticker":{"learn":true,"use":true}}"#;
+    let settings: LearningSettings = serde_json::from_str(old).unwrap();
+    assert_eq!(settings, LearningSettings::default());
+    assert_eq!(serde_json::to_string(&settings).unwrap(), old);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life");
+    let mut db = open(&path);
+    let sc = room(Audience::Group);
+    update(&mut db, &sc, |p| {
+        p.person.learn = false;
+        p.memory.learn = false;
+    });
+    chat(&mut db, &sc, "off", "I like spring", None);
+    chat(&mut db, &sc, "off-too", "I promised spring flowers", None);
+    let policy = update(&mut db, &sc, |p| {
+        p.person = CategorySettings {
+            learn: true,
+            use_catalog: false,
+        };
+        p.memory = p.person;
+    });
+    let hints = vec![hint(Kind::Person, "spring"), hint(Kind::Memory, "spring")];
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .filterable_learning("off", &hints)
+            .is_empty()
+    );
+    plan(&mut db, "off", |_| decision(Choice::Silence, hints.clone())).unwrap();
+    assert!(db.snapshot().unwrap().catalog(&sc).is_empty());
+    chat(&mut db, &sc, "person", "I like autumn", None);
+    chat(&mut db, &sc, "memory", "I promised autumn flowers", None);
+    assert_eq!(db.snapshot().unwrap().catalog(&sc).len(), 2);
+    drop(db);
+    let mut db = Ledger::open(&path).unwrap();
+    assert_eq!(
+        db.snapshot().unwrap().learning_settings(&sc).unwrap(),
+        policy
+    );
+    for (id, question) in [
+        ("ask-p", "What do I like?"),
+        ("ask-m", "What did I promise?"),
+    ] {
+        chat(&mut db, &sc, id, question, None);
+        plan(&mut db, id, |context| {
+            let chat = context.chat.as_ref().unwrap();
+            assert!(chat.learned.is_empty() && context.consolidated.is_empty());
+            assert!(
+                chat.history
+                    .iter()
+                    .any(|message| message.text.contains("autumn"))
+            );
+            decision(Choice::Silence, vec![])
+        })
+        .unwrap();
+    }
+    update(&mut db, &sc, |p| p.person.use_catalog = true);
+    chat(&mut db, &sc, "ask-again", "What do I like?", None);
+    plan(&mut db, "ask-again", |context| {
+        assert_eq!(
+            context.chat.as_ref().unwrap().learned[0].evidence,
+            ["person"]
+        );
+        decision(Choice::Silence, vec![])
+    })
+    .unwrap();
+}

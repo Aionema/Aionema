@@ -116,7 +116,9 @@ impl Subject {
             return target.speaker(&e.speaker).is_some_and(|speaker| {
                 !self
                     .library
-                    .personal_recall(&e.scope, speaker, &query)
+                    .personal_recall_where(&e.scope, speaker, &query, |item| {
+                        history.permits_item(item, e)
+                    })
                     .is_empty()
             });
         }
@@ -207,7 +209,22 @@ impl Subject {
                     && !self.withdrawn(&other.id)
                     && matches!(other.kind, EventKind::Message { .. })
             });
-        self.library.observe(
+        let corrected = match &e.kind {
+            EventKind::Message {
+                reply_to: Some(link),
+                ..
+            } if !link.to_subject
+                && (e.text.starts_with("更正：") || e.text.starts_with("Correction: ")) =>
+            {
+                link.event.as_deref().filter(|id| {
+                    let view = Transcript::new(self, &e.scope, Some(&e.id));
+                    view.speakers()
+                        .any(|(line, _)| line.id == *id && line.speaker == e.speaker)
+                })
+            }
+            _ => None,
+        };
+        self.library.observe_with_reference(
             &Observation {
                 scope: &e.scope,
                 event: &e.id,
@@ -219,6 +236,7 @@ impl Subject {
                 basis: Basis::Observation,
             },
             prior.map(|other| other.id.as_str()),
+            corrected,
         );
     }
 

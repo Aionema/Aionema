@@ -94,7 +94,7 @@ window.sourceAccess = (() => {
       budget(uiText("后台 tokens", "Background tokens"), strict.background_tokens),
     );
     field("budgets").replaceChildren(...rows);
-    const enabled = (action) => ["expression", "jargon", "sticker"]
+    const enabled = (action) => ["expression", "jargon", "sticker", "person", "memory"]
       .filter((key) => learning[key][action]).map((key) => types[key]).join(" / ") || uiText("关闭", "Off");
     field("sharing").replaceChildren(
       el("p", lifeLabel() + " · " + planners[planner] +

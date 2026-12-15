@@ -1,12 +1,38 @@
 //! A single learning policy for the active life, accessible without selecting a room.
 use super::*;
-use aionema_runtime::store::learning::{LearningSettings, LifeLearningSettings};
+use aionema_runtime::store::learning::{CategorySettings, LearningSettings, LifeLearningSettings};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Update {
     version: i64,
-    settings: LearningSettings,
+    settings: Incoming,
+}
+
+// Older clients only submit three categories. Never turn learning back on
+// when a client saves a form that could not display a disabled switch.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Incoming {
+    expression: CategorySettings,
+    jargon: CategorySettings,
+    sticker: CategorySettings,
+    person: Option<CategorySettings>,
+    memory: Option<CategorySettings>,
+}
+
+pub(super) fn controls(settings: LearningSettings) -> Value {
+    // The persisted encoding omits defaulted extensions. The UI needs every switch.
+    json!({
+        "expression": settings.expression, "jargon": settings.jargon,
+        "sticker": settings.sticker, "person": settings.person, "memory": settings.memory,
+    })
+}
+
+fn view(policy: LifeLearningSettings) -> Json<Value> {
+    let mut row = json!(policy);
+    row["settings"] = controls(policy.settings);
+    Json(row)
 }
 
 fn entry_scope(db: &Ledger, room: Option<Route<String>>) -> Result<Scope, HostError> {
@@ -28,11 +54,11 @@ fn entry_scope(db: &Ledger, room: Option<Route<String>>) -> Result<Scope, HostEr
 async fn read(
     State(app): State<App>,
     room: Option<Route<String>>,
-) -> Result<Json<LifeLearningSettings>, HostError> {
+) -> Result<Json<Value>, HostError> {
     blocking(move || {
         let db = app.ledger()?;
         let scope = entry_scope(&db, room)?;
-        Ok(Json(db.snapshot()?.learning_settings(&scope)?))
+        Ok(view(db.snapshot()?.learning_settings(&scope)?))
     })
     .await
 }
@@ -42,16 +68,25 @@ async fn write(
     Extension(who): Extension<EditorIdentity>,
     room: Option<Route<String>>,
     Json(update): Json<Update>,
-) -> Result<Json<LifeLearningSettings>, HostError> {
+) -> Result<Json<Value>, HostError> {
     blocking(move || {
         let mut db = app.ledger()?;
         let scope = entry_scope(&db, room)?;
         app.settings()?.with_login(&who, |_| {
-            Ok(Json(db.set_learning_settings(
+            let previous = db.snapshot()?.learning_settings(&scope)?.settings;
+            let fields = update.settings;
+            let settings = LearningSettings {
+                expression: fields.expression,
+                jargon: fields.jargon,
+                sticker: fields.sticker,
+                person: fields.person.unwrap_or(previous.person),
+                memory: fields.memory.unwrap_or(previous.memory),
+            };
+            Ok(view(db.set_learning_settings(
                 &who,
                 &scope,
                 update.version,
-                update.settings,
+                settings,
                 &WallClock,
             )?))
         })

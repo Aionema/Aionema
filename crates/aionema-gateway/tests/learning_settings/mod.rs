@@ -25,7 +25,8 @@ fn write(host: &Host, room: &str, before: &Value, settings: &Value) -> Value {
     .unwrap()
 }
 fn defaults() -> Value {
-    json!({"expression":{"learn":true,"use":true},"jargon":{"learn":true,"use":true},"sticker":{"learn":true,"use":true}})
+    let enabled = json!({"learn":true,"use":true});
+    json!({"expression":enabled,"jargon":enabled,"sticker":enabled,"person":enabled,"memory":enabled})
 }
 
 #[test]
@@ -310,4 +311,35 @@ fn sticker_use_controls_outgoing_choice_and_retains_operator_media_access() {
     assert_eq!(existing, sticker);
     let back = host.send(room, "use-sticker", "发个晚安表情", None);
     assert_eq!(back["decision"]["sticker"]["digest"], digest);
+}
+
+#[test]
+fn old_forms_cannot_silently_enable_people_or_memory() {
+    let d = tempfile::tempdir().unwrap();
+    let host = Host::start(d.path());
+    let state = host.info();
+    let room = state["rooms"][0]["id"].as_str().unwrap();
+    let mut policy = defaults();
+    policy["person"]["learn"] = json!(false);
+    policy["memory"]["use"] = json!(false);
+    let previous = write(&host, room, &read(&host, room), &policy);
+    let mut legacy = defaults();
+    let fields = legacy.as_object_mut().unwrap();
+    fields.remove("person");
+    fields.remove("memory");
+    legacy["expression"]["learn"] = json!(false);
+    let result = write(&host, room, &previous, &legacy);
+    policy["expression"]["learn"] = json!(false);
+    assert_eq!(result["settings"], policy);
+    host.send(room, "empty", "我喜欢散步", None);
+    assert!(host.catalog(room).is_empty());
+    host.send(room, "promise", "我答应带相机", None);
+    assert_eq!(host.catalog(room)[0]["kind"], "memory");
+    let result = host.send(room, "ask", "我答应过什么？", None);
+    assert!(
+        !result["decision"]["reply"]
+            .as_str()
+            .unwrap()
+            .contains("相机")
+    );
 }

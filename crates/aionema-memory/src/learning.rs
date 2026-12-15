@@ -2,6 +2,7 @@
 
 use aionema_life::{LifeId, Scope};
 use serde::{Deserialize, Serialize};
+pub mod claims;
 mod personal;
 pub use personal::{PersonalQuery, RecallTarget};
 
@@ -23,6 +24,11 @@ pub struct CategorySettings {
     #[serde(rename = "use")]
     pub use_catalog: bool,
 }
+impl CategorySettings {
+    fn enabled(&self) -> bool {
+        self.learn && self.use_catalog
+    }
+}
 impl Default for CategorySettings {
     fn default() -> Self {
         Self {
@@ -38,6 +44,11 @@ pub struct LearningSettings {
     pub expression: CategorySettings,
     pub jargon: CategorySettings,
     pub sticker: CategorySettings,
+    // Preserve the serialized form (and checkpoint digest) of existing policies.
+    #[serde(default, skip_serializing_if = "CategorySettings::enabled")]
+    pub person: CategorySettings,
+    #[serde(default, skip_serializing_if = "CategorySettings::enabled")]
+    pub memory: CategorySettings,
 }
 impl LearningSettings {
     pub fn category(self, kind: Kind) -> CategorySettings {
@@ -45,7 +56,8 @@ impl LearningSettings {
             Kind::Expression => self.expression,
             Kind::Jargon => self.jargon,
             Kind::Sticker => self.sticker,
-            Kind::Person | Kind::Memory => CategorySettings::default(),
+            Kind::Person => self.person,
+            Kind::Memory => self.memory,
         }
     }
 }
@@ -183,8 +195,19 @@ impl Library {
         sources.into_iter().collect()
     }
     pub fn withdraw(&mut self, scope: &Scope, id: &str) {
-        self.versions
-            .retain(|v| v.scope != *scope || !v.evidence.iter().any(|e| e == id));
+        // A superseded assertion must not silently become current again.
+        // Retire only affected personal lineages. Other attributes are independent.
+        let affected: std::collections::HashSet<_> = self
+            .versions
+            .iter()
+            .filter(|v| {
+                v.scope == *scope && v.kind == Kind::Person && v.evidence.iter().any(|e| e == id)
+            })
+            .map(|v| v.id.clone())
+            .collect();
+        self.versions.retain(|v| {
+            v.scope != *scope || (!affected.contains(&v.id) && !v.evidence.iter().any(|e| e == id))
+        });
     }
     pub fn repair(
         &mut self,
@@ -255,8 +278,11 @@ impl Library {
         obs: &Observation<'_>,
         kind: Kind,
         label: &str,
+        detail: &str,
         media: Option<&MediaRef>,
+        corrected: Option<&str>,
     ) -> Option<&Learned> {
+        let mut visited = std::collections::HashSet::new();
         self.versions.iter().rev().find(|v| {
             !v.id.starts_with("archive-")
                 && v.scope == *obs.scope
@@ -264,8 +290,10 @@ impl Library {
                 && v.speaker == obs.speaker
                 && if kind == Kind::Sticker {
                     v.media.as_ref().map(|m| &m.digest) == media.map(|m| &m.digest)
+                } else if kind == Kind::Person {
+                    visited.insert(&v.id) && claims::same_slot(v, detail, obs.basis, corrected)
                 } else {
-                    kind == Kind::Person || v.label.to_lowercase() == label.to_lowercase()
+                    v.label.to_lowercase() == label.to_lowercase()
                 }
         })
     }
@@ -278,14 +306,42 @@ impl Library {
         detail: &str,
         media: Option<&MediaRef>,
     ) {
+        self.keep_with_reference(obs, kind, label, detail, media, None);
+    }
+
+    fn keep_with_reference(
+        &mut self,
+        obs: &Observation<'_>,
+        kind: Kind,
+        label: &str,
+        detail: &str,
+        media: Option<&MediaRef>,
+        corrected: Option<&str>,
+    ) {
         let label = label.trim();
         let detail = detail.trim();
         if !self.accepts(kind, label, detail) {
             return;
         }
-        let existing = self.existing(obs, kind, label, media);
+        if kind == Kind::Person
+            && self.versions.iter().rev().any(|v| {
+                v.kind == kind
+                    && v.scope == *obs.scope
+                    && v.speaker == obs.speaker
+                    && v.detail == detail
+                    && v.evidence.iter().any(|id| id == obs.event)
+            })
+        {
+            return;
+        }
+        let existing = self
+            .existing(obs, kind, label, detail, media, corrected)
+            .filter(|item| kind != Kind::Person || !item.evidence.iter().any(|id| id == obs.event));
         let (id, version, mut evidence) = match existing {
             Some(v) if v.evidence.iter().any(|e| e == obs.event) => return,
+            // The replacement stands on its own evidence. A quoted correction
+            // would otherwise depend on the very source it superseded.
+            Some(v) if kind == Kind::Person => (v.id.clone(), v.version + 1, vec![]),
             Some(v) => (v.id.clone(), v.version + 1, v.evidence.clone()),
             None => (
                 format!("learned-{}", uuid::Uuid::new_v4().simple()),
@@ -336,9 +392,20 @@ impl Library {
             Kind::Memory => (term, hint.quote.trim()),
             Kind::Sticker => return None,
         };
+        if hint.kind == Kind::Person
+            && self.versions.iter().any(|v| {
+                v.kind == Kind::Person
+                    && v.scope == *obs.scope
+                    && v.speaker == obs.speaker
+                    && v.evidence.iter().any(|id| id == obs.event)
+                    && (v.detail.contains(detail) || detail.contains(&v.detail))
+            })
+        {
+            return None;
+        }
         (self.accepts(hint.kind, label, detail)
             && !self
-                .existing(obs, hint.kind, label, None)
+                .existing(obs, hint.kind, label, detail, None, None)
                 .is_some_and(|v| v.evidence.iter().any(|id| id == obs.event)))
         .then_some((label, detail))
     }
@@ -346,13 +413,28 @@ impl Library {
     /// The state owner revalidates the original hint when committing it.
     pub fn propose(&mut self, obs: &Observation<'_>, hint: &Hint) {
         if let Some((label, detail)) = self.proposal_fields(obs, hint) {
-            self.keep(obs, hint.kind, label, detail, None);
+            let proposal = Observation {
+                basis: Basis::Inference,
+                ..*obs
+            };
+            self.keep(&proposal, hint.kind, label, detail, None);
         }
     }
 
     /// Always learn explicit definitions, first-person claims, repeated phrases
     /// and observed sticker usage, including when a subject elects to stay quiet.
     pub fn observe(&mut self, obs: &Observation<'_>, earlier_occurrence: Option<&str>) {
+        self.observe_with_reference(obs, earlier_occurrence, None);
+    }
+
+    /// The host may pass a visible quote of the speaker's own earlier message.
+    /// Only explicit corrections can use it to replace a multi-valued preference.
+    pub fn observe_with_reference(
+        &mut self,
+        obs: &Observation<'_>,
+        earlier_occurrence: Option<&str>,
+        corrected: Option<&str>,
+    ) {
         let text = obs.text.trim();
         if let Some(media) = obs.media {
             let name: String = if text.is_empty() {
@@ -383,20 +465,25 @@ impl Library {
             }
         }
         let lower = text.to_lowercase();
-        if [
-            "我喜欢",
-            "我叫",
-            "我擅长",
-            "我住在",
-            "i like ",
-            "i enjoy ",
-            "my name is ",
-            "i work as ",
-        ]
-        .iter()
-        .any(|q| lower.starts_with(q))
-        {
-            self.keep(obs, Kind::Person, obs.display, text, None);
+        if self.accepts(Kind::Person, obs.display.trim(), text) {
+            if obs.basis == Basis::Observation && claims::is_hearsay(text) {
+                let third_party = Observation {
+                    basis: Basis::ThirdPartyClaim,
+                    ..*obs
+                };
+                self.keep(&third_party, Kind::Person, obs.display, text, None);
+            } else {
+                for report in claims::reports(text) {
+                    self.keep_with_reference(
+                        obs,
+                        Kind::Person,
+                        obs.display,
+                        report,
+                        None,
+                        corrected,
+                    );
+                }
+            }
         }
         if [
             "我会",
@@ -476,6 +563,25 @@ impl Library {
         if !self.settings().category(query.kind).use_catalog {
             return vec![];
         }
+        if query.kind == Kind::Person {
+            let mut hidden = std::collections::HashSet::new();
+            let mut visible = Vec::new();
+            // A hidden revision cannot be bypassed by selecting an older copy.
+            for item in self
+                .versions
+                .iter()
+                .rev()
+                .filter(|v| v.scope == *scope && v.kind == Kind::Person && v.speaker == speaker)
+            {
+                if !allowed(item) {
+                    hidden.insert(&item.id);
+                } else if !hidden.contains(&item.id) {
+                    visible.push(item);
+                }
+            }
+            visible.reverse();
+            return query.people(visible, speaker);
+        }
         let mut rows = self.all(scope);
         rows.retain(|v| query.matches(v, speaker) && allowed(v));
         rows.sort_by_key(|v| (std::cmp::Reverse(v.at), &v.id));
@@ -506,6 +612,9 @@ impl Library {
         let query = text.to_lowercase();
         let matches = |v: &Learned| {
             let label = v.label.to_lowercase();
+            if v.kind == Kind::Person && v.basis == Basis::ThirdPartyClaim {
+                return 0;
+            }
             if query.contains(&label) {
                 return 6;
             }

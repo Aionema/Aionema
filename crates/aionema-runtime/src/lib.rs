@@ -214,22 +214,16 @@ impl Subject {
                 .filter(|e| matches!(e.kind, EventKind::Message { .. }))
                 .map(|event| {
                     let settings = self.library.settings();
-                    if self.learning_paused(&event.scope) {
-                        return vec![
-                            LearnedKind::Expression,
-                            LearnedKind::Jargon,
-                            LearnedKind::Sticker,
-                            LearnedKind::Person,
-                            LearnedKind::Memory,
-                        ];
-                    }
+                    let paused = self.learning_paused(&event.scope);
                     [
                         LearnedKind::Expression,
                         LearnedKind::Jargon,
                         LearnedKind::Sticker,
+                        LearnedKind::Person,
+                        LearnedKind::Memory,
                     ]
                     .into_iter()
-                    .filter(|kind| !settings.category(*kind).learn)
+                    .filter(|kind| paused || !settings.category(*kind).learn)
                     .collect()
                 })
                 .unwrap_or_default()
@@ -526,7 +520,14 @@ impl Subject {
                 .speaker(&question.speaker)
                 .map_or_else(Vec::new, |speaker| {
                     self.matching_extracts(&question.scope, &question.text, |item| {
-                        query.matches(item, speaker) && permits_item(item)
+                        permits_item(item)
+                            && if query.kind == LearnedKind::Person {
+                                // A summary must not revive a superseded or disputed assertion.
+                                chat.as_ref()
+                                    .is_some_and(|view| view.learned.contains(item))
+                            } else {
+                                query.matches(item, speaker)
+                            }
                     })
                 });
             (extracts, Vec::new())

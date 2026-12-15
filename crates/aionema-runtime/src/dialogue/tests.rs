@@ -832,3 +832,91 @@ fn corrections_commands_and_direct_chats_never_create_inferred_quotes() {
         .is_err()
     );
 }
+
+#[test]
+fn personal_questions_select_attributes_before_limiting_and_never_join_names() {
+    let mut s = subject();
+    say(&mut s, "tea", "a", "Sam", "我喜欢桂花乌龙", None);
+    say(&mut s, "home", "a", "Sam", "我住在乌得勒支", None);
+    say(&mut s, "skill", "a", "Sam", "我擅长修相机", None);
+    say(&mut s, "other", "b", "Sam", "我喜欢红茶", None);
+    for n in 0..8 {
+        say(
+            &mut s,
+            &format!("hobby-{n}"),
+            "a",
+            "Sam",
+            &format!("I enjoy hobby {n}"),
+            None,
+        );
+    }
+    for (id, text, source) in [
+        ("where", "我住在哪里？", "home"),
+        ("skill-q", "What am I good at?", "skill"),
+        ("tea-q", "我喜欢什么茶？", "tea"),
+    ] {
+        say(&mut s, id, "a", "Sam", text, None);
+        let chat = s.context(id, now(&s).0).chat.unwrap();
+        assert_eq!(chat.recall_target, Some(RecallTarget::SelfSpeaker));
+        assert_eq!(chat.learned.len(), 1);
+        assert_eq!(chat.learned[0].evidence, [source]);
+    }
+    say(&mut s, "named", "c", "Rae", "Sam喜欢什么茶？", None);
+    let chat = s.context("named", now(&s).0).chat.unwrap();
+    assert_eq!(chat.recall_target, Some(RecallTarget::Ambiguous));
+    assert!(chat.learned.is_empty());
+    say(
+        &mut s,
+        "quoted",
+        "c",
+        "Rae",
+        "Sam喜欢什么茶？",
+        Some("home"),
+    );
+    let chat = s.context("quoted", now(&s).0).chat.unwrap();
+    assert_eq!(chat.learned.len(), 1);
+    assert_eq!(chat.learned[0].evidence, ["tea"]);
+    say(
+        &mut s,
+        "hold",
+        "a",
+        "Sam",
+        "Please keep this private.",
+        Some("tea"),
+    );
+    say(&mut s, "later", "a", "Sam", "我喜欢什么茶？", None);
+    let later = s.context("later", now(&s).0);
+    assert!(later.chat.unwrap().learned.is_empty());
+    assert!(later.consolidated.is_empty());
+    assert!(!s.chat_invitation(s.event("later").unwrap(), now(&s).0));
+}
+
+#[test]
+fn an_authenticated_correction_replaces_only_the_quoted_preference() {
+    let mut s = subject();
+    say(&mut s, "first", "a", "Sam", "I like red", None);
+    say(&mut s, "second", "a", "Sam", "I like green", None);
+    say(
+        &mut s,
+        "fix",
+        "a",
+        "Sam",
+        "Correction: I like blue",
+        Some("first"),
+    );
+    say(&mut s, "which", "a", "Sam", "What do I like?", None);
+    let chat = s.context("which", now(&s).0).chat.unwrap();
+    assert_eq!(chat.learned.len(), 2);
+    assert_eq!(chat.learned[0].evidence, ["fix"]);
+    assert_eq!(chat.learned[0].version, 2);
+    assert_eq!(chat.learned[1].evidence, ["second"]);
+    let mut recall = message("withdraw", "a", "Sam", "withdraw", None);
+    recall.kind = EventKind::Withdraw {
+        question: "fix".into(),
+    };
+    s.observe(recall, &now(&s)).unwrap();
+    say(&mut s, "again", "a", "Sam", "What do I like?", None);
+    let chat = s.context("again", now(&s).0).chat.unwrap();
+    assert_eq!(chat.learned.len(), 1);
+    assert_eq!(chat.learned[0].evidence, ["second"]);
+}
