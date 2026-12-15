@@ -13,6 +13,7 @@ mod initiative;
 mod intake;
 mod learning_settings;
 mod life_archive;
+mod memory_workspace;
 mod model_library;
 mod model_tasks;
 mod model_tuning;
@@ -245,7 +246,8 @@ async fn admin(
         .ok_or(HostError::Unauthorized)?
         .to_owned();
     let path = req.uri().path();
-    let bound = path.contains("/research/") && !path.ends_with("/research/start");
+    let bound = (path.contains("/research/") && !path.ends_with("/research/start"))
+        || path.ends_with("/long-term/erase");
     let requested = req
         .headers()
         .get("x-aionema-branch")
@@ -1132,6 +1134,7 @@ pub fn router(app: App) -> Router {
             .merge(branches::routes())
             .merge(intake::routes())
             .merge(learning_settings::routes())
+            .merge(memory_workspace::routes())
             .merge(model_library::routes())
             .merge(model_tasks::routes())
             .merge(chat_roles::routes())
@@ -1270,6 +1273,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/participation.js"),
+                )
+            }),
+        )
+        .route(
+            "/memory-workspace.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/memory-workspace.css"),
+                )
+            }),
+        )
+        .route(
+            "/memory-workspace.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/memory-workspace.js"),
                 )
             }),
         )

@@ -27,6 +27,7 @@
     <link rel="stylesheet" href="/visual-edits.css" />
     <link rel="stylesheet" href="/participation.css" />
     <link rel="stylesheet" href="/sources.css" />
+    <link rel="stylesheet" href="/memory-workspace.css" />
     <link rel="stylesheet" href="/threads.css" />
     <link rel="stylesheet" href="/appearance.css" />
     <script defer src="/locale.js"></script>
@@ -48,6 +49,7 @@
     <script defer src="/life-archive.js"></script>
     <script defer src="/life-branches.js"></script>
     <script defer src="/learning-settings.js"></script>
+    <script defer src="/memory-workspace.js"></script>
     <script defer src="/participation.js"></script>
     <script defer src="/sources.js"></script>
   </head>
@@ -343,13 +345,15 @@
               <button id="research-start" class="primary" type="button">开启研究模式</button>
             </div>
           </div>
+          <nav id="library-pages" hidden></nav>
+          <div id="memory-workspace" hidden></div>
           <div
             id="catalog-types"
             class="catalog-types"
             role="group"
             aria-label="筛选学习资料类型"
           ></div>
-          <div class="filters">
+          <div class="filters" id="catalog-filters">
             <label for="kind" class="sr">资料类型</label
             ><select id="kind">
               <option value="">全部类型</option>

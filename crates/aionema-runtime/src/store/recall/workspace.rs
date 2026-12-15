@@ -1,0 +1,273 @@
+//! Operator projections and owner-only maintenance. All version reads for a
+//! page share one SQLite snapshot, including the scope's active source grant.
+use super::*;
+use editor::EditorIdentity;
+use serde_json::{Value, json};
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Browse {
+    pub q: String,
+    pub kind: String,
+    pub id: Option<String>,
+    pub version: Option<u64>,
+    pub history: bool,
+    pub offset: usize,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Erase {
+    pub life: LifeId,
+    pub revision: i64,
+    pub id: String,
+    pub version: u64,
+    pub event: String,
+    pub confirm_name: String,
+    pub reason: String,
+}
+
+impl Browse {
+    fn matches(&self, doc: &Document) -> bool {
+        let r = &doc.record;
+        if self.id.as_ref().is_some_and(|id| id != &r.key.id)
+            || self.version.is_some_and(|version| version != r.key.version)
+            || !self.history && r.status == Status::Superseded
+        {
+            return false;
+        }
+        match self.kind.as_str() {
+            "" | "timeline" | "graph" => true,
+            "disputed" => r.status == Status::Disputed,
+            "shared" => doc.shared,
+            "media" => r
+                .evidence
+                .iter()
+                .any(|e| e.media_sha256.is_some() || e.direction == Direction::Media),
+            k => matches!(
+                (k, r.kind),
+                ("social", MemoryKind::Social)
+                    | ("semantic", MemoryKind::Semantic)
+                    | ("episodic", MemoryKind::Episodic)
+                    | ("autobiographical", MemoryKind::Autobiographical)
+                    | ("prospective", MemoryKind::Prospective)
+                    | ("expressive", MemoryKind::Expressive)
+            ),
+        }
+    }
+}
+
+fn by_recency(mut keys: Vec<RecordRef>, docs: &network::Records) -> Vec<RecordRef> {
+    keys.sort_by(|a, b| {
+        docs[b]
+            .record
+            .sequence
+            .cmp(&docs[a].record.sequence)
+            .then(a.cmp(b))
+    });
+    keys
+}
+impl Ledger {
+    pub fn browse_memory(
+        &self,
+        scope: &Scope,
+        query: &Browse,
+        graph: bool,
+        clock: &impl Clock,
+    ) -> Result<Value> {
+        if query.q.len() > 4096
+            || query.id.as_ref().is_some_and(|v| v.len() > 4096)
+            || query.version.is_some() && query.id.is_none()
+            || query.limit.is_some_and(|v| !(1..=30).contains(&v))
+        {
+            return Err(Error::InvalidEvent.into());
+        }
+        if !query.q.trim().is_empty() {
+            let p = partition(&self.snapshot()?, scope);
+            while storage::index(&self.connection, &p, 256)? == 256 {}
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let state = Self::read(&tx)?;
+        if state.is_shadow()
+            || state.lifecycle == Lifecycle::Terminated
+            || state.source_access(scope)?.mode == access::Mode::Disabled
+        {
+            return Err(Error::Scope.into());
+        }
+        let p = partition(&state, scope);
+        let mut docs = storage::read(&tx, &state, scope)?;
+        let mut index = metrics(&tx, &p, scope, &docs)?;
+        let life = network::lifecycles(&tx, &p)?;
+        let now = clock.now().max(state.committed_at);
+        let mut stages = BTreeMap::new();
+        for (key, d) in &docs {
+            let l = life
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| policy::Lifecycle::new(&d.record));
+            let stage = l
+                .at(&d.record, now, |x| docs.get(x).map(|d| &d.record))
+                .ok()
+                .map(|a| a.stage);
+            stages.insert(key.clone(), stage);
+        }
+        let archived = stages
+            .values()
+            .filter(|v| **v == Some(policy::Stage::Archived))
+            .count();
+        index["archived"] = json!(archived);
+        for (key, stage) in stages {
+            if let Some(row) = docs.get_mut(&key) {
+                row.lifecycle = stage;
+            }
+        }
+        if graph && !query.history {
+            docs.retain(|_, d| d.record.status != Status::Superseded);
+        }
+        let approved = docs
+            .iter()
+            .filter(|(_, d)| query.matches(d))
+            .map(|(k, _)| k.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut hits = if query.q.trim().is_empty() {
+            by_recency(approved.into_iter().collect(), &docs)
+        } else {
+            sparse::search(&tx, &p, &query.q, &approved, approved.len())?
+                .into_iter()
+                .map(|h| h.key)
+                .collect()
+        };
+        let mut result = if graph {
+            if query.id.is_some() && hits.is_empty() {
+                return Err(StoreError::Stale);
+            }
+            hits.truncate(6);
+            serde_json::to_value(network::neighborhood(&tx, &state, &p, &docs, &hits)?)?
+        } else {
+            let total = hits.len();
+            let items: Vec<_> = hits
+                .into_iter()
+                .skip(query.offset)
+                .take(query.limit.unwrap_or(30))
+                .filter_map(|k| docs.remove(&k))
+                .collect();
+            json!({"total":total,"items":items,"index":index})
+        };
+        result["life"] = json!(state.birth().life_id);
+        result["revision"] = json!(state.revision);
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Erasure is authorized and committed against the same live revision.
+    /// Source IDs, names and operator comments do not go into the journal.
+    pub fn erase_memory_source(
+        &mut self,
+        who: &EditorIdentity,
+        scope: &Scope,
+        request: &Erase,
+        clock: &impl Clock,
+    ) -> Result<()> {
+        if request.reason.trim().is_empty()
+            || request.reason.chars().count() > 512
+            || request.reason.chars().any(|c| c.is_control() && c != '\n')
+        {
+            return Err(Error::InvalidEvent.into());
+        }
+        self.transact(clock, "erase_evidence", true, |tx, state, at| {
+            if request.life != state.birth().life_id
+                || request.revision != state.revision
+                || state.is_shadow()
+            {
+                return Err(StoreError::Stale);
+            }
+            editor::maintenance::authorize(tx, state, who, scope, at)?;
+            if request.confirm_name != state.birth().profile.name {
+                return Err(Error::InvalidEvent.into());
+            }
+            let key = RecordRef {
+                id: request.id.clone(),
+                version: request.version,
+            };
+            let mut rows = storage::read(tx, state, scope)?;
+            let doc = rows.remove(&key).ok_or(StoreError::Stale)?;
+            let r = doc.record;
+            if matches!(
+                doc.origin,
+                Origin::Decision
+                    | Origin::Unconfirmed
+                    | Origin::Delivered
+                    | Origin::Review
+                    | Origin::Episode
+            ) || !matches!(r.status, Status::Current | Status::Disputed)
+                || r.evidence.is_empty()
+                || r.evidence.iter().any(|e| {
+                    e.event != request.event
+                        || matches!(
+                            e.direction,
+                            Direction::Decision | Direction::Delivery | Direction::Revision
+                        )
+                })
+            {
+                return Err(StoreError::Stale);
+            }
+            let (_, changed) =
+                governance::erase_in(tx, state, request.life, scope, &request.event, at)?;
+            if !changed {
+                return Err(StoreError::Stale);
+            }
+            Ok(((), true))
+        })?;
+        let _: i64 = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        Ok(())
+    }
+
+    pub fn rebuild_room_memory(
+        &mut self,
+        scope: &Scope,
+        expected: LifeId,
+        revision: i64,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = Self::read(&tx)?;
+        if expected != state.birth().life_id
+            || state.revision != revision
+            || state.source_access(scope)?.mode == access::Mode::Disabled
+            || state.is_shadow()
+        {
+            return Err(StoreError::Stale);
+        }
+        state.active()?;
+        let p = partition(&state, scope);
+        storage::rebuild_room(&tx, &state, &p)?;
+        tx.commit()?;
+        while storage::index(&self.connection, &p, 256)? == 256 {}
+        Ok(())
+    }
+}
+
+fn metrics(
+    db: &Connection,
+    p: &Partition,
+    scope: &Scope,
+    docs: &network::Records,
+) -> Result<Value> {
+    let id = serde_json::to_string(p)?;
+    let (generation, pending, unverified): (i64, i64, i64) = db.query_row(
+        "SELECT COALESCE((SELECT generation FROM lm_views WHERE partition=?1),0),
+         (SELECT COUNT(*) FROM lm_index_jobs WHERE partition=?1),
+         (SELECT COUNT(*) FROM archive_reviews WHERE scope=?2 AND event IN
+            (SELECT event FROM archive_objects WHERE status='pending_review'))",
+        params![id, serde_json::to_string(scope)?],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(
+        json!({"records":docs.len(),"generation":generation,"pending":pending,
+        "unverified":unverified,"vector":false,"failed":0}),
+    )
+}

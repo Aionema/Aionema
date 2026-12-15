@@ -2,8 +2,9 @@
 //! IDs and source pointers bind complete versions. Jobs contain no source text.
 use super::*;
 
-pub(in crate::store) fn migrate(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch(
+pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()> {
+    if version <= 26 {
+        tx.execute_batch(
         "CREATE TABLE lm_views(
             partition TEXT PRIMARY KEY, life TEXT NOT NULL REFERENCES ledger_head(life) ON DELETE CASCADE,
             generation INTEGER NOT NULL, authorization INTEGER NOT NULL, revision INTEGER NOT NULL);
@@ -33,7 +34,9 @@ pub(in crate::store) fn migrate(tx: &Transaction<'_>) -> Result<()> {
             PRIMARY KEY(partition,id,version),
             FOREIGN KEY(partition,id,version) REFERENCES lm_records ON DELETE CASCADE) WITHOUT ROWID;"
     )?;
-    sparse::prepare(tx)?;
+        sparse::prepare(tx)?;
+    }
+    network::prepare(tx)?;
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM life)", [], |r| {
         r.get::<_, bool>(0)
     })? {
@@ -121,7 +124,7 @@ fn insert(
     Ok(())
 }
 
-fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope) -> Result<()> {
+fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool) -> Result<()> {
     let partition = partition(state, scope);
     let p = serde_json::to_string(&partition)?;
     let access = state.source_access(scope)?;
@@ -181,7 +184,8 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope) -> Result<()> 
         sparse::remove(tx, &partition, &key)?;
         delete.execute(params![p, key.id, key.version.to_string()])?;
     }
-    if changed || previous != Some(access.version) {
+    if rebuild || changed || previous != Some(access.version) {
+        network::write(tx, state, &p, &docs)?;
         tx.execute(
             "UPDATE lm_views SET generation=?2 WHERE partition=?1",
             params![p, state.revision],
@@ -230,7 +234,7 @@ pub(in crate::store) fn synchronize(
     );
     for grant in state.grants() {
         if global || room.is_none_or(|s| s == &grant.scope) {
-            refresh(tx, state, &grant.scope)?;
+            refresh(tx, state, &grant.scope, operation == "migrate")?;
         }
     }
     Ok(())
@@ -267,6 +271,26 @@ pub(super) fn read(
             return Err(StoreError::Format);
         }
         docs.insert(d.record.key.clone(), d);
+    }
+    let life = network::lifecycles(db, &partition)?;
+    let display = docs
+        .iter()
+        .map(|(key, d)| {
+            let l = life
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| policy::Lifecycle::new(&d.record));
+            let stage = l
+                .at(&d.record, state.committed_at, |k| {
+                    docs.get(k).map(|d| &d.record)
+                })
+                .ok()
+                .map(|a| a.stage);
+            (key.clone(), stage)
+        })
+        .collect::<Vec<_>>();
+    for (key, stage) in display {
+        docs.get_mut(&key).expect("existing record").lifecycle = stage;
     }
     Ok(docs)
 }
@@ -323,4 +347,13 @@ pub(super) fn index(db: &Connection, p: &Partition, limit: usize) -> Result<usiz
     }
     tx.commit()?;
     Ok(count)
+}
+
+pub(super) fn rebuild_room(tx: &Transaction<'_>, state: &Snapshot, p: &Partition) -> Result<()> {
+    let partition = serde_json::to_string(p)?;
+    for key in keys(tx, &partition)?.into_keys() {
+        sparse::remove(tx, p, &key)?;
+    }
+    tx.execute("DELETE FROM lm_records WHERE partition=?1", [&partition])?;
+    refresh(tx, state, &p.scope, true)
 }

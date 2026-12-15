@@ -17,7 +17,7 @@ pub struct Group {
     pub closed_at: Option<i64>,
 }
 
-fn tags(text: &str) -> Vec<String> {
+pub(super) fn tags(text: &str) -> Vec<String> {
     text.split('#')
         .skip(1)
         .map(|p| {

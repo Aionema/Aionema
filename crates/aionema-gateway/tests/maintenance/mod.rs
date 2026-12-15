@@ -83,3 +83,97 @@ fn maintenance_saves_immediately_without_a_branch_or_pausing_chat() {
             .any(|item| item["id"] == id && item["detail"] == "silver light")
     );
 }
+
+#[test]
+fn memory_workspace_scopes_versions_graph_rebuild_and_owner_erasure() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let info = h.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    let root = format!("/api/rooms/{room}");
+    let base = format!("{root}/long-term");
+    let list = |query: &str| {
+        h.get(&format!("{base}{query}"))
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
+    };
+    h.send(room, "swan", "Skyglass means violet tide.", None);
+    let initial = list("?q=violet&history=false&limit=30");
+    assert_eq!(initial["room"], room);
+    assert_eq!(initial["life"], info["life"]);
+    let doc = initial["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["origin"]["type"] == "catalog")
+        .unwrap();
+    let key = &doc["record"]["key"];
+    let event = &doc["record"]["evidence"][0]["event"];
+    let graph = list(&format!(
+        "/graph?id={}&version={}",
+        key["id"].as_str().unwrap(),
+        key["version"]
+    ));
+    assert!(!graph["nodes"].as_array().unwrap().is_empty());
+    assert!(
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["record"]["record"]["key"] == *key)
+    );
+    let rebuild = format!("{base}/rebuild");
+    assert_eq!(
+        h.post(
+            &rebuild,
+            json!({"life":info["life"],"revision":initial["revision"]})
+        )
+        .status(),
+        204
+    );
+    let erase = |token: &str, who: &str, revision: &Value, name: &Value| {
+        h.client.post(format!("{}{base}/erase",h.url))
+        .header("cookie",who).header("x-aionema-request","console").header("x-aionema-branch",token)
+        .json(&json!({"life":info["life"],"revision":revision,"id":key["id"],"version":key["version"],
+                      "event":event,"confirm_name":name,"reason":"synthetic cleanup"})).send().unwrap().status()
+    };
+    assert!(
+        !erase(
+            "maintenance/nonexistent",
+            &h.cookie,
+            &initial["revision"],
+            &info["name"]
+        )
+        .is_success()
+    );
+    let opened = h
+        .post(
+            &format!("{root}/research/start"),
+            json!({"mode":"maintenance"}),
+        )
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    let session = opened["session"]["branch"].as_str().unwrap();
+    let current = list("?kind=timeline");
+    assert!(
+        !erase(
+            session,
+            &h.login(ADMIN),
+            &current["revision"],
+            &info["name"]
+        )
+        .is_success()
+    );
+    assert!(!erase(session, &h.cookie, &current["revision"], &json!("wrong")).is_success());
+    assert!(!erase(session, &h.cookie, &json!(0), &info["name"]).is_success());
+    assert_eq!(
+        erase(session, &h.cookie, &current["revision"], &info["name"]),
+        204
+    );
+    assert_eq!(list("?q=violet&history=true")["total"], 0);
+    assert_eq!(list("/graph?q=violet")["edges"], json!([]));
+}

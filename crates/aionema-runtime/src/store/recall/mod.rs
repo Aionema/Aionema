@@ -8,9 +8,13 @@ use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
 mod chronicle;
+mod network;
 mod projection;
+pub use network::{Link, Map, Vertex};
 mod sparse;
 mod storage;
+mod workspace;
+pub use workspace::{Browse, Erase};
 
 pub(super) use storage::{clear, migrate, synchronize};
 
@@ -51,6 +55,8 @@ pub struct Document {
     #[serde(default)]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<policy::Stage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<chronicle::Group>,
 }
 
@@ -64,6 +70,7 @@ impl Document {
             imported: None,
             commitment: None,
             shared: false,
+            lifecycle: None,
             group: None,
         }
     }

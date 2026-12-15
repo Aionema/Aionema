@@ -519,7 +519,8 @@ async function request(path, method = "GET", body, signal) {
   };
   if (
     editorSession() &&
-    path.includes("/research/") &&
+    (path.includes("/research/") ||
+      (store.maintenance && method === "POST" && path.endsWith("/long-term/erase"))) &&
     !path.endsWith("/research/start")
   ) {
     opts.headers["X-Aionema-Branch"] = editorSession().branch;
@@ -782,6 +783,7 @@ function navigate(view, push = true) {
   if (view === "life-archive") window.lifeArchivePage.open();
   if (view === "chat-options") window.chatOptions.render();
   window.sourceAccess?.sync();
+  window.memoryWorkspace?.sync();
 }
 function mediaUrl(m, branch = false) {
   return (
@@ -799,6 +801,7 @@ function media(m, alt, branch = false) {
   return img;
 }
 async function reload(savedComposer = null) {
+  window.memoryWorkspace?.reset();
   window.turnTrace.reset();
   window.modelTasks.reset();
   window.visualMemory.reset();
@@ -891,6 +894,7 @@ async function reload(savedComposer = null) {
   renderTimeline();
   renderCatalog();
   renderCounts();
+  window.memoryWorkspace?.sync();
   const locked = !canManageLife();
   $("chat-learning-settings").disabled = $("library-learning-settings").disabled = locked;
   document.dispatchEvent(new Event("aionema-participation-context"));
@@ -2826,6 +2830,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
   renderRoomOptions();
   submittedChats.delete(sendScope(room.id));
   if (room.id === store.room) {
+    window.memoryWorkspace?.sync();
     window.turnTrace.reset();
     dialogueRead++;
     store.dialogueVersion = null;
