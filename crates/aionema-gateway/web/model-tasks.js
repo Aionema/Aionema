@@ -159,7 +159,7 @@ window.modelTasks = (() => {
       if (active(s) && node.isConnected && !s.busy) return run();
     }, cls);
     node.id = "model-task-" + task + "-" + kind;
-    node.setAttribute("aria-label", label + " · " + labels[task]);
+    node.setAttribute("aria-label", labels[task] ? label + " · " + labels[task] : label);
     return node;
   }
   function summary(s, info) {
@@ -177,7 +177,7 @@ window.modelTasks = (() => {
     const assigned = profiles.find((p) => matches(p, target));
     const pin = assigned || target;
     const model = el("strong", pin?.name || uiText("未指定模型", "No model assigned"), "model-task-name");
-    const extra = [pin?.provider, pin?.model];
+    const extra = [window.modelWorkspace.protocolLabel(pin?.provider), pin?.model];
     if (info.binding?.probe?.dimensions != null)
       extra.push(info.binding.probe.dimensions + uiText(" 维", " dimensions"));
     const description = follows
@@ -246,7 +246,8 @@ window.modelTasks = (() => {
     label.htmlFor = select.id;
     select.append(new Option(profiles.length
       ? uiText("选择模型", "Choose a model") : uiText("暂无可用模型", "No eligible models"), ""));
-    for (const p of profiles) select.append(new Option([p.name, p.provider, p.model].join(" · "), p.name));
+    for (const p of profiles)
+      select.append(new Option([p.name, window.modelWorkspace.protocolLabel(p.provider), p.model].join(" · "), p.name));
     select.disabled = !profiles.length;
     const chosen = s.choices.has(task) ? s.choices.get(task) : (last ?? target);
     select.value = profiles.find((p) => matches(p, chosen))?.name ?? "";
@@ -442,6 +443,7 @@ window.modelTasks = (() => {
     if (chat) body.role = task;
     else body.task = task;
     const started = Date.now();
+    let notice;
     if (chat) forget(s, task);
     busy(s, true);
     $(id + "-feedback").textContent = bind ? uiText("正在保存…", "Saving…") : uiText("正在试测…", "Testing…");
@@ -463,7 +465,7 @@ window.modelTasks = (() => {
         const message = fields.probe_id ? uiText("已应用", "Applied")
           : task === "replyer" ? uiText("已恢复跟随规划", "Following Planner")
           : uiText("已停用", "Disabled");
-        status(labels[task] + " · " + message);
+        notice = labels[task] + " · " + message;
         $(id + "-settings").focus();
       } else {
         display(s);
@@ -481,7 +483,7 @@ window.modelTasks = (() => {
       const sameSession = () => authorized() && s.life === $("life-id").textContent &&
         s.operator === $("operator").textContent;
       try {
-        await window.modelWorkspace.changed();
+        await window.modelWorkspace.changed(notice);
         if (sameSession() && !current?.editing) $(id + "-settings")?.focus({ preventScroll: true });
       } catch (error) {
         if (sameSession()) status(uiError(error.message));

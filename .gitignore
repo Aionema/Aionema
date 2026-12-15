@@ -198,8 +198,11 @@
 !/crates/aionema-gateway/tests/speaker/
 !/crates/aionema-gateway/tests/speaker/mod.rs
 
-!/crates/aionema-gateway/tests/chat_roles.rs
-!/crates/aionema-gateway/tests/model_library.rs
-!/crates/aionema-gateway/tests/turn_trace.rs
+!/crates/aionema-gateway/tests/chat_roles/
+!/crates/aionema-gateway/tests/chat_roles/mod.rs
+!/crates/aionema-gateway/tests/model_library/
+!/crates/aionema-gateway/tests/model_library/mod.rs
+!/crates/aionema-gateway/tests/turn_trace/
+!/crates/aionema-gateway/tests/turn_trace/mod.rs
 !/crates/aionema-gateway/tests/model_tasks/
 !/crates/aionema-gateway/tests/model_tasks/mod.rs

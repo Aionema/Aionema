@@ -27,6 +27,7 @@ window.modelTuning = (() => {
   const sources = {
     role: uiText("角色覆盖", "Role override"),
     model: uiText("模型", "Model"),
+    provider: uiText("供应商", "Provider"),
     task: uiText("任务", "Task"),
     planner: uiText("规划默认值", "Planner defaults"),
     host: uiText("恒宇默认", "Aionema default"),
@@ -50,8 +51,7 @@ window.modelTuning = (() => {
   async function refreshWorkspace(s, saved = false) {
     if (!sameSession(s)) return;
     try {
-      await window.modelWorkspace.changed();
-      if (saved && sameSession(s)) status(uiText("参数已保存。", "Parameters saved."));
+      await window.modelWorkspace.changed(saved ? uiText("参数已保存。", "Parameters saved.") : "");
     } catch (error) {
       if (sameSession(s)) status(uiError(error.message));
     }
@@ -146,13 +146,13 @@ window.modelTuning = (() => {
     }
     const scope = [tasks[s.task], model?.name, model?.model].filter(Boolean).join(" · ");
     const hint = roleOverride
-      ? uiText("只覆盖此模型在该角色下的参数。留空依次继承通用模型值和任务默认值。",
-        "Overrides apply to this model in this role. Blank fields inherit model values, then task defaults.")
+      ? uiText("只影响此模型在该分工中的表现。留空时依次沿用模型、供应商和分工默认值。",
+        "Changes apply to this model in this role. Empty fields inherit model, provider, then task defaults.")
       : model
-        ? uiText("通用模型值优先于任务默认值。角色单独设置的参数优先级最高。",
-          "Model values override task defaults. Role overrides take precedence over both.")
-        : uiText("模型可覆盖单项设置。留空时使用默认值。",
-          "Models can override individual values. Leave a field blank to use its default.");
+        ? uiText("留空时沿用供应商设置，其次使用分工默认值。单独为角色设置的参数优先。",
+          "Empty fields inherit provider settings, then task defaults. Role overrides take priority.")
+        : uiText("仅当角色、模型和供应商都未指定该参数时，才使用此默认值。",
+          "This default applies when the role, model and provider leave a field blank.");
     const heading = el("div", undefined, "tuning-head");
     heading.append(
       el("span", uiText("参数", "Parameter")),
@@ -215,6 +215,7 @@ window.modelTuning = (() => {
         const layers = [
           ["role", roleOverride ? values[key] : profile?.role_overrides?.[task]?.[key]],
           ["model", model && !roleOverride ? values[key] : profile?.overrides[key]],
+          ["provider", profile?.provider_defaults?.[key]],
           ["task", model ? data.defaults[task][key] : values[key]],
           ["planner", task === "replyer" ? data.defaults.chat[key] : undefined],
           ["host", fields[key].fallback],

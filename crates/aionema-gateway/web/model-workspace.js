@@ -10,6 +10,7 @@ window.modelWorkspace = (() => {
     qwen: t("通义千问 Qwen", "Qwen"),
     gemini: "Google Gemini",
   };
+  const protocolLabel = (key) => protocols[key] ?? key;
   const endpoints = {
     openai: "https://api.openai.com/v1",
     deepseek: "https://api.deepseek.com",
@@ -141,14 +142,14 @@ window.modelWorkspace = (() => {
         );
         if (page === "library")
           for (const m of store.profiles.items)
-            board.append(el("p", [m.name, m.provider, m.model].join(" · ")));
+            board.append(el("p", [m.name, protocolLabel(m.provider), m.model].join(" · ")));
         return;
       }
       loadDirectory(s, intent);
     }
     if (intent.note) message(intent.note);
   }
-  async function changed() {
+  async function changed(note = "") {
     const s = session;
     if (!active(s)) return;
     const state = await api("/api/state");
@@ -158,7 +159,7 @@ window.modelWorkspace = (() => {
     store.lifecycle = state.lifecycle;
     store.owner = state.operator.owner === true;
     if (page !== "memory") window.visualMemory.reset();
-    render();
+    render({ note });
   }
 
   function fields(parent, label, name, input, hint) {
@@ -783,6 +784,7 @@ window.modelWorkspace = (() => {
     render,
     close,
     changed,
+    protocolLabel,
     library: () => open("library"),
     provider: () => open("providers", { newProvider: true }),
     compare: () => open("compare"),
