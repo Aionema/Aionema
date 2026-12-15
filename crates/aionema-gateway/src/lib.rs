@@ -23,6 +23,8 @@ pub enum HostError {
     AlreadyCreated,
     #[error("waiting for the deployer to create the Life")]
     SetupRequired,
+    #[error("plugin update review expired")]
+    ReviewExpired,
     #[error("administrator authentication required")]
     Unauthorized,
     #[error("access denied")]

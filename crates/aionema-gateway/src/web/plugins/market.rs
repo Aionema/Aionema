@@ -21,9 +21,10 @@ pub(super) struct Search {
     sort: Option<String>,
     page: Option<usize>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manage {
+    pub review_id: Option<uuid::Uuid>,
     pub key: String,
     pub version_token: String,
     pub action: String,
@@ -425,6 +426,37 @@ impl Listing {
         }
     }
 
+    // Called after acquisition and again at confirmation, under the current
+    // owner session and catalog snapshot. Nothing from the browser is executable.
+    fn validate_target(&self, p: &Package) -> Result<Option<registry::Origin>, HostError> {
+        if p.manifest.id != self.id() || p.manifest.version != self.meta.version {
+            return Err(StoreError::Stale.into());
+        }
+        p.validate()?;
+        match self.source {
+            REGISTRY => Ok(Some(
+                self.offers
+                    .as_ref()
+                    .ok_or(HostError::Forbidden)?
+                    .origin(p)?,
+            )),
+            MAI => {
+                let item = self
+                    .remote
+                    .as_ref()
+                    .filter(|e| compat::eligible(e))
+                    .ok_or(HostError::Forbidden)?;
+                compat::verify(p)?;
+                if !p.upstream.as_ref().is_some_and(|proof| proof.matches(item)) {
+                    return Err(StoreError::Stale.into());
+                }
+                Ok(None)
+            }
+            NATIVE if p.upstream.is_none() && p.digest()? == self.revision => Ok(None),
+            _ => Err(StoreError::Stale.into()),
+        }
+    }
+
     fn channel(&self) -> &'static str {
         match self.source {
             NATIVE if self.id() == EXAMPLE => "builtin",
@@ -441,11 +473,8 @@ impl Listing {
             .filter(|_| e.status == "unverified");
         let branch = compat::can_pin(&e);
         let remote = (candidate || branch).then(|| e.clone());
-        let revision = if branch {
-            format!("{}/{}", compat::identity(&e), e.commit)
-        } else {
-            e.commit.clone()
-        };
+        // The same version or commit may be re-listed with different declarations.
+        let revision = format!("{}/{}", compat::identity(&e), e.commit);
         let meta = Manifest {
             format: "maibot".into(),
             dependencies: dependencies::upstream(&e.manifest).unwrap_or_default(),
@@ -965,6 +994,31 @@ pub(super) fn requested_release(
     Ok(None)
 }
 
+pub(super) fn checked_update(
+    c: &Connection,
+    life: &str,
+    m: &Manage,
+    fetched: Option<Package>,
+) -> Result<(Package, Value), HostError> {
+    let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
+    if m.action != "update" || !row.upgrade() {
+        return Err(StoreError::Stale.into());
+    }
+    let package = fetched
+        .or_else(|| row.package.take())
+        .ok_or(HostError::Forbidden)?;
+    let origin = row.validate_target(&package)?;
+    let old = row.installed.ok_or(HostError::NotFound)?;
+    old.check()?;
+    let changes = review::compare(
+        old.package(),
+        old.current.origin.as_ref().map(|o| &o.release),
+        &package,
+        origin.as_ref().map(|o| &o.release),
+    )?;
+    Ok((package, changes))
+}
+
 pub(super) fn for_dependencies(
     c: &Connection,
     life: &str,
@@ -1027,18 +1081,11 @@ pub(super) fn manage(
     }
     let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
     let id = row.id().to_owned();
-    let origin = match (&row.offers, &fetched) {
-        (Some(offers), Some(p)) => Some(offers.origin(p)?),
-        _ => None,
-    };
-    if let Some(p) = fetched.as_ref().filter(|_| row.offers.is_none()) {
-        let expected = row.remote.as_ref().ok_or(HostError::Forbidden)?;
-        let proof = p.upstream.as_ref().ok_or(HostError::Forbidden)?;
-        if p.manifest.id != id || p.manifest.version != expected.version || !proof.matches(expected)
-        {
-            return Err(StoreError::Stale.into());
-        }
-    }
+    let origin = fetched
+        .as_ref()
+        .map(|p| row.validate_target(p))
+        .transpose()?
+        .flatten();
     if !matches!(row.status.as_str(), "compatible" | "inspected")
         && !(row.status == "candidate" && matches!(m.action.as_str(), "install" | "update"))
         && !matches!(m.action.as_str(), "remove" | "disable")
@@ -1098,8 +1145,8 @@ pub(super) fn manage(
                 }
                 "disable" if item.enabled => item.enabled = false,
                 "configure" if m.config.is_some() => {}
-                "update" if upgrade => {
-                    let p = row.package.or(fetched).ok_or(HostError::Forbidden)?;
+                "update" if upgrade && m.confirm => {
+                    let p = fetched.ok_or(HostError::ReviewExpired)?;
                     let next = Revision {
                         origin,
                         config: p.manifest.defaults(),

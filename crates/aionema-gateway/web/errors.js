@@ -121,6 +121,7 @@
     ["无法取得选中的原生插件包，请稍后重试。", "Couldn’t fetch the selected native plugin package. Try again later."],
     ["原生插件包与发布记录不一致，已取消安装。", "Installation stopped because the native package differs from the release record."],
     ["此版本已撤下或不支持当前系统。", "This version was withdrawn or does not support this operating system."],
+    ["更新预览已失效，请重新查看更新。", "This update preview has expired. Review the update again."],
     ["MaiBot 目录格式异常，请保留上次同步结果。", "The MaiBot catalog format is invalid. Keep the last synced copy."],
     ["同步 MaiBot 目录超时，请稍后重试。", "MaiBot catalog sync timed out. Try again shortly."],
     ["无法连接 MaiBot 官方目录，请检查网络。", "Couldn’t connect to the official MaiBot catalog. Check the network."],

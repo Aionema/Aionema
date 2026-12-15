@@ -40,6 +40,24 @@ fn action(item: &Value, name: &str) -> Value {
     json!({"key":item["key"],"version_token":item["version_token"],"action":name,"confirm":true})
 }
 
+fn review_request(item: &Value) -> Value {
+    json!({"key":item["key"],"version_token":item["version_token"]})
+}
+
+fn review(host: &Host, item: &Value) -> Value {
+    host.post("/api/plugins/review", review_request(item))
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap()
+}
+
+fn reviewed_update(host: &Host, item: &Value) -> Value {
+    let mut command = action(item, "update");
+    command["review_id"] = review(host, item)["review_id"].clone();
+    command
+}
+
 fn change(host: &Host, item: &Value, name: &str) -> Value {
     assert_eq!(
         host.post(MANAGE, action(item, name)).status(),
@@ -100,6 +118,11 @@ fn owner_can_import_and_install_without_python_but_cannot_bypass_authorization()
             .unwrap(),
     );
     assert_eq!(host.get(LIST).status(), 403);
+    assert_eq!(
+        host.post("/api/plugins/review", review_request(item))
+            .status(),
+        403
+    );
     assert_eq!(host.post(MANAGE, install.clone()).status(), 403);
     host.cookie = owner;
 

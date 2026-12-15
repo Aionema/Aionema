@@ -258,14 +258,8 @@
   const installLabel = (item) => item.publication?.bundled === false
     ? uiText("下载并安装", "Download & install")
     : uiText("安装", "Install");
-  function updateLabel(item) {
-    if (item.development && item.catalog_commit)
-      return uiText("更新到提交 ", "Update to commit ") + item.catalog_commit.slice(0, 8);
-    const action = item.update_publication?.bundled === false
-      ? uiText("下载并更新", "Download and update")
-      : uiText("更新", "Update");
-    return action + (item.update_version ? uiText("至 ", " to ") + item.update_version : "");
-  }
+  const remoteUpdate = (item) => item.source === "maibot" || item.update_publication?.bundled === false;
+  const reviewExpired = () => uiError("更新预览已失效，请重新查看更新。");
   const permissionText = (values) =>
     values
       .map((v) => {
@@ -292,6 +286,7 @@
   }
   function clearDetail() {
     detail?.invocation?.abort();
+    discardReview(detail);
     detail = null;
     replace("plugin-body");
     replace("plugin-name");
@@ -771,9 +766,9 @@
     if (item.update && (needsPackages(item) || item.update_dependencies?.length))
       pairs.push([uiText("新版依赖", "New dependencies"),
         requirementsText(item.update_dependencies || []) || uiText("无", "None")]);
-    if (item.update && item.update_capabilities)
+    if (item.update && item.update_capabilities && item.source === "aionema")
       pairs.push([
-        uiText("新版权限", "Permissions in the update"),
+        uiText("新版声明", "Update manifest permissions"),
         permissionText(item.update_capabilities),
       ]);
     const dl = metadataRows(pairs);
@@ -858,7 +853,7 @@
     }
     if (item.update_publication)
       panel.append(releaseInfo(item.update_publication, uiText("可用更新", "Available update"),
-        uiText("更新时下载", "Downloaded on update")));
+        uiText("查看更新时下载", "Downloaded for review")));
     if (item.releases?.length) {
       const history = el("details", undefined, "plugin-release-history");
       history.append(el("summary", uiText("版本历史", "Version history") + " · " + item.releases.length));
@@ -1207,6 +1202,282 @@
     );
     control.id = "plugin-" + key;
     return control;
+  }
+
+  // The host derives this comparison from the two packages. The catalog's
+  // upstream declarations are not grants and never populate this view.
+  const permissionEffects = {
+    planner_tool: uiText("规划模型可读取工具结果，续答请求可能产生费用。",
+      "The planner can read tool results. The follow-up request may incur a charge."),
+    "llm.generate": uiText("每条命令可向当前规划模型提交一次文本请求，计入用量并可能产生费用。",
+      "Each command can send one text request to the current planner. It counts toward usage and may incur a charge."),
+    "message.get_recent": uiText("每条命令可读取本会话过去 24 小时内最多 32 条文字，包括已送达的回复。",
+      "Each command can read up to 32 texts from the last 24 hours in this chat, including delivered replies."),
+    storage: uiText("数据保存在本机，同一来源的后续调用可以读取。",
+      "Later calls from the same chat can read data saved on this device."),
+    "send.emoji": uiText("表情以图片形式发送。", "Emoji are delivered as images."),
+  };
+  function reviewPermissions({ added, removed }) {
+    if (!Array.isArray(added) || !Array.isArray(removed) ||
+        ![...added, ...removed].every((key) => typeof key === "string" && key))
+      throw new TypeError("Invalid permission comparison");
+    const box = el("div", undefined, "plugin-review-permissions");
+    if (!added.length && !removed.length) {
+      box.append(el("strong", uiText("所需权限不变", "Required permissions are unchanged")));
+      return box;
+    }
+    if (added.length) box.classList.add("has-additions");
+    for (const [label, items] of [
+      [uiText("新增权限", "New permissions"), added],
+      [uiText("移除权限", "Removed permissions"), removed],
+    ]) {
+      if (!items.length) continue;
+      const list = el("ul");
+      for (const key of items) {
+        const row = el("li");
+        const action = trigger(key);
+        const permission = permissionText([key]);
+        if (permission !== key) row.append(el("strong", permission), " ");
+        row.append(el("code", key));
+        const impact = action?.effect || action?.fields ||
+          (Object.hasOwn(permissionEffects, key) && permissionEffects[key]);
+        if (items === added && impact) row.append(el("p", impact));
+        list.append(row);
+      }
+      box.append(el("h4", label + " · " + items.length), list);
+    }
+    return box;
+  }
+  function comparison(before, after, render) {
+    const pair = el("div", undefined, "plugin-review-pair");
+    for (const [label, value] of [
+      [uiText("当前版本", "Installed"), before],
+      [uiText("更新版本", "Update"), after],
+    ]) {
+      const side = el("div");
+      side.append(el("div", label, "small"), render(value));
+      pair.append(side);
+    }
+    return pair;
+  }
+  function versionLabel(version) {
+    const label = el("strong", version.version);
+    if (version.commit) label.append(" · ", el("code", version.commit.slice(0, 8)));
+    return label;
+  }
+  function versionDetails(version) {
+    const rows = [
+      [uiText("插件名称", "Plugin name"), version.name],
+      [uiText("作者", "Author"), version.author],
+      [uiText("许可证", "License"), version.license],
+    ];
+    if (version.publisher) rows.push([uiText("发布者", "Publisher"), version.publisher]);
+    if (version.repository) rows.push([uiText("代码仓库", "Repository"), version.repository]);
+    if (version.commit) rows.push([uiText("提交", "Commit"), el("code", version.commit)]);
+    rows.push([uiText("内容指纹", "Content fingerprint") + " · SHA-256", el("code", version.sha256)]);
+    if (version.runtime) {
+      const runtime = version.runtime;
+      rows.push(
+        [uiText("随包 SDK", "Bundled SDK"),
+          runtime.version + uiText(" · 协议 ", " · Protocol ") + runtime.protocol],
+        [uiText("运行模块 SHA-256", "Runtime SHA-256"), el("code", runtime.sha256)],
+      );
+    }
+    if (version.maibot) {
+      const { host, sdk, host_range, sdk_range } = version.maibot;
+      const range = (r) => r.min_version + " – " + r.max_version;
+      rows.push([uiText("适配版本", "Adapter target"), "MaiBot " + host + " · SDK " + sdk],
+        [uiText("宿主范围", "Host range"), range(host_range)],
+        [uiText("SDK 范围", "SDK range"), range(sdk_range)]);
+    }
+    return metadataRows(rows);
+  }
+  function dependencyChange(dep) {
+    const line = el("div");
+    line.append(el("code", dep.name), " ", dep.version_spec || uiText("不限版本", "Any version"));
+    if (dep.local_only) line.append(uiText(" · 仅本机", " · Local only"));
+    return line;
+  }
+  function componentChange(c) {
+    const node = el("div");
+    node.append(el("strong", componentName(c)), el("p", c.description));
+    if (isHook(c.kind)) node.append(uiText("顺序 ", "Order ") + (c.order ?? 0));
+    if (c.kind === "delivery_recorded")
+      node.append(deliveredOnly(c) ? uiText("仅监听送达", "Confirmed deliveries only") : observers[c.kind].fields);
+    if (Array.isArray(c.parameters)) {
+      node.append(el("p", uiText("规划工具参数", "Planner tool parameters")), toolParameters(c.parameters));
+      if (c.argument_example) node.append(uiText("调试示例 ", "Test input "), el("code", JSON.stringify(c.argument_example)));
+    }
+    return node;
+  }
+  function settingChange(setting) {
+    const node = el("div");
+    const type = setting.kind === "strings" ? uiText("文本列表", "Text list") : parameterTypes[setting.kind].label;
+    node.append(el("strong", setting.label), " ", el("code", setting.key),
+      el("p", type + uiText(" · 默认值", " · Default")), el("code", JSON.stringify(setting.default)));
+    return node;
+  }
+  function fileChange(file) {
+    const node = el("div");
+    node.append(el("strong", file.name), el("code", file.sha256));
+    return node;
+  }
+  function reviewChanges(container, { from, to, changes }) {
+    const versions = comparison(from, to, versionLabel);
+    versions.classList.add("plugin-review-versions");
+    const info = el("details");
+    const changed = [];
+    if (from.name !== to.name) changed.push(uiText("名称", "Name"));
+    if (from.author !== to.author) changed.push(uiText("作者", "Author"));
+    if (from.publisher !== to.publisher) changed.push(uiText("发布者", "Publisher"));
+    if (from.license !== to.license) changed.push(uiText("许可证", "License"));
+    if (from.repository !== to.repository) changed.push(uiText("仓库", "Repository"));
+    if (from.runtime?.version !== to.runtime?.version || from.runtime?.sha256 !== to.runtime?.sha256 ||
+        from.runtime?.protocol !== to.runtime?.protocol) changed.push(uiText("随包 SDK", "Bundled SDK"));
+    if (from.maibot?.host !== to.maibot?.host || from.maibot?.sdk !== to.maibot?.sdk)
+      changed.push(uiText("适配版本", "Adapter target"));
+    const summary = el("summary", uiText("作者、来源与运行版本", "Author, source and runtime"));
+    if (changed.length)
+      summary.append(el("span", uiText("变更 · ", "Changed · ") +
+        changed.join(uiText("、", ", ")), "small"));
+    info.append(summary, comparison(from, to, versionDetails));
+    container.append(versions, reviewPermissions(changes.permissions), info);
+    const unchanged = [];
+    for (const [label, diff, render] of [
+      [uiText("代码文件", "Code files") + " · SHA-256", changes.files, fileChange],
+      [uiText("Python 依赖", "Python packages"), changes.dependencies, dependencyChange],
+      [uiText("组件", "Components"), changes.components, componentChange],
+      [uiText("设置定义", "Setting definitions"), changes.settings, settingChange],
+    ]) {
+      const count = diff.added.length + diff.removed.length + diff.changed.length;
+      if (!count) {
+        unchanged.push(label);
+        continue;
+      }
+      const box = el("details");
+      box.append(el("summary", label + " · " + count));
+      for (const [title, items] of [
+        [uiText("新增", "Added"), diff.added],
+        [uiText("移除", "Removed"), diff.removed],
+        [uiText("变更", "Changed"), diff.changed],
+      ]) {
+        if (!items.length) continue;
+        const list = el("ul", undefined, "plugin-review-items");
+        for (const item of items) {
+          const row = el("li");
+          row.append(items === diff.changed ? comparison(item.before, item.after, render) : render(item));
+          list.append(row);
+        }
+        box.append(el("h4", title), list);
+      }
+      container.append(box);
+    }
+    if (unchanged.length) container.append(el("p", uiText(
+      unchanged.join("、") + "没有变化。", "Unchanged · " + unchanged.join(", ")), "small"));
+  }
+  function discardReview(d) {
+    if (!d?.review) return;
+    const review = d.review;
+    d.review = null;
+    review.id = null;
+    clearTimeout(review.timer);
+    review.controller.abort();
+    review.panel.remove();
+    d.body.hidden = false;
+  }
+  async function reviewUpdate(d) {
+    const { session: s, item } = d;
+    if (!active(s) || s.busy || detail !== d || !dialog.open || !item.installed || !item.update) return;
+    d.stopDebug?.();
+    discardReview(d);
+    message(feedback, "");
+    const target = { key: item.key, version_token: item.version_token };
+    const panel = el("div", undefined, "plugin-review");
+    const controller = new AbortController();
+    const review = { panel, controller };
+    d.review = review;
+    const current = () => active(s) && detail === d && dialog.open && d.review === review &&
+      !controller.signal.aborted && d.item.key === target.key && d.item.version_token === target.version_token;
+    const heading = el("div", undefined, "rowhead");
+    const title = el("h3", uiText("更新预览", "Update review"));
+    title.tabIndex = -1;
+    const back = button(uiText("返回详情", "Back to details"), () => {
+      if (!current() || s.busy) return;
+      discardReview(d);
+      d.update.focus();
+    }, "quiet");
+    heading.append(title, back);
+    const progress = el("p", remoteUpdate(item)
+      ? uiText("正在下载并检查更新…", "Downloading and inspecting the update…")
+      : uiText("正在检查更新…", "Inspecting the update…"), "small");
+    progress.setAttribute("role", "status");
+    progress.id = "plugin-review-status";
+    title.setAttribute("aria-describedby", progress.id);
+    const content = el("div");
+    content.setAttribute("aria-busy", "true");
+    panel.append(heading, progress, content);
+    d.body.hidden = true;
+    $("plugin-body").append(panel);
+    dialog.scrollTop = 0;
+    title.focus({ preventScroll: true });
+
+    function retry(problem) {
+      if (!current()) return;
+      clearTimeout(review.timer);
+      review.id = null;
+      content.removeAttribute("aria-busy");
+      content.replaceChildren(button(
+        remoteUpdate(item) ? uiText("重新下载并检查", "Download and inspect again")
+          : uiText("重新查看更新", "Review again"),
+        () => { if (current()) reviewUpdate(d); },
+      ));
+      progress.tabIndex = -1;
+      message(progress, problem, true);
+    }
+
+    try {
+      const response = await request(s.base + "/review", "POST", target, controller.signal);
+      const data = await response.json();
+      if (!current()) return;
+      if (data.from?.version !== item.installed_version || data.to?.version !== item.update_version)
+        return load(s, reviewExpired());
+      if (typeof data.review_id !== "string" || !data.review_id.trim() ||
+          !Number.isSafeInteger(data.expires_in_seconds) || data.expires_in_seconds <= 0)
+        return retry(reviewExpired());
+      const duration = data.expires_in_seconds * 1000;
+      const deadline = Date.now() + duration;
+      reviewChanges(content, data);
+      const impact = el("p", uiText(
+        "确认更新会停用此插件、恢复默认设置，并清空它在所有会话中保存的数据。重新授权后才能启用新版。",
+        "Updating disables the plugin, restores default settings and clears its data in every chat for this Life. Authorize the new version before enabling it.",
+      ), "plugin-review-impact");
+      impact.id = "plugin-update-impact";
+      const actions = el("div", undefined, "rowhead");
+      const confirm = button(uiText("确认更新", "Confirm update"), () => {
+        if (!current() || s.busy || !review.id) return;
+        if (Date.now() >= deadline) return retry(reviewExpired());
+        const review_id = review.id;
+        review.id = null;
+        clearTimeout(review.timer);
+        confirm.disabled = true;
+        write(s, "manage", { ...target, action: "update", review_id, confirm: true }, saved.update);
+      }, "primary");
+      confirm.id = "plugin-update-confirm";
+      confirm.setAttribute("aria-describedby", impact.id);
+      actions.append(el("span", uiText("预览有效至 ", "Preview expires at ") +
+        new Date(deadline).toLocaleTimeString(uiLocale()), "small"), confirm);
+      content.append(impact, actions);
+      content.removeAttribute("aria-busy");
+      review.id = data.review_id;
+      review.timer = setTimeout(() => retry(reviewExpired()), duration);
+      message(progress, uiText("静态检查完成。确认后才会替换当前安装。",
+        "Static checks passed. Confirm to replace the installed version."));
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 409) return load(s, reviewExpired());
+      if (!stale(error)) retry(error.status ? uiError(error.message)
+        : uiText("未能读取更新预览，请重试。", "Couldn’t load the update preview. Try again."));
+    }
   }
   function removal(d) {
     const section = el("section", undefined, "plugin-removal");
@@ -1766,9 +2037,10 @@
   function show(s, item, success = "") {
     if (!active(s)) return;
     clearDetail();
-    const d = { session: s, item };
+    const body = el("div");
+    const d = { session: s, item, body };
     detail = d;
-    const body = $("plugin-body");
+    $("plugin-body").append(body);
     const allowed = item.status === "compatible" || item.status === "inspected";
     const candidate = item.status === "candidate";
     $("plugin-name").textContent = item.name;
@@ -1906,26 +2178,31 @@
         };
         actions.append(d.enable);
       }
-      if ((allowed || candidate) && item.update && (s.python || item.source === "aionema"))
-        actions.append(action(d, "update", updateLabel(item)));
+      if ((allowed || candidate) && item.update && (s.python || item.source === "aionema")) {
+        d.update = button(remoteUpdate(item)
+          ? uiText("下载并检查更新", "Download and review update")
+          : uiText("查看更新", "Review update"), () => reviewUpdate(d));
+        d.update.id = "plugin-update";
+        actions.append(d.update);
+      }
       if (allowed && item.rollback_version)
         actions.append(
           action(d, "rollback", uiText("回退至 ", "Roll back to ") + item.rollback_version),
         );
     }
     if (actions.childElementCount) body.append(actions);
-    if (item.installed && ((allowed && (item.update || item.rollback_version)) ||
-        (candidate && item.update_publication)))
-      body.append(
-        el(
-          "p",
-          uiText(
-            "更新或回退会停用插件并清空各会话的插件数据。",
-            "Updating or rolling back disables the plugin and clears its data in every chat.",
-          ),
-          "small",
-        ),
-      );
+    if (d.update) {
+      const hint = el("p", uiText(
+        "查看更新只检查新版文件和权限，不运行插件。确认更新后才会替换当前版本。",
+        "Reviewing checks files and permissions without running the plugin. Confirm to replace the installed version.",
+      ), "small");
+      hint.id = "plugin-update-hint";
+      d.update.setAttribute("aria-describedby", hint.id);
+      body.append(hint);
+    }
+    if (item.installed && allowed && item.rollback_version)
+      body.append(el("p", uiText("回退会停用插件并清空各会话的插件数据。",
+        "Rolling back disables the plugin and clears its data in every chat."), "small"));
     componentList(body, item);
     if (allowed && item.installed && item.enabled && s.python && item.components.length)
       body.append(debug(d));
@@ -1953,7 +2230,7 @@
     ),
   };
   function manage(s, item, action) {
-    if (!active(s) || s.busy) return;
+    if (!active(s) || s.busy || action === "update" || detail?.review) return;
     const data = { key: item.key, version_token: item.version_token, action };
     if (action === "enable" || action === "configure") {
       if (detail?.item !== item || !dialog.open) return;
@@ -2029,7 +2306,13 @@
       if (operation === "manage" && body.action === "remove") dialog.close();
       await load(s, success);
     } catch (error) {
-      if (!active(s) || stale(error)) return;
+      if (!active(s)) return;
+      if (body.action === "update" && error.status === 409) {
+        await load(s, reviewExpired());
+        return;
+      }
+      if (stale(error)) return;
+      if (body.action === "update") discardReview(detail);
       if (interrupted) await load(s);
       if (!active(s)) return;
       const prefix =

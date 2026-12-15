@@ -417,7 +417,16 @@ def create_plugin():
     };
     assert_eq!(next.commit, b);
     let new_package = read(&next, &next.manifest).unwrap();
-    market::manage(&c, "first", update, Some(new_package), &host, None).unwrap();
+    let (checked, review) =
+        market::checked_update(&c, "first", &update, Some(new_package)).unwrap();
+    assert_eq!(review["from"]["commit"], a);
+    assert_eq!(review["to"]["commit"], b);
+    assert_eq!(
+        review["changes"]["permissions"],
+        json!({"added":[],"removed":[]})
+    );
+    assert_eq!(search("first")["enabled"], true);
+    market::manage(&c, "first", update, Some(checked), &host, None).unwrap();
     let current = search("first");
     assert_eq!(current["enabled"], false);
     assert_eq!(current["upstream_commit"], b);

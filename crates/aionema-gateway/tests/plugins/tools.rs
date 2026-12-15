@@ -227,7 +227,10 @@ plugin = Worker()
 "#
     );
     assert_eq!(host.post("/api/plugins/import", package).status(), 204);
-    manage("update");
+    assert_eq!(
+        host.post(MANAGE, reviewed_update(&host, &item())).status(),
+        204
+    );
     manage("enable");
     check("write", "failed", 1, Value::Null);
 }

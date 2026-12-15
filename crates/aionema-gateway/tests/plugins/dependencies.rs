@@ -37,6 +37,8 @@ fn manage(h: &Host, id: &str, op: &str) -> Value {
         MANAGE,
         if op == "prepare" {
             setup(&item)
+        } else if op == "update" {
+            reviewed_update(h, &item)
         } else {
             action(&item, op)
         },

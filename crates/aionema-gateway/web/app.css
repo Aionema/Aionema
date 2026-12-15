@@ -1414,16 +1414,100 @@ dialog::backdrop {
   font-size: 13px;
   user-select: all;
 }
-.plugin-release-history summary {
+.plugin-release-history summary,
+.plugin-review summary {
   padding-block: 10px;
   min-height: 44px;
   color: var(--action);
   cursor: pointer;
   font-weight: 600;
 }
-.plugin-release-history summary:focus-visible {
+.plugin-release-history summary:focus-visible,
+.plugin-review summary:focus-visible {
   outline: 3px solid var(--action);
   outline-offset: 3px;
+}
+.plugin-review h4,
+.plugin-review p {
+  margin: 6px 0;
+}
+.plugin-review details {
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.plugin-review summary .small {
+  display: block;
+  margin-inline-start: 16px;
+  font-weight: 400;
+}
+.plugin-review-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.plugin-review-pair > div {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: 10px;
+}
+.plugin-review-pair > div:last-child {
+  border-color: var(--action);
+}
+.plugin-review-versions {
+  margin-top: 16px;
+}
+.plugin-review-pair .plugin-meta {
+  display: block;
+  margin: 0;
+}
+.plugin-review-pair dt {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.plugin-review code {
+  font-size: 13px;
+  user-select: all;
+}
+.plugin-review-items strong + code {
+  display: block;
+}
+.plugin-review-items {
+  margin: 4px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.plugin-review-items li + li {
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.plugin-review-permissions {
+  margin-block: 12px;
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: var(--well);
+  font-size: 14px;
+}
+.plugin-review-permissions.has-additions {
+  background: var(--notice);
+  color: var(--notice-ink);
+}
+.plugin-review-permissions ul {
+  padding-inline-start: 20px;
+  margin: 6px 0;
+}
+.plugin-review-permissions li + li {
+  margin-top: 8px;
+}
+.plugin-review p.plugin-review-impact {
+  margin-block: 16px 10px;
+  color: var(--danger);
+  font-size: 14px;
+}
+@media (max-width: 570px) {
+  .plugin-review-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .plugin-files summary {
   cursor: pointer;

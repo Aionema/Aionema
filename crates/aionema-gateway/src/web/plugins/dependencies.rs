@@ -34,7 +34,7 @@ pub(super) struct Dependency {
     pub local_only: bool,
 }
 
-fn canonical(s: &str) -> String {
+pub(super) fn canonical(s: &str) -> String {
     s.split(['.', '-', '_'])
         .filter(|p| !p.is_empty())
         .map(str::to_ascii_lowercase)

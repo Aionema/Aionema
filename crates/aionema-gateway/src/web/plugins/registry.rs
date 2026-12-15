@@ -60,7 +60,7 @@ pub(super) struct Release {
     pub manifest: Manifest,
     pub publisher: String,
     pub repository: String,
-    source_revision: String,
+    pub source_revision: String,
     released: String,
     pub notes: BTreeMap<String, String>,
     pub sha256: String,

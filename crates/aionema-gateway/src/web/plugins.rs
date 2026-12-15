@@ -11,6 +11,7 @@ mod market;
 mod package;
 mod profiles;
 pub(super) mod registry;
+mod review;
 mod runner;
 
 use super::*;
@@ -23,6 +24,7 @@ use std::sync::{Mutex, OnceLock};
 pub(super) struct Host {
     environments: dependencies::Manager,
     observers: events::Observers,
+    reviews: review::Reviews,
     python: OnceLock<Option<PathBuf>>,
     syncing: Mutex<()>,
     executing: Mutex<()>,
@@ -32,6 +34,7 @@ impl Host {
         Self {
             environments: dependencies::Manager::new(data),
             observers: Default::default(),
+            reviews: Default::default(),
             python: OnceLock::new(),
             syncing: Mutex::new(()),
             executing: Mutex::new(()),
@@ -165,6 +168,9 @@ async fn manage(
     Json(data): Json<market::Manage>,
 ) -> Result<StatusCode, HostError> {
     blocking(move || {
+        if data.review_id.is_some() && data.action != "update" {
+            return Err(HostError::Forbidden);
+        }
         if data.action == "pin" {
             let item = owner(&app, &who, |c, _, key| {
                 market::preview_candidate(c, key, &data)
@@ -173,13 +179,15 @@ async fn manage(
             owner(&app, &who, |c, _, key| market::pin(c, key, &data, &commit))?;
             return Ok(StatusCode::NO_CONTENT);
         }
-        let download = owner(&app, &who, |c, _, key| {
-            market::requested_release(c, key, &data)
-        })?;
-        let fetched = if let Some(release) = download {
-            Some(release.load(app.plugins.python())?)
+        let fetched = if data.action == "update" {
+            Some(owner(&app, &who, |_, _, life| {
+                app.plugins.reviews.take(&who.login, life, &data)
+            })?)
         } else {
-            None
+            let download = owner(&app, &who, |c, _, key| {
+                market::requested_release(c, key, &data)
+            })?;
+            download.map(|r| r.load(app.plugins.python())).transpose()?
         };
         // Download and resolve before the final compare-and-swap. No
         // settings transaction is held while the installer runs.
@@ -548,6 +556,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/plugins/refresh", post(refresh))
         .route("/api/plugins/registry", post(sync_registry))
         .route("/api/plugins/import", post(import))
+        .route("/api/plugins/review", post(review::inspect))
         .route("/api/plugins/manage", post(manage))
         .route("/api/plugins/invoke", post(invoke))
         .layer(DefaultBodyLimit::max(512 * 1024))
