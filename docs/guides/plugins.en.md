@@ -2,7 +2,9 @@
 
 [简体中文](plugins.zh-CN.md) · [Docs](../README.md) · [Deployment](deploy.en.md) · [Chat](chat.en.md)
 
-For `main` and `0.1.0-alpha.25` with the native Python SDK `0.1.0-alpha.25` (Python package `0.1.0a25`). Try **Starlight 星光** for a command that keeps a counter, install a verified MaiBot release from the marketplace, or use [the four-hook example](#try-the-four-chat-hooks) to edit an ordinary reply.
+This guide covers the `0.1.0-alpha.25` source build on `main`. Try the built-in **Starlight 星光** counter, install a verified MaiBot release from the marketplace or use the [four chat hooks](#try-the-four-chat-hooks) to edit an ordinary reply.
+
+**[Standalone Python SDK](https://github.com/Aionema/Aionema-SDK)** · [Developer guide](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md) · [Import a native package](#native-package) · [Nine examples](https://github.com/Aionema/Aionema-SDK/tree/main/examples)
 
 ## Installation and activation
 
@@ -13,6 +15,26 @@ Sign in to the [local console](http://127.0.0.1:8787) with the **deployer token*
 New installations start disabled. Review the version and permissions before granting access. Each plugin runs in a separate Python process with the file and network access of the Aionema system account. Enabled hooks apply to the next ordinary chat turn.
 
 Running plugins and installing MaiBot releases require **Python 3.10 or later**. Docker includes Python. Native deployments search `PATH` or use the absolute path specified by `AIONEMA_PLUGIN_PYTHON`. Restart the service after changing interpreters.
+
+<a id="native-package"></a>
+
+## Import a native package
+
+The one-click and Docker builds from this source tree ship the host separately from the developer tools. [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK/blob/main/README.en.md) (Python package version `0.2.0a1`) bundles the Python runtime module into each native `.aionema-plugin` file. The host can import it offline without installing or fetching the SDK. Prepare any [additional dependencies](#dependencies) separately.
+
+1. Choose a trusted `.aionema-plugin` file in **Plugins → Import native plugin**. Select **Import into local catalog**. This registers the package in the local catalog.
+2. Search by plugin ID and open **Details**. Check the plugin version, the version and protocol under **Bundled SDK**, and **Runtime SHA-256**. That digest covers the runtime source. Compare the whole file separately with the digest supplied by the author.
+3. Install, review permissions and settings, prepare any dependencies, then authorize and enable the plugin. Run a synthetic input in **Test a component** before trying it in an authorized test chat.
+
+**Versions and import errors.** The app, plugin and SDK have independent versions. This host accepts `aionema.plugin.v1` manifests and [runtime protocol 1](https://github.com/Aionema/Aionema-SDK/blob/main/docs/protocol.md). Packages contain `manifest`, `code` and `runtime` and can total up to 512 KiB. The public `alpha.24` preview uses an incompatible native package format. For a missing runtime, unsupported protocol, invalid version or checksum mismatch, ask the author to [rebuild from the original source directory](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#release) with the standalone SDK. Changed content under the same ID requires a higher plugin version than the copy in the local catalog.
+
+**Try the examples below.** Starlight is built in. Developers can package the other examples from the root of the separate `Aionema-SDK` checkout. This command builds the chart plugin for an operator to import.
+
+```sh
+python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
+```
+
+For the other examples, replace both occurrences of `sparkline` with `compass`, `catchup`, `fieldnote`, `units`, `filters`, `hooks` or `observer`. Use a new output filename for each build.
 
 <a id="dependencies"></a>
 
@@ -25,26 +47,19 @@ The `alpha.25` source build gives each installed release its own package directo
 3. Expand **Installed packages**. Review versions, source and wheel SHA-256 digests before enabling the plugin for this Life. Failed setup leaves the previous environment intact. If you change interpreters or the files are missing or modified, disable the plugin and select **Rebuild packages**.
 4. An update needs fresh preparation and authorization. A native rollback can reuse the previous environment. Uninstall removes current and retained package directories. Separate import paths isolate dependency versions. The process still has the host account’s file and network access.
 
-**Try the offline compass.** From `sdk/python`, run the following commands. The [builder](../../sdk/python/examples/compass/build_wheels.py) creates two versions of an example library and one shared dependency in a new directory. The [manifest](../../sdk/python/examples/compass/manifest.json) selects 1.x. Its [handler](../../sdk/python/examples/compass/plugin.py) returns `NE` for `45`.
+**Try the offline compass.** Follow the SDK’s [offline exercise](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#wheels) to run the [builder](https://github.com/Aionema/Aionema-SDK/blob/main/examples/compass/build_wheels.py). It creates two versions of an example library and one shared dependency in a new directory. The [manifest](https://github.com/Aionema/Aionema-SDK/blob/main/examples/compass/manifest.json) selects 1.x and requires local wheels through `local_only`.
 
-```sh
-python3 examples/compass/build_wheels.py compass-wheels
-python3 -m aionema_plugin check examples/compass
-python3 -m aionema_plugin run examples/compass --wheelhouse compass-wheels --text 45
-python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
-```
+Set `AIONEMA_PLUGIN_WHEELHOUSE` to the absolute path of that directory, start Aionema and [import `compass.aionema-plugin`](#native-package). Find `demo.compass`, install it, prepare local packages, authorize and enable it. Send `/compass 45`. The [compass](https://github.com/Aionema/Aionema-SDK/blob/main/examples/compass/plugin.py) should return `NE`.
 
-Set the environment variable above to the absolute path of the new directory, start Aionema and import the package. Search for `demo.compass`, prepare local packages, authorize and enable it. Send `/compass 45` in chat.
-
-**Manifest format.** Use `"dependencies":[{"type":"python_package","name":"aionema-example-bearing","version_spec":">=1.0,<2","local_only":true}]` in a native manifest. Version comparisons are optional. Set `local_only` to require local wheels. Declare up to 16 distinct package names. The bridge recognizes [MaiBot v2 Python package requirements](https://docs.maibot.chat/en/develop/plugin/manifest) and treats plugin-to-plugin dependencies separately.
+Native plugins can declare up to 16 distinct package names with optional version ranges. The bridge recognizes [MaiBot v2 Python package requirements](https://docs.maibot.chat/en/develop/plugin/manifest) and treats plugin-to-plugin dependencies separately.
 
 Setup accepts wheels only. It excludes source builds, VCS references, direct URLs, installer commands and system tools. The timeout is 120 seconds. Each environment supports up to 128 resolved packages, 256 MiB and 30,000 filesystem entries. Where import names differ from distribution names, the bridge maps known aliases only.
 
 ## Compare chat and debugging with Starlight
 
-1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `0.1.0-alpha.25`.
+1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and plugin version `0.1.0-alpha.1`. [Manifest](https://github.com/Aionema/Aionema-SDK/blob/main/examples/starlight/manifest.json) · [Handlers](https://github.com/Aionema/Aionema-SDK/blob/main/examples/starlight/plugin.py)
 2. Select **安装** (Install). Keep the defaults or adjust the greeting `greeting`, increment `step` and counter visibility `show_count`. Select **保存主体配置** (Save life settings) to save changes.
-3. Review the reply, storage and logging permissions. Check the permission box, then select **授权并启用** (Authorize and enable).
+3. Review permissions for replies, storage, logs and read-only planner tools. Check the permission box, then select **授权并启用** (Authorize and enable).
 4. Open **会话** (Chat) and send the following command in a fresh console conversation.
 
 ```text
@@ -67,19 +82,13 @@ In chat, use `/plugin-id:command arguments`. A unique enabled command also accep
 
 ## Reply with a chart
 
-Send `/sparkline 4 7 6 12 10 16` for a chart captioned with the first and last values. The [Sparkline example](../../sdk/python/examples/sparkline/plugin.py) runs locally using the Python standard library. Enter 2–32 numbers separated by commas or spaces.
+Send `/sparkline 4 7 6 12 10 16` for a chart captioned with the first and last values. The [Sparkline example](https://github.com/Aionema/Aionema-SDK/blob/main/examples/sparkline/plugin.py) runs locally using the Python standard library. Enter 2–32 numbers separated by commas or spaces.
 
-From the `alpha.25` source root, save an image with `--image-out`. The console prints the size and SHA-256. Choose a new filename on each run.
-
-```sh
-cd sdk/python
-python3 -m aionema_plugin run examples/sparkline --text "4 7 6 12 10 16" --image-out chart.png
-python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
-```
+[Prepare and import the example](#native-package) · [Save the image and verify its SHA-256 with the SDK](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#images)
 
 Import and enable `demo.sparkline`. Open **Test a component**, enter `4 7 6 12 10 16`, and select **Run once** for a local preview. In chat the image and caption share one delivery. The console displays the image after confirmation. A plugin reply does not trigger vision processing or automatic sticker learning.
 
-- Declare `send.image` in the [manifest](../../sdk/python/examples/sparkline/manifest.json) and return `Image(encoded_bytes, caption="4 → 16")` from the command. Captions also need `reply`. For `Image(encoded_bytes, kind="emoji")`, declare `send.emoji`.
+- Review `send.image` in the [manifest](https://github.com/Aionema/Aionema-SDK/blob/main/examples/sparkline/manifest.json). Captions also need `reply`. Emoji require `send.emoji`.
 - One command may return one PNG, JPEG, GIF or WebP up to 2 MiB and 4096 pixels per side. The SDK checks the signature and size. The host decodes and validates the file. Supply encoded bytes directly. Paths and URLs are unsupported.
 - [MaiBot v2](https://docs.maibot.chat/develop/plugin/api-reference) commands can call `await self.ctx.send.image(image_data, stream_id)` or `await self.ctx.send.emoji(emoji_data, stream_id)` with standard Base64 and the command’s `stream_id`. Emoji travel as images. Acceptance of a candidate leaves delivery pending. Check **Reply log** for confirmation.
 - QQ uses an image segment in OneBot. Telegram uploads a photo, animation or document according to format and limits captions to 1024 UTF-16 code units. [Platform setup](platforms.en.md) · [Local delivery verification](research.en.md#command-images)
@@ -88,22 +97,16 @@ Import and enable `demo.sparkline`. Open **Test a component**, enter `4 7 6 12 1
 
 ## Catch up on a conversation
 
-The group agreed to visit North Ridge on Saturday. Did anyone settle on a meeting place? Enable the [Catch up example](../../sdk/python/examples/catchup/plugin.py) and send `/catchup`. It reads up to twelve recent lines in this chat and asks the [assigned model](#model-service) to distinguish decisions from suggestions in two sentences. Without a model or visible history, it stays silent.
+The group agreed to visit North Ridge on Saturday. Did anyone settle on a meeting place? Enable the [Catch up example](https://github.com/Aionema/Aionema-SDK/blob/main/examples/catchup/plugin.py) and send `/catchup`. It reads up to twelve recent lines in this chat and asks the [assigned model](#model-service) to distinguish decisions from suggestions in two sentences. Without a model or visible history, it stays silent.
 
-Start at the root of the `alpha.25` source tree with a mock exchange and response.
-
-```sh
-cd sdk/python
-python3 -m aionema_plugin run examples/catchup --history '[{"role":"user","text":"North Ridge this Saturday."},{"role":"assistant","text":"Meet by the bridge at seven?"}]' --model-response "Saturday at North Ridge is confirmed. The time and meeting point are open."
-python3 -m aionema_plugin pack examples/catchup -o catchup.aionema-plugin
-```
+[Prepare and import the example](#native-package) · [Simulate history and model responses in the SDK](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#services)
 
 Import and enable `demo.catchup`. Open **Test a component**. In **Sample chat**, switch between member and Life roles, add, edit or remove messages and enter a mock model response. Select **Run once**. The debugger uses only these samples. Send the command in **Chat** for a real generation, which may incur provider charges.
 
-| [Manifest permission](../../sdk/python/examples/catchup/manifest.json) | Command service |
+| [Manifest permission](https://github.com/Aionema/Aionema-SDK/blob/main/examples/catchup/manifest.json) | Command service |
 | --- | --- |
-| `message.get_recent` | Call `ctx.message.get_recent(limit=20, hours=24, include_replies=True)` once per command. The immutable tuple is ordered oldest first. Entries carry `role`, `text` and `at_ms` (local record time in Unix milliseconds). |
-| `message.build_readable` | `ctx.message.build_readable(rows)` formats the supplied lines locally. Also declare the read permission. |
+| `message.get_recent` | Read recent lines once per command, oldest first. Entries contain a role, text and the local record time. |
+| `message.build_readable` | Format the supplied lines locally. Requires the read permission as well. |
 
 - **Scope.** Only the triggering source and topic, before the command. Request 1–100 lines. The host returns up to 32 texts from the past 24 hours, totaling up to 16 KiB. Only ordinary messages and delivered replies qualify. Disabled and receive-only inputs, imported archives, commands, confidential, recalled and superseded messages and answers with invalid sources are excluded. The service omits account IDs and attachments. Message text may contain personal information.
 - **Changes to sources.** **Reply log** shows the number of lines read and the number of Life replies. The host tracks dependencies of command results and retained plugin data. Recall invalidates dependent queued replies and storage. With generation permission, the plugin can send the selected texts to the assigned provider. [Check recall and erasure](research.en.md#plugin-history)
@@ -113,23 +116,17 @@ Import and enable `demo.catchup`. Open **Test a component**. In **Sample chat**,
 
 ## Write a field note with a command
 
-Try `/fieldnote Two swifts above the river` with the [Field note example](../../sdk/python/examples/fieldnote/plugin.py) in the `alpha.25` source tree. It sends the observation after the command and one writing instruction to the Life’s assigned planner. The model receives the plugin’s prompt. Aionema appends no chat transcript or personality record.
+Try `/fieldnote Two swifts above the river` with the [Field note example](https://github.com/Aionema/Aionema-SDK/blob/main/examples/fieldnote/plugin.py). It sends the observation after the command and one writing instruction to the Life’s assigned planner. The model receives the plugin’s prompt. Aionema appends no chat transcript or personality record.
 
-Start with a fixed answer from the repository root.
-
-```sh
-cd sdk/python
-python3 -m aionema_plugin run examples/fieldnote --text "Two swifts, river" --model-response "Two swifts above the river."
-python3 -m aionema_plugin pack examples/fieldnote -o fieldnote.aionema-plugin
-```
+[Prepare and import the example](#native-package) · [Supply a mock answer in the SDK](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#services)
 
 Import the package and enable `demo.fieldnote`. In **Test a component**, enter the observation and a mock response to preview the result. For a live answer, [assign a planner](providers.en.md#switch-model) under **Model services** and send the full command in **Chat**. This example stays silent with an empty observation or no bound model. Live commands can incur provider charges. The console debugger and SDK `run` use a mock model.
 
-| [Manifest permission](../../sdk/python/examples/fieldnote/manifest.json) | Use in a command |
+| [Manifest permission](https://github.com/Aionema/Aionema-SDK/blob/main/examples/fieldnote/manifest.json) | Use in a command |
 | --- | --- |
-| `llm.get_available_models` | `ctx.llm.get_available_models()` returns a list containing the assigned model ID or an empty list if unbound. |
-| `llm.generate` | Call `ctx.llm.generate(prompt, model="", temperature=None, max_tokens=None)` once. Leave the model empty or supply that exact ID. |
-| `reply` | Return `result["response"]` or edited text as a candidate of up to 4096 UTF-8 bytes. |
+| `llm.get_available_models` | List the assigned model ID. An empty list means no model is bound. |
+| `llm.generate` | Request at most one generation from the assigned model per command. |
+| `reply` | Propose the generated or edited text as a reply of up to 4096 UTF-8 bytes. |
 
 Pass a string or 1–32 messages with `role` and `content`. An optional initial `system` message may precede the `user` and `assistant` messages. End with a `user` message. Content totals up to 16 KiB. Choose a temperature from 0 to 2 or lower the output limit. Other parameters follow the assigned profile. The host returns up to 16 KiB of generated text and keeps credentials private. Provider timeouts are separate from the five-second plugin deadline.
 
@@ -147,19 +144,10 @@ Native planner tools are available in the `alpha.25` source build. The deployer 
 2. Open **Chat → Reply log** to see the tool, outcome, model request count and known tokens. The first request decides what to look up. A successful read sends the result to the same model in a second request. That model can answer in its own words or stay silent. Both calls can incur charges. The host never posts raw tool output directly.
 3. Ask in another chat to check that counters stay separate. The debugger uses temporary empty storage, so its `count` preview still returns `0`. Disable the plugin to stop automatic use.
 
-**Build a tool with parameters.** From `sdk/python`, compare the [distance manifest](../../sdk/python/examples/units/manifest.json) and [handler](../../sdk/python/examples/units/plugin.py), then run these commands locally.
+**Try the distance converter.** Review the [manifest](https://github.com/Aionema/Aionema-SDK/blob/main/examples/units/manifest.json) and [handler](https://github.com/Aionema/Aionema-SDK/blob/main/examples/units/plugin.py), [import `units.aionema-plugin`](#native-package) and find `demo.units`. After installation and authorization, select `convert_distance` in the component debugger. Enter `{"value":5,"unit":"km"}` and expect `3.11 mi`. Debugging runs the tool locally. For a full model turn, ask “Use the distance converter to find out how many miles are in 5 km.”
 
-```sh
-python3 -m aionema_plugin check examples/units
-python3 -m aionema_plugin run examples/units --kind tool --name convert_distance --arguments '{"value":5,"unit":"km"}'
-python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
-```
-
-The second command should return `3.11 mi` in `text`. Import the package, search for `demo.units`, install it and review the grant. After enabling it, select `convert_distance` in the component debugger and try `{"value":5,"unit":"km"}`. Debugging runs the tool locally. To try the full model flow, ask “Use the distance converter to find out how many miles are in 5 km.”
-
-- Declare `planner_tool` in the manifest and add `parameters` to a `kind: "tool"` component. Use `[]` for zero arguments. Add an optional `argument_example` object matching the schema to prefill the debugger. Live requests omit this example. Legacy tools without this field and current MaiBot bridge tools remain manual.
-- Each tool accepts up to 12 parameters. Provide a unique `name`, a `kind`, a `description` of up to 200 UTF-8 bytes and a boolean `required` for each one. Names start with a lowercase ASCII letter and contain up to 48 lowercase letters, digits or underscores. Types are `text` (up to 1024 bytes), `integer` (signed 64-bit), `number` (finite) and `boolean`. The argument object allows up to 4096 bytes and no extra fields.
-- A handler such as `@plugin.tool("convert_distance")` reads `ctx.arguments`. It receives its own settings and, if authorized, a read-only snapshot of its storage for this source. `ctx.text` is empty. Return nonblank text of up to 4096 UTF-8 bytes. Tool reads cannot submit storage updates or logs. These limits apply to the host interface. The Python process retains the operating account’s file and network access.
+- `planner_tool` lets the planner call [native tools with declared parameters](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#tools). The console can prefill the debugger from `argument_example`. Live requests omit this example. Tools without parameter declarations and current MaiBot bridge tools remain manual.
+- Tools receive their own settings and any authorized read-only storage for this source. They return up to 4096 UTF-8 bytes of nonblank text to the model. The host rejects storage updates and logs from planner tools. The Python process retains the operating account’s file and network access.
 - Ordinary planning offers up to 32 tools in plugin ID and component name order, with up to 32 KiB of descriptions and schemas. Personal recall, confidential messages, turns using shared material from other chats, control commands and scheduled messages omit tools. Invalid arguments, tool failures, grant changes, exhausted budgets and repeated tool requests stop the turn. [Check planning and usage](research.en.md#planner-tools)
 
 ## Install a MaiBot plugin
@@ -197,7 +185,7 @@ For supported blocking [MaiBot hooks](https://docs.maibot.chat/develop/plugin/ho
 | Action | Effect on this life |
 | --- | --- |
 | Save configuration, disable or re-enable | All conversations use the new setting. Each conversation retains its own plugin data. Disabling stops automatic hooks and manual debugging. |
-| Update | Review the new permissions under **可更新** (Updates). Updating loads the new defaults, disables the plugin and clears its data across conversations. |
+| Update | Check **New bundled SDK** and permissions under **可更新** (Updates). Updating loads the new defaults, disables the plugin and clears its data across conversations. |
 | Roll back a native plugin | When a previous version is available, rollback restores its code and configuration. The plugin stays disabled and its data starts fresh. |
 | Uninstall | Select **卸载** (Uninstall) in Details and confirm. This removes the installation and its conversation data for this life. |
 
@@ -205,31 +193,12 @@ After an update or rollback, review the configuration and permissions before ena
 
 ## Develop a native plugin
 
-Start at the root of the repository or the extracted one-click package. The SDK uses the Python standard library for checking and packaging. Run it directly from [sdk/python](../../sdk/python/). If your interpreter is named `python`, use that command after checking it is Python 3.10 or later.
+Follow the [Aionema-SDK quickstart](https://github.com/Aionema/Aionema-SDK/blob/main/README.en.md) to create `demo.hello` with Python 3.10+, simulate a greeting and package it in a separate project. You can develop without running Aionema or connecting a chat account. The [developer guide](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md) covers all 11 templates, permissions, configuration, tests, troubleshooting and releases.
 
-```sh
-cd sdk/python
-python3 -m aionema_plugin new hello --id demo.hello
-python3 -m aionema_plugin check hello
-python3 -m aionema_plugin pack hello -o hello.aionema-plugin
-python3 -m aionema_plugin check hello.aionema-plugin
-python3 -m aionema_plugin run hello.aionema-plugin --kind command --name hello --text Mira
-```
+[Import `hello.aionema-plugin`](#native-package), find `demo.hello`, install and authorize it. Send `/demo.hello:hello Mira` in a test chat. With default settings expect `Hello, Mira!`. Choose your own plugin ID. The `aionema.` prefix and verified upstream IDs are reserved.
 
-`new` creates `manifest.json` and `plugin.py`. Both `check` and `pack` inspect the manifest, syntax and component declarations without importing the plugin. Choose a fresh output filename when packing. `run` executes the code. The generated example returns `Hello, Mira!`. In **插件 → 导入原生包** (Import native package), select `hello.aionema-plugin`, then **导入本机目录** (Import into local catalog). Search for `demo.hello`, install it, authorize it and test `/demo.hello:hello Mira`.
+The console supports text, integers, booleans, numbers and string lists. Enter a JSON array such as `["[draft]","[internal]"]` or `[]` to clear it. A list can contain up to 64 strings of 256 UTF-8 bytes each. A full configuration allows up to 16 settings and 128 KiB of JSON. [Settings and storage examples](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#settings)
 
-A native package is UTF-8 JSON with `manifest` and `code` fields. The upload limit is **512 KiB**, with up to 128 KiB for the single Python source file. New plugins start at `0.1.0-alpha.1`. Increment the version when changing code or the manifest under the same ID, for example to `0.1.0-alpha.2`. Use your own ID. The `aionema.` prefix and verified upstream IDs are reserved.
-
-See the Starlight [manifest](../../sdk/python/examples/starlight/manifest.json) and [handlers](../../sdk/python/examples/starlight/plugin.py). The manifest format is `aionema.plugin.v1`. Each declared component must match a synchronous function registered with `@plugin.command`, `@plugin.tool`, `@plugin.event` or `@plugin.hook`.
-
-```sh
-python3 -m aionema_plugin check examples/starlight
-python3 -m aionema_plugin run examples/starlight --name starlight --text Mira --config '{"greeting":"Hello","step":3}'
-python3 -m aionema_plugin run examples/starlight --kind tool --name count --storage '{"count":"3"}'
-python3 -m aionema_plugin run examples/starlight --kind event --name observe --text "A synthetic observation"
-```
-
-Each invocation runs independently. The tool returns 3 because you supplied it through `--storage`. Commands receive text in `ctx.text`. Planner tools receive typed values in `ctx.arguments`. Settings support `text` (1024 UTF-8 bytes), `integer` (signed 32-bit), `boolean`, `number` (finite) and `strings`. Use matching accessors such as `ctx.config.number("keep_ratio")` and `ctx.config.strings("blocked_terms")`. String lists arrive as immutable tuples. In the console, enter a JSON array such as `["[draft]","[internal]"]` or `[]` to clear it. Up to 64 strings of 256 UTF-8 bytes each are allowed. The complete configuration can contain up to 16 settings and 128 KiB of JSON.
 
 | Capability | Usage and limits |
 | --- | --- |
@@ -247,40 +216,23 @@ Each invocation runs independently. The tool returns 3 because you supplied it t
 
 In the `alpha.25` source build, the deployer can filter recall and proposed learning separately. For example, keep the definition of “Sandbox” in the catalog while hiding it from recommendations, and skip tentative proposals from the model.
 
-1. From `sdk/python`, review the [manifest](../../sdk/python/examples/filters/manifest.json) and [handlers](../../sdk/python/examples/filters/plugin.py). Run the commands below. Each simulation returns `"omit":[0]`.
+1. Review the [manifest](https://github.com/Aionema/Aionema-SDK/blob/main/examples/filters/manifest.json) and [handlers](https://github.com/Aionema/Aionema-SDK/blob/main/examples/filters/plugin.py), then [prepare the example package](#native-package). Both [local filter simulations](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#hooks) should return `"omit":[0]`.
 2. In **Plugins → Import native plugin**, import `filters.aionema-plugin` and search for `demo.filters`. Install, review both permissions and enable it for this Life.
 3. In **Test a component**, select **Recall filter** and **Run once**. The example keeps “Star gate” and skips “Sandbox”. Switch to **Learning filter** to skip “Blue tide · Tentative name for a night shift”. Edit, add or remove sample entries without writing to the catalog.
 4. Check **Reply log** after a real turn. Each stage reports how many items it kept. The host revalidates proposals before committing them, so fewer entries may be written.
-
-```sh
-python3 -m aionema_plugin check examples/filters
-python3 -m aionema_plugin pack examples/filters -o filters.aionema-plugin
-python3 -m aionema_plugin run examples/filters --kind filter_recall --candidates '[{"kind":"jargon","basis":"observation","label":"Sandbox","detail":"Temporary room"}]'
-python3 -m aionema_plugin run examples/filters --kind filter_learning --candidates '[{"kind":"jargon","basis":"inference","label":"Blue tide","detail":"Tentative term"}]'
-```
 
 | Hook and matching capability | Input for this turn | Effect |
 | --- | --- | --- |
 | `filter_recall` | Up to nine eligible catalog and consolidated entries in this source. The same item version appears once. | Omit entries from both lists for this plan. Existing catalog entries and eligible chat history remain available. A hidden sticker cannot be sent. |
 | `filter_learning` | Up to four source-checked proposals from the model with basis `inference`, excluding stickers. Person and memory details come from the speaker’s words. | Skip the selected proposals only. Direct definitions, repeated phrases and self-reports still follow [learning settings](chat.en.md#catalog-settings). |
 
-`ctx.candidates` is a read-only tuple. Each entry has `kind`, `basis`, `label` and `detail`. Labels and details may contain the speaker’s exact words. The filter receives no separate chat transcript, account fields, media, ledger identifiers or plugin storage. Return `None` to keep all entries or `HookResult(omit=(0, 2))` to skip the first and third entries. Indices start at zero and must be strictly increasing. Handlers run by `order`, plugin ID and component name. Each sees only the remaining items. An empty list skips this stage in live chat.
+Filter entries contain `kind`, `basis`, `label` and `detail`. Labels and details may quote the speaker. The filter receives no separate chat transcript, account fields, media, ledger identifiers or plugin storage. Handlers run by `order`, plugin ID and component name. Each sees only the remaining items. An empty list skips this stage in live chat.
 
 Filters cannot add, rewrite or reorder entries, write storage or log content. A failed invocation or invalid result drops that stage’s list for the turn. Other processing can continue. [Research checks](research.en.md#catalog-filters)
 
 ## Try the four chat hooks
 
-From `sdk/python`, inspect the [demo.hooks manifest](../../sdk/python/examples/hooks/manifest.json) and [four handlers](../../sdk/python/examples/hooks/plugin.py), then run these independent simulations. They use synthetic inputs and do not require a running host.
-
-```sh
-python3 -m aionema_plugin check examples/hooks
-python3 -m aionema_plugin pack examples/hooks -o hooks.aionema-plugin
-python3 -m aionema_plugin run hooks.aionema-plugin --kind filter_history --roles '["assistant","user","assistant"]'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind before_plan --text 'Ready?'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind after_reply --text 'Assistant: Ready!'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text '[draft] Ready!'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Ready!' --group-id 7 --config '{"muted_groups":["7"]}'
-```
+Review the [demo.hooks manifest](https://github.com/Aionema/Aionema-SDK/blob/main/examples/hooks/manifest.json) and [four handlers](https://github.com/Aionema/Aionema-SDK/blob/main/examples/hooks/plugin.py). [Prepare `hooks.aionema-plugin`](#native-package) or [simulate each stage in the standalone SDK](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#hooks).
 
 Import `hooks.aionema-plugin`, find `demo.hooks` and install it. Review **聊天钩子** (Chat hooks) and **组件** (Components) before authorizing it on a test life. In **调试组件**, run one row at a time with the default settings. The console uses comma-separated roles, while the CLI takes a JSON array. Only the CLI can simulate a group ID.
 
@@ -289,9 +241,9 @@ Import `hooks.aionema-plugin`, find `demo.hooks` and install it. Review **聊天
 | 1. 历史筛选 `filter_history` | `ctx.roles` contains up to 64 `user` or `assistant` roles. `ctx.text` is empty. | `assistant,user,assistant` hides the first assistant turn, shown as **第 1 条（下标 0）**. The example keeps the most recent half, rounded up. |
 | 2. 规划前提示 `before_plan` | `ctx.text` is the current message. Each handler can suggest one hint for the external planner. | `Ready?` adds `Answer the question first.` The local chat simulator skips this stage during ordinary chat. |
 | 3. 回复后处理 `after_reply` | `ctx.text` is the proposed reply text. | `Assistant: Ready!` becomes `Ready!`. |
-| 4. 发送前处理 `before_send` | `ctx.text` is the current outgoing text. Ordinary group chat also supplies `ctx.group_id`. Private chat and console debugging supply `None`. | `[draft] Ready!` is blocked. `Ready!` passes unchanged. The final CLI example blocks it only for the configured group. |
+| 4. 发送前处理 `before_send` | `ctx.text` is the current outgoing text. Ordinary group chat also supplies `ctx.group_id`. Private chat and console debugging supply `None`. | `[draft] Ready!` is blocked. `Ready!` passes unchanged. The SDK group simulation blocks it only for the configured group. |
 
-Register each hook with a literal stage and name, for example `@plugin.hook("before_send", "guard_send", order=10)`. Declare the same `kind`, `name` and `order` plus a `description` in the manifest and add `before_send` to `capabilities`. Within a stage the host sorts by ascending integer `order` (−100 to 100, default 0), then plugin ID and component name. Every history filter sees the roles left by the preceding filter. Each text editor receives the latest draft. In the CLI, `--name` selects one component when several share a stage.
+Within a stage the host sorts by ascending integer `order` (−100 to 100, default 0), then plugin ID and component name. Every history filter sees the roles left by the preceding filter. Each text editor receives the latest draft.
 
 - Return `HookResult(omit=(0, 2))` to hide assistant positions 0 and 2 in the current history view. Positions must be strictly increasing and zero-based. User turns and the original ledger stay intact.
 - In the `alpha.25` source build, if `filter_history` hides any history line, the host drops all [topic clues](chat.en.md#topic-clues) for that planning call and ignores any candidate number in the response.
@@ -310,22 +262,16 @@ Each invocation has a **five-second timeout**. A history or planning hint failur
 
 ## Subscribe to messages and delivery updates
 
-Install [demo.observer](../../sdk/python/examples/observer/plugin.py) to count incoming messages and check delivery outcomes. From `sdk/python`, pack the example and simulate both events.
+[Prepare and import](#native-package) [demo.observer](https://github.com/Aionema/Aionema-SDK/blob/main/examples/observer/plugin.py) to count incoming messages and check delivery outcomes. You can also [simulate both events with the standalone SDK](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md#events).
 
-```sh
-python3 -m aionema_plugin pack examples/observer -o observer.aionema-plugin
-python3 -m aionema_plugin run examples/observer --kind message_observed --audience direct --text "Star"
-python3 -m aionema_plugin run examples/observer --kind delivery_recorded --platform local --status delivered
-```
-
-Import, install and enable it. Send `Hello` in the console, open the plugin details and choose **重新读取** (Refresh) in **事件订阅** (Subscriptions). A delivered reply adds one completion to each component. The debugger shows logs for simulations separately from automatic counts.
+Install and enable it. Send `Hello` in the console, open the plugin details and choose **重新读取** (Refresh) in **事件订阅** (Subscriptions). A delivered reply adds one completion to each component. The debugger shows logs for simulations separately from automatic counts.
 
 | Subscription and required capability | Trigger | Handler input |
 | --- | --- | --- |
 | `message_observed` | First commit of an eligible ordinary message | `ctx.text` holds just the current text, up to 16 KiB. |
 | `delivery_recorded` | An attempted delivery reports an outcome or a pending one receives confirmation | `ctx.event.status` is `uncertain`, `delivered`, `rejected` or `suppressed`. The text is empty. |
 
-Register a handler with `@plugin.event("watch", on="message_observed")`. Declare the matching component and capability in the [manifest](../../sdk/python/examples/observer/manifest.json). Both subscriptions receive the platform, audience and two opaque IDs through `ctx.event`. The `message_id` links events for one message under the current grant. The `id` distinguishes the observation and each outcome. An `uncertain` delivery may later produce a `delivered` notification. Duplicate messages and repeated confirmations add no notifications.
+Review the two components and their permissions in the [manifest](https://github.com/Aionema/Aionema-SDK/blob/main/examples/observer/manifest.json). Both subscriptions receive the platform, audience and two opaque IDs through `ctx.event`. The `message_id` links events for one message under the current grant. The `id` distinguishes the observation and each outcome. An `uncertain` delivery may later produce a `delivered` notification. Duplicate messages and repeated confirmations add no notifications.
 
 Subscribers run in the background, have read-only access and return `None`. Use a chat hook to edit or hold a reply. Explicit commands, confidential inputs and withdrawn messages are excluded. The queue holds up to 128 pending calls and drops new work when full. The host checks sources and grants before execution. Restarts begin with an empty queue. The console reports completions, failures and drops for the current process and grant.
 

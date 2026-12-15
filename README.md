@@ -26,6 +26,7 @@ Aionema is an independent Rust platform for digital life research. Chat with Ast
 <p align="center">
   <a href="https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24"><strong>下载预览版 · Download 0.1.0-alpha.24</strong></a>
   &nbsp; · &nbsp; <a href="docs/README.md">使用文档 · Docs</a>
+  &nbsp; · &nbsp; <a href="https://github.com/Aionema/Aionema-SDK">插件开发 · Python SDK</a>
 </p>
 
 ## 同一个约定，两段经历 · One promise, two histories
@@ -104,11 +105,15 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 **「刚才说好几点集合？」** [`/catchup`](docs/guides/plugins.zh-CN.md#plugin-history) 用两句话回顾这个群的近况，区分已经约好的事和还在讨论的建议。用 [`/fieldnote`](docs/guides/plugins.zh-CN.md#model-service) 整理沿途的观察，再把每天的记录用 [`/sparkline`](docs/guides/plugins.zh-CN.md#command-images) 画成一张折线图。
 
-**把自己的点子带进聊天。** 从[插件市场](docs/guides/plugins.zh-CN.md)安装兼容的 MaiBot 插件，或用 Python SDK 0.1.0-alpha.25 [筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
-
 **“What time did we agree to meet?”** [`/catchup`](docs/guides/plugins.en.md#plugin-history) recaps the chat in two sentences, separating plans from suggestions. Use [`/fieldnote`](docs/guides/plugins.en.md#model-service) to jot down what you see along the way and [`/sparkline`](docs/guides/plugins.en.md#command-images) to plot your daily counts.
 
-**Bring your ideas into the conversation.** Install compatible MaiBot plugins from the [marketplace](docs/guides/plugins.en.md), or use Python SDK 0.1.0-alpha.25 to [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions). Give each plugin [its own Python packages](docs/guides/plugins.en.md#dependencies) and enable it once for the whole Life.
+**给 Aster 写一条新命令。** 用独立的 [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) 在本机[写一条 Python 命令](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md)，把它和运行模块打成一个文件，导入 [`alpha.25` 源码版](docs/guides/plugins.zh-CN.md#native-package)就能试用。还可以[筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。
+
+[插件市场](docs/guides/plugins.zh-CN.md)也可以直接安装兼容的 MaiBot 插件。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
+
+**Give Aster a new command.** Use the standalone [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) to [write your first Python command](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md). Test it locally, bundle it with its runtime and [import one file into the `alpha.25` source build](docs/guides/plugins.en.md#native-package). You can also [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions).
+
+Install compatible MaiBot plugins directly from the [marketplace](docs/guides/plugins.en.md). Each plugin has [its own Python packages](docs/guides/plugins.en.md#dependencies). Enable it once for the whole Life.
 
 ![恒宇插件市场 · Aionema marketplace](assets/screens/plugins.png)
 

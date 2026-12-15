@@ -7,10 +7,7 @@ use crate::{
 
 fn fixture(host: &Host, protocol: &str) -> (String, Endpoint) {
     let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
-    let package = json!({
-        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/fieldnote/manifest.json")).unwrap(),
-        "code":include_str!("../../../../sdk/python/examples/fieldnote/plugin.py")
-    });
+    let package = native_example("fieldnote");
     assert_eq!(host.post("/api/plugins/import", package).status(), 204);
     manage(host, "install");
     manage(host, "enable");

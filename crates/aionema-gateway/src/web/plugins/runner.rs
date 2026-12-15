@@ -10,14 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SDK: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../sdk/python/aionema_plugin/__init__.py"
-));
-const BRIDGE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../sdk/maibot/bridge.py"
-));
+const BRIDGE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/python/bridge.py"));
 const BOOT: &str = r#"import os,sys
 with os.fdopen(os.dup(1),'wb') as pipe,open(os.devnull,'wb') as sink:
     os.dup2(sink.fileno(),1)
@@ -350,7 +343,6 @@ pub(super) fn run(
         .tempdir()?;
     let root = tmp.path();
     std::fs::write(root.join("plugin.py"), &package.code)?;
-    std::fs::write(root.join("aionema_plugin.py"), SDK)?;
     let mut command = process(python);
     if let Some(proof) = &package.upstream {
         super::compat::verify(package)?;
@@ -364,6 +356,8 @@ pub(super) fn run(
             command.env("AIONEMA_PYTHON_SITE", site);
         }
     } else {
+        let runtime = package.runtime.as_ref().ok_or(INVALID)?;
+        std::fs::write(root.join("aionema_plugin.py"), &runtime.source)?;
         command.arg("-c").arg(BOOT).arg(root);
         if let Some(site) = site {
             command.arg(site);

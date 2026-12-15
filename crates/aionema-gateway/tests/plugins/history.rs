@@ -20,10 +20,7 @@ fn preview_uses_only_samples_and_live_recap_keeps_text_within_the_source() {
     let greeting = initial["decision"]["reply"].as_str().unwrap();
     host.send(room, "private", "Keep this private: hidden-marker", None);
     host.send(room, "control", "/source", None);
-    let package = json!({
-        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/catchup/manifest.json")).unwrap(),
-        "code":include_str!("../../../../sdk/python/examples/catchup/plugin.py")
-    });
+    let package = native_example("catchup");
     let item = || accepted(host.get("/api/plugins?q=demo.catchup"))["items"][0].clone();
     assert_eq!(host.post("/api/plugins/import", package).status(), 204);
     for op in ["install", "enable"] {

@@ -11,7 +11,6 @@ import ast
 import asyncio
 import base64
 import builtins
-import importlib.util
 import inspect
 import json
 import math
@@ -23,6 +22,7 @@ from types import MappingProxyType, ModuleType, SimpleNamespace
 import warnings
 
 STREAM = "local-command"
+FRAME_LIMIT = 65536
 NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 RESERVED_MODULE = re.compile(r"plugin|bridge|aionema_plugin|con|prn|aux|nul|(?:com|lpt)[0-9]", re.I)
@@ -1203,7 +1203,13 @@ def parse(plan, raw):
     if kind == "command" and any(cap.startswith(("llm.", "message.")) for cap in plan.capabilities):
         fields.add("services")
         services = request["services"]
-        require(type(services) is dict and ("models" in services) == ("llm.get_available_models" in plan.capabilities))
+        require(type(services) is dict and services.keys() <= {"models", "generate", "recent", "readable"})
+        require(all(type(services.get(k, False)) is bool for k in ("generate", "recent", "readable")))
+        require(("models" in services) == ("llm.get_available_models" in plan.capabilities))
+        if "models" in services:
+            models = services["models"]
+            require(type(models) is list and len(models) <= 1
+                    and all(type(name) is str and name.strip() for name in models))
         require("llm.generate" in plan.capabilities or not services["generate"])
         require(services.get("recent", False) == ("message.get_recent" in plan.capabilities))
         require(services.get("readable", False) == ("message.build_readable" in plan.capabilities))
@@ -1238,30 +1244,88 @@ def parse(plan, raw):
     return request
 
 
+def host_call(pipe, request_id, method, **params):
+    """Exchange one bounded service frame over the worker's private channel."""
+    frame = encode(dict(protocol=1, request_id=request_id, action="host_call",
+                        method=method, params=params)) + b"\n"
+    require(len(frame) <= FRAME_LIMIT)
+    pipe.write(frame)
+    pipe.flush()
+    raw = sys.stdin.buffer.readline(FRAME_LIMIT + 1)
+    require(len(raw) <= FRAME_LIMIT and raw.endswith(b"\n"))
+    reply = decode(raw.decode("utf-8"))
+    require(reply.keys() == {"protocol", "request_id", "action", "result"}
+            and type(reply["protocol"]) is int and reply["protocol"] == 1
+            and reply["request_id"] == request_id and reply["action"] == "host_result"
+            and type(reply["result"]) is dict)
+    return reply["result"]
+
+
+def check_prompt(prompt):
+    if type(prompt) is str:
+        require(text(prompt, 16384).strip())
+        return
+    require(type(prompt) is list and 1 <= len(prompt) <= 32)
+    remaining = 16384
+    for i, item in enumerate(prompt):
+        require(type(item) is dict and item.keys() == {"role", "content"}
+                and (item["role"] in ("user", "assistant") or (i == 0 and item["role"] == "system"))
+                and text(item["content"], remaining).strip())
+        remaining -= len(item["content"].encode())
+    require(prompt[-1]["role"] == "user")
+
+
 def command_services(request, pipe):
-    # Load the host's bundled SDK by absolute path before running plugin code.
-    spec = importlib.util.spec_from_file_location("aionema_plugin", Path.cwd() / "aionema_plugin.py")
-    sdk = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = sdk
-    spec.loader.exec_module(sdk)
-    exchange = sdk._exchange(pipe, request["request_id"])
+    """Expose the command's grants. Reading and generating each spend one host call."""
     config = request["services"]
-    client = sdk.LLM(config, exchange)
-    history = sdk.Messages(exchange, config.get("readable", False))
+    models = config.get("models")
+    can_generate = config.get("generate", False)
+    can_read = config.get("recent", False)
 
     async def get_available_models():
-        return client.get_available_models()
+        require(models is not None)
+        return list(models)
 
     async def generate(prompt, model="", temperature=None, max_tokens=None):
-        return client.generate(prompt, model, temperature, max_tokens)
+        nonlocal can_generate
+        require(can_generate and type(model) is str and (not model or models is None or model in models))
+        require(temperature is None or (type(temperature) in (int, float) and 0 <= temperature <= 2))
+        require(max_tokens is None or (type(max_tokens) is int and 0 < max_tokens < 2**32))
+        check_prompt(prompt)
+        can_generate = False
+        result = host_call(pipe, request["request_id"], "llm.generate", prompt=prompt,
+                           model=model, temperature=temperature, max_tokens=max_tokens)
+        require(result.keys() == {"success", "model", "model_name", "response", "reasoning"}
+                and result["success"] is True and result["reasoning"] == ""
+                and type(result["model"]) is str and result["model"].strip()
+                and result["model_name"] == result["model"]
+                and (not model or model == result["model"])
+                and (models is None or result["model"] in models)
+                and text(result["response"], 16384).strip())
+        return result
 
-    async def get_recent(chat_id, limit=20, *, hours=24, limit_mode="latest", filter_mai=False):
-        require(chat_id == STREAM and limit_mode == "latest" and type(filter_mai) is bool)
-        rows = history.get_recent(limit, hours=hours, include_replies=not filter_mai)
-        return [dict(message_id=f"local-{i}", session_id=STREAM, platform="local",
-                     timestamp=str(row.at_ms / 1000), processed_plain_text=row.text,
-                     role=row.role, message_info={}, raw_message=[{"type": "text", "data": row.text}])
-                for i, row in enumerate(rows)]
+    async def get_recent(chat_id, limit=10, *, hours=24, limit_mode="latest", filter_mai=False):
+        nonlocal can_read
+        require(can_read and chat_id == STREAM and limit_mode == "latest" and type(filter_mai) is bool)
+        require(type(limit) is int and 1 <= limit <= 100 and type(hours) in (int, float) and 0 <= hours <= 24)
+        can_read = False
+        result = host_call(pipe, request["request_id"], "message.get_recent",
+                           limit=limit, hours=hours, include_replies=not filter_mai)
+        require(result.keys() == {"messages"} and type(result["messages"]) is list
+                and len(result["messages"]) <= min(limit, 32))
+        messages = []
+        remaining = 16384
+        for i, row in enumerate(result["messages"]):
+            require(type(row) is dict and row.keys() == {"role", "text", "at_ms"}
+                    and (row["role"] == "user" or (not filter_mai and row["role"] == "assistant"))
+                    and type(row["at_ms"]) is int and -(2**63) <= row["at_ms"] < 2**63
+                    and text(row["text"], remaining).strip())
+            remaining -= len(row["text"].encode())
+            messages.append(dict(message_id=f"local-{i}", session_id=STREAM, platform="local",
+                                 timestamp=str(row["at_ms"] / 1000), processed_plain_text=row["text"],
+                                 role=row["role"], message_info={},
+                                 raw_message=[{"type": "text", "data": row["text"]}]))
+        return messages
 
     async def build_readable(messages, *, replace_bot_name=True, timestamp_mode="relative", truncate=False):
         import time
@@ -1285,9 +1349,9 @@ def command_services(request, pipe):
         return "\n".join(lines)
 
     services = {}
-    if "models" in config or config.get("generate"):
+    if models is not None or can_generate:
         services["llm"] = SimpleNamespace(get_available_models=get_available_models, generate=generate)
-    if config.get("recent"):
+    if can_read:
         services["message"] = SimpleNamespace(get_recent=get_recent, build_readable=build_readable)
     return services
 
@@ -1377,7 +1441,7 @@ def main():
     plan = Plan()
     if sys.argv[1:]:
         response = encode(plan.report())
-        require(len(response) < 65536)
+        require(len(response) < FRAME_LIMIT)
         sys.stdout.buffer.write(response + b"\n")
         return
     require(not plan.missing)
@@ -1392,7 +1456,7 @@ def main():
             os.dup2(sink.fileno(), 2)
         result = asyncio.run(invoke(plan, request, channel))
         response = encode(result)
-        require(len(response) < 65536 + len(result.get("image", {}).get("data", "")))
+        require(len(response) < FRAME_LIMIT + len(result.get("image", {}).get("data", "")))
         channel.write(response + b"\n")
 
 

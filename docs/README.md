@@ -15,13 +15,15 @@
 | 图片描述与以图搜图 · Read and match pictures | [图文记忆](guides/chat.zh-CN.md#visual-memory) | [Visual memory](guides/chat.en.md#visual-memory) |
 | 补建历史图片索引 · Rebuild a picture index | [范围、授权和进度](guides/chat.zh-CN.md#visual-rebuild) | [Scope, permissions and progress](guides/chat.en.md#visual-rebuild) |
 | 图文识别纠错 · Correct an image observation | [修订、模拟与主线确认](guides/chat.zh-CN.md#visual-corrections) | [Edit, simulate and confirm](guides/chat.en.md#visual-corrections) |
+| 插件市场 · Plugin marketplace | [搜索、安装与授权](guides/plugins.zh-CN.md) | [Browse, install and authorize](guides/plugins.en.md) |
+| 原生插件包 · Native packages | [导入、校验和迁移旧包](guides/plugins.zh-CN.md#native-package) | [Import, verify and migrate plugins](guides/plugins.en.md#native-package) |
+| [Aionema-SDK](https://github.com/Aionema/Aionema-SDK) · Python 3.10+ | [开发原生插件](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md) | [Build a native plugin](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md) |
 | 插件图片 · Image replies | [把数字画成折线图](guides/plugins.zh-CN.md#command-images) | [Reply with a chart](guides/plugins.en.md#command-images) |
 | 对话回顾 · Chat recaps | [用命令回顾近期对话](guides/plugins.zh-CN.md#plugin-history) | [Catch up on a conversation](guides/plugins.en.md#plugin-history) |
 | 插件调用模型 · Plugin generation | [用命令整理观察笔记](guides/plugins.zh-CN.md#model-service) | [Write a field note with a command](guides/plugins.en.md#model-service) |
 | 插件依赖 · Plugin dependencies | [准备独立环境与离线示例](guides/plugins.zh-CN.md#dependencies) | [Private packages and offline setup](guides/plugins.en.md#dependencies) |
 | 目录筛选 · Catalog filters | [筛选本轮检索和学习提案](guides/plugins.zh-CN.md#catalog-filters) | [Filter recall and learning proposals](guides/plugins.en.md#catalog-filters) |
 | 规划工具 · Planner tools | [让模型使用只读工具](guides/plugins.zh-CN.md#planner-tools) | [Let the planner use a read-only tool](guides/plugins.en.md#planner-tools) |
-| 插件市场与开发 · Plugin marketplace and SDK | [搜索、安装与开发](guides/plugins.zh-CN.md) | [Browse, install and develop](guides/plugins.en.md) |
 | 从获准的前史创建新 LifeId · Fork a life from selected history | [独立生命分支](guides/chat.zh-CN.md#life-branches) | [Independent life branches](guides/chat.en.md#life-branches) |
 | 子生命的独立人格起点 · Choose a child’s initial state | [分支人格](guides/chat.zh-CN.md#branch-personality) | [Branch personality](guides/chat.en.md#branch-personality) |
 | 从单个文件恢复恒宇主体 · Restore a native life from one file | [生命档案](guides/import.zh-CN.md#life-archive) | [Life archives](guides/import.en.md#life-archive) |

@@ -383,6 +383,7 @@ pub(super) fn checked_release(
         limitations: analysis.limitations,
     };
     let p = Package {
+        runtime: None,
         manifest,
         code,
         upstream: Some(proof),

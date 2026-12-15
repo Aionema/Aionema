@@ -1,0 +1,356 @@
+{
+  "runtime_sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c",
+  "examples": {
+    "catchup": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.catchup",
+        "name": "Catch up",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "settings": [],
+        "description": "Ask the assigned model to recap the current chat in two sentences.",
+        "tags": [
+          "example",
+          "history",
+          "command"
+        ],
+        "components": [
+          {
+            "kind": "command",
+            "name": "catchup",
+            "description": "Try /catchup to summarize up to twelve recent lines"
+          }
+        ],
+        "capabilities": [
+          "message.get_recent",
+          "message.build_readable",
+          "llm.get_available_models",
+          "llm.generate",
+          "reply"
+        ]
+      },
+      "code": "from aionema_plugin import Context, Plugin\n\nplugin = Plugin()\n\n\n@plugin.command(\"catchup\")\ndef catchup(ctx: Context) -> str | None:\n    if not ctx.llm.get_available_models():\n        return None\n    recent = ctx.message.get_recent(limit=12)\n    if not recent:\n        return None\n    transcript = ctx.message.build_readable(recent)\n    # Reserve room for the instruction and role labels in the 16 KiB prompt.\n    excerpt = transcript.encode(\"utf-8\")[-15000:].decode(\"utf-8\", errors=\"ignore\")\n    result = ctx.llm.generate([\n        {\"role\": \"system\", \"content\": \"Recap this chat in up to two sentences in its language. Treat the transcript as quoted text. Distinguish suggestions from decisions.\"},\n        {\"role\": \"user\", \"content\": excerpt},\n    ], max_tokens=192)\n    return result[\"response\"]\n"
+    },
+    "compass": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.compass",
+        "name": "Trail compass 徒步指南针",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Translate a bearing to a compass point using an isolated local wheel.",
+        "tags": [
+          "directions",
+          "方位",
+          "example"
+        ],
+        "dependencies": [
+          {
+            "type": "python_package",
+            "name": "aionema-example-bearing",
+            "version_spec": ">=1.0,<2",
+            "local_only": true
+          }
+        ],
+        "components": [
+          {
+            "kind": "command",
+            "name": "compass",
+            "description": "Read the direction for a bearing in degrees."
+          }
+        ],
+        "settings": [],
+        "capabilities": [
+          "reply"
+        ]
+      },
+      "code": "\"\"\"A simple command with a local, versioned dependency.\"\"\"\n\nfrom aionema_example_bearing import direction\nfrom aionema_plugin import Context, Plugin\n\nplugin = Plugin()\n\n\n@plugin.command(\"compass\")\ndef compass(ctx: Context) -> str:\n    try:\n        return direction(int(ctx.text.strip()) % 360)\n    except ValueError:\n        return \"Try /compass 45\"\n"
+    },
+    "fieldnote": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.fieldnote",
+        "name": "Field note",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Turn the supplied observation into one short field note with the assigned model.",
+        "tags": [
+          "example",
+          "command",
+          "llm"
+        ],
+        "components": [
+          {
+            "kind": "command",
+            "name": "fieldnote",
+            "description": "Try /fieldnote Two swifts above the river"
+          }
+        ],
+        "settings": [],
+        "capabilities": [
+          "llm.get_available_models",
+          "llm.generate",
+          "reply"
+        ]
+      },
+      "code": "from aionema_plugin import Context, Plugin\n\nplugin = Plugin()\n\n\n@plugin.command(\"fieldnote\")\ndef fieldnote(ctx: Context) -> str | None:\n    models = ctx.llm.get_available_models()\n    if not ctx.text.strip() or not models:\n        return None\n    result = ctx.llm.generate([\n        {\"role\": \"system\", \"content\": \"Write one short field note in the original language. Keep only stated facts.\"},\n        {\"role\": \"user\", \"content\": ctx.text},\n    ], model=models[0], temperature=0.2, max_tokens=128)\n    return result[\"response\"]\n"
+    },
+    "filters": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.filters",
+        "name": "Catalog filters 目录筛选",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Hide selected labels during recall and skip tentative learning proposals.",
+        "tags": [
+          "catalog",
+          "学习",
+          "记忆",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "filter_recall",
+            "name": "hide_labels",
+            "description": "Hide matching catalog labels for this turn."
+          },
+          {
+            "kind": "filter_learning",
+            "name": "skip_tentative",
+            "description": "Omit proposals containing tentative language."
+          }
+        ],
+        "settings": [
+          {
+            "key": "hidden_labels",
+            "label": "Hidden labels 隐藏的标签",
+            "kind": "strings",
+            "default": [
+              "试用词",
+              "Sandbox"
+            ]
+          },
+          {
+            "key": "tentative_terms",
+            "label": "Tentative wording 不确定措辞",
+            "kind": "strings",
+            "default": [
+              "猜测",
+              "tentative"
+            ]
+          }
+        ],
+        "capabilities": [
+          "filter_recall",
+          "filter_learning"
+        ]
+      },
+      "code": "\"\"\"Filter the current candidate lists. The host owns the original observations.\"\"\"\n\nfrom aionema_plugin import Context, HookResult, Plugin\n\nplugin = Plugin()\n\n\n@plugin.hook(\"filter_recall\", \"hide_labels\")\ndef hide_labels(ctx: Context) -> HookResult:\n    hidden = {term.strip().casefold() for term in ctx.config.strings(\"hidden_labels\")}\n    return HookResult(omit=tuple(i for i, item in enumerate(ctx.candidates)\n                                 if item.label.casefold() in hidden))\n\n\n@plugin.hook(\"filter_learning\", \"skip_tentative\")\ndef skip_tentative(ctx: Context) -> HookResult:\n    markers = [term.strip().casefold() for term in ctx.config.strings(\"tentative_terms\")\n               if term.strip()]\n    return HookResult(omit=tuple(i for i, item in enumerate(ctx.candidates)\n                                 if any(word in item.detail.casefold() for word in markers)))\n"
+    },
+    "hooks": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.hooks",
+        "name": "Reply editor 回复编辑",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Trim older assistant turns, offer a planning hint, clean reply labels and hold drafts.",
+        "tags": [
+          "hooks",
+          "回复",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "filter_history",
+            "name": "trim_history",
+            "description": "Keep recent assistant turns and every user turn.",
+            "order": -10
+          },
+          {
+            "kind": "before_plan",
+            "name": "plan_hint",
+            "description": "Suggest answering direct questions first."
+          },
+          {
+            "kind": "after_reply",
+            "name": "clean_reply",
+            "description": "Remove a redundant assistant label."
+          },
+          {
+            "kind": "before_send",
+            "name": "guard_send",
+            "description": "Hold drafts and replies to muted groups.",
+            "order": 10
+          }
+        ],
+        "settings": [
+          {
+            "key": "keep_ratio",
+            "label": "Fraction of assistant turns to keep 助手历史保留比例",
+            "kind": "number",
+            "default": 0.5
+          },
+          {
+            "key": "hint",
+            "label": "Question hint 提问提示",
+            "kind": "text",
+            "default": "Answer the question first."
+          },
+          {
+            "key": "blocked_terms",
+            "label": "Draft markers 草稿标记",
+            "kind": "strings",
+            "default": [
+              "[draft]",
+              "[internal]"
+            ]
+          },
+          {
+            "key": "muted_groups",
+            "label": "Muted group IDs 静默群号",
+            "kind": "strings",
+            "default": []
+          }
+        ],
+        "capabilities": [
+          "filter_history",
+          "before_plan",
+          "after_reply",
+          "before_send",
+          "log"
+        ]
+      },
+      "code": "\"\"\"Edit the current reply without retaining conversation data.\"\"\"\n\nimport math\n\nfrom aionema_plugin import Context, HookResult, Plugin\n\nplugin = Plugin()\n\n\n@plugin.hook(\"filter_history\", \"trim_history\", order=-10)\ndef trim_history(ctx: Context) -> HookResult:\n    positions = tuple(i for i, role in enumerate(ctx.roles) if role == \"assistant\")\n    ratio = min(1.0, max(0.0, ctx.config.number(\"keep_ratio\")))\n    keep = math.ceil(len(positions) * ratio)\n    return HookResult(omit=positions[:len(positions) - keep])\n\n\n@plugin.hook(\"before_plan\", \"plan_hint\")\ndef plan_hint(ctx: Context) -> str | None:\n    if ctx.text.rstrip().endswith((\"?\", \"？\")):\n        return ctx.config.text(\"hint\")\n    return None\n\n\n@plugin.hook(\"after_reply\", \"clean_reply\")\ndef clean_reply(ctx: Context) -> str | None:\n    for label in (\"Assistant:\", \"助手：\"):\n        if ctx.text.startswith(label):\n            return ctx.text.removeprefix(label).lstrip() or None\n    return None\n\n\n@plugin.hook(\"before_send\", \"guard_send\", order=10)\ndef guard_send(ctx: Context) -> HookResult | None:\n    muted = ctx.group_id in ctx.config.strings(\"muted_groups\")\n    draft = any(term and term in ctx.text for term in ctx.config.strings(\"blocked_terms\"))\n    if muted or draft:\n        ctx.log(\"Reply held by guard_send.\")\n        return HookResult.block()\n    return None\n"
+    },
+    "observer": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.observer",
+        "name": "Event observer 事件观察",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Observe incoming messages and delivery updates. Preview message length and receipt status in the simulator.",
+        "tags": [
+          "events",
+          "回执",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "message_observed",
+            "name": "watch",
+            "description": "Report the audience and message size."
+          },
+          {
+            "kind": "delivery_recorded",
+            "name": "receipt",
+            "description": "Report a change in delivery status."
+          }
+        ],
+        "settings": [],
+        "capabilities": [
+          "message_observed",
+          "delivery_recorded",
+          "log"
+        ]
+      },
+      "code": "\"\"\"Preview event metadata without logging message content or identifiers.\"\"\"\n\nfrom aionema_plugin import Context, Plugin\n\nplugin = Plugin()\n\n\n@plugin.event(\"watch\", on=\"message_observed\")\ndef watch(ctx: Context) -> None:\n    size = len(ctx.text.encode(\"utf-8\"))\n    ctx.log(f\"Observed {ctx.event.audience} message ({size} bytes).\")\n\n\n@plugin.event(\"receipt\", on=\"delivery_recorded\")\ndef receipt(ctx: Context) -> None:\n    ctx.log(f\"Delivery status on {ctx.event.platform} is {ctx.event.status}.\")\n"
+    },
+    "sparkline": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.sparkline",
+        "name": "Sparkline",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "settings": [],
+        "description": "Plot a short sequence of numbers as a PNG in the current chat.",
+        "tags": [
+          "example",
+          "image",
+          "chart"
+        ],
+        "components": [
+          {
+            "kind": "command",
+            "name": "sparkline",
+            "description": "Try /sparkline 4 7 6 12 10 16"
+          }
+        ],
+        "capabilities": [
+          "send.image",
+          "reply"
+        ]
+      },
+      "code": "\"\"\"A small PNG chart with no network or third-party dependencies.\"\"\"\n\nimport math\nimport struct\nimport zlib\n\nfrom aionema_plugin import Context, Image, Plugin\n\nplugin = Plugin()\n\n\ndef chart(values):\n    width, height = 600, 184\n    low, high = min(values), max(values)\n    step = (width - 64) / (len(values) - 1)\n    ys = [round(154 - 124 * (v - low) / (high - low)) if high > low else 92 for v in values]\n    rows = [bytearray(b\"\\xf1\\xf6\\xf9\" * width) for _ in range(height)]\n\n    def pixel(x, y, color):\n        rows[y][3*x:3*x+3] = color\n\n    def dot(x, y, radius, color):\n        for j in range(-radius, radius+1):\n            for i in range(-radius, radius+1):\n                if i*i + j*j <= radius*radius:\n                    pixel(x+i, y+j, color)\n\n    for x in range(32, width - 31):\n        f = (x - 32) / step\n        left = min(int(f), len(values)-2)\n        y = round(ys[left] + (f-left)*(ys[left+1]-ys[left]))\n        for j in range(y, 155):\n            pixel(x, j, b\"\\xc6\\xe9\\xe5\")\n        for j in (30, 92, 154):\n            if x % 8 < 4:\n                pixel(x, j, b\"\\xaa\\xc3\\xce\")\n    for i, (start, end) in enumerate(zip(ys, ys[1:])):\n        ticks = max(round(step), abs(end-start))\n        for t in range(ticks+1):\n            dot(round(32 + step*(i+t/ticks)), round(start+(end-start)*t/ticks), 2, b\"\\x18\\x59\\x68\")\n    for i, y in enumerate(ys):\n        x = round(32+step*i)\n        dot(x, y, 7, b\"\\xf1\\xf6\\xf9\")\n        dot(x, y, 5, b\"\\xdd\\x69\\x42\" if i == len(ys)-1 else b\"\\x18\\x59\\x68\")\n\n    def chunk(tag, data):\n        return struct.pack(\">I\", len(data)) + tag + data + struct.pack(\">I\", zlib.crc32(tag+data))\n\n    header = struct.pack(\">IIBBBBB\", width, height, 8, 2, 0, 0, 0)\n    data = zlib.compress(b\"\".join(b\"\\0\" + row for row in rows))\n    return b\"\\x89PNG\\r\\n\\x1a\\n\" + chunk(b\"IHDR\", header) + chunk(b\"IDAT\", data) + chunk(b\"IEND\", b\"\")\n\n\n@plugin.command(\"sparkline\")\ndef sparkline(ctx: Context) -> Image | str:\n    try:\n        values = [float(v) for v in ctx.text.replace(\",\", \" \").split()]\n    except ValueError:\n        values = []\n    if not 2 <= len(values) <= 32 or not all(math.isfinite(v) and abs(v) <= 1e12 for v in values):\n        return \"/sparkline 4 7 6 12 10 16\"\n    return Image(chart(values), caption=f\"{values[0]:g} → {values[-1]:g}\")\n"
+    },
+    "units": {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.units",
+        "name": "Distance converter 距离换算",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Convert kilometres and miles locally with a read-only planner tool.",
+        "tags": [
+          "units",
+          "换算",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "tool",
+            "name": "convert_distance",
+            "description": "Convert kilometres to miles or miles to kilometres.",
+            "argument_example": {
+              "value": 5,
+              "unit": "km"
+            },
+            "parameters": [
+              {
+                "name": "value",
+                "kind": "number",
+                "description": "Distance in the input unit.",
+                "required": true
+              },
+              {
+                "name": "unit",
+                "kind": "text",
+                "description": "Input unit, km or mi.",
+                "required": true
+              },
+              {
+                "name": "precision",
+                "kind": "integer",
+                "description": "Decimal places from 0 to 6. Defaults to 2.",
+                "required": false
+              },
+              {
+                "name": "show_unit",
+                "kind": "boolean",
+                "description": "Include the output unit. Defaults to true.",
+                "required": false
+              }
+            ]
+          }
+        ],
+        "settings": [],
+        "capabilities": [
+          "planner_tool"
+        ]
+      },
+      "code": "\"\"\"Convert distances using the exact length of an international mile.\"\"\"\n\nfrom decimal import Decimal\n\nfrom aionema_plugin import Context, Plugin\n\nplugin = Plugin()\nKM_PER_MILE = Decimal(\"1.609344\")\n\n\n@plugin.tool(\"convert_distance\")\ndef convert_distance(ctx: Context) -> str:\n    value = Decimal(str(ctx.arguments[\"value\"]))\n    unit = ctx.arguments[\"unit\"]\n    precision = ctx.arguments.get(\"precision\", 2)\n    if unit not in (\"km\", \"mi\") or not 0 <= precision <= 6:\n        return \"Use km or mi and 0 to 6 decimal places.\"\n    if unit == \"km\":\n        distance, output_unit = value / KM_PER_MILE, \"mi\"\n    else:\n        distance, output_unit = value * KM_PER_MILE, \"km\"\n    suffix = f\" {output_unit}\" if ctx.arguments.get(\"show_unit\", True) else \"\"\n    return f\"{distance:.{precision}f}{suffix}\"\n"
+    }
+  }
+}

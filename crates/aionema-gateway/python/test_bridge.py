@@ -78,6 +78,13 @@ def handler(body, point="send_service.before_send"):
     return source(body, f'@HookHandler("{point}", name="test")')
 
 
+def host_reply(result, **overrides):
+    frame = dict(protocol=1, request_id="synthetic", action="host_result", result=result)
+    return json.dumps(frame | overrides).encode() + b"\n"
+
+
+LINE = dict(role="user", text="Two swifts", at_ms=1234000)
+GENERATION = dict(success=True, model="sky", model_name="sky", reasoning="", response="Two swifts")
 HOOK = {"roles": [], "group_id": None}
 HISTORY = {"roles": ["assistant", "user", "assistant", "user"], "group_id": None}
 MESSAGE = {"id": "a" * 64, "message_id": "b" * 64, "platform": "local", "audience": "direct", "status": None}
@@ -118,7 +125,8 @@ def create_plugin():
 
 
 class BridgeTests(unittest.TestCase):
-    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, model_call=None, history_call=None, image=None, **values):
+    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None,
+             model_call=None, history_call=None, host_frames=None, image=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
@@ -138,18 +146,13 @@ class BridgeTests(unittest.TestCase):
             if site is not None:
                 env["AIONEMA_PYTHON_SITE"] = str(site)
             frames = json.dumps(request).encode() + b"\n"
-            if "services" in request:
-                sdk = Path(tmp) / "aionema_plugin.py"
-                sdk.write_bytes((BRIDGE.parents[1] / "python/aionema_plugin/__init__.py").read_bytes())
-                files.add(sdk)
-            if history_call:
-                reply = dict(protocol=1, request_id="synthetic", action="host_result", result=dict(
-                    messages=[dict(role="user", text="Two swifts", at_ms=1234000)]))
-                frames += json.dumps(reply).encode() + b"\n"
-            if model_call:
-                reply = dict(protocol=1, request_id="synthetic", action="host_result", result=dict(
-                    success=True, model="sky", model_name="sky", reasoning="", response="Two swifts"))
-                frames += json.dumps(reply).encode() + b"\n"
+            if host_frames is None:
+                host_frames = b""
+                if history_call:
+                    host_frames += host_reply(dict(messages=[LINE]))
+                if model_call:
+                    host_frames += host_reply(GENERATION)
+            frames += host_frames
             result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6, env=env, input=frames)
             if history_call:
                 frame, result.stdout = result.stdout.split(b"\n", 1)
@@ -262,6 +265,35 @@ return await self.ctx.message.build_readable(rows, timestamp_mode=None)""").repl
         self.call(code.replace("get_recent", "get_by_time"), probe=True, ok=False)
         self.call(handler("return await self.ctx.message.get_recent('chat')"), probe=True, ok=False)
 
+    def test_command_can_read_and_generate_once_with_default_arguments(self):
+        code = source("""
+rows = await self.ctx.message.get_recent(kwargs["chat_id"])
+prompt = [{"role": "system", "content": "Summarize"},
+          {"role": rows[0]["role"], "content": rows[0]["processed_plain_text"]}]
+out = await self.ctx.llm.generate(prompt)
+return out["response"]""")
+        history = dict(limit=10, hours=24, include_replies=True)
+        prompt = [dict(role="system", content="Summarize"), dict(role="user", content="Two swifts")]
+        model = dict(prompt=prompt, model="", temperature=None, max_tokens=None)
+        ops = dict(generate=True, recent=True, readable=False)
+        result = self.call(code, services=ops, history_call=history, model_call=model)
+        self.assertEqual(result["text"], "Two swifts")
+        self.call(code.replace('return out["response"]', 'await self.ctx.message.get_recent(kwargs["chat_id"])'),
+                  services=ops, history_call=history, model_call=model, ok=False)
+
+    def test_command_history_enforces_limits_and_filtering(self):
+        ops = dict(generate=False, recent=True, readable=False)
+        code = source('rows = await self.ctx.message.get_recent(kwargs["chat_id"], 100, hours=1.5, filter_mai=True)\n'
+                      'return str(len(rows))')
+        params = dict(limit=100, hours=1.5, include_replies=False)
+        result = self.call(code, services=ops, history_call=params, host_frames=host_reply(dict(messages=[LINE]*32)))
+        self.assertEqual(result["text"], "32")
+        for rows in ([LINE]*33, [dict(LINE, role="assistant")], [dict(LINE, sender="secret-marker")],
+                     [dict(LINE, text="云"*3000)]*2, [dict(LINE, at_ms=True)]):
+            self.call(code, services=ops, history_call=params, host_frames=host_reply(dict(messages=rows)), ok=False)
+        for bad in ("0", "True", "101", "1, hours=25", "1, hours=-1", "1, filter_mai=1"):
+            self.call(code.replace("100, hours=1.5, filter_mai=True", bad), services=ops, ok=False)
+
     def test_command_model_operations_are_independent_and_limited(self):
         code = source("""
 models = await self.ctx.llm.get_available_models()
@@ -281,6 +313,29 @@ return out["response"]""")
         only = source("return ','.join(await self.ctx.llm.get_available_models())")
         self.call(only, services=dict(generate=True, models=["sky"]), ok=False)
         self.assertEqual(self.call(only, services=dict(generate=False, models=["sky"]))["text"], "sky")
+
+    def test_command_rejects_bad_grants_and_model_arguments_before_sending(self):
+        only = source("return ','.join(await self.ctx.llm.get_available_models())")
+        for bad in (dict(generate=0), dict(recent=0), dict(readable=0), dict(unknown=True), dict(models=[" "])):
+            self.call(only, services=dict(generate=False, models=["sky"]) | bad, ok=False)
+        for bad in ("' '", "'birds', temperature=True", "'birds', temperature=2.1",
+                    "'birds', max_tokens=0", "'birds', max_tokens=2**32",
+                    '[{"role": "assistant", "content": "x"}]',
+                    '[{"role": "user", "content": "云"*3000}]*2',
+                    '[{"role": "user", "content": "x"}]*33'):
+            self.call(source(f'await self.ctx.llm.generate({bad})\nreturn "ok"'),
+                      services=dict(generate=True), ok=False)
+
+    def test_command_rejects_invalid_host_frames_and_model_results(self):
+        code = source('await self.ctx.llm.generate("birds", "sky")\nreturn "ok"')
+        params = dict(prompt="birds", model="sky", temperature=None, max_tokens=None)
+        for bad in (host_reply(GENERATION, protocol=True), host_reply(GENERATION, request_id="other"),
+                    host_reply(GENERATION, action="host_call"), host_reply(GENERATION, extra=True),
+                    host_reply(GENERATION).rstrip(), b" "*65536 + host_reply(GENERATION),
+                    host_reply(dict(GENERATION, reasoning="secret-marker")),
+                    host_reply(dict(GENERATION, model="other", model_name="other")),
+                    host_reply(dict(GENERATION, response="x"*16385))):
+            self.call(code, services=dict(generate=True), model_call=params, host_frames=bad, ok=False)
 
     def test_sibling_discovery_and_static_analysis(self):
         plugin = "from . import core\n" + source('return core.run()')

@@ -12,7 +12,7 @@ use std::{
 
 const INSTALL: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../sdk/python/aionema_plugin/dependencies.py"
+    "/python/dependencies.py"
 ));
 pub(super) const MISSING: HostError = HostError::Bad("请先在插件详情中准备独立依赖。");
 const INVALID: HostError = HostError::Bad("插件依赖环境缺失或校验失败。请停用后重新准备。");

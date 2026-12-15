@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -116,22 +115,7 @@ def source(output):
     print(bundle)
 
 
-def check_sdk():
-    """Keep bundled SDK metadata and first-party examples on the preview line."""
-    root = ROOT / "sdk" / "python"
-    if not re.fullmatch(r"0\.\d+\.\d+-alpha\.\d+", VERSION):
-        raise ValueError("Expected a 0.x alpha release for the preview SDK")
-    version = capture(sys.executable, "-B", "-S", "-m", "aionema_plugin", "--version", cwd=root)
-    if version != VERSION:
-        raise ValueError("The bundled Python SDK must match the preview version")
-    for name in ("starlight", "hooks", "observer", "units", "filters", "compass", "catchup", "sparkline", "fieldnote"):
-        manifest = json.loads((root / "examples" / name / "manifest.json").read_bytes())
-        if manifest["version"] != VERSION:
-            raise ValueError(f"{name} must match the preview version")
-
-
 def binary(output, platform, target, bin_dir):
-    check_sdk()
     name = f"aionema-{VERSION}-{platform}"
     windows = platform.startswith("windows-")
     apple = platform.startswith("macos-")
@@ -146,21 +130,6 @@ def binary(output, platform, target, bin_dir):
         for filename in ("recall-policy.wat", "recall-policy.wasm"):
             shutil.copy2(ROOT / "docs" / "guides" / filename, folder / "examples" / filename)
         shutil.copy2(ROOT / "LICENSE", folder / "LICENSE")
-        sdk = folder / "sdk" / "python"
-        for path in ("pyproject.toml", "build_sdk.py", "aionema_plugin/__init__.py",
-                     "aionema_plugin/__main__.py", "examples/starlight/manifest.json",
-                     "examples/starlight/plugin.py", "examples/hooks/manifest.json",
-                     "examples/hooks/plugin.py", "examples/observer/manifest.json",
-                     "examples/observer/plugin.py", "examples/units/manifest.json",
-                     "examples/units/plugin.py", "examples/filters/manifest.json",
-                     "examples/filters/plugin.py", "aionema_plugin/dependencies.py",
-                     "examples/catchup/manifest.json", "examples/catchup/plugin.py",
-                     "examples/sparkline/manifest.json", "examples/sparkline/plugin.py",
-                     "examples/compass/manifest.json", "examples/compass/plugin.py",
-                     "examples/compass/build_wheels.py", "examples/fieldnote/manifest.json",
-                     "examples/fieldnote/plugin.py"):
-            (sdk / path).parent.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(ROOT / "sdk" / "python" / path, sdk / path)
         notices(folder, target)
         (folder / "SOURCE.txt").write_text(
             f"Aionema {VERSION}\nGNU AGPL-3.0-only\nRevision: {revision()}\n"
@@ -183,7 +152,7 @@ def binary(output, platform, target, bin_dir):
             "服务运行时保留该终端。\n\n"
             "启动器默认使用当前版本独立的数据目录。"
             "设置 AIONEMA_DATA 可指定其他目录。\n\n"
-            "Plugin SDK / 插件开发工具: sdk/python (Python 3.10+)\n"
+            "Plugin SDK / 插件开发工具 · https://github.com/Aionema/Aionema-SDK (Python 3.10+)\n"
             f"English: {REPO}/blob/v{VERSION}/docs/guides/deploy.en.md\n"
             f"简体中文: {REPO}/blob/v{VERSION}/docs/guides/deploy.zh-CN.md\n", encoding="utf-8")
         bundle = output / (name + (".zip" if windows or apple else ".tar.gz"))

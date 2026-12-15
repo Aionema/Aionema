@@ -8,7 +8,7 @@
 
 <p align="center"><strong>A life of its own.</strong><br>An independent Rust platform for digital life research.</p>
 
-<p align="center"><a href="docs/guides/chat.en.md">Meet Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.en.md">Reproduce the study</a></p>
+<p align="center"><a href="docs/guides/chat.en.md">Meet Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.en.md">Reproduce the study</a> &nbsp;·&nbsp; <a href="https://github.com/Aionema/Aionema-SDK/blob/main/README.en.md">Build a plugin</a></p>
 
 **Preview 0.1.0-alpha.24** ships one-click packages for Windows, macOS and Linux, a Docker Compose deployment and a ready-to-use deployment prompt. [Download the preview](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [Deployment guide](docs/guides/deploy.en.md)
 
@@ -40,7 +40,9 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 **“What time did we agree to meet?”** [`/catchup`](docs/guides/plugins.en.md#plugin-history) recaps the chat in two sentences, separating plans from suggestions. Use [`/fieldnote`](docs/guides/plugins.en.md#model-service) to jot down what you see along the way and [`/sparkline`](docs/guides/plugins.en.md#command-images) to plot your daily counts.
 
-**Bring your ideas into the conversation.** Install compatible MaiBot plugins from the [marketplace](docs/guides/plugins.en.md), or use Python SDK 0.1.0-alpha.25 to [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions). Give each plugin [its own Python packages](docs/guides/plugins.en.md#dependencies) and enable it once for the whole Life.
+**Give Aster a new command.** Use the standalone [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) to [write your first Python command](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.en.md). Test it locally, bundle it with its runtime and [import one file into the `alpha.25` source build](docs/guides/plugins.en.md#native-package). You can also [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions).
+
+Install compatible MaiBot plugins directly from the [marketplace](docs/guides/plugins.en.md). Each plugin has [its own Python packages](docs/guides/plugins.en.md#dependencies). Enable it once for the whole Life.
 
 ## A conversation that leaves a record
 

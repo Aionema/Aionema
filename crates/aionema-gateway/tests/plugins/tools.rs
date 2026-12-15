@@ -144,10 +144,7 @@ fn responses_checks_arguments_and_allows_only_one_read_only_tool() {
         return;
     }
     let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
-    let mut package = json!({
-        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/units/manifest.json")).unwrap(),
-        "code":include_str!("../../../../sdk/python/examples/units/plugin.py")
-    });
+    let mut package = native_example("units");
     let item = || {
         host.get("/api/plugins?q=demo.units")
             .json::<Value>()

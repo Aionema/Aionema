@@ -8,6 +8,22 @@ mod tools;
 
 use super::*;
 
+// Exported by the standalone SDK. Only the built-in package needs to
+// carry the worker source in this checkout.
+pub(super) fn native_example(name: &str) -> Value {
+    let builtin: Value =
+        serde_json::from_str(include_str!("../../python/starlight.aionema-plugin")).unwrap();
+    if name == "starlight" {
+        return builtin;
+    }
+    let all: Value = serde_json::from_str(include_str!("fixtures/examples.json")).unwrap();
+    assert_eq!(all["runtime_sha256"], builtin["runtime"]["sha256"]);
+    let mut sample = all["examples"][name].clone();
+    assert!(sample.is_object());
+    sample["runtime"] = builtin["runtime"].clone();
+    sample
+}
+
 const LIST: &str = "/api/plugins?source=aionema&q=starlight";
 const MANAGE: &str = "/api/plugins/manage";
 const INVOKE: &str = "/api/plugins/invoke";
@@ -102,19 +118,23 @@ fn owner_can_import_and_install_without_python_but_cannot_bypass_authorization()
         .error_for_status()
         .unwrap();
 
-    let manifest: Value = serde_json::from_str(include_str!(
-        "../../../../sdk/python/examples/starlight/manifest.json"
-    ))
-    .unwrap();
-    let code = include_str!("../../../../sdk/python/examples/starlight/plugin.py");
-    assert_eq!(
-        host.post(
-            "/api/plugins/import",
-            json!({"manifest":manifest,"code":code})
-        )
-        .status(),
-        204
-    );
+    let actual = native_example("starlight");
+    let runtime = &actual["runtime"];
+    assert_eq!(item["runtime"]["protocol"], 1);
+    assert_eq!(item["runtime"]["version"], runtime["version"]);
+    assert_eq!(item["runtime"]["sha256"], runtime["sha256"]);
+    assert!(item["runtime"].get("source").is_none());
+    for (field, wrong) in [
+        ("protocol", json!(2)),
+        ("version", json!("1.0.0")),
+        ("source", json!("pass")),
+        ("sha256", json!("0".repeat(64))),
+    ] {
+        let mut bad = actual.clone();
+        bad["runtime"][field] = wrong;
+        assert_eq!(host.post("/api/plugins/import", bad).status(), 400);
+    }
+    assert_eq!(host.post("/api/plugins/import", actual).status(), 204);
     assert_eq!(listing(&host)["items"][0]["installed"], false);
     let installed = change(&host, item, "install");
     assert_eq!(installed["installed"], true);
@@ -227,10 +247,7 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
     );
     model.install(&host, "sky");
 
-    let demo = json!({
-        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/hooks/manifest.json")).unwrap(),
-        "code":include_str!("../../../../sdk/python/examples/hooks/plugin.py"),
-    });
+    let demo = native_example("hooks");
     let mut ungranted = demo.clone();
     ungranted["manifest"]["capabilities"] = json!(["log", "reply"]);
     assert_eq!(host.post("/api/plugins/import", ungranted).status(), 400);
@@ -377,10 +394,7 @@ fn subscriptions_follow_committed_messages_and_receipt_changes_only() {
     if listing(&host)["python"] != true {
         return;
     }
-    let pkg = json!({
-        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/observer/manifest.json")).unwrap(),
-        "code":include_str!("../../../../sdk/python/examples/observer/plugin.py")
-    });
+    let pkg = native_example("observer");
     let mut invalid = pkg.clone();
     invalid["manifest"]["capabilities"] = json!(["log", "message_observed"]);
     assert_eq!(host.post("/api/plugins/import", invalid).status(), 400);

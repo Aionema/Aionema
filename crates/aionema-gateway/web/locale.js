@@ -227,6 +227,7 @@
     "绑定、切换、解绑和回退会同时影响该主体所有现有和未来会话。外部大语言模型负责规划和回答，也可选择沉默。每条符合条件的普通消息都可能产生费用，包括未点名的群消息。": "The selected model applies to all current and future chats. It plans replies and can stay silent. Each eligible message can incur a charge, even without a mention.",
     "导入原生插件包": "Import a native plugin",
     "关闭导入插件包": "Close plugin import",
+    "用 Python SDK 开发插件": "Build a plugin with the Python SDK",
     "导入后，在市场中安装并启用插件。": "After importing, install and enable the plugin in the marketplace.",
     "选择 .aionema-plugin 文件，最大 512 KiB": "Choose an .aionema-plugin file up to 512 KiB",
     "导入本机目录": "Import into local catalog",

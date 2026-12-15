@@ -686,6 +686,13 @@
       ]);
     if (item.catalog_commit && item.catalog_commit !== item.upstream_commit)
       pairs.push([uiText("目录提交", "Catalog commit"), item.catalog_commit]);
+    if (item.runtime) {
+      pairs.push([uiText("随包 SDK", "Bundled SDK"),
+        item.runtime.version + " · " + uiText("协议 ", "Protocol ") + item.runtime.protocol]);
+      pairs.push([uiText("运行模块 SHA-256", "Runtime SHA-256"), item.runtime.sha256]);
+    }
+    if (item.update_runtime)
+      pairs.push([uiText("新版随包 SDK", "New bundled SDK"), item.update_runtime.version]);
     if (item.package_sha256)
       pairs.push([uiText("入口文件 SHA-256", "Entry file SHA-256"), item.package_sha256]);
     if (!item.installed && item.settings.length)

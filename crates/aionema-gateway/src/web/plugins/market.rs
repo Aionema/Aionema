@@ -458,6 +458,25 @@ impl Listing {
         let i = self.installed.as_ref();
         let m = i.map_or(&self.meta, |v| &v.package().manifest);
         let mut row = serde_json::to_value(m)?;
+        let runtime = |p: &Package| {
+            p.runtime.as_ref().map(|r| {
+                json!({
+                    "version":r.version,"protocol":r.protocol,"sha256":r.sha256
+                })
+            })
+        };
+        row["runtime"] = i
+            .map(Install::package)
+            .or(self.package.as_ref())
+            .and_then(runtime)
+            .unwrap_or(Value::Null);
+        if self.upgrade() {
+            row["update_runtime"] = self
+                .package
+                .as_ref()
+                .and_then(runtime)
+                .unwrap_or(Value::Null);
+        }
         row["environment"] = i
             .and_then(Install::environment)
             .map_or(Value::Null, dependencies::Environment::summary);
@@ -488,7 +507,7 @@ impl Listing {
             "upstream_commit":proof.map(|p| &p.commit).or_else(||self.remote.as_ref().map(|e|&e.commit)),
             "simulation_only":tested.is_some_and(|pin| pin.hook.is_none()),
             "extra_files":files,"hook_kind":tested.and_then(|pin|pin.hook).or_else(||m.components.iter().find(|c|hook(&c.kind)).map(|c|c.kind.as_str())),
-            "package_sha256":i.map(|v|sha(&v.package().code)),"update":self.upgrade(),
+            "package_sha256":i.map(Install::package).or(self.package.as_ref()).map(|p|sha(&p.code)),"update":self.upgrade(),
             "update_version":self.upgrade().then_some(&self.meta.version),"update_capabilities":self.meta.capabilities,
             "rollback_version":i.filter(|v|v.source==NATIVE).and_then(|v|v.previous.as_ref()).map(|r|&r.package.manifest.version),
             "config":i.map(Install::config)});

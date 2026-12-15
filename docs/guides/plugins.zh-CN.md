@@ -2,7 +2,9 @@
 
 [English](plugins.en.md) · [文档首页](../README.md) · [部署指南](deploy.zh-CN.md) · [聊天指南](chat.zh-CN.md)
 
-适用于 `main`、`0.1.0-alpha.25` 和原生 Python SDK `0.1.0-alpha.25`（Python 包版本 `0.1.0a25`）。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子的示例](#试用四个聊天钩子)修改普通聊天回复。
+本页适用于恒宇 `main` 的 `0.1.0-alpha.25` 源码版。可以先用内置的 **Starlight 星光** 测试计数命令，从市场直装已验证的 MaiBot 插件，或用[四个聊天钩子](#试用四个聊天钩子)修改普通聊天回复。
+
+**[独立 Python SDK](https://github.com/Aionema/Aionema-SDK)** · [开发指南](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md) · [导入原生包](#native-package) · [九个示例](https://github.com/Aionema/Aionema-SDK/tree/main/examples)
 
 ## 安装和启用
 
@@ -13,6 +15,26 @@
 安装后插件默认停用。启用时核对版本和所需权限，勾选授权。插件通过独立的 Python 进程运行，可访问恒宇系统账号拥有权限的文件和网络。启用聊天钩子后，下一轮普通聊天就会使用它。
 
 运行插件和安装 MaiBot 插件需要 **Python 3.10 或更新版本**。Docker 镜像已包含 Python。原生部署从 `PATH` 查找解释器，也可以将 `AIONEMA_PLUGIN_PYTHON` 设为解释器的绝对路径。更换解释器后重启服务。
+
+<a id="native-package"></a>
+
+## 导入原生包
+
+本版一键包和 Docker 镜像只提供宿主运行所需的组件，插件开发工具由 [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK/blob/main/README.zh-CN.md)（Python 包版本 `0.2.0a1`）单独提供。原生 `.aionema-plugin` 文件自带 Python 运行模块，宿主可离线导入，无需安装或下载 SDK。插件额外声明的[依赖](#dependencies)另行准备。
+
+1. 取得可信的 `.aionema-plugin` 文件。在「插件 → 导入原生包」选择文件，点「导入本机目录」。导入只登记到本机目录。
+2. 按插件 ID 搜索并打开「查看详情」。核对插件版本、「随包 SDK」中的版本和协议号，以及「运行模块 SHA-256」。该哈希对应运行模块源码，整包哈希另行与作者提供的值比对。
+3. 安装后查看权限和配置，准备所需依赖，勾选授权并启用。先在「调试组件」中用模拟输入运行一次，再到获准的测试会话试用。
+
+**版本和导入错误。** 主程序、插件和 SDK 分别发布。本版接受 `aionema.plugin.v1` 清单和[运行模块协议 1](https://github.com/Aionema/Aionema-SDK/blob/main/docs/protocol.md)，包内含 `manifest`、`code` 和 `runtime`，总计最多 512 KiB。公开预览版 `alpha.24` 与本版使用的原生插件包格式不互通。遇到运行模块缺失、协议、版本或校验值错误时，请作者从原始源码目录用独立 SDK [重新打包](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#release)。同一 ID 的内容发生变化时，插件版本须高于本机目录中的旧版本。
+
+**试用下文的示例。** 星光已内置。其他示例由开发者在独立的 `Aionema-SDK` 仓库根目录打包。以折线图为例，下面一条命令生成可交给部署者的文件。
+
+```sh
+python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
+```
+
+试用其他示例时，把命令里的两处 `sparkline` 换成 `compass`、`catchup`、`fieldnote`、`units`、`filters`、`hooks` 或 `observer`。每次打包使用新文件名。
 
 <a id="dependencies"></a>
 
@@ -25,26 +47,19 @@
 3. 展开「查看已安装的包」，核对版本、来源、各 wheel 的 SHA-256。确认这个人格的插件权限后启用。准备失败时原环境保留。更换解释器、文件缺失或校验失败时，停用插件后点「重新准备依赖」。
 4. 新版在准备依赖和授权后生效。原生插件回退时可复用保留的上一版本环境。卸载会清理当前和已留存的依赖目录。插件的依赖与其他版本分开加载，进程仍使用宿主账号的文件和网络权限。
 
-**用指南针做离线练习。** 在 `sdk/python` 下执行以下命令。[构建脚本](../../sdk/python/examples/compass/build_wheels.py)会在新目录中生成首方示例库的两个版本和一个间接依赖。[插件清单](../../sdk/python/examples/compass/manifest.json)选择 1.x，[处理函数](../../sdk/python/examples/compass/plugin.py)在输入 `45` 时返回 `NE`。
+**用指南针做离线练习。** 按 SDK 的[离线示例](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#wheels)运行[构建脚本](https://github.com/Aionema/Aionema-SDK/blob/main/examples/compass/build_wheels.py)，在新目录中生成首方示例库的两个版本和一个间接依赖。[插件清单](https://github.com/Aionema/Aionema-SDK/blob/main/examples/compass/manifest.json)选择 1.x，并通过 `local_only` 要求使用本机 wheel。
 
-```sh
-python3 examples/compass/build_wheels.py compass-wheels
-python3 -m aionema_plugin check examples/compass
-python3 -m aionema_plugin run examples/compass --wheelhouse compass-wheels --text 45
-python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
-```
+将 `AIONEMA_PLUGIN_WHEELHOUSE` 设为该目录的绝对路径，启动恒宇并[导入 `compass.aionema-plugin`](#native-package)。搜索 `demo.compass`，安装、准备本机依赖、授权并启用。发送 `/compass 45`，[指南针](https://github.com/Aionema/Aionema-SDK/blob/main/examples/compass/plugin.py)应返回 `NE`。
 
-把新目录的绝对路径设为上述环境变量，再启动恒宇，导入生成的包，搜索 `demo.compass`。准备本机依赖、授权并启用后，在聊天里发送 `/compass 45`。
-
-**清单格式。** 在原生清单里用 `"dependencies":[{"type":"python_package","name":"aionema-example-bearing","version_spec":">=1.0,<2","local_only":true}]`。可省略版本范围，`local_only` 限制该依赖只能从本机准备。支持最多 16 个不同的包名和常用版本比较符。兼容层也读取 [MaiBot v2 的 Python 包依赖](https://docs.maibot.chat/develop/plugin/manifest)，插件间依赖另行处理。
+原生插件最多声明 16 个不同的包名，版本范围可选。兼容层也读取 [MaiBot v2 的 Python 包依赖](https://docs.maibot.chat/develop/plugin/manifest)，插件间依赖另行处理。
 
 只接受 wheel。源码构建、VCS、直接 URL、安装命令和系统工具不在此流程内。每次准备最多 120 秒，解析结果最多 128 个包，单环境上限 256 MiB 和 30,000 个目录项。依赖的导入名不同于包名时，兼容层只映射已知名称。
 
 ## 用 Starlight 区分聊天和调试
 
-1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `0.1.0-alpha.25`。
+1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和插件版本 `0.1.0-alpha.1`。[清单](https://github.com/Aionema/Aionema-SDK/blob/main/examples/starlight/manifest.json) · [处理函数](https://github.com/Aionema/Aionema-SDK/blob/main/examples/starlight/plugin.py)
 2. 点击「安装」。可调整问候语 `greeting`、每次增加的数量 `step` 和是否显示计数 `show_count`，再点「保存主体配置」。首次试用可保留默认值。
-3. 核对回复、读写插件数据和日志权限，勾选授权，点击「授权并启用」。
+3. 核对回复、读写插件数据、日志和只读规划工具权限，勾选授权，点击「授权并启用」。
 4. 回到「会话」，在一个新的管理台聊天会话中发送下面的完整命令。
 
 ```text
@@ -67,19 +82,13 @@ python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
 
 ## 用命令返回一张图
 
-在聊天里发送 `/sparkline 4 7 6 12 10 16`，查看带有首尾数值的折线图。[Sparkline 示例](../../sdk/python/examples/sparkline/plugin.py)只使用 Python 标准库，在本机绘图。输入 2 至 32 个数字，用逗号或空格分隔。
+在聊天里发送 `/sparkline 4 7 6 12 10 16`，查看带有首尾数值的折线图。[Sparkline 示例](https://github.com/Aionema/Aionema-SDK/blob/main/examples/sparkline/plugin.py)只使用 Python 标准库，在本机绘图。输入 2 至 32 个数字，用逗号或空格分隔。
 
-从 `alpha.25` 源码根目录运行以下命令。`--image-out` 将图片写入新文件，终端输出大小和 SHA-256。再次运行时换一个文件名。
-
-```sh
-cd sdk/python
-python3 -m aionema_plugin run examples/sparkline --text "4 7 6 12 10 16" --image-out chart.png
-python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
-```
+[准备并导入示例包](#native-package) · [在 SDK 中保存图片并核对 SHA-256](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#images)
 
 导入并启用 `demo.sparkline`。打开「调试组件」，输入 `4 7 6 12 10 16`，点「运行一次」。预览只在调试面板显示。发到会话时，图片和说明属于同一次投递。管理台在收到确认后显示图片。该图片不会自动进入表情目录或触发识图。
 
-- 在[清单](../../sdk/python/examples/sparkline/manifest.json)声明 `send.image`，在命令函数中返回 `Image(encoded_bytes, caption="4 → 16")`。附加说明文字还需要 `reply` 权限。返回 `Image(encoded_bytes, kind="emoji")` 时声明 `send.emoji`。
+- 核对[清单](https://github.com/Aionema/Aionema-SDK/blob/main/examples/sparkline/manifest.json)中的 `send.image` 权限，附带说明文字还需 `reply`。表情需要 `send.emoji`。
 - 每条命令最多一张图片。PNG、JPEG、GIF 或 WebP 原始文件不超过 2 MiB，宽高各不超过 4096 像素。SDK 检查文件头和大小，宿主还会解码并校验。只传编码后的文件字节，不传路径或网址。
 - [MaiBot v2](https://docs.maibot.chat/develop/plugin/api-reference) 可使用 `await self.ctx.send.image(image_data, stream_id)` 或 `await self.ctx.send.emoji(emoji_data, stream_id)`，其中图片是标准 Base64，目标使用命令的 `stream_id`。表情作为图片投递。返回值表示已接收候选，实际送达以「发言记录」为准。
 - QQ 使用 OneBot 图片段。Telegram 按格式上传照片、动画或文档，说明文字按 Telegram 的 1024 个 UTF-16 代码单元限制处理。凭据及部署步骤见[平台接入](platforms.zh-CN.md)。[图片投递验收](research.zh-CN.md#command-images)
@@ -88,22 +97,16 @@ python3 -m aionema_plugin pack examples/sparkline -o sparkline.aionema-plugin
 
 ## 回顾刚才的对话
 
-群里刚刚约好周六去北坡，后来又讨论了在哪集合。启用 [Catch up 示例](../../sdk/python/examples/catchup/plugin.py)后，发送 `/catchup`。它读取本会话最近最多 12 条可用文字，请[当前人格的模型](#model-service)用两句话区分已定的安排和仍在讨论的建议。如果没有历史或模型，它保持沉默。
+群里刚刚约好周六去北坡，后来又讨论了在哪集合。启用 [Catch up 示例](https://github.com/Aionema/Aionema-SDK/blob/main/examples/catchup/plugin.py)后，发送 `/catchup`。它读取本会话最近最多 12 条可用文字，请[当前人格的模型](#model-service)用两句话区分已定的安排和仍在讨论的建议。如果没有历史或模型，它保持沉默。
 
-从 `alpha.25` 源码根目录开始，用自己的模拟对话和回答试运行。
-
-```sh
-cd sdk/python
-python3 -m aionema_plugin run examples/catchup --history '[{"role":"user","text":"周六去北坡看星星。"},{"role":"assistant","text":"七点在桥边集合怎么样？"}]' --model-response "周六去北坡，集合时间和地点待确认。"
-python3 -m aionema_plugin pack examples/catchup -o catchup.aionema-plugin
-```
+[准备并导入示例包](#native-package) · [在 SDK 中模拟历史和模型回答](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#services)
 
 导入并启用 `demo.catchup`，打开「调试组件」。在「模拟对话」切换成员或主体角色，增加、修改或移除消息，再填入模拟模型回答。点「运行一次」查看结果。这里仅使用填写的样本，不读取会话。要用真实模型，请到「会话」发送命令，生成时可能产生费用。
 
-| [清单权限](../../sdk/python/examples/catchup/manifest.json) | 命令可用的接口 |
+| [清单权限](https://github.com/Aionema/Aionema-SDK/blob/main/examples/catchup/manifest.json) | 命令可用的接口 |
 | --- | --- |
-| `message.get_recent` | `ctx.message.get_recent(limit=20, hours=24, include_replies=True)` 每条命令可读取一次。按原顺序返回只读元组。每条含角色 `role`、正文 `text`、本机记录时间 `at_ms`（Unix 毫秒）。 |
-| `message.build_readable` | `ctx.message.build_readable(rows)` 在本地将上述文字排成对话。须同时声明读取权限。 |
+| `message.get_recent` | 每条命令可读取一次近期文字，按时间从旧到新排列。每条含角色、正文和本机记录时间。 |
+| `message.build_readable` | 在本地将已读取的文字排成对话。须同时授权读取。 |
 
 - **范围。** 仅当前来源和话题，截止到触发命令之前。可请求 1 至 100 条，最多返回过去 24 小时内的 32 条、合计 16 KiB。只包含普通消息和确认送达的回复。停收、只收期间的内容、导入存档、命令、保密或撤回内容、被更正的旧文及失去依据的回复都不进入窗口。接口省略账号标识与附件。消息正文可能含人名等个人信息。
 - **来源变更。** 「发言记录」显示插件读到的条数和其中的主体回复数。宿主将这些来源关联到命令结果及插件存储。撤回会使依赖它的待发内容和存储失效。若同时授予生成权限，插件可把取到的文字交给已绑定的模型。[核对撤回与擦除](research.zh-CN.md#plugin-history)
@@ -113,23 +116,17 @@ python3 -m aionema_plugin pack examples/catchup -o catchup.aionema-plugin
 
 ## 用一条命令整理观察笔记
 
-在 `alpha.25` 源码的 [Field note 示例](../../sdk/python/examples/fieldnote/plugin.py)里，输入 `/fieldnote 河面上掠过两只雨燕`。插件将斜杠命令后的文字和一条写作要求交给当前人格的规划模型，取回一行观察记录。模型只收到插件组装的提示，恒宇不会自动附上聊天记录或人格档案。
+启用 [Field note 示例](https://github.com/Aionema/Aionema-SDK/blob/main/examples/fieldnote/plugin.py) 后，输入 `/fieldnote 河面上掠过两只雨燕`。插件将斜杠命令后的文字和一条写作要求交给当前人格的规划模型，取回一行观察记录。模型只收到插件组装的提示，恒宇不会自动附上聊天记录或人格档案。
 
-先用模拟回答试运行。命令从仓库根目录执行。
-
-```sh
-cd sdk/python
-python3 -m aionema_plugin run examples/fieldnote --text "两只雨燕，河面上" --model-response "河面上有两只雨燕。"
-python3 -m aionema_plugin pack examples/fieldnote -o fieldnote.aionema-plugin
-```
+[准备并导入示例包](#native-package) · [在 SDK 中指定模拟回答](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#services)
 
 导入包并启用 `demo.fieldnote`。在「调试组件」里输入观察内容和模拟模型回答，即可预览命令结果。要得到实际回答，在「模型服务」[绑定规划模型](providers.zh-CN.md#switch-model)，到「会话」发送完整命令。这个示例在没有绑定模型或输入为空时保持沉默。聊天命令可能产生模型费用，调试和 SDK 的 `run` 使用模拟模型。
 
-| [清单权限](../../sdk/python/examples/fieldnote/manifest.json) | 命令中的用法 |
+| [清单权限](https://github.com/Aionema/Aionema-SDK/blob/main/examples/fieldnote/manifest.json) | 命令中的用法 |
 | --- | --- |
-| `llm.get_available_models` | `ctx.llm.get_available_models()` 返回一个模型 ID 的列表，尚未绑定时返回空列表。 |
-| `llm.generate` | `ctx.llm.generate(prompt, model="", temperature=None, max_tokens=None)` 最多调用一次。模型名留空或填写当前绑定的 ID。 |
-| `reply` | 把 `result["response"]` 或处理后的文本作为回复候选返回，最多 4096 个 UTF-8 字节。 |
+| `llm.get_available_models` | 读取已绑定模型的 ID，尚未绑定时返回空列表。 |
+| `llm.generate` | 每条命令最多请求当前绑定的模型生成一次。 |
+| `reply` | 将生成或处理后的文本作为回复候选，最多 4096 个 UTF-8 字节。 |
 
 `prompt` 可以是字符串，也可以是 1 至 32 项 `role` 与 `content` 组成的列表。首项可用 `system`，其余用 `user` 或 `assistant`，最后一项须为 `user`。正文合计最多 16 KiB。温度可选 0 至 2，输出上限只能调低。其余参数沿用模型配置。生成结果正文最多 16 KiB。宿主只提供模型 ID 和生成文本，凭据留在宿主。模型服务超时单独计算，插件本身限时 5 秒。
 
@@ -147,19 +144,10 @@ python3 -m aionema_plugin pack examples/fieldnote -o fieldnote.aionema-plugin
 2. 打开「会话 → 发言记录」，查找工具名、处理状态、模型调用次数及已知 tokens。调用成功时，第一次请求决定查什么，第二次把结果交给同一模型决定怎样回复或保持沉默。两次请求可能分别计费。插件返回的文字不会直接发到群里。
 3. 在另一个会话询问，检查计数是否独立。调试面板始终使用临时空存储，因此预览 `count` 仍返回 `0`。需要停止自动使用时，停用插件即可。
 
-**用参数写一个工具。** 打开 `sdk/python`，对照[距离换算清单](../../sdk/python/examples/units/manifest.json)和[处理函数](../../sdk/python/examples/units/plugin.py)，在本机运行下列命令。
+**试用距离换算。** 查看[清单](https://github.com/Aionema/Aionema-SDK/blob/main/examples/units/manifest.json)和[处理函数](https://github.com/Aionema/Aionema-SDK/blob/main/examples/units/plugin.py)，[导入 `units.aionema-plugin`](#native-package) 后搜索 `demo.units`。安装并授权后，在「调试组件」里选 `convert_distance`，用 `{"value":5,"unit":"km"}` 试算，应返回 `3.11 mi`。调试只在本机执行工具。要试用模型续答，在聊天里问「请用距离换算工具查一下，5 公里是多少英里？」
 
-```sh
-python3 -m aionema_plugin check examples/units
-python3 -m aionema_plugin run examples/units --kind tool --name convert_distance --arguments '{"value":5,"unit":"km"}'
-python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
-```
-
-第二条命令输出的 `text` 应为 `3.11 mi`。导入生成的包，搜索 `demo.units`。安装并授权后，在「调试组件」里选 `convert_distance`，用 `{"value":5,"unit":"km"}` 试算。调试只在本机执行工具。要试用模型续答，在聊天里问「请用距离换算工具查一下，5 公里是多少英里？」
-
-- 在清单中声明 `planner_tool`，给 `kind: "tool"` 组件填写 `parameters`。零参数写 `[]`。组件还可以用 `argument_example` 提供符合参数声明的调试样例，管理台会自动填入，日常请求不附带样例。省略参数声明的旧工具和目前兼容层的工具仍只供手动调试。
-- 每个工具最多 12 个参数。每项填写唯一的 `name`、`kind`、`description` 和布尔值 `required`。名称以小写字母开头，最多 48 个小写字母、数字或下划线。说明最多 200 个 UTF-8 字节。支持 `text`（最多 1024 字节）、`integer`（64 位有符号）、`number`（有限数值）和 `boolean`。参数对象最多 4096 字节，不能有额外字段。
-- `@plugin.tool("convert_distance")` 从 `ctx.arguments` 读参。工具获得插件配置和已授权的本插件、本来源存储快照，`ctx.text` 为空。返回非空文本，最多 4096 个 UTF-8 字节。工具调用不能提交存储变更或日志。只读约束适用于宿主接口，Python 进程仍具有运行账号的文件和网络权限。
+- `planner_tool` 允许模型调用[带参数声明的原生工具](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#tools)。管理台可用 `argument_example` 预填调试输入，日常请求不附带样例。省略参数声明的旧工具和目前兼容层的工具仍只供手动调试。
+- 工具可读取配置和已授权的当前来源存储快照，向模型返回最多 4096 个 UTF-8 字节的非空文字，不能提交存储变更或日志。只读约束适用于宿主接口，Python 进程仍具有运行账号的文件和网络权限。
 - 普通聊天按插件 ID 和组件名排序，最多提供 32 个工具，描述和参数清单合计上限 32 KiB。个人回忆、保密消息、使用跨会话共享资料的回合、平台控制命令和定时发言不提供工具。参数不合法、执行失败、授权变更、预算不足或重复请求工具时，本轮停止。[规划与计量验收](research.zh-CN.md#planner-tools)
 
 ## 在市场直装 MaiBot 插件
@@ -197,7 +185,7 @@ python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
 | 操作 | 对该主体的影响 |
 | --- | --- |
 | 保存配置、停用、重新启用 | 所有会话统一变更，各来源会话的插件业务数据保留。停用后自动钩子和手工调试均停止。 |
-| 更新 | 在「可更新」核对新版权限。更新采用新版默认配置，停用插件并清理各会话的插件业务数据。 |
+| 更新 | 在「可更新」核对「新版随包 SDK」及权限。更新采用新版默认配置，停用插件并清理各会话的插件业务数据。 |
 | 回退原生插件 | 有上一版本时可恢复其代码和配置。插件保持停用，业务数据重新开始。 |
 | 卸载 | 在详情点「卸载」并二次确认，移除该主体的安装及其各会话的插件业务数据。 |
 
@@ -205,31 +193,12 @@ python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
 
 ## 开发原生插件
 
-在仓库或一键包的解压根目录执行以下命令。SDK 的检查和打包使用 Python 标准库，可直接在 [sdk/python](../../sdk/python/) 中运行。若系统使用 `python` 作为命令名，请确认它指向 Python 3.10 或更新版本。
+打开 [Aionema-SDK 快速入门](https://github.com/Aionema/Aionema-SDK/blob/main/README.zh-CN.md)，用 Python 3.10+ 在独立项目中生成 `demo.hello`，模拟一条问候并打包。开发机无需启动恒宇或接入聊天账号。完整的[插件开发指南](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md)覆盖 11 种模板、权限配置、测试、排错和发布。
 
-```sh
-cd sdk/python
-python3 -m aionema_plugin new hello --id demo.hello
-python3 -m aionema_plugin check hello
-python3 -m aionema_plugin pack hello -o hello.aionema-plugin
-python3 -m aionema_plugin check hello.aionema-plugin
-python3 -m aionema_plugin run hello.aionema-plugin --kind command --name hello --text Mira
-```
+[导入 `hello.aionema-plugin`](#native-package) 后搜索 `demo.hello`，安装并授权。在测试会话发送 `/demo.hello:hello Mira`，默认回复为 `Hello, Mira!`。自建插件请使用自己的 ID，避开 `aionema.` 前缀和已验证的上游 ID。
 
-`new` 生成 `manifest.json` 和 `plugin.py`。`check` 与 `pack` 静态核对清单、语法和组件，不导入插件。打包时使用新的输出文件名。`run` 会执行代码，生成的示例返回 `Hello, Mira!`。在「插件 → 导入原生包」选择 `hello.aionema-plugin`，点「导入本机目录」，搜索 `demo.hello`，安装并授权后用 `/demo.hello:hello Mira` 测试。
+管理台支持文字、整数、开关、数值和字符串列表。列表用 JSON 数组填写，如 `["[draft]","[internal]"]`，填 `[]` 清空。每个数组最多 64 项，每项最多 256 个 UTF-8 字节。完整配置最多 16 个字段，JSON 合计最多 128 KiB。[配置与存储示例](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#settings)
 
-原生包使用 UTF-8 JSON，包含 `manifest` 和 `code`，导入上限为 **512 KiB**，单个 Python 源文件上限为 128 KiB。新插件从 `0.1.0-alpha.1` 开始。同一 ID 的代码或清单改变后须提高版本号，例如 `0.1.0-alpha.2`。自建插件应使用自己的 ID，避开保留的 `aionema.` 前缀和已验证的上游 ID。
-
-参照 Starlight 的[清单](../../sdk/python/examples/starlight/manifest.json)和[处理函数](../../sdk/python/examples/starlight/plugin.py)。清单格式为 `aionema.plugin.v1`，组件须与 `@plugin.command`、`@plugin.tool`、`@plugin.event` 或 `@plugin.hook` 注册的同步函数一一对应。
-
-```sh
-python3 -m aionema_plugin check examples/starlight
-python3 -m aionema_plugin run examples/starlight --name starlight --text Mira --config '{"greeting":"Hello","step":3}'
-python3 -m aionema_plugin run examples/starlight --kind tool --name count --storage '{"count":"3"}'
-python3 -m aionema_plugin run examples/starlight --kind event --name observe --text "A synthetic observation"
-```
-
-每条命令独立运行。工具 `count` 返回的 `3` 来自显式传入的 `--storage`。命令从 `ctx.text` 获取输入，规划工具从 `ctx.arguments` 读取参数。配置支持 `text`（最多 1024 个 UTF-8 字节）、`integer`（32 位有符号整数）、`boolean`、`number`（有限数值）和 `strings`。用同名方法读取，例如 `ctx.config.number("keep_ratio")` 和 `ctx.config.strings("blocked_terms")`。字符串数组在处理函数中为只读元组。管理台中用 JSON 字符串数组填写，如 `["[draft]","[internal]"]`，填 `[]` 清空。每个数组最多 64 项，每项最多 256 个 UTF-8 字节。完整配置最多 16 个字段，JSON 合计最多 128 KiB。
 
 | 能力 | 用法和限制 |
 | --- | --- |
@@ -247,40 +216,23 @@ python3 -m aionema_plugin run examples/starlight --kind event --name observe --t
 
 在 `alpha.25` 源码版，部署者可以分别筛选本轮检索结果和外部模型的学习提案。比如，保留「试用词」的原始释义，暂时不从目录推荐它，同时跳过带有「猜测」字样的模型提案。
 
-1. 进入 `sdk/python`，查看示例的[清单](../../sdk/python/examples/filters/manifest.json)和[处理函数](../../sdk/python/examples/filters/plugin.py)。运行下面的命令。两个模拟都返回 `"omit":[0]`。
+1. 查看示例的[清单](https://github.com/Aionema/Aionema-SDK/blob/main/examples/filters/manifest.json)和[处理函数](https://github.com/Aionema/Aionema-SDK/blob/main/examples/filters/plugin.py)，[准备示例包](#native-package)。[本机模拟](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#hooks)的两次筛选都应返回 `"omit":[0]`。
 2. 在「插件 → 导入原生包」中导入 `filters.aionema-plugin`，搜索 `demo.filters`。安装后核对两项权限，授权给当前人格。
 3. 在「调试组件」里选「检索筛选」，点「运行一次」。默认保留「星门」，跳过「试用词」。切到「学习筛选」，可以看到「蓝潮 · 猜测是夜班」被跳过。可编辑、增加或移除模拟条目。调试不会写入学习目录。
 4. 实际聊天时，在「发言记录」查看每组保留数。学习提案仍需经过宿主最终核对，保留数可能高于实际写入数。
-
-```sh
-python3 -m aionema_plugin check examples/filters
-python3 -m aionema_plugin pack examples/filters -o filters.aionema-plugin
-python3 -m aionema_plugin run examples/filters --kind filter_recall --candidates '[{"kind":"jargon","basis":"observation","label":"Sandbox","detail":"Temporary room"}]'
-python3 -m aionema_plugin run examples/filters --kind filter_learning --candidates '[{"kind":"jargon","basis":"inference","label":"Blue tide","detail":"Tentative term"}]'
-```
 
 | 钩子及同名权限 | 本轮可见的内容 | 返回结果的作用 |
 | --- | --- | --- |
 | `filter_recall` | 当前来源获准推荐的目录条目和整理结果，同一条目的同一版本只出现一次，合计最多 9 项 | 从本轮规划的两处列表同时移除该条目。原有目录和获准聊天历史保留，已移除的表情不能发送。 |
 | `filter_learning` | 最多 4 项已经核对原文的模型提案，来源类型为 `inference`，不含表情。人物和记忆的内容取自原话。 | 只跳过指定的模型提案。明确释义、重复表达、原始自述等本机自动学习仍按[人格学习设置](chat.zh-CN.md#catalog-settings)执行。 |
 
-`ctx.candidates` 是只读元组。每项含 `kind`、`basis`、`label` 和 `detail`，其中标签和内容可能包含当事人的原话。筛选调用不另传聊天全文、账号字段、媒体、账本编号或插件存储。返回 `None` 保留全部，返回 `HookResult(omit=(0, 2))` 跳过第 1、3 项。序号从 0 开始，必须递增且不能重复。同一阶段按 `order`、插件 ID 和组件名依次执行，后一个组件只看前一个留下的候选。空列表不触发日常筛选。
+筛选器收到的条目含 `kind`、`basis`、`label` 和 `detail`，其中标签和内容可能包含当事人的原话。宿主不另传聊天全文、账号字段、媒体、账本编号或插件存储。同一阶段按 `order`、插件 ID 和组件名依次执行，后一个组件只看前一个留下的候选。空列表不触发日常筛选。
 
 筛选器不能添加、改写、排序、写入存储或输出日志。执行失败或返回无效时，跳过本轮对应列表，保留其他处理环节。[研究对照](research.zh-CN.md#catalog-filters)
 
 ## 试用四个聊天钩子
 
-在 `sdk/python` 目录下查看 [demo.hooks 清单](../../sdk/python/examples/hooks/manifest.json)和[四个处理函数](../../sdk/python/examples/hooks/plugin.py)，再运行下面的独立模拟。命令使用合成输入，无需启动恒宇服务。
-
-```sh
-python3 -m aionema_plugin check examples/hooks
-python3 -m aionema_plugin pack examples/hooks -o hooks.aionema-plugin
-python3 -m aionema_plugin run hooks.aionema-plugin --kind filter_history --roles '["assistant","user","assistant"]'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind before_plan --text 'Ready?'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind after_reply --text 'Assistant: Ready!'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text '[draft] Ready!'
-python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Ready!' --group-id 7 --config '{"muted_groups":["7"]}'
-```
+查看 [demo.hooks 清单](https://github.com/Aionema/Aionema-SDK/blob/main/examples/hooks/manifest.json)和[四个处理函数](https://github.com/Aionema/Aionema-SDK/blob/main/examples/hooks/plugin.py)。按[原生包说明](#native-package)准备 `hooks.aionema-plugin`。开发者可在独立 SDK 中[逐项模拟](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#hooks)。
 
 导入 `hooks.aionema-plugin`，搜索并安装 `demo.hooks`，核对「聊天钩子」和「组件」后在测试主体上授权启用。使用默认设置，在「调试组件」中逐行试跑下表。管理台的角色序列用英文逗号分隔，命令行使用 JSON 数组。只有命令行模拟可以指定群号。
 
@@ -289,9 +241,9 @@ python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Re
 | 1. 历史筛选 `filter_history` | `ctx.roles` 最多包含 64 个 `user` 或 `assistant` 角色，`ctx.text` 为空。 | 输入 `assistant,user,assistant`，隐藏第一条助手消息，界面显示「第 1 条（下标 0）」。示例默认保留最近一半的助手消息，向上取整。 |
 | 2. 规划前提示 `before_plan` | `ctx.text` 为当前消息。每个处理函数可向外部规划模型追加一条提示。 | 输入 `Ready?`，追加 `Answer the question first.`。日常聊天使用本地模拟模型时跳过此阶段。 |
 | 3. 回复后处理 `after_reply` | `ctx.text` 为拟回复的文本。 | 输入 `Assistant: Ready!`，得到 `Ready!`。 |
-| 4. 发送前处理 `before_send` | `ctx.text` 为当前待发文本。普通群聊还提供 `ctx.group_id`，私聊和管理台调试时为 `None`。 | 输入 `[draft] Ready!` 时拦截，输入 `Ready!` 时保留原文。最后一条命令行示例只对指定群号拦截该文本。 |
+| 4. 发送前处理 `before_send` | `ctx.text` 为当前待发文本。普通群聊还提供 `ctx.group_id`，私聊和管理台调试时为 `None`。 | 输入 `[draft] Ready!` 时拦截，输入 `Ready!` 时保留原文。SDK 的群号模拟示例只对指定群号拦截该文本。 |
 
-注册时直接写出阶段和名称，例如 `@plugin.hook("before_send", "guard_send", order=10)`。在清单中填入相同的 `kind`、`name`、`order` 和一段 `description`，并在 `capabilities` 中声明 `before_send`。同一阶段先按整数 `order` 从小到大执行（−100 至 100，默认 0），相同则依次按插件 ID 和组件名排序。历史筛选读取上一轮筛选留下的角色，文本处理读取上一个组件修改后的草稿。命令行可用 `--name` 指定同一阶段中的某个组件。
+同一阶段先按整数 `order` 从小到大执行（−100 至 100，默认 0），相同则依次按插件 ID 和组件名排序。历史筛选读取上一轮筛选留下的角色，文本处理读取上一个组件修改后的草稿。
 
 - 返回 `HookResult(omit=(0, 2))`，可在本轮模型看到的历史中隐藏下标 0 和 2 的助手消息。下标从 0 开始，须严格递增。用户消息和原始账本保持不变。
 - 在 `alpha.25` 源码版，`filter_history` 一旦隐藏任一条历史，宿主就会移除这轮规划的整组[话题线索](chat.zh-CN.md#topic-clues)。模型返回的候选序号随之失效。
@@ -310,22 +262,16 @@ python3 -m aionema_plugin run hooks.aionema-plugin --kind before_send --text 'Re
 
 ## 订阅新消息和投递回执
 
-想知道恒宇收到了多少条消息、哪些回复已送达，可以安装 [demo.observer](../../sdk/python/examples/observer/plugin.py)。在 `sdk/python` 下打包并分别模拟两种事件。
+想知道恒宇收到了多少条消息、哪些回复已送达，可以[准备并导入](#native-package) [demo.observer](https://github.com/Aionema/Aionema-SDK/blob/main/examples/observer/plugin.py)。在管理台试用前，也可以用独立 SDK [模拟收件与回执](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md#events)。
 
-```sh
-python3 -m aionema_plugin pack examples/observer -o observer.aionema-plugin
-python3 -m aionema_plugin run examples/observer --kind message_observed --audience direct --text "星"
-python3 -m aionema_plugin run examples/observer --kind delivery_recorded --platform local --status delivered
-```
-
-导入、安装并授权后，在管理台「会话」发送 `Hello`。回到插件详情的「事件订阅」，点「重新读取」。如果本次回复已送达，两个组件应各多一次完成记录。调试面板的合成调用单独显示日志，运行统计只计自动事件。
+安装并授权后，在管理台「会话」发送 `Hello`。回到插件详情的「事件订阅」，点「重新读取」。如果本次回复已送达，两个组件应各多一次完成记录。调试面板的合成调用单独显示日志，运行统计只计自动事件。
 
 | 订阅类型与同名权限 | 触发时机 | 处理函数收到的数据 |
 | --- | --- | --- |
 | `message_observed` | 获准的普通消息首次入账 | `ctx.text` 为本条原文，最多 16 KiB。没有附件或历史。 |
 | `delivery_recorded` | 一次发送有了结果，或待确认的投递收到确认 | `ctx.event.status` 是 `uncertain`、`delivered`、`rejected` 或 `suppressed`。正文为空。 |
 
-用 `@plugin.event("watch", on="message_observed")` 注册处理函数。在[清单](../../sdk/python/examples/observer/manifest.json)中声明同名组件和权限。两个订阅的 `ctx.event` 都含平台、会话类型和两个不透明编号。`message_id` 关联当前授权版本中同一条消息的多次事件，`id` 区分收件和各次状态变化。`uncertain` 表示结果未知。之后确认送达，会再收到一次 `delivered`。重复入站与重复确认不会重复通知。
+请核对[清单](https://github.com/Aionema/Aionema-SDK/blob/main/examples/observer/manifest.json)中的两项订阅权限。两个订阅的 `ctx.event` 都含平台、会话类型和两个不透明编号。`message_id` 关联当前授权版本中同一条消息的多次事件，`id` 区分收件和各次状态变化。`uncertain` 表示结果未知。之后确认送达，会再收到一次 `delivered`。重复入站与重复确认不会重复通知。
 
 订阅以只读方式在后台执行，处理函数返回 `None`。要改写或拦截回复，请使用聊天钩子。显式命令、保密或已撤回的输入跳过订阅。队列最多等待 128 次调用，执行前复核来源和授权。队满时丢弃新任务，重启后接收新事件。管理台按本次启动和当前授权版本汇总完成、失败与丢弃次数。
 

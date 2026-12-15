@@ -158,6 +158,7 @@
     ["本机插件正在运行，请稍后再试。", "A local plugin is running. Try again shortly."],
     ["运行插件需要 Python 3.10 或更新版本。", "Plugins require Python 3.10 or later."],
     ["目录正在同步。", "Catalog sync is in progress."],
+    ["插件包的运行模块缺失，或协议、版本、校验值不匹配。请用独立 SDK 重新打包。", "The package runtime is missing or its protocol, version or checksum is invalid. Rebuild with the standalone SDK."],
     ["请使用 SDK 生成的原生插件包，文件上限为 512 KiB。", "Use a native plugin package created by the SDK, up to 512 KiB."],
     ["请用英文逗号分隔 user 和 assistant，最多 64 条。", "Enter up to 64 roles using user and assistant, separated by commas."],
 

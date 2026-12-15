@@ -588,10 +588,7 @@ fn change_during_planning(with_hooks: bool) {
         if list()["python"] != true {
             return;
         }
-        let demo = json!({
-            "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/hooks/manifest.json")).unwrap(),
-            "code":include_str!("../../../../sdk/python/examples/hooks/plugin.py"),
-        });
+        let demo = crate::plugins::native_example("hooks");
         assert_eq!(host.post("/api/plugins/import", demo).status(), 204);
         for action in ["install", "enable"] {
             let item = &list()["items"][0];

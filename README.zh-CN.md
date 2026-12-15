@@ -8,7 +8,7 @@
 
 <p align="center"><strong>给予数字生命真正属于自己的完整一生。</strong><br>独立的 Rust 数字生命研究平台</p>
 
-<p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a></p>
+<p align="center"><a href="docs/guides/chat.zh-CN.md">认识 Aster</a> &nbsp;·&nbsp; <a href="docs/guides/research.zh-CN.md">复现实验</a> &nbsp;·&nbsp; <a href="https://github.com/Aionema/Aionema-SDK/blob/main/README.zh-CN.md">开发插件</a></p>
 
 **0.1.0-alpha.24 预览版**提供 Windows、macOS 和 Linux 一键启动包、Docker Compose 部署和可直接复制的部署 Prompt。[下载预览版](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24) · [部署指南](docs/guides/deploy.zh-CN.md)
 
@@ -40,7 +40,9 @@
 
 **「刚才说好几点集合？」** [`/catchup`](docs/guides/plugins.zh-CN.md#plugin-history) 用两句话回顾这个群的近况，区分已经约好的事和还在讨论的建议。用 [`/fieldnote`](docs/guides/plugins.zh-CN.md#model-service) 整理沿途的观察，再把每天的记录用 [`/sparkline`](docs/guides/plugins.zh-CN.md#command-images) 画成一张折线图。
 
-**把自己的点子带进聊天。** 从[插件市场](docs/guides/plugins.zh-CN.md)安装兼容的 MaiBot 插件，或用 Python SDK 0.1.0-alpha.25 [筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
+**给 Aster 写一条新命令。** 用独立的 [Aionema-SDK `0.2.0-alpha.1`](https://github.com/Aionema/Aionema-SDK) 在本机[写一条 Python 命令](https://github.com/Aionema/Aionema-SDK/blob/main/docs/guide.zh-CN.md)，把它和运行模块打成一个文件，导入 [`alpha.25` 源码版](docs/guides/plugins.zh-CN.md#native-package)就能试用。还可以[筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。
+
+[插件市场](docs/guides/plugins.zh-CN.md)也可以直接安装兼容的 MaiBot 插件。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
 
 ## 聊过的话，有迹可循
 

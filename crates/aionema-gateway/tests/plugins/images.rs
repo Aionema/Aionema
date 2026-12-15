@@ -14,10 +14,7 @@ pub(crate) fn install(host: &Host) -> bool {
     if listing(host)["python"] != true {
         return false;
     }
-    let package = json!({
-        "manifest":serde_json::from_str::<Value>(include_str!("../../../../sdk/python/examples/sparkline/manifest.json")).unwrap(),
-        "code":include_str!("../../../../sdk/python/examples/sparkline/plugin.py")
-    });
+    let package = native_example("sparkline");
     assert_eq!(host.post("/api/plugins/import", package).status(), 204);
     for op in ["install", "enable"] {
         assert_eq!(host.post(MANAGE, action(&item(host), op)).status(), 204);

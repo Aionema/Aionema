@@ -13,29 +13,11 @@ fn install(host: &Host) -> bool {
     if listing(host)["python"] != true {
         return false;
     }
-    let manifest: Value = serde_json::from_str(include_str!(
-        "../../../../sdk/python/examples/filters/manifest.json"
-    ))
-    .unwrap();
-    let code = include_str!("../../../../sdk/python/examples/filters/plugin.py");
-    let mut missing = manifest.clone();
-    missing["capabilities"] = json!(["filter_recall"]);
-    assert_eq!(
-        host.post(
-            "/api/plugins/import",
-            json!({"manifest":missing,"code":code})
-        )
-        .status(),
-        400
-    );
-    assert_eq!(
-        host.post(
-            "/api/plugins/import",
-            json!({"manifest":manifest,"code":code})
-        )
-        .status(),
-        204
-    );
+    let sample = native_example("filters");
+    let mut missing = sample.clone();
+    missing["manifest"]["capabilities"] = json!(["filter_recall"]);
+    assert_eq!(host.post("/api/plugins/import", missing).status(), 400);
+    assert_eq!(host.post("/api/plugins/import", sample).status(), 204);
     for op in ["install", "enable"] {
         assert_eq!(host.post(MANAGE, action(&item(host), op)).status(), 204);
     }

@@ -82,7 +82,29 @@ pub(super) struct Manifest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Runtime {
+    pub protocol: u8,
+    pub version: String,
+    pub source: String,
+    pub sha256: String,
+}
+
+impl Runtime {
+    fn valid(&self) -> bool {
+        self.protocol == 1
+            && version(&self.version).is_some_and(|(core, rank)| core[0] == 0 && rank != u64::MAX)
+            && !self.source.trim().is_empty()
+            && self.source.len() <= 128 * 1024
+            && !self.source.contains('\0')
+            && self.sha256 == sha(&self.source)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Package {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
     pub manifest: Manifest,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,18 +235,10 @@ impl Manifest {
 
 impl Package {
     pub fn example() -> Result<Self, HostError> {
-        let package = Self {
-            upstream: None,
-            manifest: serde_json::from_str(include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../sdk/python/examples/starlight/manifest.json"
-            )))?,
-            code: include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../sdk/python/examples/starlight/plugin.py"
-            ))
-            .into(),
-        };
+        let package: Self = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/python/starlight.aionema-plugin"
+        )))?;
         package.validate()?;
         Ok(package)
     }
@@ -233,6 +247,16 @@ impl Package {
     }
     pub fn validate(&self) -> Result<(), HostError> {
         let m = &self.manifest;
+        match (&self.upstream, &self.runtime) {
+            (None, Some(worker)) if worker.valid() && serde_json::to_vec(m)?.len() <= 64 * 1024 => {
+            }
+            (Some(_), None) => {}
+            _ => {
+                return Err(HostError::Bad(
+                    "插件包的运行模块缺失，或协议、版本、校验值不匹配。请用独立 SDK 重新打包。",
+                ));
+            }
+        }
         if !dependencies::valid(&m.dependencies) {
             return Err(dependencies::BAD_SPEC);
         }
@@ -355,6 +379,7 @@ fn planner_tools_require_a_native_schema_and_matching_grant() {
         Some(serde_json::from_value(json!([param])).unwrap());
     package.validate().unwrap();
 
+    package.runtime = None;
     package.manifest.format = "maibot.plugin.v2".into();
     package.upstream = Some(super::compat::Proof {
         repository: String::new(),

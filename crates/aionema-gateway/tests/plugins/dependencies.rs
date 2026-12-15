@@ -5,13 +5,10 @@ const COMPASS: &str = "demo.compass";
 const OTHER: &str = "demo.second-compass";
 
 fn package(id: &str, spec: &str) -> Value {
-    let mut m: Value = serde_json::from_str(include_str!(
-        "../../../../sdk/python/examples/compass/manifest.json"
-    ))
-    .unwrap();
-    m["id"] = json!(id);
-    m["dependencies"][0]["version_spec"] = json!(spec);
-    json!({"manifest":m,"code":include_str!("../../../../sdk/python/examples/compass/plugin.py")})
+    let mut sample = native_example("compass");
+    sample["manifest"]["id"] = json!(id);
+    sample["manifest"]["dependencies"][0]["version_spec"] = json!(spec);
+    sample
 }
 
 fn shown(h: &Host, id: &str) -> Value {
@@ -79,7 +76,7 @@ fn independent_wheels_recheck_the_release_and_survive_restart_and_rollback() {
                 "-B",
                 concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../../sdk/python/examples/compass/build_wheels.py"
+                    "/tests/plugins/fixtures/build_wheels.py"
                 )
             ])
             .arg(&wheels)
