@@ -418,7 +418,7 @@ def create_plugin():
     assert_eq!(next.commit, b);
     let new_package = read(&next, &next.manifest).unwrap();
     let (checked, review) =
-        market::checked_update(&c, "first", &update, Some(new_package)).unwrap();
+        market::checked_change(&c, "first", &update, Some(new_package)).unwrap();
     assert_eq!(review["from"]["commit"], a);
     assert_eq!(review["to"]["commit"], b);
     assert_eq!(
@@ -430,6 +430,16 @@ def create_plugin():
     let current = search("first");
     assert_eq!(current["enabled"], false);
     assert_eq!(current["upstream_commit"], b);
+    assert_eq!(current["rollback_commit"], a);
+    let restore = act(&current, "rollback");
+    let (prior, review) = market::checked_change(&c, "first", &restore, None).unwrap();
+    assert_eq!(review["from"]["commit"], b);
+    assert_eq!(review["to"]["commit"], a);
+    market::manage(&c, "first", restore, Some(prior), &host, None).unwrap();
+    let current = search("first");
+    assert_eq!(current["upstream_commit"], a);
+    assert_eq!(current["enabled"], false);
+    assert!(current["rollback_version"].is_null());
     market::manage(&c, "first", act(&current, "enable"), None, &host, None).unwrap();
     market::refresh(&c, &branch_fixture(true, false)).unwrap();
     assert!(
@@ -442,4 +452,145 @@ def create_plugin():
     assert_eq!(branch_fixture(false, true).items[0].status, "withdrawn");
     market::refresh(&c, &board).unwrap();
     assert_eq!(search("first")["catalog_commit"], "");
+}
+
+// Pure catalog fixtures. No plugin code, interpreter or network is involved.
+fn inspected(item: &Entry) -> compat::Proof {
+    let mut proof = compat::Proof {
+        contract: Contract::select(&item.manifest).unwrap(),
+        development: item.development.then(|| compat::identity(item)),
+        repository: item.repository.clone(),
+        catalog_sha256: String::new(),
+        original_sha256: sha(serde_json::to_vec(&item.manifest).unwrap()),
+        modules: Default::default(),
+        commit: item.commit.clone(),
+        code_sha256: sha("synthetic entry"),
+        manifest_sha256: sha("synthetic host manifest"),
+        limitations: vec![],
+    };
+    proof.bind(item);
+    proof
+}
+
+#[test]
+fn old_stable_release_survives_reload_without_becoming_a_second_listing() {
+    let mut old = release("1.0.0");
+    old["manifest"]["host_application"] = json!({"min_version":"1.3.0","max_version":"1.3.99"});
+    let first = fixture(vec![old.clone()], json!([]), json!([])).unwrap();
+    let proof = inspected(&first.items[0]);
+    assert!(first.permits("Orbit", "1.0.0", &proof));
+
+    let mut new = release("2.0.0");
+    new["commit"] = json!("d".repeat(40));
+    let snapshot = fixture(vec![old, new], json!([]), json!([])).unwrap();
+    let mut saved = serde_json::to_value(&snapshot).unwrap();
+    let reopened: Snapshot = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(reopened.items.len(), 1);
+    let current = &reopened.items[0];
+    assert_eq!(current.version, "2.0.0");
+    assert!(reopened.permits("Orbit", "2.0.0", &inspected(current)));
+    assert!(reopened.permits("Orbit", "1.0.0", &proof));
+    assert!(!reopened.permits("Orbit", "2.0.0", &proof));
+    assert!(!reopened.permits("old.orbit", "1.0.0", &proof));
+    assert!(!reopened.permits("Orbit", "1.0.1", &proof));
+
+    saved.as_object_mut().unwrap().remove("earlier");
+    let missing: Snapshot = serde_json::from_value(saved).unwrap();
+    assert!(!missing.permits("Orbit", "1.0.0", &proof));
+    let mut other = proof.clone();
+    other.repository = "https://github.com/example/replacement".into();
+    assert!(!reopened.permits("Orbit", "1.0.0", &other));
+    other = proof.clone();
+    other.contract = inspected(current).contract;
+    assert!(!reopened.permits("Orbit", "1.0.0", &other));
+    other = proof;
+    other.catalog_sha256.clear();
+    assert!(!reopened.permits("Orbit", "1.0.0", &other));
+}
+
+#[test]
+fn stable_rollback_needs_an_unchanged_eligible_release_in_the_new_snapshot() {
+    let old = release("1.0.0");
+    let first = fixture(vec![old.clone()], json!([]), json!([])).unwrap();
+    let proof = inspected(&first.items[0]);
+    let latest = release("2.0.0");
+    let allowed = |versions, blocked, archived| {
+        fixture(versions, blocked, archived)
+            .unwrap()
+            .permits("Orbit", "1.0.0", &proof)
+    };
+    assert!(!allowed(vec![latest.clone()], json!([]), json!([])));
+    for (field, replacement) in [
+        ("yanked", json!(true)),
+        ("prerelease", json!(true)),
+        ("commit", json!("f".repeat(40))),
+    ] {
+        let mut changed = old.clone();
+        changed[field] = replacement;
+        assert!(!allowed(
+            vec![latest.clone(), changed],
+            json!([]),
+            json!([])
+        ));
+    }
+    for (field, replacement) in [
+        ("name", json!("relabelled")),
+        ("capabilities", json!(["send.image"])),
+        ("id", json!("other.orbit")),
+        (
+            "dependencies",
+            json!([{"type":"plugin","id":"other.orbit"}]),
+        ),
+        (
+            "sdk",
+            json!({"min_version":"2.21.1","max_version":"2.24.99"}),
+        ),
+    ] {
+        let mut changed = old.clone();
+        changed["manifest"][field] = replacement;
+        assert!(!allowed(vec![changed.clone()], json!([]), json!([])));
+        assert!(!allowed(
+            vec![latest.clone(), changed],
+            json!([]),
+            json!([])
+        ));
+    }
+    let versions = vec![old, latest];
+    for (id, repo) in [
+        ("Orbit", REPO),
+        ("old.orbit", "https://github.com/example/other"),
+        ("example.orbit", "https://github.com/example/other"),
+        ("renamed", REPO),
+    ] {
+        let denies = json!([{"id":id,"repositoryUrl":repo,"version":"1.0.0"}]);
+        assert!(!allowed(versions.clone(), denies, json!([])));
+    }
+    assert!(!allowed(
+        versions,
+        json!([]),
+        json!([{"id":"Orbit","repositoryUrl":REPO}])
+    ));
+}
+
+#[test]
+fn branch_rollback_checks_the_original_pin_and_current_catalog_identity() {
+    let mut board = branch_fixture(false, false);
+    let mut pin = board.items[0].clone();
+    pin.commit = "a".repeat(40);
+    let proof = inspected(&pin);
+    assert!(board.permits("Orbit", "1.0.0", &proof));
+    pin.commit = "b".repeat(40);
+    assert!(proof.available(&pin));
+    assert!(!proof.matches(&pin));
+    assert!(board.permits("Orbit", "1.0.0", &inspected(&pin)));
+    let mut changed = proof.clone();
+    changed.commit = pin.commit;
+    assert!(!board.permits("Orbit", "1.0.0", &changed));
+    let stable = fixture(vec![release("1.0.0")], json!([]), json!([])).unwrap();
+    assert!(!stable.permits("Orbit", "1.0.0", &proof));
+    assert!(!board.permits("Orbit", "1.0.0", &inspected(&stable.items[0])));
+    assert!(!branch_fixture(true, false).permits("Orbit", "1.0.0", &proof));
+    assert!(!branch_fixture(false, true).permits("Orbit", "1.0.0", &proof));
+    board.items[0].manifest["name"] = json!("different");
+    assert!(!board.permits("Orbit", "1.0.0", &proof));
 }

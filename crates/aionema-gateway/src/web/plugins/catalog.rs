@@ -1,4 +1,5 @@
 //! Read-only snapshots of the public MaiBot catalog. This module has no installer or runner.
+use super::{compat, package::sha, profiles::Contract};
 use reqwest::{
     StatusCode,
     blocking::Client,
@@ -27,6 +28,57 @@ const TIMEOUT: &str = "同步 MaiBot 目录超时，请稍后重试。";
 pub(super) struct Snapshot {
     pub revision: String,
     pub items: Vec<Entry>,
+    // Eligible older releases only. Keep the lookup and manifest digests,
+    // never a second listing or an installable copy of a historical release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    earlier: BTreeMap<String, String>,
+}
+
+fn release_key(
+    id: &str,
+    version: &str,
+    repository: &str,
+    commit: &str,
+    contract: &Contract,
+) -> String {
+    sha(
+        serde_json::to_vec(&(id, version, repository, commit, contract))
+            .expect("fixed version fields"),
+    )
+}
+
+impl Snapshot {
+    /// Check only a locally inspected revision. The host still verifies the
+    /// package bytes, Life ownership, dependencies and fresh execution grant.
+    pub(super) fn permits(&self, id: &str, version: &str, proof: &compat::Proof) -> bool {
+        let Some(item) = self.items.iter().find(|e| e.id == id) else {
+            return false;
+        };
+        if !is_sha(&self.revision)
+            || item.status != "unverified"
+            || item.repository != proof.repository
+            || !is_sha(&proof.commit)
+            || !proof.contract.valid()
+        {
+            return false;
+        }
+        if item.version == version {
+            return proof.available(item);
+        }
+        if item.development || proof.development.is_some() {
+            return false;
+        }
+        let key = release_key(
+            id,
+            version,
+            &proof.repository,
+            &proof.commit,
+            &proof.contract,
+        );
+        self.earlier
+            .get(&key)
+            .is_some_and(|identity| proof.bound_to(identity))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -177,7 +229,7 @@ fn parse_head(data: &[u8]) -> Result<String, String> {
     Ok(sha.to_ascii_lowercase())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Listing {
     id: String,
     #[serde(rename = "repositoryUrl")]
@@ -360,7 +412,7 @@ impl Listing {
 // Check the catalog ID, its aliases, the manifest ID, and the repository identity.
 type Denials = BTreeMap<String, BTreeSet<Version>>;
 
-fn availability(release: &Release, manifest_id: &str) -> Result<(), &'static str> {
+fn availability(release: &Release, manifest_id: &str) -> Result<Contract, &'static str> {
     let m = &release.manifest;
     if m["manifest_version"] != 2 {
         return Err("发布包未使用受支持的第 2 版插件清单。");
@@ -373,8 +425,7 @@ fn availability(release: &Release, manifest_id: &str) -> Result<(), &'static str
     {
         return Err("发布包的提交、插件标识或版本与清单不符。");
     }
-    super::profiles::Contract::select(m)?;
-    Ok(())
+    Contract::select(m)
 }
 
 fn select(
@@ -382,6 +433,7 @@ fn select(
     package: Option<&Package>,
     fallback: &Value,
     denied: &Denials,
+    earlier: &mut BTreeMap<String, String>,
 ) -> Result<Entry, String> {
     let Some(package) = package else {
         return listing.entry(fallback, "incompatible", "上游缺少可核验的发布索引。");
@@ -446,6 +498,7 @@ fn select(
     }
     let mut withdrawn = None;
     let mut unsupported = None;
+    let mut selected = None;
     for (number, release) in releases.into_iter().rev() {
         if release.yanked || blocked.contains(&number) {
             withdrawn.get_or_insert(release);
@@ -454,8 +507,30 @@ fn select(
         if release.prerelease {
             continue;
         }
-        if let Err(reason) = availability(release, &package.manifest_id) {
-            unsupported.get_or_insert((release, reason));
+        let contract = match availability(release, &package.manifest_id) {
+            Ok(contract) => contract,
+            Err(reason) => {
+                unsupported.get_or_insert((release, reason));
+                continue;
+            }
+        };
+        if selected.is_some() {
+            // Reuse the install-time checks on each older release, including
+            // manifest bounds, declared capabilities and supported dependencies.
+            let Ok(mut entry) = listing.clone().entry(&release.manifest, "unverified", "") else {
+                continue;
+            };
+            entry.commit = release.commit.to_ascii_lowercase();
+            if compat::eligible(&entry) {
+                let key = release_key(
+                    &entry.id,
+                    &entry.version,
+                    &entry.repository,
+                    &entry.commit,
+                    &contract,
+                );
+                earlier.insert(key, compat::identity(&entry));
+            }
             continue;
         }
         // Details describe the current branch and can differ from this immutable release.
@@ -464,8 +539,13 @@ fn select(
         } else {
             "此版本的 SDK、依赖与运行能力尚未在恒宇中验证。"
         };
-        let mut entry = listing.entry(&release.manifest, "unverified", reason)?;
+        let mut entry = listing
+            .clone()
+            .entry(&release.manifest, "unverified", reason)?;
         entry.commit = release.commit.to_ascii_lowercase();
+        selected = Some(entry);
+    }
+    if let Some(entry) = selected {
         return Ok(entry);
     }
     if let Some((release, reason)) = unsupported {
@@ -542,6 +622,7 @@ fn assemble(
         retired.insert(record.listing.repository.to_ascii_lowercase());
     }
     let mut items = Vec::new();
+    let mut earlier = BTreeMap::new();
     let mut claimed = BTreeMap::new();
     for mut listing in listings {
         listing.validate()?;
@@ -576,7 +657,7 @@ fn assemble(
         if retired.contains(&listing.repository.to_ascii_lowercase()) {
             items.push(listing.entry(detail, "withdrawn", "上游已归档此插件。")?);
         } else {
-            items.push(select(listing, package, detail, &denied)?);
+            items.push(select(listing, package, detail, &denied, &mut earlier)?);
         }
     }
     // An ID can be reused by an active entry at a new repository. Never replace
@@ -596,5 +677,6 @@ fn assemble(
     Ok(Snapshot {
         revision: revision.to_owned(),
         items,
+        earlier,
     })
 }

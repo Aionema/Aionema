@@ -66,25 +66,59 @@ impl Install {
         &self.package().manifest.id
     }
     fn check(&self) -> Result<(), HostError> {
-        self.package().validate()?;
-        self.package().manifest.validate_config(self.config())?;
-        if (self.source == REGISTRY) != self.current.origin.is_some() {
+        self.current.check(&self.source, self.id())
+    }
+}
+
+impl Revision {
+    fn check(&self, source: &str, id: &str) -> Result<(), HostError> {
+        if self.package.manifest.id != id || (source == REGISTRY) != self.origin.is_some() {
             return Err(HostError::Forbidden);
         }
-        if let Some(origin) = &self.current.origin {
-            origin.check(self.package())?;
+        self.package.validate()?;
+        self.package.manifest.validate_config(&self.config)?;
+        if let Some(origin) = &self.origin {
+            origin.check(&self.package)?;
         }
-        if self.source == MAI || compat::reserved(self.id()) {
-            if self.source != MAI {
-                return Err(HostError::Forbidden);
-            }
-            compat::verify(self.package())?;
-        } else if !matches!(self.source.as_str(), NATIVE | REGISTRY)
-            || self.package().upstream.is_some()
+        if source == MAI {
+            compat::verify(&self.package)?;
+        } else if !matches!(source, NATIVE | REGISTRY)
+            || self.package.upstream.is_some()
+            || compat::reserved(id)
         {
             return Err(HostError::Forbidden);
         }
         Ok(())
+    }
+
+    fn offered(&self, item: &Listing, catalog: Option<&catalog::Snapshot>) -> bool {
+        if self.check(item.source, item.id()).is_err() {
+            return false;
+        }
+        match item.source {
+            NATIVE => true,
+            REGISTRY => self
+                .origin
+                .as_ref()
+                .and_then(|origin| item.offers.as_ref()?.lookup(origin))
+                .is_some_and(|r| r.available() && r.matches(&self.package)),
+            MAI => self.package.upstream.as_ref().is_some_and(|proof| {
+                catalog.is_some_and(|c| c.permits(item.id(), &self.package.manifest.version, proof))
+            }),
+            _ => false,
+        }
+    }
+
+    fn commit(&self) -> Option<&str> {
+        self.package
+            .upstream
+            .as_ref()
+            .map(|p| p.commit.as_str())
+            .or_else(|| {
+                self.origin
+                    .as_ref()
+                    .map(|o| o.release.source_revision.as_str())
+            })
     }
 }
 
@@ -213,15 +247,10 @@ pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), Hos
         if installed.source != MAI || !installed.enabled {
             continue;
         }
-        let active = new.items.iter().any(|e| {
-            e.id == installed.id()
-                && match &installed.package().upstream {
-                    Some(proof) => {
-                        proof.available(e) && e.version == installed.package().manifest.version
-                    }
-                    None => false,
-                }
-        });
+        let active = installed.check().is_ok()
+            && installed.package().upstream.as_ref().is_some_and(|proof| {
+                new.permits(installed.id(), &installed.package().manifest.version, proof)
+            });
         if !active {
             installed.enabled = false;
             installed.generation = uuid::Uuid::new_v4().to_string();
@@ -337,6 +366,7 @@ struct Listing {
     contract: Option<profiles::Contract>,
     package: Option<Package>,
     installed: Option<Install>,
+    rollback: bool,
 }
 
 fn category(meta: &Manifest) -> &'static str {
@@ -397,6 +427,7 @@ impl Listing {
             contract: None,
             package: Some(package),
             installed: None,
+            rollback: false,
         })
     }
     fn published(offers: registry::Offers) -> Self {
@@ -422,6 +453,7 @@ impl Listing {
             contract: None,
             package: None,
             installed: None,
+            rollback: false,
             offers: Some(offers),
         }
     }
@@ -525,6 +557,7 @@ impl Listing {
             contract,
             package: None,
             installed: None,
+            rollback: false,
         }
     }
     fn id(&self) -> &str {
@@ -553,27 +586,29 @@ impl Listing {
         matches!(
             self.status.as_str(),
             "compatible" | "candidate" | "inspected"
-        ) && self
-            .installed
-            .as_ref()
-            .is_some_and(|i| self.next_version(i))
+        ) && (self.source != MAI || self.remote.as_ref().is_some_and(compat::eligible))
+            && self
+                .installed
+                .as_ref()
+                .is_some_and(|i| self.next_version(i))
     }
     fn token(&self, life: &str) -> String {
-        let installed = self
-            .installed
-            .as_ref()
-            .map_or("", |i| i.generation.as_str());
-        sha(format!(
-            "{life}/{}/{}/{}/{}/{installed}/{}",
+        let installed = self.installed.as_ref();
+        let fallback = installed
+            .and_then(|i| i.previous.as_ref())
+            .filter(|_| self.rollback)
+            .and_then(|r| r.package.digest().ok());
+        sha(serde_json::to_vec(&(
+            life,
             self.key(),
-            self.meta.version,
-            self.revision,
-            self.status,
-            self.contract
-                .as_ref()
-                .map(|c| sha(serde_json::to_vec(c).expect("fixed version fields")))
-                .unwrap_or_default()
+            &self.meta.version,
+            &self.revision,
+            &self.status,
+            self.contract.as_ref(),
+            installed.map(|i| &i.generation),
+            fallback,
         ))
+        .expect("listing fields are JSON"))
     }
     fn category(&self) -> &'static str {
         if let Some(i) = &self.installed {
@@ -666,8 +701,12 @@ impl Listing {
         } else {
             json!([])
         };
-        let tested = self.remote.as_ref().and_then(compat::tested);
         let proof = i.and_then(|v| v.package().upstream.as_ref());
+        let tested = self
+            .remote
+            .as_ref()
+            .filter(|e| proof.is_none_or(|p| p.matches(e)))
+            .and_then(compat::tested);
         if self.source == MAI {
             row["maibot"] = json!(proof.map(|p| &p.contract).or(self.contract.as_ref()));
             if self.upgrade() {
@@ -700,6 +739,8 @@ impl Listing {
         } else {
             self.source
         };
+        let previous = i.and_then(|v| v.previous.as_ref());
+        let rollback = previous.filter(|_| self.rollback);
         let fields = json!({"source":source,"channel":self.channel(),"key":self.key(),"repository":proof.map_or(&self.repository, |p| &p.repository),
             "status":self.status,"reason":self.reason,"category":self.category(),
             "development":self.remote.as_ref().is_some_and(|e|e.development),
@@ -712,7 +753,9 @@ impl Listing {
             "extra_files":files,"hook_kind":tested.and_then(|pin|pin.hook).or_else(||m.components.iter().find(|c|hook(&c.kind)).map(|c|c.kind.as_str())),
             "package_sha256":i.map(Install::package).or(self.package.as_ref()).map(|p|sha(&p.code)),"update":self.upgrade(),
             "update_version":self.upgrade().then_some(&self.meta.version),"update_capabilities":self.meta.capabilities,
-            "rollback_version":i.filter(|v|v.source==NATIVE).and_then(|v|v.previous.as_ref()).map(|r|&r.package.manifest.version),
+            "rollback_version":rollback.map(|r|&r.package.manifest.version),
+            "rollback_commit":rollback.and_then(Revision::commit),
+            "rollback_blocked":previous.is_some() && rollback.is_none(),
             "config":i.map(Install::config)});
         row.as_object_mut()
             .expect("manifest object")
@@ -742,11 +785,11 @@ impl Market {
                 releases,
             )));
         }
-        let mut revision = None;
-        let mut refreshed = None;
-        if let Some((at, snapshot)) = catalog(c)? {
-            refreshed = Some(at);
-            revision = Some(snapshot.revision);
+        let catalog = catalog(c)?;
+        let revision = catalog.as_ref().map(|(_, s)| s.revision.clone());
+        let refreshed = catalog.as_ref().map(|(at, _)| *at);
+        let upstream = catalog.as_ref().map(|(_, s)| s);
+        if let Some(snapshot) = upstream {
             let mut query =
                 c.prepare("SELECT plugin,identity,commit_sha FROM plugin_previews WHERE life=?1")?;
             let pins = query
@@ -757,7 +800,7 @@ impl Market {
                     ))
                 })?
                 .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-            for mut e in snapshot.items {
+            for mut e in snapshot.items.iter().cloned() {
                 if e.development {
                     // The shared catalog may never supply an installable branch tip.
                     e.commit.clear();
@@ -780,6 +823,10 @@ impl Market {
                 .iter_mut()
                 .find(|e| e.source == install.source && e.id() == install.id());
             if let Some(entry) = entry {
+                entry.rollback = install
+                    .previous
+                    .as_ref()
+                    .is_some_and(|prev| prev.offered(entry, upstream));
                 if let Some(offers) = &entry.offers {
                     if !install
                         .current
@@ -827,12 +874,16 @@ impl Market {
                     {
                         entry.status = "inspected".into();
                         entry.reason = "已固定开发提交。检查新的提交不会替换当前安装。".into();
+                    } else if install.current.offered(entry, upstream) {
+                        entry.status = "inspected".into();
+                        entry.reason = "当前安装仍在发布目录中。".into();
                     } else if entry.status == "preview" && proof.repository == entry.repository {
                         entry.reason = "开发清单已更新。请固定新提交后核对。".into();
-                    } else if entry.status == "candidate"
+                    } else if matches!(entry.status.as_str(), "candidate" | "compatible")
                         && proof.repository == entry.repository
                         && entry.next_version(&install)
                     {
+                        entry.status = "candidate".into();
                         entry.reason = "上游版本已变更，运行已停用。请重新检查并更新。".into();
                     } else {
                         entry.status = "incompatible".into();
@@ -858,6 +909,7 @@ impl Market {
                     contract: None,
                     package: None,
                     installed: Some(install),
+                    rollback: false,
                 });
             }
         }
@@ -994,20 +1046,31 @@ pub(super) fn requested_release(
     Ok(None)
 }
 
-pub(super) fn checked_update(
+pub(super) fn checked_change(
     c: &Connection,
     life: &str,
     m: &Manage,
     fetched: Option<Package>,
 ) -> Result<(Package, Value), HostError> {
     let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
-    if m.action != "update" || !row.upgrade() {
-        return Err(StoreError::Stale.into());
-    }
-    let package = fetched
-        .or_else(|| row.package.take())
-        .ok_or(HostError::Forbidden)?;
-    let origin = row.validate_target(&package)?;
+    let (package, origin) = match m.action.as_str() {
+        "rollback" if row.rollback && fetched.is_none() => {
+            let previous = row
+                .installed
+                .as_mut()
+                .and_then(|i| i.previous.take())
+                .ok_or(StoreError::Stale)?;
+            (previous.package, previous.origin)
+        }
+        "update" if row.upgrade() => {
+            let package = fetched
+                .or_else(|| row.package.take())
+                .ok_or(HostError::Forbidden)?;
+            let origin = row.validate_target(&package)?;
+            (package, origin)
+        }
+        _ => return Err(StoreError::Stale.into()),
+    };
     let old = row.installed.ok_or(HostError::NotFound)?;
     old.check()?;
     let changes = review::compare(
@@ -1081,14 +1144,30 @@ pub(super) fn manage(
     }
     let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
     let id = row.id().to_owned();
-    let origin = fetched
-        .as_ref()
-        .map(|p| row.validate_target(p))
-        .transpose()?
-        .flatten();
+    let rollback = m.action == "rollback" && row.rollback && m.confirm;
+    let origin = if rollback {
+        let expected = row
+            .installed
+            .as_ref()
+            .and_then(|i| i.previous.as_ref())
+            .ok_or(StoreError::Stale)?;
+        if fetched.as_ref().ok_or(HostError::ReviewExpired)?.digest()?
+            != expected.package.digest()?
+        {
+            return Err(StoreError::Stale.into());
+        }
+        None
+    } else {
+        fetched
+            .as_ref()
+            .map(|p| row.validate_target(p))
+            .transpose()?
+            .flatten()
+    };
     if !matches!(row.status.as_str(), "compatible" | "inspected")
         && !(row.status == "candidate" && matches!(m.action.as_str(), "install" | "update"))
         && !matches!(m.action.as_str(), "remove" | "disable")
+        && !rollback
     {
         return Err(HostError::Forbidden);
     }
@@ -1154,18 +1233,22 @@ pub(super) fn manage(
                         package: p,
                     };
                     retired.extend(item.previous.take().and_then(|r| r.environment));
-                    let old = std::mem::replace(&mut item.current, next);
-                    if item.source == NATIVE {
-                        item.previous = Some(old);
-                    } else {
-                        retired.extend(old.environment);
-                    }
+                    item.previous = Some(std::mem::replace(&mut item.current, next));
                     item.enabled = false;
                 }
-                "rollback" if item.source == NATIVE => {
+                "rollback" if rollback => {
                     retired.extend(item.current.environment.take());
                     item.current = item.previous.take().ok_or(StoreError::Stale)?;
                     item.enabled = false;
+                    // A missing or changed Python environment can be prepared
+                    // again without downloading the plugin or losing its settings.
+                    if item.environment().is_some()
+                        && !host
+                            .python()
+                            .is_some_and(|python| host.environments.verify(&item, python).is_ok())
+                    {
+                        retired.extend(item.current.environment.take());
+                    }
                 }
                 _ => return Err(HostError::Bad("插件状态、确认或 Python 环境不满足该操作。")),
             }

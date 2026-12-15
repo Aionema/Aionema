@@ -58,6 +58,21 @@ fn reviewed_update(host: &Host, item: &Value) -> Value {
     command
 }
 
+fn reviewed_rollback(host: &Host, item: &Value) -> Value {
+    let mut request = review_request(item);
+    request["action"] = json!("rollback");
+    let report: Value = host
+        .post("/api/plugins/review", request)
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(report["to"]["version"], item["rollback_version"]);
+    let mut command = action(item, "rollback");
+    command["review_id"] = report["review_id"].clone();
+    command
+}
+
 fn change(host: &Host, item: &Value, name: &str) -> Value {
     assert_eq!(
         host.post(MANAGE, action(item, name)).status(),

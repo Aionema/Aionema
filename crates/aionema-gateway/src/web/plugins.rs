@@ -168,7 +168,8 @@ async fn manage(
     Json(data): Json<market::Manage>,
 ) -> Result<StatusCode, HostError> {
     blocking(move || {
-        if data.review_id.is_some() && data.action != "update" {
+        let change = matches!(data.action.as_str(), "update" | "rollback");
+        if data.review_id.is_some() && !change {
             return Err(HostError::Forbidden);
         }
         if data.action == "pin" {
@@ -179,7 +180,7 @@ async fn manage(
             owner(&app, &who, |c, _, key| market::pin(c, key, &data, &commit))?;
             return Ok(StatusCode::NO_CONTENT);
         }
-        let fetched = if data.action == "update" {
+        let fetched = if change {
             Some(owner(&app, &who, |_, _, life| {
                 app.plugins.reviews.take(&who.login, life, &data)
             })?)

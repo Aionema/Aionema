@@ -545,6 +545,105 @@ mod tests {
     }
 
     #[test]
+    fn only_listed_prior_releases_can_replace_a_withdrawn_current_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config::Settings::path(dir.path());
+        config::Settings::open(&path).unwrap();
+        let c = Connection::open(&path).unwrap();
+        let host = Host::new(dir.path());
+        let mut snapshot = Snapshot::read(&c).unwrap();
+        let first = snapshot
+            .index
+            .releases
+            .iter()
+            .position(|r| r.manifest.id == "demo.sparkline")
+            .unwrap();
+        let mut release = snapshot.index.releases[first].clone();
+        let original = release.check_bytes(release.bundled().unwrap()).unwrap();
+        let installed = |life: &str| {
+            let q =
+                serde_json::from_value(json!({"source":"registry","q":"demo.sparkline"})).unwrap();
+            market::search(
+                &c,
+                life,
+                q,
+                false,
+                &host.observers,
+                host.environments.source(),
+            )
+            .unwrap()["items"][0]
+                .clone()
+        };
+        let request = |life: &str, action: &str| {
+            let row = installed(life);
+            market::Manage {
+                action: action.into(),
+                key: row["key"].as_str().unwrap().into(),
+                version_token: row["version_token"].as_str().unwrap().into(),
+                confirm: true,
+                ..Default::default()
+            }
+        };
+        for life in ["one", "two"] {
+            market::manage(
+                &c,
+                life,
+                request(life, "install"),
+                Some(original.clone()),
+                &host,
+                None,
+            )
+            .unwrap();
+        }
+        let mut next = original.clone();
+        next.manifest.version = "0.5.0-alpha.1".into();
+        release.manifest = next.manifest.clone();
+        release.source_revision = "b".repeat(40);
+        let bytes = serde_json::to_vec(&next).unwrap();
+        release.sha256 = sha(&bytes);
+        release.bytes = bytes.len();
+        let checked = release.check_bytes(&bytes).unwrap();
+        snapshot.revision = "c".repeat(40);
+        snapshot.refreshed_at = Some(1000);
+        snapshot.index.releases.push(release);
+        market::refresh_registry(&c, &snapshot).unwrap();
+        for life in ["one", "two"] {
+            let update = request(life, "update");
+            let (package, report) =
+                market::checked_change(&c, life, &update, Some(checked.clone())).unwrap();
+            assert_eq!(report["to"]["publisher"], "Aionema");
+            assert_eq!(report["to"]["commit"], "b".repeat(40));
+            market::manage(&c, life, update, Some(package), &host, None).unwrap();
+            assert_eq!(
+                installed(life)["rollback_version"],
+                original.manifest.version
+            );
+        }
+        snapshot.index.releases.last_mut().unwrap().withdrawn = true;
+        snapshot.revision = "d".repeat(40);
+        market::refresh_registry(&c, &snapshot).unwrap();
+        assert_eq!(installed("one")["status"], "withdrawn");
+        let rollback = request("one", "rollback");
+        let (package, _) = market::checked_change(&c, "one", &rollback, None).unwrap();
+        market::manage(&c, "one", rollback, Some(package), &host, None).unwrap();
+        assert_eq!(
+            installed("one")["installed_version"],
+            original.manifest.version
+        );
+        assert_eq!(installed("one")["enabled"], false);
+        let pending = request("two", "rollback");
+        let (prior, _) = market::checked_change(&c, "two", &pending, None).unwrap();
+        snapshot.index.releases[first].withdrawn = true;
+        snapshot.revision = "e".repeat(40);
+        market::refresh_registry(&c, &snapshot).unwrap();
+        assert!(market::manage(&c, "two", pending, Some(prior), &host, None).is_err());
+        let blocked = installed("two");
+        assert_eq!(blocked["rollback_blocked"], true);
+        assert!(blocked["rollback_version"].is_null());
+        assert!(market::checked_change(&c, "two", &request("two", "rollback"), None).is_err());
+    }
+
+    #[test]
     fn catalog_withdrawal_survives_restart_and_a_replaced_version_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = config::Settings::path(dir.path());

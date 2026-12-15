@@ -82,18 +82,54 @@ pub(super) fn identity(item: &catalog::Entry) -> String {
 }
 
 impl Proof {
+    // The catalog contains parsed JSON. Its digest is distinct from the raw
+    // upstream bytes and the host manifest derived by static inspection.
+    fn binding(&self, identity: &str) -> String {
+        let modules: Vec<_> = self
+            .modules
+            .iter()
+            .map(|(name, m)| (name, &m.sha256))
+            .collect();
+        sha(serde_json::to_vec(&(
+            identity,
+            &self.repository,
+            &self.commit,
+            &self.development,
+            &self.contract,
+            &self.original_sha256,
+            &self.code_sha256,
+            &self.manifest_sha256,
+            modules,
+        ))
+        .expect("inspection metadata is JSON"))
+    }
+
+    pub(super) fn bind(&mut self, item: &catalog::Entry) {
+        self.catalog_sha256 = self.binding(&identity(item));
+    }
+
+    pub(super) fn bound_to(&self, identity: &str) -> bool {
+        self.catalog_sha256 == self.binding(identity)
+    }
+
     pub fn available(&self, item: &catalog::Entry) -> bool {
-        if let Some(key) = &self.development {
-            return can_pin(item) && identity(item) == *key && self.repository == item.repository;
-        }
-        eligible(item) && self.matches(item)
+        // A new branch preview does not rewrite an installed pin. It must
+        // still describe the same unblocked repository and entire manifest.
+        let key = identity(item);
+        let allowed = match &self.development {
+            Some(pin) => pin == &key && can_pin(item),
+            None => !item.development && self.commit == item.commit && eligible(item),
+        };
+        allowed
+            && catalog::is_sha(&self.commit)
+            && self.repository == item.repository
+            && item.manifest["version"] == item.version
+            && profiles::Contract::select(&item.manifest).as_ref() == Ok(&self.contract)
+            && self.bound_to(&key)
     }
 
     pub fn matches(&self, item: &catalog::Entry) -> bool {
-        self.commit == item.commit
-            && self.repository == item.repository
-            && self.development == item.development.then(|| identity(item))
-            && profiles::Contract::select(&item.manifest).as_ref() == Ok(&self.contract)
+        self.commit == item.commit && self.available(item)
     }
 }
 
@@ -196,6 +232,8 @@ pub(super) fn verify(p: &Package) -> Result<(), HostError> {
     verify_files(&p.code, &proof.modules)?;
     if p.manifest.format != "maibot.plugin.v2"
         || !proof.contract.valid()
+        || proof.catalog_sha256.len() != 64
+        || !proof.catalog_sha256.bytes().all(|c| c.is_ascii_hexdigit())
         || proof.code_sha256 != sha(&p.code)
         || proof.commit.len() != 40
         || !proof.commit.bytes().all(|ch| ch.is_ascii_hexdigit())
@@ -229,6 +267,8 @@ pub(super) struct Proof {
     pub contract: profiles::Contract,
     pub development: Option<String>,
     pub repository: String,
+    #[serde(default)]
+    pub catalog_sha256: String,
     pub original_sha256: String,
     pub modules: Modules,
     pub commit: String,
@@ -435,7 +475,8 @@ pub(super) fn inspect_release(
         settings: analysis.settings,
         capabilities: analysis.capabilities,
     };
-    let proof = Proof {
+    let mut proof = Proof {
+        catalog_sha256: String::new(),
         development: item.development.then(|| identity(item)),
         contract,
         original_sha256,
@@ -446,6 +487,7 @@ pub(super) fn inspect_release(
         manifest_sha256: sha(serde_json::to_vec(&manifest)?),
         limitations: analysis.limitations,
     };
+    proof.bind(item);
     let p = Package {
         runtime: None,
         manifest,

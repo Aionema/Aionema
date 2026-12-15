@@ -399,6 +399,7 @@ fn planner_tools_require_a_native_schema_and_matching_grant() {
         .unwrap(),
         repository: String::new(),
         original_sha256: String::new(),
+        catalog_sha256: String::new(),
         modules: Default::default(),
         commit: String::new(),
         code_sha256: String::new(),

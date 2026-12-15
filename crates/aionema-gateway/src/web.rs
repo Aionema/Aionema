@@ -137,10 +137,7 @@ impl App {
 impl IntoResponse for HostError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
-            Self::ReviewExpired => (
-                StatusCode::CONFLICT,
-                "更新预览已失效，请重新查看更新。".into(),
-            ),
+            Self::ReviewExpired => (StatusCode::CONFLICT, "版本预览已失效，请重新检查。".into()),
             Self::AlreadyCreated => (StatusCode::CONFLICT, "主体已经创建，请重新读取。".into()),
             Self::SetupRequired => (StatusCode::CONFLICT, "请先由部署者为新主体命名。".into()),
             Self::Intake(aionema_migration::Error::Store(StoreError::Stale)) => {

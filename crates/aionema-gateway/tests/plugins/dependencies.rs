@@ -39,6 +39,8 @@ fn manage(h: &Host, id: &str, op: &str) -> Value {
             setup(&item)
         } else if op == "update" {
             reviewed_update(h, &item)
+        } else if op == "rollback" {
+            reviewed_rollback(h, &item)
         } else {
             action(&item, op)
         },

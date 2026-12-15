@@ -47,6 +47,7 @@
     ],
     ["此版本需要其他插件或尚不支持的依赖格式。", "This release needs another plugin or an unsupported dependency format."],
     ["当前目录已不再提供此版本。", "This version is no longer in the catalog."],
+    ["当前安装仍在发布目录中。", "The installed version is still listed in the release catalog."],
     [
       "发布包未使用受支持的第 2 版插件清单。",
       "This release needs a supported v2 plugin manifest.",
@@ -259,7 +260,8 @@
     ? uiText("下载并安装", "Download & install")
     : uiText("安装", "Install");
   const remoteUpdate = (item) => item.source === "maibot" || item.update_publication?.bundled === false;
-  const reviewExpired = () => uiError("更新预览已失效，请重新查看更新。");
+  const versionAction = (action) => action === "update" || action === "rollback";
+  const reviewExpired = () => uiError("版本预览已失效，请重新检查。");
   const permissionText = (values) =>
     values
       .map((v) => {
@@ -1252,7 +1254,7 @@
     const pair = el("div", undefined, "plugin-review-pair");
     for (const [label, value] of [
       [uiText("当前版本", "Installed"), before],
-      [uiText("更新版本", "Update"), after],
+      [uiText("目标版本", "Target"), after],
     ]) {
       const side = el("div");
       side.append(el("div", label, "small"), render(value));
@@ -1260,9 +1262,14 @@
     }
     return pair;
   }
-  function versionLabel(version) {
+  function commitLabel(commit, other) {
+    // Two development snapshots can have the same version and short SHA.
+    const short = commit.slice(0, 8);
+    return commit !== other && other?.startsWith(short) ? commit : short;
+  }
+  function versionLabel(version, other) {
     const label = el("strong", version.version);
-    if (version.commit) label.append(" · ", el("code", version.commit.slice(0, 8)));
+    if (version.commit) label.append(" · ", el("code", commitLabel(version.commit, other.commit)));
     return label;
   }
   function versionDetails(version) {
@@ -1323,7 +1330,7 @@
     return node;
   }
   function reviewChanges(container, { from, to, changes }) {
-    const versions = comparison(from, to, versionLabel);
+    const versions = comparison(from, to, (value) => versionLabel(value, value === from ? to : from));
     versions.classList.add("plugin-review-versions");
     const info = el("details");
     const changed = [];
@@ -1385,9 +1392,13 @@
     review.panel.remove();
     d.body.hidden = false;
   }
-  async function reviewUpdate(d) {
+  async function reviewVersion(d, operation) {
     const { session: s, item } = d;
-    if (!active(s) || s.busy || detail !== d || !dialog.open || !item.installed || !item.update) return;
+    if (!active(s) || s.busy || detail !== d || !dialog.open || !item.installed ||
+        !versionAction(operation) || !d[operation]) return;
+    const rollback = operation === "rollback";
+    const expected = rollback ? item.rollback_version : item.update_version;
+    const download = !rollback && remoteUpdate(item);
     d.stopDebug?.();
     discardReview(d);
     message(feedback, "");
@@ -1399,17 +1410,18 @@
     const current = () => active(s) && detail === d && dialog.open && d.review === review &&
       !controller.signal.aborted && d.item.key === target.key && d.item.version_token === target.version_token;
     const heading = el("div", undefined, "rowhead");
-    const title = el("h3", uiText("更新预览", "Update review"));
+    const title = el("h3", rollback ? uiText("回退预览", "Rollback review") : uiText("更新预览", "Update review"));
     title.tabIndex = -1;
     const back = button(uiText("返回详情", "Back to details"), () => {
       if (!current() || s.busy) return;
       discardReview(d);
-      d.update.focus();
+      d[operation].focus();
     }, "quiet");
     heading.append(title, back);
-    const progress = el("p", remoteUpdate(item)
-      ? uiText("正在下载并检查更新…", "Downloading and inspecting the update…")
-      : uiText("正在检查更新…", "Inspecting the update…"), "small");
+    const progress = el("p", rollback
+      ? uiText("正在检查本机保留的上个版本…", "Checking the previous version on this device…")
+      : download ? uiText("正在下载并检查更新…", "Downloading and inspecting the update…")
+        : uiText("正在检查更新…", "Inspecting the update…"), "small");
     progress.setAttribute("role", "status");
     progress.id = "plugin-review-status";
     title.setAttribute("aria-describedby", progress.id);
@@ -1427,19 +1439,20 @@
       review.id = null;
       content.removeAttribute("aria-busy");
       content.replaceChildren(button(
-        remoteUpdate(item) ? uiText("重新下载并检查", "Download and inspect again")
-          : uiText("重新查看更新", "Review again"),
-        () => { if (current()) reviewUpdate(d); },
+        download ? uiText("重新下载并检查", "Download and inspect again") : uiText("重新检查", "Review again"),
+        () => { if (current()) reviewVersion(d, operation); },
       ));
       progress.tabIndex = -1;
       message(progress, problem, true);
     }
 
     try {
-      const response = await request(s.base + "/review", "POST", target, controller.signal);
+      const requestBody = rollback ? { ...target, action: operation } : target;
+      const response = await request(s.base + "/review", "POST", requestBody, controller.signal);
       const data = await response.json();
       if (!current()) return;
-      if (data.from?.version !== item.installed_version || data.to?.version !== item.update_version)
+      if (data.from?.version !== item.installed_version || data.to?.version !== expected ||
+          (rollback && item.rollback_commit && data.to?.commit !== item.rollback_commit))
         return load(s, reviewExpired());
       if (typeof data.review_id !== "string" || !data.review_id.trim() ||
           !Number.isSafeInteger(data.expires_in_seconds) || data.expires_in_seconds <= 0)
@@ -1447,36 +1460,45 @@
       const duration = data.expires_in_seconds * 1000;
       const deadline = Date.now() + duration;
       reviewChanges(content, data);
-      const impact = el("p", uiText(
-        "确认更新会停用此插件、恢复默认设置，并清空它在所有会话中保存的数据。重新授权后才能启用新版。",
-        "Updating disables the plugin, restores default settings and clears its data in every chat for this Life. Authorize the new version before enabling it.",
+      const impact = el("p", rollback ? uiText(
+        "确认回退会停用此插件，恢复上个版本保存的配置，并清空该插件在所有会话中保存的数据。",
+        "Rolling back disables this plugin, restores its previous settings and clears its data in every chat for this Life.",
+      ) : uiText(
+        "确认更新会停用此插件、恢复默认设置，并清空它在所有会话中保存的数据。",
+        "Updating disables the plugin, restores default settings and clears its data in every chat for this Life.",
       ), "plugin-review-impact");
-      impact.id = "plugin-update-impact";
+      impact.id = "plugin-" + operation + "-impact";
+      const next = el("p", rollback ? uiText(
+        "如果上个版本的依赖环境损坏，请重新准备依赖。启用前需要重新授权。",
+        "Rebuild the previous version’s packages if damaged. Authorize the restored version before enabling it.",
+      ) : uiText("重新授权后才能启用新版。", "Authorize the new version before enabling it."), "small");
+      next.id = "plugin-" + operation + "-next";
       const actions = el("div", undefined, "rowhead");
-      const confirm = button(uiText("确认更新", "Confirm update"), () => {
+      const confirm = button(rollback ? uiText("确认回退", "Confirm rollback") : uiText("确认更新", "Confirm update"), () => {
         if (!current() || s.busy || !review.id) return;
         if (Date.now() >= deadline) return retry(reviewExpired());
         const review_id = review.id;
         review.id = null;
         clearTimeout(review.timer);
         confirm.disabled = true;
-        write(s, "manage", { ...target, action: "update", review_id, confirm: true }, saved.update);
+        write(s, "manage", { ...target, action: operation, review_id, confirm: true }, saved[operation]);
       }, "primary");
-      confirm.id = "plugin-update-confirm";
-      confirm.setAttribute("aria-describedby", impact.id);
+      confirm.id = "plugin-" + operation + "-confirm";
+      confirm.setAttribute("aria-describedby", impact.id + " " + next.id);
       actions.append(el("span", uiText("预览有效至 ", "Preview expires at ") +
         new Date(deadline).toLocaleTimeString(uiLocale()), "small"), confirm);
-      content.append(impact, actions);
+      content.append(impact, next, actions);
       content.removeAttribute("aria-busy");
       review.id = data.review_id;
       review.timer = setTimeout(() => retry(reviewExpired()), duration);
-      message(progress, uiText("静态检查完成。确认后才会替换当前安装。",
-        "Static checks passed. Confirm to replace the installed version."));
+      message(progress, rollback
+        ? uiText("上个版本已在本机核对。确认后才会恢复该版本。", "The previous version was checked locally. Confirm to restore it.")
+        : uiText("静态检查完成。确认后才会替换当前安装。", "Static checks passed. Confirm to replace the installed version."));
     } catch (error) {
       if (!current()) return;
       if (error.status === 409) return load(s, reviewExpired());
       if (!stale(error)) retry(error.status ? uiError(error.message)
-        : uiText("未能读取更新预览，请重试。", "Couldn’t load the update preview. Try again."));
+        : uiText("未能读取版本预览，请重试。", "Couldn’t load the version preview. Try again."));
     }
   }
   function removal(d) {
@@ -2181,14 +2203,16 @@
       if ((allowed || candidate) && item.update && (s.python || item.source === "aionema")) {
         d.update = button(remoteUpdate(item)
           ? uiText("下载并检查更新", "Download and review update")
-          : uiText("查看更新", "Review update"), () => reviewUpdate(d));
+          : uiText("查看更新", "Review update"), () => reviewVersion(d, "update"));
         d.update.id = "plugin-update";
         actions.append(d.update);
       }
-      if (allowed && item.rollback_version)
-        actions.append(
-          action(d, "rollback", uiText("回退至 ", "Roll back to ") + item.rollback_version),
-        );
+      // Rollback eligibility belongs to the saved version, even if the current one was withdrawn.
+      if (item.rollback_version && !item.rollback_blocked) {
+        d.rollback = button(uiText("查看回退", "Review rollback"), () => reviewVersion(d, "rollback"));
+        d.rollback.id = "plugin-rollback";
+        actions.append(d.rollback);
+      }
     }
     if (actions.childElementCount) body.append(actions);
     if (d.update) {
@@ -2200,9 +2224,16 @@
       d.update.setAttribute("aria-describedby", hint.id);
       body.append(hint);
     }
-    if (item.installed && allowed && item.rollback_version)
-      body.append(el("p", uiText("回退会停用插件并清空各会话的插件数据。",
-        "Rolling back disables the plugin and clears its data in every chat."), "small"));
+    if (d.rollback) {
+      const current = item.upstream_commit || item.publication?.source_revision;
+      const hint = el("p", uiText("本机可回退至 ", "Local rollback target · ") + item.rollback_version, "small");
+      if (item.rollback_commit) hint.append(" · ", el("code", commitLabel(item.rollback_commit, current)));
+      hint.id = "plugin-rollback-hint";
+      d.rollback.setAttribute("aria-describedby", hint.id);
+      body.append(hint);
+    } else if (item.installed && item.rollback_blocked)
+      body.append(el("p", uiText("上个版本仍保存在本机，当前不符合回退条件。",
+        "The previous version is stored locally and is currently ineligible for rollback."), "small"));
     componentList(body, item);
     if (allowed && item.installed && item.enabled && s.python && item.components.length)
       body.append(debug(d));
@@ -2225,12 +2256,12 @@
       "Updated. Authorize this version to enable it.",
     ),
     rollback: uiText(
-      "已回退，重新授权后即可启用。",
-      "Rolled back. Authorize this version to enable it.",
+      "已恢复上个版本及其配置。请核对依赖并重新授权。",
+      "Previous version and settings restored. Check dependencies and authorize this version.",
     ),
   };
   function manage(s, item, action) {
-    if (!active(s) || s.busy || action === "update" || detail?.review) return;
+    if (!active(s) || s.busy || versionAction(action) || detail?.review) return;
     const data = { key: item.key, version_token: item.version_token, action };
     if (action === "enable" || action === "configure") {
       if (detail?.item !== item || !dialog.open) return;
@@ -2307,12 +2338,12 @@
       await load(s, success);
     } catch (error) {
       if (!active(s)) return;
-      if (body.action === "update" && error.status === 409) {
+      if (versionAction(body.action) && error.status === 409) {
         await load(s, reviewExpired());
         return;
       }
       if (stale(error)) return;
-      if (body.action === "update") discardReview(detail);
+      if (versionAction(body.action)) discardReview(detail);
       if (interrupted) await load(s);
       if (!active(s)) return;
       const prefix =

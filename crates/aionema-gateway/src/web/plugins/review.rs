@@ -16,6 +16,7 @@ struct Pending {
     login: String,
     key: String,
     version: String,
+    action: String,
     package: Package,
 }
 
@@ -42,6 +43,7 @@ impl Reviews {
             life: life.into(),
             login: login.into(),
             key: data.key.clone(),
+            action: data.action.clone(),
             version: data.version_token.clone(),
             package,
         });
@@ -54,7 +56,7 @@ impl Reviews {
         life: &str,
         data: &market::Manage,
     ) -> Result<Package, HostError> {
-        if data.action != "update"
+        if !matches!(data.action.as_str(), "update" | "rollback")
             || !data.confirm
             || data.config.is_some()
             || data.dependency_source.is_some()
@@ -71,6 +73,7 @@ impl Reviews {
                     && p.life == life
                     && p.login == login
                     && p.key == data.key
+                    && p.action == data.action
                     && p.version == data.version_token
             })
             .ok_or(HostError::ReviewExpired)?;
@@ -81,6 +84,7 @@ impl Reviews {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Target {
+    action: Option<String>,
     key: String,
     version_token: String,
 }
@@ -92,7 +96,12 @@ pub(super) async fn inspect(
 ) -> Result<Json<Value>, HostError> {
     blocking(move || {
         let data = market::Manage {
-            action: "update".into(),
+            action: match target.action.as_deref() {
+                None | Some("update") => "update",
+                Some("rollback") => "rollback",
+                _ => return Err(HostError::Forbidden),
+            }
+            .into(),
             key: target.key,
             version_token: target.version_token,
             ..Default::default()
@@ -103,7 +112,7 @@ pub(super) async fn inspect(
         // Never hold a SQLite transaction across a network request or Python analysis.
         let fetched = request.map(|r| r.load(app.plugins.python())).transpose()?;
         owner(&app, &who, |c, _, life| {
-            let (package, mut review) = market::checked_update(c, life, &data, fetched)?;
+            let (package, mut review) = market::checked_change(c, life, &data, fetched)?;
             review["review_id"] = json!(
                 app.plugins
                     .reviews
@@ -231,6 +240,9 @@ mod tests {
         let id = reviews.remember("login", "a", &data, package).unwrap();
         data.review_id = Some(id);
         assert!(reviews.take("login", "b", &data).is_err());
+        data.action = "rollback".into();
+        assert!(reviews.take("login", "a", &data).is_err());
+        data.action = "update".into();
         let mut guard = reviews.0.lock().unwrap();
         assert_eq!(guard.len(), 1);
         guard[0].created -= TTL;
