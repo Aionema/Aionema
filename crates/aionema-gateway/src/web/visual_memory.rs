@@ -229,7 +229,7 @@ pub(super) fn synchronize(app: &App, c: &Connection) -> Result<(), HostError> {
     let mut db = app.ledger()?;
     let services = Services::read(c, &db)?;
     resolve_policy(c, &mut db, &services)?;
-    Ok(())
+    dense_memory::synchronize(&mut db, c)
 }
 
 #[derive(Deserialize)]
@@ -247,7 +247,7 @@ struct Update {
     confirm: bool,
 }
 
-fn require_owner(c: &Connection, who: &EditorIdentity) -> Result<(), HostError> {
+pub(super) fn require_owner(c: &Connection, who: &EditorIdentity) -> Result<(), HostError> {
     let owner: bool = c.query_row(
         "SELECT owner FROM operators WHERE name=?1",
         [&who.operator],

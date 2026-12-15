@@ -1286,3 +1286,80 @@ fn first_run_reviews_a_maibot_zip_over_the_authenticated_setup_route() {
     assert_eq!(reopened.info()["life"], state["life"]);
     assert_eq!(reopened.info()["name"], "明月");
 }
+
+#[test]
+fn local_reranker_requires_a_valid_digest_and_fresh_revision() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let path = "/api/local-reranker";
+    let view = |host: &Host| {
+        host.get(path)
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
+    };
+    let edit = |prior: &Value, change: Value| json!({"life":prior["life"],"revision":prior["revision"],"change":change});
+    let off = view(&host);
+    assert_eq!(off["enabled"], false);
+    let config = json!({
+        "schema":"aionema-local-reranker-v1","name":"Synthetic","version":4,
+        "weights":{"bm25":40,"semantic":30,"coverage":20,"neighbors":5,"channels":5}
+    })
+    .to_string();
+    let invalid = edit(
+        &off,
+        json!({"action":"preview","config":"{\"path\":\"model.pt\"}"}),
+    );
+    assert!(host.post(path, invalid).status().is_client_error());
+    let preview: Value = host
+        .post(
+            path,
+            edit(&off, json!({"action":"preview","config":config})),
+        )
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(&config));
+    assert_eq!(preview["preview"]["sha256"], sha256);
+    assert_eq!(view(&host), off);
+    let stale = edit(
+        &off,
+        json!({"action":"apply","config":format!("{config} "),"sha256":sha256}),
+    );
+    assert_eq!(host.post(path, stale).status(), 409);
+    let apply = edit(
+        &off,
+        json!({"action":"apply","config":config,"sha256":sha256}),
+    );
+    let installed: Value = host
+        .post(path, apply.clone())
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(installed["enabled"], true);
+    assert_eq!(installed["model"]["version"], 4);
+    assert_eq!(host.post(path, apply).status(), 409);
+    drop(host);
+    let host = Host::start(dir.path());
+    assert_eq!(view(&host), installed);
+    let disabled: Value = host
+        .post(path, edit(&installed, json!({"action":"disable"})))
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["sha256"], sha256);
+    let removed: Value = host
+        .post(path, edit(&disabled, json!({"action":"remove"})))
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(removed["sha256"].is_null());
+    assert!(removed["model"].is_null());
+}

@@ -2,7 +2,7 @@
 //! coordinates writes with evidence changes in the same ledger transaction.
 #[cfg(test)]
 mod tests;
-mod text;
+pub(super) mod text;
 
 use crate::store::{Result, StoreError};
 use aionema_memory::long_term::{MemoryRecord, Partition, RecordRef, Status};

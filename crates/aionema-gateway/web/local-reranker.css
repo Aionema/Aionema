@@ -1,0 +1,68 @@
+#rerank-settings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#rerank-settings summary {
+  cursor: pointer;
+  min-height: 44px;
+  line-height: 44px;
+  font-size: 17px;
+  font-weight: 600;
+}
+#rerank-settings summary span {
+  margin-inline-start: 14px;
+  color: var(--muted);
+  font-weight: 400;
+}
+#rerank-settings p:empty {
+  display: none;
+}
+#rerank-settings button,
+#rerank-settings input {
+  min-height: 44px;
+}
+#rerank-settings code {
+  display: block;
+  margin: 10px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.rerank-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.rerank-fields label {
+  display: grid;
+  gap: 6px;
+  align-content: end;
+  font-size: 14px;
+  min-width: 0;
+}
+.rerank-fields input {
+  min-width: 0;
+  width: 100%;
+}
+.rerank-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block: 10px;
+}
+.rerank-proof {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  padding: 14px;
+  background: var(--paper);
+}
+.rerank-proof dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  font-size: 14px;
+}
+.rerank-proof dd {
+  font-variant-numeric: tabular-nums;
+}

@@ -266,8 +266,16 @@ fn metrics(
         params![id, serde_json::to_string(scope)?],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    let (active, failed, queued): (i64, i64, i64) = db.query_row(
+        "SELECT count(*) FILTER(WHERE phase='live' AND failed=0 AND paused=0),
+          count(*) FILTER(WHERE phase='failed' OR failed=1),
+          count(*) FILTER(WHERE phase IN ('ready','sending','staged'))
+         FROM lm_dense_grants g LEFT JOIN lm_dense_rows r USING(generation) WHERE g.part=?1",
+        [&id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
     Ok(
-        json!({"records":docs.len(),"generation":generation,"pending":pending,
-        "unverified":unverified,"vector":false,"failed":0}),
+        json!({"records":docs.len(),"generation":generation,"pending":pending+queued,
+        "unverified":unverified,"vector":active>0,"failed":failed}),
     )
 }

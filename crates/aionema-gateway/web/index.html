@@ -18,12 +18,14 @@
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/turn-trace.css" />
     <link rel="stylesheet" href="/model-workspace.css" />
+    <link rel="stylesheet" href="/local-reranker.css" />
     <link rel="stylesheet" href="/chat-options.css" />
     <link rel="stylesheet" href="/workspace.css" />
     <link rel="stylesheet" href="/connections.css" />
     <link rel="stylesheet" href="/model-tasks.css" />
     <link rel="stylesheet" href="/model-tuning.css" />
     <link rel="stylesheet" href="/visual-memory.css" />
+    <link rel="stylesheet" href="/dense-memory.css" />
     <link rel="stylesheet" href="/visual-edits.css" />
     <link rel="stylesheet" href="/participation.css" />
     <link rel="stylesheet" href="/sources.css" />
@@ -36,12 +38,14 @@
     <script defer src="/model-tuning.js"></script>
     <script defer src="/visual-edits.js"></script>
     <script defer src="/visual-memory.js"></script>
+    <script defer src="/dense-memory.js"></script>
     <script defer src="/model-tasks.js"></script>
     <script defer src="/threads.js"></script>
     <script defer src="/connections.js"></script>
     <script defer src="/workspace.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/turn-trace.js"></script>
+    <script defer src="/local-reranker.js"></script>
     <script defer src="/model-workspace.js"></script>
     <script defer src="/chat-options.js"></script>
     <script defer src="/plugins.js"></script>
@@ -567,6 +571,7 @@
           <section id="model-tasks" hidden></section>
           <section id="model-directory" hidden aria-labelledby="model-directory-title"></section>
           <div id="model-memory" hidden>
+          <section id="rerank-settings" class="platform-card" hidden></section>
           <section
             id="personality-panel"
             class="platform-card"
@@ -635,6 +640,7 @@
               重新读取设置
             </button>
           </section>
+          <section id="dense-settings" class="platform-card" hidden></section>
           <section id="visual-settings" class="platform-card" hidden></section>
           </div>
           <section id="model-compare" hidden>

@@ -8,8 +8,10 @@ use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
 mod chronicle;
+pub mod dense;
 mod network;
 mod projection;
+pub mod rerank;
 pub use network::{Link, Map, Vertex};
 mod sparse;
 mod storage;
@@ -117,6 +119,18 @@ fn eligible(db: &Connection, state: &Snapshot, scope: &Scope) -> Result<Vec<Memo
 }
 
 impl Ledger {
+    /// A query belongs to one planning stack frame and cannot survive restart.
+    pub fn with_memory_query<T>(
+        &mut self,
+        query: Option<dense::Query>,
+        run: impl FnOnce(&mut Ledger) -> T,
+    ) -> T {
+        self.dense_query = query;
+        let result = run(self);
+        self.dense_query = None;
+        result
+    }
+
     /// Current, eligible records for a separately authorized local index job.
     /// The caller still needs a grant for the exact external recipient.
     pub fn memory_records(&self, scope: &Scope) -> Result<Vec<MemoryRecord>> {

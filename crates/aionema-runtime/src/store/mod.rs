@@ -46,7 +46,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -241,6 +241,7 @@ pub struct JournalEntry {
 
 pub struct Ledger {
     connection: Connection,
+    dense_query: Option<recall::dense::Query>,
 }
 
 impl Ledger {
@@ -368,7 +369,10 @@ impl Ledger {
             ledger_rows::preflight(&tx)?;
             tx.commit()?;
         }
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            dense_query: None,
+        })
     }
     fn configure(mut connection: Connection) -> Result<Self> {
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -380,7 +384,10 @@ impl Ledger {
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.pragma_update(None, "secure_delete", true)?;
         study::migrate(&mut connection)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            dense_query: None,
+        })
     }
 
     fn decode(encoded: &str) -> Result<Snapshot> {

@@ -5,6 +5,7 @@ mod archive_review;
 mod binding;
 mod branches;
 mod chat_roles;
+mod dense_memory;
 #[cfg(feature = "ethos5m")]
 mod ethos;
 #[cfg(feature = "ethos5m")]
@@ -13,6 +14,7 @@ mod initiative;
 mod intake;
 mod learning_settings;
 mod life_archive;
+mod local_reranker;
 mod memory_workspace;
 mod model_library;
 mod model_tasks;
@@ -67,6 +69,7 @@ pub struct App {
     platforms: Arc<platforms::Platforms>,
     plugins: Arc<plugins::Host>,
     vision_slots: Arc<tokio::sync::Semaphore>,
+    dense_slots: Arc<tokio::sync::Semaphore>,
     vision_jobs: Arc<visual_memory::ImageJobs>,
     rebuild_ready: Arc<tokio::sync::Notify>,
     initiative_ready: Arc<tokio::sync::Notify>,
@@ -100,6 +103,7 @@ impl App {
             pending_marker,
             plugins,
             vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+            dense_slots: Arc::new(tokio::sync::Semaphore::new(3)),
             vision_jobs: Default::default(),
             rebuild_ready: Default::default(),
             initiative_ready: Default::default(),
@@ -1139,11 +1143,13 @@ pub fn router(app: App) -> Router {
             .merge(model_tasks::routes())
             .merge(chat_roles::routes())
             .merge(model_tuning::routes())
+            .merge(local_reranker::routes())
             .merge(participation::routes())
             .merge(sources::routes())
             .merge(initiative::routes())
             .merge(threads::routes())
             .merge(visual_memory::routes())
+            .merge(dense_memory::routes())
             .merge(personality::routes())
             .merge(plugins::routes())
             .merge(reflection::routes())
@@ -1201,6 +1207,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("../web/appearance.css"),
+                )
+            }),
+        )
+        .route(
+            "/local-reranker.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/local-reranker.css"),
+                )
+            }),
+        )
+        .route(
+            "/local-reranker.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/local-reranker.js"),
                 )
             }),
         )
@@ -1291,6 +1315,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/memory-workspace.js"),
+                )
+            }),
+        )
+        .route(
+            "/dense-memory.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/dense-memory.css"),
+                )
+            }),
+        )
+        .route(
+            "/dense-memory.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/dense-memory.js"),
                 )
             }),
         )

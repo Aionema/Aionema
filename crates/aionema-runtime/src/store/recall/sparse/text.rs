@@ -123,7 +123,9 @@ impl Tokens {
 /// Keep lexical positions together for phrase checks. A separator prevents
 /// matches spanning title/body or two different account keys. Polarity tags
 /// are auxiliary and do not inflate document lengths or term frequencies.
-pub(super) fn document<'a>(fields: impl Iterator<Item = &'a String>) -> (String, usize) {
+pub(in crate::store::recall) fn document<'a>(
+    fields: impl Iterator<Item = &'a String>,
+) -> (String, usize) {
     let mut stream = String::from(" ");
     let mut length = 0;
     for field in fields {
@@ -151,7 +153,7 @@ pub(super) fn document<'a>(fields: impl Iterator<Item = &'a String>) -> (String,
 }
 
 #[derive(Default)]
-pub(super) struct Query {
+pub(in crate::store::recall) struct Query {
     pub terms: Vec<(String, bool)>,
     phrases: Vec<(String, bool)>,
 }
@@ -167,7 +169,7 @@ fn closing(c: char) -> Option<char> {
 }
 
 impl Query {
-    pub(super) fn parse(text: &str) -> Result<Self> {
+    pub(in crate::store::recall) fn parse(text: &str) -> Result<Self> {
         if text.len() > 65536 {
             return Err(StoreError::Budget("lexical query is too long"));
         }
@@ -239,7 +241,7 @@ impl Query {
             .join(" OR ")
     }
 
-    pub(super) fn admits(&self, stream: &str) -> bool {
+    pub(in crate::store::recall) fn admits(&self, stream: &str) -> bool {
         self.phrases
             .iter()
             .all(|(phrase, exclude)| stream.contains(phrase) != *exclude)

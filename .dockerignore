@@ -21,6 +21,8 @@
 !crates/aionema-gateway/web/turn-trace.css
 !crates/aionema-gateway/web/model-workspace.css
 !crates/aionema-gateway/web/memory-workspace.css
+!crates/aionema-gateway/web/dense-memory.css
+!crates/aionema-gateway/web/local-reranker.css
 !crates/aionema-gateway/web/chat-options.css
 !crates/aionema-gateway/web/workspace.css
 !crates/aionema-gateway/web/connections.css
@@ -28,6 +30,8 @@
 !crates/aionema-gateway/web/turn-trace.js
 !crates/aionema-gateway/web/model-workspace.js
 !crates/aionema-gateway/web/memory-workspace.js
+!crates/aionema-gateway/web/dense-memory.js
+!crates/aionema-gateway/web/local-reranker.js
 !crates/aionema-gateway/web/chat-options.js
 !crates/aionema-gateway/web/workspace.js
 !crates/aionema-gateway/web/connections.js

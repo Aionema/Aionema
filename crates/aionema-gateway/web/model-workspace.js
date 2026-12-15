@@ -52,6 +52,7 @@ window.modelWorkspace = (() => {
     return path[1] === "models" && pages.includes(path[2]) ? path[2] : "tasks";
   }
   function stop() {
+    window.localReranker.reset();
     session?.controller.abort();
     session = null;
     board.inert = board.hidden = true;
@@ -65,6 +66,7 @@ window.modelWorkspace = (() => {
     window.modelTasks.reset();
     window.modelTuning.reset();
     window.visualMemory.reset();
+    window.denseMemory.reset();
   }
   function message(text = "", error = false) {
     prompt.textContent = text;
@@ -85,6 +87,7 @@ window.modelWorkspace = (() => {
     if (store.view !== "models") return;
     const target = route();
     const previous = page;
+    window.denseMemory.reset();
     if (target !== previous || target !== "tasks") window.modelTasks.reset();
     if (target !== previous || target !== "memory") window.visualMemory.reset();
     if (target !== previous) {
@@ -117,12 +120,14 @@ window.modelWorkspace = (() => {
       );
       return;
     }
+    if (page === "memory") window.localReranker.render();
     if (page === "tasks") {
       window.modelTasks.render(intent.selection);
       personality.load();
     } else if (page === "compare") {
       renderModelComparison();
     } else if (page === "memory") {
+      window.denseMemory.render();
       window.visualMemory.render();
       personality.load();
     } else {

@@ -762,3 +762,85 @@ fn signed_onebot_recall_cancels_the_waiting_turn_before_a_picture_can_leave_agai
     });
     assert_eq!(sends, 0);
 }
+
+#[test]
+fn text_memory_sends_only_confirmed_sources_and_retires_changed_recipients() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = room(&h, "text-only", false);
+    let direct = room(&h, "text-only", true);
+    let models = Models::install(&h, &group);
+    let path = format!("/api/rooms/{group}/text-memory");
+    let other = format!("/api/rooms/{direct}/text-memory");
+    let initial = state(h.get(&path));
+    let payload = |view: &Value, change: Value| json!({"life":view["life"],"token":view["status"]["token"],"confirm":true,"change":change});
+    assert_eq!(initial["status"]["enabled"], false);
+    assert_eq!(initial["service"]["model"], "vectors");
+    h.send(&group, "old", "A bronze arch", None);
+    h.send(&direct, "private", "Unapproved direct message", None);
+    assert_eq!(models.counts().2, 0);
+    let enable = payload(&initial, json!({"action":"enable","daily_limit":20}));
+    let mut unconfirmed = enable.clone();
+    unconfirmed["confirm"] = json!(false);
+    assert_eq!(h.post(&path, unconfirmed).status(), 403);
+    assert_eq!(h.post(&other, enable.clone()).status(), 409);
+    let enabled = state(h.post(&path, enable));
+    assert_eq!(enabled["status"]["enabled"], true);
+    let preview = state(h.post(
+        &path,
+        payload(&enabled, json!({"action":"preview","limit":10})),
+    ));
+    let batch = &preview["status"]["preview"];
+    let count = batch["count"].as_u64().unwrap();
+    assert!(count > 0);
+    assert!(!preview.to_string().contains("bronze"));
+    assert_eq!(models.counts().2, 0);
+    let start = payload(
+        &enabled,
+        json!({"action":"start","limit":10,"receipt":batch["receipt"]}),
+    );
+    let running = state(h.post(&path, start.clone()));
+    assert_eq!(h.post(&path, start).status(), 409);
+    let step = json!({"life":enabled["life"],"token":running["status"]["token"],"confirm":true});
+    for _ in 0..count {
+        state(h.post(&format!("{path}/step"), step.clone()));
+    }
+    let published = state(h.get(&path));
+    assert_eq!(published["status"]["indexed"], count);
+    assert_eq!(published["status"]["used"], count);
+    assert!(
+        models
+            .calls
+            .lock()
+            .unwrap()
+            .texts
+            .iter()
+            .any(|s| s == "A bronze arch")
+    );
+    h.send(&direct, "denied", "Still not authorized", None);
+    assert_eq!(models.counts().2, count as usize);
+    h.send(&group, "fresh", "Another arch", None);
+    assert!(
+        models
+            .calls
+            .lock()
+            .unwrap()
+            .texts
+            .iter()
+            .any(|s| s == "Another arch")
+    );
+    assert!(
+        !models
+            .calls
+            .lock()
+            .unwrap()
+            .texts
+            .iter()
+            .any(|s| s.contains("direct message"))
+    );
+    models.register(&h, "vectors", "replacement-model");
+    let retired = state(h.get(&path));
+    assert_eq!(retired["status"]["enabled"], false);
+    assert_eq!(retired["status"]["indexed"], 0);
+    assert!(retired["status"]["used"].as_u64().unwrap() > count);
+}

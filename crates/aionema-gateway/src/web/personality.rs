@@ -329,7 +329,10 @@ pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Resul
         // A timer never re-submits a previous attachment to another service.
         return plugins::decide(app, db, id, version, planner, true);
     }
-    visual_memory::plan(app, db, scope, id, version, planner)
+    let query = dense_memory::query(app, db, scope, id);
+    db.with_memory_query(query, |db| {
+        visual_memory::plan(app, db, scope, id, version, planner)
+    })
 }
 
 #[cfg(feature = "ethos5m")]

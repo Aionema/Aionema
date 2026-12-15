@@ -36,7 +36,11 @@ pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()
     )?;
         sparse::prepare(tx)?;
     }
-    network::prepare(tx)?;
+    dense::prepare(tx)?;
+    rerank::prepare(tx)?;
+    if version <= 27 {
+        network::prepare(tx)?;
+    }
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM life)", [], |r| {
         r.get::<_, bool>(0)
     })? {
@@ -47,6 +51,8 @@ pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()
 }
 
 pub(in crate::store) fn clear(tx: &Transaction<'_>) -> Result<()> {
+    dense::clear(tx)?;
+    rerank::clear(tx)?;
     tx.execute_batch("DELETE FROM lm_views;")?;
     sparse::reset(tx)
 }
@@ -189,6 +195,24 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool)
         tx.execute(
             "UPDATE lm_views SET generation=?2 WHERE partition=?1",
             params![p, state.revision],
+        )?;
+    }
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM lm_dense_grants WHERE part=?1)",
+        [&p],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let current = docs
+            .values()
+            .filter(|d| d.recommendable(state))
+            .map(|d| d.record.clone())
+            .collect::<Vec<_>>();
+        dense::reconcile(
+            tx,
+            state,
+            &partition,
+            &current,
+            access.mode == access::Mode::Active && !state.is_shadow(),
         )?;
     }
     if !allowed {
