@@ -244,7 +244,7 @@ fn authorized(
     let session = db
         .editor_status(who, &scope, &WallClock)?
         .ok_or(HostError::Forbidden)?;
-    if who.expected_branch.as_deref() != Some(&session.branch) {
+    if session.mode != "experiment" || who.expected_branch.as_deref() != Some(&session.branch) {
         return Err(HostError::Forbidden);
     }
     let snapshot = db.snapshot()?;

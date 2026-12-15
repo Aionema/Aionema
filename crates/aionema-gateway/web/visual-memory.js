@@ -636,7 +636,7 @@ window.visualMemory = (() => {
   function viewing(s) {
     return s === library && dialog.open && !$("workspace").hidden &&
       s.life === $("life-id").textContent && s.room.id === store.room &&
-      s.revision === store.request && s.branch === store.research?.branch;
+      s.revision === store.request && s.branch === editorSession()?.branch;
   }
   function sameScope(a, b) {
     return a && b && a.platform === b.platform && a.account === b.account &&
@@ -762,7 +762,7 @@ window.visualMemory = (() => {
   }
   function expireLibrary() {
     clearLibrary();
-    status(uiText("研究分支已到期，请重新开启。", "The research branch expired. Open a new one to continue."));
+    status(uiText("编辑授权已到期，请重新打开。", "Editing access expired. Reopen to continue."));
     reload().catch((error) => status(uiError(error.message)));
   }
   async function search(s) {
@@ -834,11 +834,11 @@ window.visualMemory = (() => {
       }
       if (detail) {
         if (!items.length || data.item?.event !== selection.event || !inRoom(data.item)) {
-          s.note.textContent = uiText("这条消息暂无分支图文记录。", "This message has no branch visual record.");
+          s.note.textContent = uiText("这条消息暂无可编辑的图文记录。", "This message has no editable picture.");
           return;
         }
         s.editor = window.visualEdits.create(data, {
-          path: s.path, life: s.life, branch: s.branch, categories,
+          path: s.path, life: s.life, branch: s.branch, live: s.live, categories,
           renderPicture: (item) => picture(s, item, true),
           active: () => valid() && Date.now() < s.expiresAt,
           inRoom,
@@ -882,10 +882,11 @@ window.visualMemory = (() => {
     const room = store.rooms.find((entry) => entry.id === store.room);
     if (!room || $("workspace").hidden) return;
     clearLibrary();
-    const session = store.research;
+    const session = editorSession();
     if (session && Date.now() >= session.expires_at) return expireLibrary();
     const heading = el("header");
-    const name = el("h2", session ? uiText("研究分支 · 图文记忆", "Visual memory · Research branch") : title);
+    const name = el("h2", store.maintenance ? uiText("图文记忆检修","Edit visual memory") :
+      session ? uiText("研究分支 · 图文记忆", "Visual memory · Research branch") : title);
     name.id = "visual-title";
     const close = button("×", clearLibrary);
     close.setAttribute("aria-label", uiText("关闭", "Close"));
@@ -897,7 +898,7 @@ window.visualMemory = (() => {
     query.id = "visual-query";
     query.autocomplete = "off";
     query.spellcheck = false;
-    query.placeholder = session
+    query.placeholder = store.research
       ? uiText("搜索分支图文记录", "Search branch pictures")
       : uiText("搜索本会话的图文记录", "Search pictures in this chat");
     query.setAttribute("aria-label", query.placeholder);
@@ -930,7 +931,7 @@ window.visualMemory = (() => {
     dialog.append(heading, el("p", roomLabel(room), "small"), form, back, filter, reference, note, results);
     const s = {
       life: $("life-id").textContent, room, revision: store.request,
-      branch: session?.branch, expiresAt: session?.expires_at,
+      branch: session?.branch, live:!!store.maintenance, expiresAt: session?.expires_at,
       selection: eventId ? { kind: "event", event: eventId } : null,
       path: "/api/rooms/" + encodeURIComponent(room.id) + (session ? "/research" : ""),
       form, query, all, back, note, filter, reference, results,

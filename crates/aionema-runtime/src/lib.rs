@@ -243,6 +243,8 @@ impl Subject {
             reply_evidence: Vec::new(),
             picture_evidence: Vec::new(),
             outdated_picture: false,
+            catalog_inputs: vec![],
+            outdated_catalog: false,
             personality_version: if stage == Stage::Observed {
                 self.event(id)
                     .and_then(|event| self.observed_generation(event, at))
@@ -705,6 +707,14 @@ impl Subject {
         let mut evidence = context.evidence();
         let context_evidence_count = (!personality_sources.is_empty()).then_some(evidence.len());
         let reply_evidence = context.reply_evidence();
+        let catalog_inputs = context
+            .chat
+            .iter()
+            .flat_map(|chat| &chat.learned)
+            .chain(&context.consolidated)
+            .map(|item| item.id.clone())
+            .chain(context.fact.iter().map(|fact| format!("fact:{}", fact.key)))
+            .collect();
         if !personality_sources.is_empty() {
             let known: BTreeSet<_> = evidence.iter().cloned().collect();
             evidence.extend(
@@ -779,6 +789,7 @@ impl Subject {
             row.topic = topic;
             row.context_evidence_count = context_evidence_count;
             row.reply_evidence = reply_evidence;
+            row.catalog_inputs = catalog_inputs;
         }
         commitments
     }
@@ -790,7 +801,7 @@ impl Subject {
             .iter()
             .rev()
             .find(|row| row.event == *id && matches!(row.stage, Stage::Decision { .. }));
-        if decision.is_some_and(|row| row.outdated_picture) {
+        if decision.is_some_and(|row| row.outdated()) {
             return Some((Stage::EvidenceChanged, queued.evidence.clone()));
         }
         if !store::plugins::sources_valid(self, queued) {

@@ -691,4 +691,15 @@ pub struct Trace {
     /// The original transcript remains viewable after a correction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outdated_picture: bool,
+    /// Catalog entries actually offered to the decision after filtering.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) catalog_inputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) outdated_catalog: bool,
+}
+
+impl Trace {
+    pub(crate) fn outdated(&self) -> bool {
+        self.outdated_picture || self.outdated_catalog
+    }
 }

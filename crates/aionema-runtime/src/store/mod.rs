@@ -41,7 +41,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_VERSION: i64 = 24;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -627,6 +627,7 @@ impl Ledger {
             }
             state.subject.cancel_work(at);
             tx.execute("UPDATE research_sessions SET active=0 WHERE active=1", [])?;
+            tx.execute("DELETE FROM maintenance_sessions", [])?;
             tx.execute("UPDATE life SET holder=NULL, expires=NULL", [])?;
         }
         state.lifecycle = next;

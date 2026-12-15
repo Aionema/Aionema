@@ -483,3 +483,135 @@ fn catalog_and_picture_tickets_share_the_room_lock_and_cannot_be_interchanged() 
         p.before
     );
 }
+
+#[test]
+fn maintenance_picture_writes_are_live_audited_and_retire_old_vectors_and_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life.db");
+    let mut db = start(&path);
+    let sc = room("alpha");
+    let mut live = EditorIdentity {
+        operator: "owner".into(),
+        login: "live".into(),
+        expected_branch: None,
+    };
+    let status = db.enable_maintenance(&live, &sc, 5000, &NOW).unwrap();
+    live.expected_branch = Some(status.branch);
+    describe(&mut db, &sc, EVENT, "original");
+    describe(&mut db, &room("other"), "outside", "independent");
+    assert_eq!(db.editor_pictures(&live, &sc, "", &NOW).unwrap().len(), 1);
+    assert!(db.editor_picture(&live, &sc, "outside", &NOW).is_err());
+    assert!(db.claim_visual(KEY, &sc, EVENT, "embed", 20, &NOW).unwrap());
+    let corrected = save(&mut db, &live, 1, "reviewed");
+    assert_eq!(corrected.item, corrected.main);
+    assert_eq!(corrected.history.len(), 2);
+    assert_eq!(corrected.history[1].reason.as_deref(), Some("local reason"));
+    assert_eq!(corrected.history[1].operator.as_deref(), Some("owner"));
+    assert!(corrected.edits.is_empty());
+    assert_eq!(
+        db.lookup_picture(KEY, &sc, EVENT).unwrap(),
+        Some(corrected.item.clone())
+    );
+    assert_eq!(
+        db.editor_pictures(&live, &sc, "reviewed", &NOW)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        db.editor_pictures(&live, &sc, "violet", &NOW)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        db.record_embedding(KEY, &sc, EVENT, &[1., 0.], &NOW)
+            .is_err()
+    );
+    assert!(
+        db.edit_picture(&live, &sc, EVENT, 1, picture(), "stale", &NOW)
+            .is_err()
+    );
+    assert!(
+        db.prepare_picture_repair(&live, &sc, EVENT, 2, &NOW)
+            .is_err()
+    );
+    let copies:i64=db.connection.query_row(
+        "SELECT (SELECT count(*) FROM visual_branch_sources)+(SELECT count(*) FROM visual_drafts)
+        +(SELECT count(*) FROM research_branches)+(SELECT count(*) FROM checkpoints)",[],|r|r.get(0)).unwrap();
+    assert_eq!(copies, 0);
+    drop(db);
+    let mut db = Ledger::open(&path).unwrap();
+    assert_eq!(
+        db.lookup_picture(KEY, &sc, EVENT).unwrap(),
+        Some(corrected.item)
+    );
+    let branch = open(&mut db, "experiment");
+    save(&mut db, &branch, 2, "draft");
+    let lock = preview(&mut db, &branch, 3);
+    assert!(
+        db.edit_picture(&live, &sc, EVENT, 2, picture(), "locked", &NOW)
+            .is_err()
+    );
+    db.cancel_repair(&branch, &sc, &lock.token).unwrap();
+    save(&mut db, &live, 2, "published");
+    assert!(db.editor_status(&branch, &sc, &NOW).unwrap().is_none());
+    db.erase_evidence(lock.life_id, &sc, EVENT, &NOW).unwrap();
+    assert!(db.editor_picture(&live, &sc, EVENT, &NOW).is_err());
+    assert!(
+        db.lookup_picture(KEY, &room("other"), "outside")
+            .unwrap()
+            .is_some()
+    );
+    let remaining: i64 = db
+        .connection
+        .query_row(
+            "SELECT count(*) FROM visual_history WHERE event=?1",
+            [EVENT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn maintenance_picture_grants_do_not_cross_visual_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life.db"));
+    let sc = room("alpha");
+    let operator = EditorIdentity {
+        operator: "owner".into(),
+        login: "live".into(),
+        expected_branch: None,
+    };
+    let mut live = operator.clone();
+    live.expected_branch = Some(
+        db.enable_maintenance(&operator, &sc, 5000, &NOW)
+            .unwrap()
+            .branch,
+    );
+    describe(&mut db, &sc, EVENT, "original");
+    assert_eq!(
+        db.editor_picture(&live, &sc, EVENT, &NOW)
+            .unwrap()
+            .item
+            .version,
+        1
+    );
+    db.reset_visual(Some("next-generation"), &NOW).unwrap();
+    assert!(matches!(
+        db.editor_pictures(&live, &sc, "", &NOW),
+        Err(StoreError::Stale)
+    ));
+    assert!(matches!(
+        db.edit_picture(&live, &sc, EVENT, 1, corrected("stale"), "stale", &NOW),
+        Err(StoreError::Stale)
+    ));
+    assert!(db.editor_catalog(&live, &sc, &NOW).is_ok());
+    db.disable_editor(&live, Some(&sc)).unwrap();
+    live.expected_branch = Some(
+        db.enable_maintenance(&operator, &sc, 5000, &NOW)
+            .unwrap()
+            .branch,
+    );
+    assert!(db.editor_pictures(&live, &sc, "", &NOW).unwrap().is_empty());
+}

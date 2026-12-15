@@ -112,8 +112,9 @@ pub(in crate::store) fn freeze(
 }
 
 struct View {
-    branch: Branch,
-    spec: ResearchSpec,
+    experiment: Option<(Branch, ResearchSpec)>,
+    scope: Scope,
+    horizon: i64,
     generation: Option<String>,
 }
 
@@ -130,29 +131,50 @@ impl View {
                 "an explicit research branch is required",
             ));
         }
-        let (branch, spec) = editor::editor(tx, s, who, scope, at)?;
-        editor::check_repair_owner(tx, scope, &branch, at)?;
+        let (experiment, horizon) = if editor::maintenance::requested(who) {
+            editor::maintenance::authorize_picture(tx, s, who, scope, at)?;
+            (None, s.revision)
+        } else {
+            let (branch, spec) = editor::editor(tx, s, who, scope, at)?;
+            editor::check_repair_owner(tx, scope, &branch, at)?;
+            let checkpoint = spec.checkpoint;
+            (Some((branch, spec)), checkpoint)
+        };
         Ok(Self {
-            branch,
-            spec,
+            experiment,
+            scope: scope.clone(),
+            horizon,
             generation: generation(tx, s, scope)?,
         })
     }
 
+    fn branch(&self) -> Option<&Branch> {
+        self.experiment.as_ref().map(|(branch, _)| branch)
+    }
+
+    fn experiment(&self) -> Result<&(Branch, ResearchSpec)> {
+        self.experiment
+            .as_ref()
+            .ok_or(StoreError::Research("an experiment is required"))
+    }
+
     fn detail(&self, tx: &Transaction<'_>, s: &Snapshot, event: &str) -> Result<Detail> {
-        let scope = &self.spec.scope;
+        let scope = &self.scope;
         let mut stmt = tx.prepare(
             "SELECT v.event,v.digest,v.at,v.picture,v.revision,v.version
-             FROM visual_sources v JOIN visual_branch_sources b USING(event,revision,version,generation)
-             WHERE b.branch=?1 AND v.event=?2 AND v.scope=?3 AND v.generation=?4
+             FROM visual_sources v
+             WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM visual_branch_sources b
+                   WHERE b.branch=?1 AND b.event=v.event AND b.revision=v.revision
+                     AND b.version=v.version AND b.generation=v.generation))
+               AND v.event=?2 AND v.scope=?3 AND v.generation=?4
                AND v.picture IS NOT NULL AND v.revision<=?5",
         )?;
         let mut rows = stmt.query(params![
-            self.branch.id(),
+            self.branch().map(|b| b.id()),
             event,
             serde_json::to_string(scope)?,
             self.generation,
-            self.spec.checkpoint
+            self.horizon
         ])?;
         let row = rows.next()?.ok_or(StoreError::Stale)?;
         let main =
@@ -175,7 +197,10 @@ impl View {
             }
             history
         };
-        let edits = revisions(tx, event, Some(&self.branch))?;
+        let edits = match self.branch() {
+            Some(branch) => revisions(tx, event, Some(branch))?,
+            None => vec![],
+        };
         let mut item = main.clone();
         if let Some(last) = edits.last() {
             item.version = last.version;
@@ -218,8 +243,8 @@ fn revisions(tx: &Transaction<'_>, event: &str, branch: Option<&Branch>) -> Resu
 }
 
 impl Ledger {
-    /// Search only the latest local draft per source, with the same text and
-    /// uncertainty rules as daily lookup. Drafts never enter a model request.
+    /// Maintenance sees the current authorized rows. Experiments overlay
+    /// only their own drafts on the sources frozen at their checkpoint.
     pub fn editor_pictures(
         &mut self,
         who: &EditorIdentity,
@@ -232,18 +257,20 @@ impl Ledger {
             let mut stmt = tx.prepare(
                 "SELECT v.event,v.digest,v.at,coalesce(d.picture,v.picture),v.revision,
                         coalesce(d.version,v.version)
-                 FROM visual_sources v JOIN visual_branch_sources b USING(event,revision,version,generation)
+                 FROM visual_sources v
+                 LEFT JOIN visual_branch_sources b ON b.branch=?1 AND b.event=v.event
+                    AND b.revision=v.revision AND b.version=v.version AND b.generation=v.generation
                  LEFT JOIN visual_drafts d ON d.branch=b.branch AND d.event=b.event
                    AND d.version=(SELECT max(version) FROM visual_drafts
                                   WHERE branch=b.branch AND event=b.event)
-                 WHERE b.branch=?1 AND v.scope=?2 AND v.generation=?3
+                 WHERE (?1 IS NULL OR b.branch IS NOT NULL) AND v.scope=?2 AND v.generation=?3
                    AND v.picture IS NOT NULL AND v.revision<=?4 ORDER BY v.revision DESC",
             )?;
             let mut rows = stmt.query(params![
-                view.branch.id(),
+                view.branch().map(|b| b.id()),
                 serde_json::to_string(scope)?,
                 view.generation,
-                view.spec.checkpoint
+                view.horizon
             ])?;
             let needle = query.trim().to_lowercase();
             let sources = Sources::new(&s.subject);
@@ -278,7 +305,7 @@ impl Ledger {
         })
     }
 
-    /// Save a complete branch observation. The source message and attachment
+    /// Save a current correction or an experiment draft. The source message and attachment
     /// cannot be supplied or replaced by the operator.
     #[allow(clippy::too_many_arguments)]
     pub fn edit_picture(
@@ -302,7 +329,12 @@ impl Ledger {
                 "a valid picture and a reason of up to 512 UTF-8 bytes are required",
             ));
         }
-        self.change(clock, "picture_edit", |tx, s, at| {
+        let operation = if editor::maintenance::requested(who) {
+            "picture_repair"
+        } else {
+            "picture_edit"
+        };
+        self.change_in_room(clock, operation, scope, |tx, s, at| {
             let view = View::open(tx, s, who, scope, at)?;
             let mut detail = view.detail(tx, s, event)?;
             if detail.item.version != expected_version {
@@ -313,28 +345,35 @@ impl Ledger {
             }
             let version = expected_version.checked_add(1).ok_or(StoreError::Format)?;
             let reason = reason.trim();
+            let Some(branch) = view.branch() else {
+                let mut after = detail.main.clone();
+                after.version = version;
+                after.picture = picture;
+                repair::publish(tx, s, &view, &after, &who.operator, reason, at)?;
+                return Ok((view.detail(tx, s, event)?, true));
+            };
             tx.execute(
                 "INSERT INTO visual_drafts VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![
-                    view.branch.id(),
+                    branch.id(),
                     event,
                     i64::try_from(version).map_err(|_| StoreError::Format)?,
                     serde_json::to_string(&picture)?,
-                    view.spec.operator,
+                    who.operator.clone(),
                     reason,
                     at
                 ],
             )?;
             tx.execute(
                 "DELETE FROM scope_repairs WHERE branch=?1 AND item=?2",
-                params![view.branch.id(), format!("picture:{event}")],
+                params![branch.id(), format!("picture:{event}")],
             )?;
             detail.item.version = version;
             detail.item.picture = picture.clone();
             detail.edits.push(Revision {
                 version,
                 picture,
-                operator: Some(view.spec.operator),
+                operator: Some(who.operator.clone()),
                 reason: Some(reason.into()),
                 at,
             });

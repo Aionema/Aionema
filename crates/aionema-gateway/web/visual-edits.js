@@ -311,7 +311,7 @@ window.visualEdits = (() => {
       const edit = el("fieldset", undefined, "visual-edit-fields");
       const form = el("form", undefined, "visual-edit-section");
       form.autocomplete = "off";
-      const heading = el("h3", uiText("分支修订", "Edit branch record"));
+      const heading = el("h3", ctx.live ? uiText("检修图文记忆","Edit visual memory") : uiText("分支修订", "Edit branch record"));
       heading.tabIndex = -1;
       form.append(heading, edit);
       const description = textField(edit, fields.description, source.description, 4, true);
@@ -327,7 +327,7 @@ window.visualEdits = (() => {
       const tags = listField(edit, fields.tags, uiText("标签", "Tag"), uiText("添加标签", "Add tag"), source.tags, 12, 64);
       const uncertain = listField(edit, fields.uncertain, uiText("不确定项", "Uncertain detail"), uiText("添加不确定项", "Add uncertain detail"), source.uncertain, 8, 160);
       const reason = textField(edit, uiText("修订原因", "Reason for edit"), "", 2, true);
-      const save = el("button", uiText("保存到分支", "Save to branch"), "primary");
+      const save = el("button", ctx.live ? uiText("保存到长期记忆","Save to long-term memory") : uiText("保存到分支", "Save to branch"), "primary");
       save.type = "submit";
       const editNote = feedback();
       const refresh = button(uiText("放弃草稿并读取当前版本", "Discard draft and load current version"), ctx.refresh);
@@ -352,12 +352,12 @@ window.visualEdits = (() => {
             !validText(ocr.input, picture.ocr, 3072) || !tags.validate() || !uncertain.validate() ||
             !validText(reason.input, why, 512, true)) return;
         if (!dirty(picture)) return tell(editNote, uiText("请修改至少一个图文字段。", "Change at least one visual field."), true);
-        run(editNote, uiText("正在保存分支修订…", "Saving branch correction…"), async () => {
+        run(editNote, ctx.live ? uiText("正在保存图文记忆…","Saving visual memory…") : uiText("正在保存分支修订…", "Saving branch correction…"), async () => {
           const next = checkedData(await send("", "PATCH", { ...versioned(), picture, reason: why }));
           if (!active()) return;
           if (!matches(next.item)) throw new Error(uiText("图文来源已变化。", "The visual source changed."));
           detail = next;
-          render(uiText("分支版本已保存。", "Branch version saved."), question.value);
+          render(ctx.live ? uiText("图文记忆已更新。","Visual memory updated.") : uiText("分支版本已保存。", "Branch version saved."), question.value);
         }, (error) => { if (error.status === 409) refresh.hidden = false; });
       };
 
@@ -370,7 +370,7 @@ window.visualEdits = (() => {
       simulate.append(simulateButton);
       const simulateNote = feedback();
       const evidence = el("div", undefined, "visual-edit-evidence");
-      const simulateTitle = el("h3", uiText("分支证据", "Branch evidence"));
+      const simulateTitle = el("h3", ctx.live ? uiText("当前证据","Current evidence") : uiText("分支证据", "Branch evidence"));
       simulation.append(simulateTitle, simulate, simulateNote, evidence);
       question.addEventListener("input", () => {
         evidence.replaceChildren();
@@ -387,7 +387,7 @@ window.visualEdits = (() => {
           if (!active()) return;
           const pictures = (data.input.chat?.pictures || []).filter(ctx.inRoom);
           if (!pictures.length) {
-            return tell(simulateNote, uiText("此问题没有匹配的分支图片。", "No branch pictures match this question."));
+            return tell(simulateNote, ctx.live ? uiText("本会话没有匹配的图片。","No pictures match in this chat.") : uiText("此问题没有匹配的分支图片。", "No branch pictures match this question."));
           }
           if (!pictures.some((picture) => matches(picture) && picture.version === item.version)) {
             throw new Error(uiText("模拟证据版本已变化。", "The previewed evidence version changed."));
@@ -405,7 +405,7 @@ window.visualEdits = (() => {
         const mainVersion = main ? ` · v${main.version}` : "";
         body.append(audit(uiText("主线历史", "Mainline history") + mainVersion, history, categories));
       }
-      if (edits.length) {
+      if (edits.length && !ctx.live) {
         body.append(audit(uiText("分支历史", "Branch history"), edits, categories));
         const publish = el("section", undefined, "visual-edit-section");
         const publishNote = feedback();

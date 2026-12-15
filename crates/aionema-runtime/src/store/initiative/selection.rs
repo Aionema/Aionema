@@ -93,7 +93,7 @@ impl Snapshot {
         else {
             return None;
         };
-        if decision.outdated_picture
+        if decision.outdated()
             || (decision.topic.is_some() && !transcript.has_topic(anchor))
             || call.profile != profile.name
             || call.provider != profile.provider

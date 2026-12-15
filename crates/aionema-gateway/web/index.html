@@ -193,7 +193,7 @@
         <p id="status" class="feedback global" role="status" hidden></p>
         <div id="research-bar" class="research-bar" hidden>
           <div>
-            <strong>研究模式</strong><span id="experiment-name"></span>
+            <strong id="research-mode-label">研究模式</strong><span id="experiment-name"></span>
             <span id="ethos-fault" hidden>神经探针的本地模型未通过校验。</span>
           </div>
           <div>
@@ -249,6 +249,7 @@
                   <button id="chat-learning-settings" type="button" hidden>学习设置</button>
                   <button id="chat-participation-settings" type="button" aria-haspopup="dialog" hidden>聊天节奏</button>
                   <button id="chat-access" type="button" hidden>来源与用量</button>
+                  <button id="chat-maintenance" type="button" hidden>检修记忆</button>
                   <button id="life-branches-open" type="button" aria-haspopup="dialog" hidden>独立分支</button>
                 </div>
               </details>
@@ -330,7 +331,8 @@
               <button id="archive-review-open" type="button">旧档核实</button>
               <button id="social-open" type="button">知识与关系</button>
               <button id="reflect-open" type="button">反思作业</button
-              ><button id="research-start" type="button">开启研究模式</button>
+              ><button id="experiment-start" type="button" aria-haspopup="dialog">独立实验</button>
+              <button id="research-start" class="primary" type="button">开启研究模式</button>
             </div>
           </div>
           <div
@@ -744,7 +746,7 @@
       <section id="branch-home" hidden>
         <p>
           独立分支拥有新的
-          LifeId，可在本机持续聊天和学习。临时对照实验请使用「学习目录」里的研究模式。
+          LifeId，可在本机持续聊天和学习。临时对照请在「学习目录」中选择「独立实验」。
         </p>
         <div class="branch-row">
           <h3 id="branch-list-title" tabindex="-1">我的分支</h3>
@@ -1383,7 +1385,7 @@
       <form method="dialog" class="dialog-close">
         <button aria-label="取消开启">×</button>
       </form>
-      <h2>开启研究模式</h2>
+      <h2>独立实验</h2>
       <p class="hint">
         从当前会话建立检查点。修改先保存在实验分支，日常会话保留原版本。
       </p>

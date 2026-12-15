@@ -33,6 +33,7 @@ const store = {
   burstWaitMs: 0,
   request: 0,
   research: null,
+  maintenance: null,
   continuity: null,
   owner: false,
   dailyReady: false,
@@ -160,6 +161,12 @@ function lifeName() {
 }
 function lifeScope() {
   return lifeLabel() + uiText(" · 所有现有和未来会话", " · All current and future chats");
+}
+let editExpiry;
+function editorSession() { return store.maintenance || store.research; }
+function clearEditorSession() {
+  clearTimeout(editExpiry);
+  store.maintenance = store.research = null;
 }
 function canManageLife() {
   return store.dailyReady && store.lifecycle === "active" &&
@@ -438,7 +445,7 @@ function loginView() {
   store.request++;
   repair = null;
   resetComposer();
-  store.research = null;
+  clearEditorSession();
   if (store.continuity) store.view = "chat";
   store.continuity = null;
   store.messages = [];
@@ -511,11 +518,11 @@ async function request(path, method = "GET", body, signal) {
     headers: { "X-Aionema-Request": "console" },
   };
   if (
-    store.research &&
+    editorSession() &&
     path.includes("/research/") &&
     !path.endsWith("/research/start")
   ) {
-    opts.headers["X-Aionema-Branch"] = store.research.branch;
+    opts.headers["X-Aionema-Branch"] = editorSession().branch;
   }
   if (body instanceof Blob) {
     opts.headers["Content-Type"] = path.endsWith("/plugins/import")
@@ -803,10 +810,12 @@ async function reload(savedComposer = null) {
   const generation = ++store.request;
   const base = "/api/rooms/" + encodeURIComponent(room.id);
   if (store.continuity) {
-    store.research = null;
+    clearEditorSession();
     for (const id of [
       "research-bar",
       "research-start",
+      "experiment-start",
+      "chat-maintenance",
       "library-learning-settings",
       "intake-open",
       "reflect-open",
@@ -828,25 +837,37 @@ async function reload(savedComposer = null) {
     api(base + "/messages?after="),
     api(base + "/research"),
   ]);
-  const catalog = await api(
-    base + (mode.session ? "/research/catalog" : "/catalog"),
-  );
   if (generation !== store.request) return;
-  store.research = mode.session;
+  clearEditorSession();
+  if (mode.session?.mode === "maintenance") store.maintenance = mode.session;
+  else store.research = mode.session;
+  const catalog = await api(base + (mode.session ? "/research/catalog" : "/catalog"));
+  if (generation !== store.request) return;
   if (!acceptDialogue(dialogue)) return;
   $("research-bar").hidden = !mode.session;
-  $("ethos-open").hidden = !mode.session || store.ethosProbe !== "ready";
-  $("ethos-fault").hidden = !mode.session || store.ethosProbe !== "invalid";
-  $("research-start").hidden = !!mode.session;
-  $("chat-learning-settings").hidden = !!mode.session;
-  $("library-learning-settings").hidden = !!mode.session;
-  $("intake-open").hidden = !!mode.session;
-  $("archive-review-open").hidden = !!mode.session;
-  $("reflect-open").hidden = !!mode.session;
-  $("social-open").hidden = !!mode.session;
-  $("experiment-name").textContent = mode.session
-    ? mode.session.experiment + uiText(" · 检查点 ", " · Checkpoint ") + mode.session.checkpoint
-    : "";
+  $("ethos-open").hidden = !store.research || store.ethosProbe !== "ready";
+  $("ethos-fault").hidden = !store.research || store.ethosProbe !== "invalid";
+  $("research-mode-label").textContent = store.maintenance ? uiText("研究模式", "Research mode") : uiText("独立实验", "Isolated experiment");
+  $("probe-open").hidden = !store.research;
+  if (!store.research) $("intervention-open").hidden = true;
+  $("research-close").textContent = store.maintenance ? uiText("退出研究", "Exit research") : uiText("退出实验", "Exit experiment");
+  $("research-start").hidden = $("experiment-start").hidden = $("chat-maintenance").hidden =
+    !!mode.session || room.mode === "disabled" || store.lifecycle !== "active";
+  for (const id of ["chat-learning-settings","library-learning-settings","intake-open","archive-review-open","reflect-open","social-open"])
+    $(id).hidden = !!store.research;
+  $("experiment-name").textContent = store.maintenance
+    ? uiText(" · 保存即更新本会话的长期记忆", " · Saved edits update long-term memory in this chat")
+    : store.research ? store.research.experiment + uiText(" · 检查点 ", " · Checkpoint ") + store.research.checkpoint : "";
+  if (store.maintenance) {
+    const session = store.maintenance;
+    editExpiry = setTimeout(() => {
+      if (session !== store.maintenance) return;
+      $("detail-dialog").close();
+      clearEditorSession();
+      reload().then(() => status(uiText("检修授权已到期，请重新进入研究模式。","Editing access expired. Reopen research mode.")))
+        .catch(e=>status(e.message));
+    }, Math.max(0, session.expires_at-Date.now())+100);
+  }
   store.items = catalog.items;
   $("room-title").textContent = window.chatRail.label(room);
   $("library-room").textContent = roomLabel(room);
@@ -1063,7 +1084,7 @@ async function inspect(id) {
     const data = await api(
       "/api/rooms/" +
         encodeURIComponent(store.room) +
-        (store.research ? "/research/catalog/" : "/catalog/") +
+        (editorSession() ? "/research/catalog/" : "/catalog/") +
         encodeURIComponent(id),
     );
     if (
@@ -1079,7 +1100,8 @@ async function inspect(id) {
       el("h2", i.label),
       el("p", i.detail, "detail-text"),
     );
-    if (i.media) body.append(media(i.media, i.label, !!store.research));
+    if (i.media) body.append(media(i.media, i.label, !!editorSession()));
+    if (store.maintenance) addEditForm(body, i, data.edits || []);
     body.append(
       el(
         "p",
@@ -2698,7 +2720,7 @@ async function switchRoom(id) {
   window.chatRail.active();
   sessionStorage.setItem("aionema.room", id);
   store.request++;
-  store.research = null;
+  clearEditorSession();
   store.items = [];
   store.messages = [];
   resetComposer();
@@ -3449,9 +3471,24 @@ function interventionPanel({ active, matches, axes, formatSignal }) {
   };
   return { bind };
 }
-$("research-start").onclick = () => $("research-dialog").showModal();
+$("experiment-start").onclick = () => $("research-dialog").showModal();
+$("research-start").onclick = $("chat-maintenance").onclick = async () => {
+  const room = store.room;
+  if (!room || editorSession() || !canManageLife()) return;
+  $("research-start").disabled = $("chat-maintenance").disabled = true;
+  try {
+    await api(researchPath("/start"),"POST",{mode:"maintenance"});
+    if (room !== store.room) return;
+    await reload();
+    if (room === store.room) navigate("library");
+  } catch (error) {
+    status(error.message);
+  } finally {
+    $("research-start").disabled = $("chat-maintenance").disabled = false;
+  }
+};
 modal("research-form", "research-dialog", async (f) => {
-  await api(researchPath("/start"), "POST", { experiment: f.experiment });
+  await api(researchPath("/start"), "POST", { mode:"experiment", experiment: f.experiment });
   await reload();
   navigate("library");
 });
@@ -3520,7 +3557,10 @@ function inputField(form, name, label, value, textarea = false) {
   return node;
 }
 function addEditForm(body, item, edits) {
-  body.append(el("h3", uiText("编辑实验分支", "Edit research branch"), "detail-title"));
+  const session = editorSession();
+  const live = session?.mode === "maintenance";
+  const room = store.room;
+  body.append(el("h3", live ? uiText("检修记忆", "Edit memory") : uiText("编辑实验分支", "Edit research branch"), "detail-title"));
   const form = el("form", undefined, "fields");
   const label = inputField(form, "label", uiText("名称", "Name"), item.label);
   label.maxLength = 128;
@@ -3538,7 +3578,7 @@ function addEditForm(body, item, edits) {
     l.append(image);
     form.append(l);
   }
-  const save = el("button", uiText("保存到分支", "Save to branch"), "primary");
+  const save = el("button", live ? uiText("保存到长期记忆", "Save to long-term memory") : uiText("保存到分支", "Save to branch"), "primary");
   save.type = "submit";
   form.append(save);
   const feedback = el("p", "", "feedback");
@@ -3552,7 +3592,9 @@ function addEditForm(body, item, edits) {
       const file = image?.files[0];
       if (file && file.size > 2 * 1024 * 1024)
         throw Error(uiText("图片上限为 2 MiB。", "Images must be 2 MiB or smaller."));
-      await api(
+      const replacement = file ? await attachmentData(file) : null;
+      if (session !== editorSession() || room !== store.room || !$("detail-dialog").open) return;
+      const updated = await api(
         researchPath("/catalog/" + encodeURIComponent(item.id)),
         "PATCH",
         {
@@ -3560,11 +3602,20 @@ function addEditForm(body, item, edits) {
           label: label.value,
           detail: detail.value,
           reason: why.value,
-          image: file ? await attachmentData(file) : null,
+          image: replacement,
         },
       );
+      if (session !== editorSession() || room !== store.room) return;
+      const open = $("detail-dialog").open;
       await reload();
+      if (room !== store.room || !open || !$("detail-dialog").open) return;
       await inspect(item.id);
+      if (live && store.maintenance && room === store.room && $("detail-dialog").open) {
+        const saved=el("p",uiText("长期记忆已更新","Long-term memory updated")+" · v"+updated.item.version,"saved-memory");
+        saved.setAttribute("role","status");
+        $("detail-body").prepend(saved);
+        $("detail-dialog").scrollTop=0;
+      }
     } catch (err) {
       feedback.textContent = err.message;
     } finally {
@@ -3573,7 +3624,7 @@ function addEditForm(body, item, edits) {
   };
   body.append(form);
   if (edits.length) {
-    body.append(el("h3", uiText("分支修订", "Branch edits"), "detail-title"));
+    body.append(el("h3", live ? uiText("检修记录","Edit history") : uiText("分支修订", "Branch edits"), "detail-title"));
     for (const edit of [...edits].reverse())
       body.append(
         el(
@@ -3582,7 +3633,7 @@ function addEditForm(body, item, edits) {
           "evidence",
         ),
       );
-    body.append(button(uiText("预览主线修订", "Preview mainline changes"), () => prepareRepair(item.id)));
+    if (!live) body.append(button(uiText("预览主线修订", "Preview mainline changes"), () => prepareRepair(item.id)));
   }
 }
 let repair = null;

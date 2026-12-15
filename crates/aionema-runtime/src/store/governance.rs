@@ -45,6 +45,18 @@ fn dependencies(subject: &mut Subject, id: &str) -> (BTreeSet<String>, BTreeSet<
         }
         tainted.extend(roots.iter().cloned());
         for row in subject.trace() {
+            if row.stage == Stage::Observed
+                && row
+                    .evidence
+                    .iter()
+                    .skip(1)
+                    .any(|source| tainted.contains(source))
+                && subject
+                    .event(&row.event)
+                    .is_some_and(|e| matches!(e.kind, EventKind::ResearchRevision { .. }))
+            {
+                roots.insert(row.event.clone());
+            }
             if matches!(row.stage, Stage::Decision { .. })
                 && row.evidence.iter().any(|id| tainted.contains(id))
             {

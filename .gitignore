@@ -135,6 +135,8 @@
 !/docs/guides/deploy.zh-CN.md
 !/docs/guides/deploy-prompt.en.md
 !/docs/guides/deploy-prompt.zh-CN.md
+!/crates/aionema-gateway/tests/maintenance/
+!/crates/aionema-gateway/tests/maintenance/mod.rs
 !/crates/aionema-gateway/tests/platforms/
 !/crates/aionema-gateway/tests/platforms/mod.rs
 !/crates/aionema-gateway/tests/platforms/connections.rs

@@ -1243,6 +1243,7 @@ fn social_predictions_require_observed_modalities_and_confirmed_receipts() {
 
 #[cfg(feature = "ethos5m")]
 mod ethos;
+mod maintenance;
 mod model_tasks;
 mod plugins;
 mod visual;

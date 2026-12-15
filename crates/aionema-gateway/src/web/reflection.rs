@@ -25,7 +25,10 @@ struct New {
     max_passages: Option<usize>,
 }
 fn daily(db: &mut Ledger, who: &EditorIdentity, scope: &Scope) -> Result<(), HostError> {
-    if db.editor_status(who, scope, &WallClock)?.is_some() {
+    if db
+        .editor_status(who, scope, &WallClock)?
+        .is_some_and(|session| session.mode == "experiment")
+    {
         return Err(HostError::Bad("关闭研究分支后再调度日常反思任务"));
     }
     Ok(())

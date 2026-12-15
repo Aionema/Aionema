@@ -3,6 +3,7 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["请选择实时检修，或为独立实验填写名称。", "Choose live editing or enter a name for an isolated experiment."],
     ["上传超时，请重新选择 ZIP 文件。", "Upload timed out. Select the ZIP again."],
     ["首次导入的 ZIP 文件上限为 4 GiB。", "Select a ZIP no larger than 4 GiB."],
     ["无法读取 ZIP 文件。", "Could not read the backup ZIP."],
@@ -193,6 +194,8 @@
   ]);
 
   const chinese = new Map([
+    ["a current maintenance session is required", "检修授权已到期，请重新进入研究模式。"],
+    ["invalid maintenance authorization", "当前账号或会话无法开启检修，请核对来源权限。"],
     ["invalid or oversized backup ZIP directory", "请使用完整的 MaiBot ZIP 备份，最多 100,000 个文件。"],
     ["backup upload exceeds 4 GiB", "首次导入的 ZIP 文件上限为 4 GiB。"],
     ["SQLite source exceeds adapter row limit", "备份数据行过多，请选择较小的备份。"],

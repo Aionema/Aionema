@@ -112,7 +112,7 @@ pub(super) fn retire(tx: &Transaction<'_>, state: &mut Snapshot) -> Result<()> {
             continue;
         }
         if attempted.contains(row.event.as_str())
-            && !row.outdated_picture
+            && !row.outdated()
             && !row.evidence.iter().any(|id| revoked.contains(id.as_str()))
         {
             continue;

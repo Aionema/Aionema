@@ -559,6 +559,7 @@ fn quiescent(db: &Connection) -> Result<bool> {
         OR EXISTS(SELECT 1 FROM image_access)
         OR EXISTS(SELECT 1 FROM image_embeddings)
         OR EXISTS(SELECT 1 FROM console_source_owners)
+        OR EXISTS(SELECT 1 FROM maintenance_sessions)
         OR EXISTS(SELECT 1 FROM research_sessions) OR EXISTS(SELECT 1 FROM revoked_editor_logins)
         OR EXISTS(SELECT 1 FROM model_reviews)
         OR EXISTS(SELECT 1 FROM platform_media) OR EXISTS(SELECT 1 FROM reflections WHERE phase<>'completed' OR ticket IS NOT NULL)

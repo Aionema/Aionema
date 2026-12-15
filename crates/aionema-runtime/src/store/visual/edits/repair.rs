@@ -31,11 +31,12 @@ impl Ledger {
             let view = View::open(tx, s, who, scope, at)?;
             let detail = view.detail(tx, s, event)?;
             let after = detail.candidate(expected_version)?;
+            let (branch, spec) = view.experiment()?;
             let (token, expires_at) = editor::reserve_repair(
                 tx,
                 s,
-                &view.branch,
-                &view.spec,
+                branch,
+                spec,
                 &format!("picture:{event}"),
                 expected_version,
                 at,
@@ -66,10 +67,11 @@ impl Ledger {
             if s.birth().life_id != confirm_life {
                 return Err(StoreError::Stale);
             }
+            let (branch, spec) = view.experiment()?;
             let version = editor::repair_version(
                 tx,
                 s,
-                &view.branch,
+                branch,
                 scope,
                 &format!("picture:{event}"),
                 token,
@@ -78,48 +80,73 @@ impl Ledger {
             let detail = view.detail(tx, s, event)?;
             let after = detail.candidate(version)?;
             let draft = detail.edits.last().ok_or(StoreError::Stale)?;
-            let picture = serde_json::to_string(&after.picture)?;
-            let next = i64::try_from(after.version).map_err(|_| StoreError::Format)?;
-            if detail.main.version == 1 {
-                tx.execute(
-                    "INSERT INTO visual_history(event,version,picture,at)
-                     SELECT event,version,picture,at FROM visual_sources WHERE event=?1",
-                    [event],
-                )?;
-            }
-            let updated = tx.execute(
-                "UPDATE visual_sources SET picture=?1,version=?2,embedding=NULL
-                 WHERE event=?3 AND revision=?4 AND version=?5 AND generation=?6",
-                params![
-                    picture,
-                    next,
-                    event,
-                    after.source_revision,
-                    detail.main.version as i64,
-                    view.generation
-                ],
+            publish(
+                tx,
+                s,
+                &view,
+                &after,
+                &spec.operator,
+                draft.reason.as_deref().ok_or(StoreError::Format)?,
+                at,
             )?;
-            if updated != 1 {
-                return Err(StoreError::Stale);
-            }
-            tx.execute(
-                "INSERT INTO visual_history VALUES(?1,?2,?3,?4,?5,?6)",
-                params![event, next, picture, view.spec.operator, draft.reason, at],
-            )?;
-            // A late text embedding cannot complete against the new wording.
-            // Independent image vectors still describe the unchanged original.
-            tx.execute(
-                "DELETE FROM visual_calls WHERE event=?1 AND kind='embed'",
-                [event],
-            )?;
-            tx.execute(
-                "DELETE FROM research_sessions WHERE id IN (
-                    SELECT b.session FROM research_branches b JOIN visual_branch_sources f
-                    ON f.branch=b.id WHERE f.event=?1)",
-                [event],
-            )?;
-            invalidate_picture_outputs(tx, s, scope, event)?;
             Ok((after, true))
         })
     }
+}
+
+/// Publish exactly one version and invalidate stale text indexes and dependent answers.
+pub(super) fn publish(
+    tx: &Transaction<'_>,
+    s: &mut Snapshot,
+    view: &View,
+    after: &VisualItem,
+    operator: &str,
+    reason: &str,
+    at: i64,
+) -> Result<()> {
+    let scope = &view.scope;
+    let event = after.event.as_str();
+    let previous = after.version.checked_sub(1).ok_or(StoreError::Format)?;
+    let picture = serde_json::to_string(&after.picture)?;
+    let next = i64::try_from(after.version).map_err(|_| StoreError::Format)?;
+    if previous == 1 {
+        tx.execute(
+            "INSERT INTO visual_history(event,version,picture,at)
+                     SELECT event,version,picture,at FROM visual_sources WHERE event=?1",
+            [event],
+        )?;
+    }
+    let updated = tx.execute(
+        "UPDATE visual_sources SET picture=?1,version=?2,embedding=NULL
+                 WHERE event=?3 AND revision=?4 AND version=?5 AND generation=?6",
+        params![
+            picture,
+            next,
+            event,
+            after.source_revision,
+            previous as i64,
+            view.generation
+        ],
+    )?;
+    if updated != 1 {
+        return Err(StoreError::Stale);
+    }
+    tx.execute(
+        "INSERT INTO visual_history VALUES(?1,?2,?3,?4,?5,?6)",
+        params![event, next, picture, operator, reason, at],
+    )?;
+    // A late text embedding cannot complete against the new wording.
+    // Independent image vectors still describe the unchanged original.
+    tx.execute(
+        "DELETE FROM visual_calls WHERE event=?1 AND kind='embed'",
+        [event],
+    )?;
+    tx.execute(
+        "DELETE FROM research_sessions WHERE id IN (
+                    SELECT b.session FROM research_branches b JOIN visual_branch_sources f
+                    ON f.branch=b.id WHERE f.event=?1)",
+        [event],
+    )?;
+    invalidate_picture_outputs(tx, s, scope, event)?;
+    Ok(())
 }

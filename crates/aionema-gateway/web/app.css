@@ -3620,3 +3620,11 @@ dialog::backdrop {
 #birth-limits summary {cursor:pointer;color:var(--action);font-weight:550}
 #birth-cancel {min-height:44px}
 #birth-summary .feedback {color:var(--notice-ink);padding:10px 12px;border-radius:8px;background:var(--notice)}
+
+.saved-memory {
+  color:var(--action);background:var(--pale);font-weight:600;
+  padding:10px 12px;border-radius:8px;
+}
+#research-mode-label {margin-inline-end:6px}
+#research-bar:has(#probe-open[hidden]) {background:var(--pale);color:var(--ink);border-color:var(--line)}
+#research-bar:has(#probe-open[hidden]) #experiment-name {color:var(--action)}

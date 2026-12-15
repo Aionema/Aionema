@@ -17,8 +17,17 @@ async fn session(
     .await
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    Maintenance,
+    Experiment,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Start {
-    experiment: String,
+    mode: Option<Mode>,
+    experiment: Option<String>,
 }
 async fn start(
     State(app): State<App>,
@@ -26,8 +35,25 @@ async fn start(
     Route(room): Route<String>,
     Json(x): Json<Start>,
 ) -> Result<Json<Value>, HostError> {
-    blocking(move||{let mut db=app.ledger()?;let scope=resolve(&db,&room)?;
-        Ok(Json(json!({"session":db.enable_editor(&who,&scope,&x.experiment,config::now()+1_800_000,&WallClock)?}))) }).await
+    blocking(move || {
+        let mut db = app.ledger()?;
+        let scope = resolve(&db, &room)?;
+        app.settings()?.with_login(&who, |_| {
+            let until = config::now() + 1_800_000;
+            let session = match (x.mode, x.experiment) {
+                (None | Some(Mode::Maintenance), None) => {
+                    db.enable_maintenance(&who, &scope, until, &WallClock)?
+                }
+                // Named requests from older clients must continue to save drafts.
+                (None | Some(Mode::Experiment), Some(name)) => {
+                    db.enable_editor(&who, &scope, &name, until, &WallClock)?
+                }
+                _ => return Err(HostError::Bad("请选择实时检修，或为独立实验填写名称。")),
+            };
+            Ok(Json(json!({"session":session})))
+        })
+    })
+    .await
 }
 async fn close(
     State(app): State<App>,
@@ -93,9 +119,11 @@ async fn edit(
             reason: x.reason,
             image: decode(x.image)?,
         };
-        Ok(Json(json!(
-            db.edit_catalog(&who, &scope, &id, edit, &WallClock)?
-        )))
+        app.settings()?.with_login(&who, |_| {
+            Ok(Json(json!(
+                db.edit_catalog(&who, &scope, &id, edit, &WallClock)?
+            )))
+        })
     })
     .await
 }

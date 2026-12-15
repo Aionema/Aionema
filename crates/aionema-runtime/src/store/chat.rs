@@ -83,35 +83,14 @@ pub(super) fn retire_media(tx: &Transaction<'_>, state: &Snapshot, id: &str) -> 
     let Some(event) = state.event(id) else {
         return Ok(());
     };
-    let EventKind::Message {
-        media: Some(media), ..
-    } = &event.kind
-    else {
-        return Ok(());
-    };
-    let used = state.subject.events.values().any(|other| {
-        other.scope == event.scope
-            && other.id != id
-            && matches!(&other.kind,EventKind::Message{media:Some(m),..} if m.digest==media.digest)
-            && !state.subject.withdrawn(&other.id)
-    });
-    let inherited = state
-        .subject
-        .library
-        .all(&event.scope)
-        .into_iter()
-        .any(|v| {
-            v.basis == aionema_memory::learning::Basis::Inherited
-                && v.media.as_ref().is_some_and(|m| m.digest == media.digest)
-        });
-    let output = state
-        .subject
-        .output_images()
-        .any(|(scope, m)| scope == &event.scope && m.digest == media.digest);
-    if !used && !inherited && !output {
-        tx.execute(
-            "DELETE FROM chat_media WHERE scope=?1 AND digest=?2",
-            params![serde_json::to_string(&event.scope)?, media.digest],
+    if matches!(event.kind, EventKind::Message { media: Some(_), .. }) {
+        // A sticker may have several operator-supplied replacements. Recheck
+        // every retained media reference in this scope after the withdrawal.
+        governance::purge_unreferenced_media(
+            tx,
+            state,
+            &event.scope,
+            &serde_json::to_string(&event.scope)?,
         )?;
     }
     Ok(())

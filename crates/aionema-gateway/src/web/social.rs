@@ -63,7 +63,10 @@ async fn predict(
     blocking(move || {
         let mut db = app.ledger()?;
         let scope = resolve(&db, &room)?;
-        if db.editor_status(&who, &scope, &WallClock)?.is_some() {
+        if db
+            .editor_status(&who, &scope, &WallClock)?
+            .is_some_and(|session| session.mode == "experiment")
+        {
             return Err(HostError::Bad("关闭研究分支后再预测日常会话"));
         }
         let id = db.predict_next(&scope, &x.source, config::now() + 3_600_000, &WallClock)?;

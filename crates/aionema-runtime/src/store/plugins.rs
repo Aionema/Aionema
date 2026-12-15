@@ -660,6 +660,7 @@ pub(super) fn retire(
             | "knowledge_revocation"
             | "catalog_repair"
             | "picture_edit"
+            | "picture_repair"
     ) {
         return Ok(());
     }

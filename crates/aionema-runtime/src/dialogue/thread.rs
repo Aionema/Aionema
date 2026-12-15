@@ -151,7 +151,7 @@ impl<'a> Transcript<'a> {
                             || choice
                                 .message()
                                 .is_none_or(|t| !aionema_memory::knowledge::confidential(t)))
-                        && !row.outdated_picture
+                        && !row.outdated()
                         && !shared.contains(id)
                         && row
                             .picture_evidence
@@ -246,7 +246,7 @@ impl<'a> Transcript<'a> {
         let Some((topic, offered)) = row.topic.as_ref().zip(row.offered_topics.as_ref()) else {
             return;
         };
-        if row.outdated_picture
+        if row.outdated()
             || self.lines[index].parent.is_some()
             || self.lines[index].partial
             || !offered.well_formed()

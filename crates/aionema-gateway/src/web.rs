@@ -800,7 +800,10 @@ async fn send(
             return Err(HostError::Forbidden);
         }
         drop(state);
-        if ledger.editor_status(&who, &scope, &WallClock)?.is_some() {
+        if ledger
+            .editor_status(&who, &scope, &WallClock)?
+            .is_some_and(|session| session.mode == "experiment")
+        {
             return Err(HostError::Bad("关闭研究会话后才能向日常主线发送消息"));
         }
         if scope.platform != "console" {

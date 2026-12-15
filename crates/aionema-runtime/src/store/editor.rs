@@ -1,6 +1,8 @@
 //! Operator-bound edits. Daily reads, branch revisions and explicit
 //! mainline repairs have distinct entry points and transaction boundaries.
 
+pub(super) mod maintenance;
+
 use super::study::{AssemblyEntry, Branch, Object, ResearchSpec, StudyInput};
 use super::*;
 use crate::{EventKind, Learned, LearnedKind, MediaRef, Stage};
@@ -125,6 +127,9 @@ pub struct EditorIdentity {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct EditorStatus {
+    pub mode: &'static str,
+    // Existing clients carry this opaque token in X-Aionema-Branch.
+    // Only experiments have an actual branch and frozen checkpoint.
     pub experiment: String,
     pub branch: String,
     pub checkpoint: i64,
@@ -200,6 +205,7 @@ pub(super) fn editor(
 }
 fn status(branch: &Branch, spec: &ResearchSpec) -> EditorStatus {
     EditorStatus {
+        mode: "experiment",
         branch: branch.0.clone(),
         experiment: spec.experiment.clone(),
         checkpoint: spec.checkpoint,
@@ -320,6 +326,13 @@ impl Ledger {
                 return Err(denied("invalid research authorization"));
             }
             check_login(tx, who)?;
+            if who.expected_branch.is_some()
+                || maintenance::status(tx, state, who, scope, at)?.is_some()
+            {
+                return Err(denied(
+                    "close the open editor before starting an experiment",
+                ));
+            }
             if let Some(b) = binding(tx, who, scope)? {
                 match study::branch_spec(tx, &b, state, at) {
                     Ok((spec, _)) if spec.experiment == experiment => {
@@ -338,6 +351,12 @@ impl Ledger {
                 }
             }
             writable(tx, scope, at)?;
+            // A previous maintenance handle may have expired. It must not
+            // remain usable to close the new experiment from a stale tab.
+            tx.execute(
+                "DELETE FROM maintenance_sessions WHERE login=?1 AND operator=?2 AND scope=?3",
+                params![who.login, who.operator, serde_json::to_string(scope)?],
+            )?;
             let items = state.catalog(scope);
             let frozen = Self::checkpoint_tx(tx)?;
             let spec = ResearchSpec {
@@ -392,6 +411,9 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<Option<EditorStatus>> {
         self.change(clock, "editor_status", |tx, state, at| {
+            if let Some(session) = maintenance::status(tx, state, who, scope, at)? {
+                return Ok((Some(session), false));
+            }
             let Some(b) = binding(tx, who, scope)? else {
                 return Ok((None, false));
             };
@@ -418,11 +440,29 @@ impl Ledger {
                 [&who.login],
             )?;
         } else if let Some(expected) = &who.expected_branch {
-            if binding(&tx, who, scope.unwrap())?.is_none_or(|b| b.id() != expected) {
-                return Err(denied("research branch changed"));
+            let scope = scope.expect("scope checked above");
+            let current = if maintenance::requested(who) {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM maintenance_sessions
+                    WHERE login=?1 AND scope=?2 AND operator=?3 AND token=?4)",
+                    params![
+                        who.login,
+                        serde_json::to_string(scope)?,
+                        who.operator,
+                        expected
+                    ],
+                    |r| r.get(0),
+                )?
+            } else {
+                binding(&tx, who, scope)?.is_some_and(|b| b.id() == expected)
+            };
+            if !current {
+                return Err(denied("editor session changed"));
             }
         }
         let key = scope.map(serde_json::to_string).transpose()?;
+        tx.execute("DELETE FROM maintenance_sessions WHERE login=?1 AND operator=?2 AND (?3 IS NULL OR scope=?3)",
+            params![who.login,who.operator,key])?;
         tx.execute("UPDATE research_sessions SET active=0 WHERE id IN (SELECT b.session FROM research_branches b
             JOIN catalog_bindings c ON c.branch=b.id WHERE c.login=?1 AND c.operator=?2 AND (?3 IS NULL OR c.scope=?3))",params![who.login,who.operator,key])?;
         tx.execute(
@@ -436,10 +476,15 @@ impl Ledger {
     }
 
     pub fn revoke_research_operator(&mut self, name: &str) -> Result<()> {
-        self.connection.execute(
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM maintenance_sessions WHERE operator=?1", [name])?;
+        tx.execute(
             "UPDATE research_sessions SET active=0 WHERE json_extract(spec,'$.operator')=?1",
             [name],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -450,6 +495,9 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<Vec<Learned>> {
         self.change(clock, "editor_catalog", |tx, s, at| {
+            if maintenance::read(tx, s, who, scope, at)? {
+                return Ok((s.catalog(scope), false));
+            }
             let (b, spec) = editor(tx, s, who, scope, at)?;
             let mut rows = study::load_checkpoint(tx, spec.checkpoint)?.catalog(scope);
             let mut changes = overlays(tx, &b)?;
@@ -471,6 +519,9 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<serde_json::Value> {
         self.change(clock,"editor_detail",|tx,s,at|{
+            if maintenance::read(tx,s,who,scope,at)? {
+                return Ok((maintenance::detail(s,scope,id)?,false));
+            }
             let (b,spec)=editor(tx,s,who,scope,at)?;require_item(&spec,id)?;
             let frozen=study::load_checkpoint(tx,spec.checkpoint)?;
             let mut history=frozen.item_history(scope,id);let changes=revisions(tx,&b,id)?;
@@ -501,9 +552,23 @@ impl Ledger {
                 "a bounded label, value and edit reason are required",
             ));
         }
-        self.change(clock, "editor_edit", |tx, s, at| {
-            let (b, spec) = editor(tx, s, who, scope, at)?;
-            let (mut item, base_version) = branch_item(tx, &b, &spec, id)?;
+        let live = maintenance::requested(who);
+        let operation = if live {
+            "catalog_repair"
+        } else {
+            "editor_edit"
+        };
+        self.change_in_room(clock, operation, scope, |tx, s, at| {
+            let (branch, mut item, base_version) = if live {
+                maintenance::authorize(tx, s, who, scope, at)?;
+                let item = s.item_history(scope, id).pop().ok_or(StoreError::Stale)?;
+                let version = item.version;
+                (None, item, version)
+            } else {
+                let (b, spec) = editor(tx, s, who, scope, at)?;
+                let (item, base_version) = branch_item(tx, &b, &spec, id)?;
+                (Some(b), item, base_version)
+            };
             if item.version != edit.expected_version {
                 return Err(StoreError::Stale);
             }
@@ -514,22 +579,30 @@ impl Ledger {
                 if item.kind != LearnedKind::Sticker {
                     return Err(denied("only stickers accept image replacements"));
                 }
-                tx.execute(
-                    "INSERT OR IGNORE INTO research_media VALUES(?1,?2,?3,?4)",
-                    params![b.id(), m.digest, m.mime, bytes],
-                )?;
+                if let Some(b) = &branch {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO research_media VALUES(?1,?2,?3,?4)",
+                        params![b.id(), m.digest, m.mime, bytes],
+                    )?;
+                } else {
+                    chat::store_media(tx, s, scope, m, bytes)?;
+                }
                 item.media = Some(m.clone());
             }
             item.label = edit.label.trim().into();
             item.detail = edit.detail.trim().into();
             item.basis = Basis::ResearchEdit;
             item.at = at;
-            item.version += 1;
-            let rev = Revision {
+            item.version = item.version.checked_add(1).ok_or(StoreError::Format)?;
+            let mut rev = Revision {
                 item,
                 base_version,
-                operator: spec.operator,
+                operator: who.operator.clone(),
                 reason: edit.reason,
+            };
+            let Some(b) = branch else {
+                rev.item = publish_catalog(tx, s, &rev, "maintenance", at)?;
+                return Ok((rev, true));
             };
             tx.execute(
                 "INSERT INTO research_edits VALUES(?1,?2,?3,?4)",
@@ -556,6 +629,23 @@ impl Ledger {
         clock: &impl Clock,
     ) -> Result<Option<(String, Vec<u8>)>> {
         self.change(clock, "editor_media", |tx, s, at| {
+            if maintenance::read(tx, s, who, scope, at)? {
+                let visible = s
+                    .catalog(scope)
+                    .iter()
+                    .any(|v| v.media.as_ref().is_some_and(|m| m.digest == digest));
+                if !visible {
+                    return Ok((None, false));
+                }
+                let value = tx
+                    .query_row(
+                        "SELECT mime,data FROM chat_media WHERE scope=?1 AND digest=?2",
+                        params![serde_json::to_string(scope)?, digest],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                return Ok((value, false));
+            }
             let (b, spec) = editor(tx, s, who, scope, at)?;
             let overlay = overlays(tx, &b)?;
             let original = study::load_checkpoint(tx, spec.checkpoint)?.catalog(scope);
@@ -674,31 +764,106 @@ impl Ledger {
             let rev=revisions(tx,&b,id)?.pop().ok_or(StoreError::Stale)?;
             let before=s.item_history(scope,id).pop().ok_or(StoreError::Stale)?;
             if s.birth().life_id!=confirm_life || version!=rev.item.version || before.version!=rev.base_version {return Err(StoreError::Stale);}
-            let eid=format!("research/{}",Uuid::new_v4());
-            let record=crate::Event{version:crate::EVENT_VERSION,id:eid.clone(),scope:scope.clone(),speaker:who.operator.clone(),platform_time:Some(at),text:rev.reason,
-                kind:EventKind::ResearchRevision{item:id.into(),experiment:spec.experiment,previous_version:before.version}};
-            if let Some(key)=id.strip_prefix("fact:"){
-                let old=s.memory().current(scope,key).cloned().ok_or(StoreError::Stale)?;
-                s.subject.memory.record(Fact{event:eid.clone(),value:rev.item.detail.clone(),recorded_at:at,source:SourceKind::ResearchEdit,..old.clone()},
-                    Some(&old.event)).map_err(Error::Memory)?;
-                s.subject.character.withdraw(scope,&old.event);s.subject.motivation.withdraw(scope,&old.event);
-                study::invalidate(tx,&old.event)?;
-            }else{
-                if let Some(MediaRef{digest,mime,bytes})=&rev.item.media {
-                    let inserted=tx.execute("INSERT OR IGNORE INTO chat_media SELECT ?1,digest,mime,data FROM research_media WHERE branch=?2 AND digest=?3 AND mime=?4",
-                        params![scoped,b.0,digest,mime])?;
-                    if inserted>0 {if let Some(a)=&mut s.attention{a.charge_bytes(scope,*bytes)?;}}
-                }
-                s.subject.library.repair(rev.item.clone(),rev.base_version,&eid,at).map_err(denied)?;
+            if let Some(MediaRef{digest,mime,bytes})=&rev.item.media {
+                let inserted=tx.execute("INSERT OR IGNORE INTO chat_media SELECT ?1,digest,mime,data FROM research_media WHERE branch=?2 AND digest=?3 AND mime=?4",
+                    params![scoped,b.0,digest,mime])?;
+                if inserted>0 {if let Some(a)=&mut s.attention{a.charge_bytes(scope,*bytes)?;}}
             }
-            s.subject.events.insert(eid.clone(),record);s.subject.log(at,&eid,Stage::Observed,vec![eid.clone()]);
-            s.subject.extracts.retain(|entry| entry.scope != *scope || !entry.sources.iter().any(|v| v.item == id));
-            reflection::invalidate_item(tx,scope,id)?;
-            // Drop views derived from the replaced object, including previews and queued edits.
-            tx.execute("DELETE FROM research_sessions WHERE json_extract(spec,'$.scope')=json(?1) AND EXISTS
-                (SELECT 1 FROM json_each(research_sessions.spec,'$.objects') x WHERE json_extract(x.value,'$.catalog')=?2)",params![scoped,id])?;
-            let item=s.item_history(scope,id).pop().ok_or(StoreError::Stale)?;
-            Ok((item,true))
+            Ok((publish_catalog(tx,s,&rev,&spec.experiment,at)?,true))
         })
     }
+}
+
+/// Apply a validated live edit or a confirmed experiment through the same
+/// evidence, indexing and invalidation path. The caller owns the transaction.
+fn publish_catalog(
+    tx: &Transaction<'_>,
+    s: &mut Snapshot,
+    rev: &Revision,
+    experiment: &str,
+    at: i64,
+) -> Result<Learned> {
+    let scope = &rev.item.scope;
+    let id = rev.item.id.as_str();
+    let scoped = serde_json::to_string(scope)?;
+    let eid = format!("research/{}", Uuid::new_v4());
+    let record = crate::Event {
+        version: crate::EVENT_VERSION,
+        id: eid.clone(),
+        scope: scope.clone(),
+        speaker: rev.operator.clone(),
+        platform_time: Some(at),
+        text: rev.reason.clone(),
+        kind: EventKind::ResearchRevision {
+            item: id.into(),
+            experiment: experiment.into(),
+            previous_version: rev.base_version,
+        },
+    };
+    if let Some(key) = id.strip_prefix("fact:") {
+        let old = s
+            .memory()
+            .current(scope, key)
+            .cloned()
+            .ok_or(StoreError::Stale)?;
+        if old.version != rev.base_version {
+            return Err(StoreError::Stale);
+        }
+        s.subject
+            .memory
+            .record(
+                Fact {
+                    event: eid.clone(),
+                    value: rev.item.detail.clone(),
+                    recorded_at: at,
+                    source: SourceKind::ResearchEdit,
+                    ..old.clone()
+                },
+                Some(&old.event),
+            )
+            .map_err(Error::Memory)?;
+        s.subject.character.withdraw(scope, &old.event);
+        s.subject.motivation.withdraw(scope, &old.event);
+        study::invalidate(tx, &old.event)?;
+    } else {
+        if let Some(media) = &rev.item.media {
+            chat::verify_media(tx, scope, media)?;
+        }
+        s.subject
+            .library
+            .repair(rev.item.clone(), rev.base_version, &eid, at)
+            .map_err(denied)?;
+    }
+    s.subject.events.insert(eid.clone(), record);
+    // Retain the source chain even if a withdrawal removes the catalog row
+    // before an operator requests permanent erasure.
+    let mut evidence = vec![eid.clone()];
+    evidence.extend(rev.item.evidence.iter().cloned());
+    s.subject.log(at, &eid, Stage::Observed, evidence);
+    s.subject
+        .extracts
+        .retain(|entry| entry.scope != *scope || !entry.sources.iter().any(|v| v.item == id));
+    reflection::invalidate_item(tx, scope, id)?;
+    // A user message can have several independent catalog entries. Invalidate
+    // only decisions which received this entry or a now-stale earlier answer.
+    let mut stale = std::collections::BTreeSet::new();
+    for row in &mut s.subject.trace {
+        if matches!(row.stage, Stage::Decision { .. })
+            && ((row.catalog_inputs.iter().any(|key| key == id)
+                && s.subject
+                    .events
+                    .get(&row.event)
+                    .is_some_and(|e| e.scope == *scope))
+                || row
+                    .reply_evidence
+                    .iter()
+                    .any(|key| stale.contains(key.as_str())))
+        {
+            row.outdated_catalog = true;
+            stale.insert(row.event.as_str());
+        }
+    }
+    tx.execute("DELETE FROM research_sessions WHERE json_extract(spec,'$.scope')=json(?1) AND EXISTS
+        (SELECT 1 FROM json_each(research_sessions.spec,'$.objects') x WHERE json_extract(x.value,'$.catalog')=?2)",params![scoped,id])?;
+    s.item_history(scope, id).pop().ok_or(StoreError::Stale)
 }
