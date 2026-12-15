@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod knowledge;
 pub mod learning;
+pub mod long_term;
 pub mod reflection;
 
 use aionema_life::Scope;

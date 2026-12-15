@@ -3,6 +3,7 @@
 pub mod character;
 #[cfg(feature = "ethos5m")]
 pub mod ethos;
+pub mod memory_rank;
 pub mod motivation;
 pub mod persona;
 pub mod social;
