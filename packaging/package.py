@@ -152,11 +152,13 @@ def binary(output, platform, target, bin_dir):
             "服务运行时保留该终端。\n\n"
             "启动器默认使用当前版本独立的数据目录。"
             "设置 AIONEMA_DATA 可指定其他目录。\n\n"
-            "Plugin SDK / 插件开发工具 · https://github.com/Aionema/Aionema-SDK (Python 3.10+)\n"
             "Name your Life after signing in, or set AIONEMA_LIFE_NAME before the first launch.\n"
             "首次登录后为主体命名，也可以在首次启动前设置 AIONEMA_LIFE_NAME。\n\n"
             "English deployment guide · https://docs.aionema.chat/en/deploy/\n"
-            "中文部署指南 · https://docs.aionema.chat/deploy/\n", encoding="utf-8")
+            "中文部署指南 · https://docs.aionema.chat/deploy/\n"
+            "部署提示词 · https://docs.aionema.chat/deploy-prompt.md\n\n"
+            "Plugin SDK / 插件开发工具 · https://github.com/Aionema/Aionema-SDK (Python 3.10+)\n"
+            f"Research / 研究文档 · {REPO}/tree/v{VERSION}/docs\n", encoding="utf-8")
         bundle = output / (name + (".zip" if windows or apple else ".tar.gz"))
         if windows or apple:
             with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:

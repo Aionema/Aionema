@@ -60,7 +60,7 @@ pub async fn source() -> Result<Response, HostError> {
 }
 
 fn package_data(root: PathBuf) -> PathBuf {
-    if env!("CARGO_PKG_VERSION_PRE").starts_with("alpha") {
+    if !env!("CARGO_PKG_VERSION_PRE").is_empty() {
         root.join(env!("CARGO_PKG_VERSION"))
     } else {
         root

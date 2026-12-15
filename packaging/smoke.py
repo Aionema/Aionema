@@ -24,6 +24,12 @@ import uuid
 import zipfile
 
 
+def isolated_environment():
+    # Keep compiler metadata for Compose without inheriting accounts or model paths.
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith("AIONEMA_") or k in ("AIONEMA_BUILD_REVISION", "AIONEMA_BUILD_SOURCE_URL")}
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -256,6 +262,11 @@ class Console:
             self.call("/api/setup/life", {"name": "  星野 Orbit  "})
             state = self.call("/api/state")
         assert state["name"] == "星野 Orbit"
+        if seed:
+            catalog = self.call("/api/plugins?source=registry")
+            assert catalog["registry"]["bundled"] and catalog["total"] >= 7
+            assert not catalog["retained"] and not any(p["installed"] for p in catalog["items"])
+            assert self.call("/api/plugins?source=maibot")["total"] == 0
         room = state["rooms"][0]["id"]
         personality = self.call("/api/personality")
         assert personality["life"] == state["life"]
@@ -361,7 +372,7 @@ def check_continuity(host, importer, root):
     assert again["life"] == saved["life"] and cli("continuity-apply",*args,again["receipt"])["replayed"]
     port = free_port()
     token = str(uuid.uuid4())
-    env = dict(os.environ, AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_DATA=saved["data_directory"],
+    env = dict(isolated_environment(), AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_DATA=saved["data_directory"],
         AIONEMA_ADMIN_TOKEN=token,AIONEMA_NO_BROWSER="1",AIONEMA_GATEWAY_TOKEN="short",
         AIONEMA_REFLECTION_INTERVAL_SECONDS="unused",AIONEMA_ONEBOT_API_BASE="invalid")
     with (root/"shadow.log").open("wb") as stream:
@@ -553,7 +564,7 @@ def check_life_file(exe, importer, root, life, data):
     assert (directory / "life.db").is_file() and not (directory / "console.db").exists()
     port = free_port()
     token = str(uuid.uuid4())
-    env = dict(os.environ, AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_DATA=str(directory),
+    env = dict(isolated_environment(), AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_DATA=str(directory),
                AIONEMA_ADMIN_TOKEN=token, AIONEMA_NO_BROWSER="1")
     with (root / "restored.log").open("wb") as stream:
         process = subprocess.Popen([exe,"serve"],env=env,stdout=stream,stderr=stream)
@@ -590,6 +601,7 @@ def native(package):
         start = (folder / "START-HERE.txt").read_text(encoding="utf-8")
         assert "https://github.com/Aionema/Aionema-SDK" in start
         assert "AIONEMA_LIFE_NAME" in start and "docs/guides/" not in start
+        assert "https://docs.aionema.chat/deploy-prompt.md" in start
         assert all(f"https://docs.aionema.chat/{prefix}deploy/" in start for prefix in ("", "en/"))
         assert "GNU AFFERO GENERAL PUBLIC LICENSE" in (folder / "LICENSE").read_text()
         source_info = (folder / "SOURCE.txt").read_text().splitlines()
@@ -608,14 +620,11 @@ def native(package):
         # Exercise the actual launcher defaults in a synthetic user directory.
         home = tmp / "test home"
         home.mkdir()
-        env = dict(os.environ, AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_NO_BROWSER="1",
+        env = dict(isolated_environment(), AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_NO_BROWSER="1",
                    HOME=str(home), LOCALAPPDATA=str(home), XDG_DATA_HOME=str(home))
-        env.pop("AIONEMA_DATA", None)
-        env.pop("AIONEMA_LIFE_NAME", None)
         base = home / ("Aionema" if os.name == "nt" else
                        "Library/Application Support/Aionema" if sys.platform == "darwin" else "aionema")
         expected_data = base / source_info[0].split()[1]
-        env.pop("AIONEMA_ADMIN_TOKEN", None)
         launcher = ["cmd.exe", "/d", "/c", launchers[0].name] if os.name == "nt" else [str(launchers[0])]
         binary_version = subprocess.run([exe, "--version"], env=env, check=True, capture_output=True, text=True).stdout.strip()
         assert binary_version == f"{source_info[0]} ({source_revision})", binary_version
@@ -677,7 +686,7 @@ def container():
     check_document_context()
     port = free_port()
     token = "compose-smoke-only-operator-token"
-    env = dict(os.environ, AIONEMA_PORT=str(port), AIONEMA_ADMIN_TOKEN=token, AIONEMA_LIFE_NAME="星野 Orbit")
+    env = dict(isolated_environment(), AIONEMA_PORT=str(port), AIONEMA_ADMIN_TOKEN=token, AIONEMA_LIFE_NAME="星野 Orbit")
     prefix = ["docker", "compose", "-p", f"aionema-preview-smoke-{os.getpid()}"]
     try:
         subprocess.run(prefix + ["up", "--build", "-d"], env=env, check=True)
