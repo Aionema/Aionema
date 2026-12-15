@@ -110,7 +110,7 @@ function resumeAfterSwitch() {
   if (!saved || Date.now() - saved.at > 60000 ||
       saved.life !== $("life-id").textContent || saved.operator !== $("operator").textContent)
     return;
-  if (["chat","library","models","platforms","source-access","plugins","continuity"].includes(saved.view))
+  if (["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive"].includes(saved.view))
     store.view = saved.view;
   if (store.view === "source-access") store.restoredSource = saved.source;
   if (!store.continuity) restoreSubmitted(saved);
@@ -225,14 +225,14 @@ function resetSetupName() {
   $("setup-name").removeAttribute("aria-invalid");
   $("setup-count").textContent = "0 / 64";
 }
-function clearBirthReview(session) {
+function clearBirthReview(session, keepFile = false) {
   if (session) {
     clearTimeout(session.timer);
     session.review = null;
     session.abort?.abort();
     session.abort = null;
   }
-  $("birth-file").value = "";
+  if (!keepFile) $("birth-file").value = "";
   replace("birth-summary");
 }
 
@@ -297,7 +297,7 @@ $("birth-file").onchange = async () => {
   const last = s.review?.ticket;
   if (s.suggested && $("setup-name").value === s.suggested) resetSetupName();
   s.suggested = null;
-  clearBirthReview(s);
+  clearBirthReview(s, true);
   const controller = new AbortController();
   s.abort = controller;
   const active = () => s === setupSession && s.abort === controller;
@@ -328,7 +328,10 @@ $("birth-file").onchange = async () => {
     setupNotice(uiText("请核对资料和主体名称。", "Review the records and the name."));
   } catch (e) {
     if (active() && e.status === 409) return initialize();
-    if (active()) setupNotice(e.message, true);
+    if (active()) {
+      $("birth-file").value = "";
+      setupNotice(e.message, true);
+    }
   } finally {
     if (active()) {
       s.abort = null;
@@ -391,6 +394,7 @@ function loginView() {
   status("");
   resumeView = null;
   submittedChats.clear();
+  roomDrafts.clear();
   window.platformConnections?.close();
   window.modelTasks.reset();
   window.visualMemory.reset();
@@ -575,7 +579,12 @@ async function initialize() {
     data.rooms.find((r) => r.id === preferred)?.id || data.rooms[0]?.id;
   const versions = new Map(previousRooms.map((r) => [r.id, r.version]));
   const changed = data.rooms.filter((r) => versions.has(r.id) && versions.get(r.id) !== r.version);
-  for (const r of changed) submittedChats.delete(sendScope(r.id));
+  if (previousLife !== String(data.life) || previousOperator !== data.operator.name || wasShadow !== !!store.continuity)
+    roomDrafts.clear();
+  for (const r of changed) {
+    submittedChats.delete(sendScope(r.id));
+    roomDrafts.delete(r.id);
+  }
   if (previousRoom !== store.room || previousLife !== String(data.life) ||
       previousOperator !== data.operator.name || wasShadow !== !!store.continuity ||
       changed.some((r) => r.id === store.room)) {
@@ -587,16 +596,19 @@ async function initialize() {
   }
   renderRoomOptions();
   const saved = resumeAfterSwitch();
+  if (!saved && (!previousLife || previousLife !== String(data.life))) {
+    store.view = routeFromLocation() || (store.continuity ? "continuity" : "chat");
+  }
   const shadow = !!store.continuity;
   $("workspace").classList.toggle("offline-shadow", shadow);
-  for (const b of $("nav").querySelectorAll("[data-view]"))
+  for (const b of $("rail").querySelectorAll("[data-view]"))
     b.hidden =
       b.dataset.view === "continuity"
         ? !shadow
-        : shadow && (b.dataset.view !== "library" || !store.room);
+        : shadow && !["preferences", "life-archive"].includes(b.dataset.view) && (b.dataset.view !== "library" || !store.room);
   $("plugins-nav").hidden = shadow || !store.owner;
   $("visual-library-open").hidden = shadow || !store.room;
-  $("toolbar").hidden = shadow && !store.room;
+  $("toolbar").hidden = false;
   $("finder-open").hidden = shadow && !store.room;
   $("life-control").hidden = $("add-room").hidden = shadow;
   if (shadow) renderContinuity(data.name);
@@ -610,16 +622,7 @@ async function initialize() {
   if (!shadow) navigate(store.view);
 }
 function renderRoomOptions() {
-  replace("room", ...store.rooms.map((r) => {
-    const option = el("option", [
-      r.scope.conversation + (r.scope.topic ? " / " + r.scope.topic : ""),
-      r.scope.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
-      !store.continuity && r.mode !== "active" ? sourceModeLabel(r.mode) : "",
-    ].filter(Boolean).join(" · "));
-    option.value = r.id;
-    return option;
-  }));
-  $("room").value = store.room || "";
+  window.chatRail.render();
 }
 function renderContinuity(name) {
   const { registration, latest, life } = store.continuity;
@@ -670,16 +673,36 @@ $("life-control").onclick = async () => {
     status(e.message);
   }
 };
-function navigate(view) {
+const navigationPages = new Set(["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive"]);
+function routeFromLocation() {
+  const view = location.hash.startsWith("#/") ? location.hash.slice(2).split("/")[0] : "";
+  return navigationPages.has(view) ? view : "";
+}
+window.addEventListener("popstate", () => {
+  if ($("workspace").hidden) return;
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  navigate(routeFromLocation() || "chat", false);
+  window.scrollTo({top:0});
+});
+function navigate(view, push = true) {
+  if (!navigationPages.has(view)) return;
   if (view === "plugins" && !store.owner) view = "chat";
-  if (store.continuity && !(view === "library" && store.room))
+  if (store.continuity && !["preferences","life-archive"].includes(view) && !(view === "library" && store.room))
     view = "continuity";
   if (!store.continuity && view === "continuity") view = "chat";
   if (store.view === "platforms" && view !== "platforms") window.platformConnections?.close();
   if (store.view === "chat" && view === "models") status("");
   if (store.view === "models" && view !== "models") personality.closeReadout();
+  if (store.view === "preferences" && view !== store.view) window.appearancePage.close();
+  if (store.view === "life-archive" && view !== store.view) window.lifeArchivePage.close();
+  if (push && routeFromLocation() !== view) {
+    const method = routeFromLocation() ? "pushState" : "replaceState";
+    history[method](null, "", "#/" + view);
+  }
   store.view = view;
-  $("room-label").textContent = view === "models" ? uiText("模型比较取样会话", "Sample chat for comparison") : uiText("聊天会话", "Chat");
+  window.chatRail.active();
+  window.chatRail.dismiss();
+  $("chat-extras").open = false;
   for (const name of [
     "chat",
     "library",
@@ -688,10 +711,12 @@ function navigate(view) {
     "source-access",
     "plugins",
     "continuity",
+    "preferences",
+    "life-archive",
   ]) {
     $(name).hidden = name !== view;
   }
-  for (const node of $("nav").querySelectorAll("[data-view]")) {
+  for (const node of $("rail").querySelectorAll("[data-view]")) {
     if (node.dataset.view === (view === "source-access" ? "platforms" : view)) node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
   }
@@ -703,6 +728,8 @@ function navigate(view) {
     platforms: uiText("平台接入", "Platforms"),
     "source-access": uiText("来源与用量", "Sources & usage"),
     plugins: uiText("插件", "Plugins"),
+    preferences: uiText("WebUI 配置", "Web interface"),
+    "life-archive": uiText("生命档案", "Life archive"),
   }[view];
   document.dispatchEvent(new Event("aionema-plugins-context"));
   if (view === "models") renderModels();
@@ -712,6 +739,8 @@ function navigate(view) {
     window.modelTuning.reset();
   }
   if (view === "platforms") renderPlatforms();
+  if (view === "preferences") window.appearancePage.open();
+  if (view === "life-archive") window.lifeArchivePage.open();
   window.sourceAccess?.sync();
 }
 function mediaUrl(m, branch = false) {
@@ -794,9 +823,7 @@ async function reload(savedComposer = null) {
     ? mode.session.experiment + uiText(" · 检查点 ", " · Checkpoint ") + mode.session.checkpoint
     : "";
   store.items = catalog.items;
-  $("room-title").textContent =
-    room.scope.conversation +
-    (room.scope.topic ? " / " + room.scope.topic : "");
+  $("room-title").textContent = window.chatRail.label(room);
   $("library-room").textContent = roomLabel(room);
   $("room-platform").textContent =
     room.scope.platform +
@@ -2600,10 +2627,39 @@ $("logout").onclick = $("setup-logout").onclick = async () => {
     if (setupSession) setupBusy(false);
   }
 };
-$("nav").addEventListener("click", (e) => {
+$("rail").addEventListener("click", (e) => {
   const b = e.target.closest("[data-view]");
-  if (b) navigate(b.dataset.view);
+  if (b) {
+    navigate(b.dataset.view);
+    if (!["preferences","life-archive"].includes(store.view)) $("main").focus();
+    window.scrollTo({top:0});
+  }
 });
+const roomDrafts = new Map();
+document.addEventListener("click", event => {
+  const menu=$("chat-extras");
+  if (menu.open && (!menu.contains(event.target) || event.target.closest("button"))) menu.open=false;
+});
+$("chat-extras").addEventListener("keydown", event => {
+  if (event.key === "Escape" && event.currentTarget.open) {
+    event.currentTarget.open = false;
+    event.currentTarget.querySelector("summary").focus();
+  }
+});
+function stashDraft() {
+  const room = store.rooms.find(r=>r.id===store.room);
+  if (!room || !window.chatThreads.canCompose() || store.busy) return;
+  const draft = $("message").value;
+  const file = $("attachment").files[0];
+  const quote = window.chatThreads.draft();
+  roomDrafts.delete(store.room);
+  if (!draft && !file && !quote) return;
+  roomDrafts.set(store.room, {
+    life: $("life-id").textContent, room:store.room, operator:$("operator").textContent,
+    version:room.version, draft, file, quote, retry:pending,
+  });
+  if (roomDrafts.size>16) roomDrafts.delete(roomDrafts.keys().next().value);
+}
 async function switchRoom(id) {
   if (!store.rooms.some((r) => r.id === id)) return;
   status("");
@@ -2611,8 +2667,10 @@ async function switchRoom(id) {
     await reload();
     return;
   }
+  stashDraft();
+  const draft = roomDrafts.get(id);
   store.room = id;
-  $("room").value = id;
+  window.chatRail.active();
   sessionStorage.setItem("aionema.room", id);
   store.request++;
   store.research = null;
@@ -2628,10 +2686,9 @@ async function switchRoom(id) {
   renderCatalog();
   replace("timeline");
   replace("detail-body");
-  await reload();
+  await reload(draft);
+  if (store.room === id) roomDrafts.delete(id);
 }
-$("room").onchange = () =>
-  switchRoom($("room").value).catch((e) => status(e.message));
 $("search").oninput = renderCatalog;
 $("kind").onchange = renderCatalog;
 $("open-library").onclick = $("mobile-library").onclick = () => {
@@ -2704,6 +2761,8 @@ function updateRoomAccess(room, { mode, version, can_send }) {
   if (version < room.version ||
       (version === room.version && room.mode === mode && room.can_send === can_send)) return false;
   Object.assign(room, { mode, version, can_send });
+  roomDrafts.delete(room.id);
+  renderRoomOptions();
   submittedChats.delete(sendScope(room.id));
   if (room.id === store.room) {
     dialogueRead++;
@@ -2993,7 +3052,7 @@ function openRegistration(platform = "console") {
 $("room-dialog").addEventListener("close", () => {
   if (!$("room-dialog").open) registering = null;
 });
-$("add-room").onclick = () => openRegistration();
+$("add-room").onclick = () => { window.chatRail.dismiss(); openRegistration(); };
 $("add-model").onclick = () => {
   if (canManageLife()) $("model-dialog").showModal();
 };
@@ -3044,9 +3103,11 @@ modal("model-form", "model-dialog", async (f) => {
   renderModels();
 });
 // Finish the browser's session check before accepting a new sign-in.
-initialize().catch((e) => {
-  if (e.status !== 401) entryError(e);
-}).finally(() => { $("login-submit").disabled = false; });
+document.addEventListener("DOMContentLoaded", () => {
+  initialize().catch((e) => {
+    if (e.status !== 401) entryError(e);
+  }).finally(() => { $("login-submit").disabled = false; });
+}, {once:true});
 
 function researchPath(suffix) {
   return "/api/rooms/" + encodeURIComponent(store.room) + "/research" + suffix;
@@ -3587,6 +3648,7 @@ function renderPlatforms() {
 
 window.openPlatformRoom = ({ platform, account, conversation, direct, topic }) => {
   if (!canManageLife() || store.view !== "platforms") return;
+  window.chatRail.dismiss();
   openRegistration(platform);
   const fields = $("room-form").elements;
   if (account) fields.account.value = account;
@@ -4347,6 +4409,7 @@ function roomLabel(room) {
   return [
     s.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
     s.platform + " / " + s.account,
+    room.alias,
     s.conversation,
     s.topic,
   ]

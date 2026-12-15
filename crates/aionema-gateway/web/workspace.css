@@ -1,0 +1,190 @@
+/* Compact, scrollable chat rail. The workspace remains reachable with a
+   keyboard even when the sidebar is collapsed or in a phone drawer. */
+#workspace {grid-template-columns:clamp(258px,21vw,314px) minmax(0,1fr);}
+#rail {
+  display:flex;
+  flex-direction:column;
+  gap:15px;
+  height:100dvh;
+  min-height:0;
+  position:sticky;
+  inset-block-start:0;
+  padding:15px;
+  background:var(--sky);
+  overflow:auto;
+  scrollbar-width:thin;
+  overscroll-behavior:contain;
+}
+#rail :is(button,input) {font-family:inherit}
+#rail button {
+  display:flex;
+  align-items:center;
+  gap:7px;
+  line-height:1.35;
+  padding:7px;
+  border:0;
+  border-radius:9px;
+  background:transparent;
+  color:var(--rail-muted);
+  font-size:13px;
+  font-weight:520;
+  min-height:36px;
+  transition:background .15s, color .15s;
+}
+#rail button:hover,#rail button:focus-visible {background:var(--rail-hover); color:var(--rail-ink)}
+#rail :is(button,input,a):focus-visible {outline:2px solid var(--rail-ink);outline-offset:-2px}
+#rail .brand {margin:0;gap:7px;display:flex;justify-content:flex-start;align-items:center;padding:0 2px}
+#rail .brand strong {font-size:24px;letter-spacing:-.05em}
+#rail .brand-mark {width:32px;height:32px}
+#rail .brand>span {font-size:13px;margin:0;color:var(--rail-muted)}
+#rail svg,#rail-open svg {width:19px;height:19px;flex-shrink:0}
+#rail .rail-icon,#rail #logout {justify-content:center;min-width:36px;flex-shrink:0}
+#rail-fold {margin-inline-start:auto}
+#rail #nav {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:4px;
+  border-bottom:1px solid var(--rail-line);
+  padding:0 0 14px;
+}
+#rail #nav button {flex-direction:column;justify-content:center;padding:9px 2px;gap:6px;min-height:60px;text-align:center}
+#rail #nav button span {display:block;flex:auto;font:inherit;color:inherit;line-height:1.25}
+#rail #nav svg {width:21px;height:21px;color:var(--rail-icon)}
+#rail button[aria-current="page"],#rail .chosen {background:var(--rail-active); color:var(--rail-ink)}
+#rail #nav [aria-current] svg {color:var(--rail-ink)}
+.chat-switcher {display:flex;flex-direction:column;flex:1;min-height:154px;min-width:0}
+.switcher-head {display:flex;gap:8px;align-items:center;min-height:35px;margin:-5px 0 6px;padding-inline-start:5px}
+.switcher-head h2 {font-size:14px;letter-spacing:.01em;font-weight:600;margin:0;color:var(--rail-ink)}
+#room-count {color:var(--rail-muted);font-size:12px;font-variant-numeric:tabular-nums}
+#rail #add-room {margin-inline-start:auto}
+.rail-search {display:flex;position:relative;align-items:center;margin-bottom:9px}
+.rail-search>span {position:absolute;inset-inline-start:11px;display:flex;pointer-events:none;color:var(--rail-muted)}
+#rail .rail-search svg {width:16px;height:16px}
+#rail #room {
+  width:100%;
+  min-width:0;
+  height:38px;
+  border:1px solid var(--rail-line);
+  background:color-mix(in srgb, var(--rail-hover) 47%, transparent);
+  color:var(--rail-ink);
+  padding:6px 10px 6px 35px;
+  border-radius:9px;
+  font-size:14px;
+}
+#rail #room::placeholder {color:var(--rail-muted);opacity:.86}
+#room-list {overflow:auto;scrollbar-width:thin;min-height:0;flex:1;overscroll-behavior:contain}
+.rail-room {display:flex;align-items:center;border-radius:10px;gap:2px;margin-bottom:3px;transition:background .15s}
+#rail .rail-room:not(.chosen):hover {background:var(--rail-hover)}
+#rail .rail-room .rail-select {min-width:0;flex:1;gap:10px;text-align:start;padding:9px 6px;overflow:hidden}
+#rail .rail-room .rail-select:hover {background:transparent}
+.rail-avatar {width:34px;height:34px;display:grid;place-items:center;flex-shrink:0;border-radius:10px;background:var(--rail-hover);color:var(--rail-icon)}
+.chosen .rail-avatar {background:var(--sky);color:var(--rail-ink)}
+.rail-labels {display:grid;min-width:0;gap:4px}
+.rail-labels strong,.rail-labels small {color:var(--rail-ink);text-overflow:ellipsis;overflow:hidden;white-space:nowrap;display:block;}
+.rail-labels strong {font-size:14px;font-weight:550;letter-spacing:.01em}
+.rail-labels small {font-size:12px;line-height:1.25;color:var(--rail-muted)}
+#rail .rail-labels svg {width:13px;height:13px;margin-right:4px}
+#rail .rail-room .rail-room-options {flex:0 0 34px;justify-content:center;min-height:38px;margin-inline-end:2px}
+#rail .rail-room-options svg {width:17px;height:17px}
+@media (hover:hover) {
+  #rail .rail-room:not(.chosen,:hover,:focus-within) .rail-room-options {opacity:0}
+}
+.rail-none {font-size:13px;color:var(--rail-muted);text-align:center;padding:12px 0}
+#rail .rail-footer {margin-top:auto;flex-shrink:0;border-top:1px solid var(--rail-line);padding-top:10px;}
+#rail .identity {display:block;margin:0;padding:0 3px}
+#rail .identity>div {display:flex;gap:8px;align-items:center;}
+#life-name,#operator {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+#life-name {font-size:15px;flex:1}
+#rail .identity small {margin-top:0;font:11px/1.5 ui-monospace,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:all}
+#rail #life-control {min-height:34px;padding:3px 4px;flex-shrink:0;font-size:12px}
+#rail .account {display:flex;align-items:center;justify-content:flex-start;padding:0;margin:6px 0 4px;gap:4px;border:0}
+#rail #workspace-appearance {padding-inline:6px;flex-shrink:0}
+#rail #operator {margin-left:auto;color:var(--rail-muted);font-size:12px;text-align:right}
+#rail .source-links {padding:0 3px;font-size:11px;display:flex;align-items:center;gap:9px;justify-content:flex-start;margin:0;flex-wrap:wrap}
+#rail .source-links a {font-size:inherit;color:var(--rail-muted)}
+#rail #host-version {margin-left:auto;font-size:10px;line-height:1.5}
+#toolbar {height:59px;min-height:59px;padding:0 clamp(16px,3vw,48px)}
+#toolbar .crumb {display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+#toolbar .toolbar-actions {display:flex;margin-left:auto}
+#toolbar #finder-open {display:inline-flex;align-items:center;gap:10px;font-size:13px;min-height:36px;padding:5px 12px;color:var(--muted)}
+#toolbar #finder-open::after {content:"⌘ K";font-size:12px;opacity:.8}
+#workspace .desk>.screen {padding:24px clamp(16px,3vw,48px)}
+#workspace .chat-grid {grid-template-columns:minmax(0,1fr) clamp(170px,17vw,260px);gap:clamp(16px,2vw,32px)}
+#workspace .conversation {min-height:380px;height:calc(100dvh - 194px)}
+#workspace:has(#research-bar:not([hidden])) .conversation {height:calc(100dvh - 270px)}
+#workspace .chat-actions {gap:6px}
+#workspace .chat-actions button {font-size:13px;min-height:35px;padding:6px 10px;}
+#workspace .section-head {gap:12px;margin-bottom:20px}
+#workspace #room-title {max-width:28ch;overflow-wrap:anywhere;letter-spacing:-.025em}
+#workspace #chat>.section-head {flex-wrap:wrap}
+#workspace #chat>.section-head>div:first-child {flex:1 1 152px;}
+#workspace #chat>.section-head>div.chat-actions {flex:1 1 410px;justify-content:flex-end}
+#rail-open {display:none}
+@media (max-width:1100px){
+  #workspace .chat-grid {display:block}
+  #workspace .context {display:none}
+  #workspace .mobile-library {display:flex;width:100%;margin-top:12px;justify-content:space-between}
+  #workspace .conversation {height:calc(100dvh - 245px)}
+}
+@media (min-width:861px) {
+  #workspace.rail-compact {grid-template-columns:76px minmax(0,1fr)}
+  .rail-compact #rail {padding-inline:11px}
+  .rail-compact #rail :is(.brand strong,.brand>span,.brand-mark,nav button span,.rail-search,.rail-room-options,.rail-labels,.identity,.source-links,#operator,#workspace-appearance span,.switcher-head h2,#room-count,.rail-none) {display:none}
+  .rail-compact #rail .brand,.rail-compact #rail .account,.rail-compact #rail .switcher-head {justify-content:center;padding:0}
+  .rail-compact #rail #rail-fold,.rail-compact #rail #add-room {margin:0}
+  .rail-compact #rail #rail-fold svg {transform:rotate(180deg)}
+  .rail-compact #rail #nav {grid-template-columns:1fr}
+  .rail-compact #rail #nav button {min-height:40px}
+  .rail-compact #rail .account {flex-direction:column}
+  .rail-compact #rail .rail-select {justify-content:center}
+}
+@media (max-width:860px) {
+  #workspace {display:block}
+  #rail-open {display:flex;align-items:center;justify-content:center;min-height:44px;width:44px;padding:6px;flex-shrink:0}
+  #rail {position:fixed;inset:0 auto 0 0;z-index:42;width:min(330px,100%);height:100dvh;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  #workspace:not(.rail-drawer) #rail {display:none}
+  #rail-dismiss:not([hidden]) {display:block;position:fixed;inset:0;z-index:41;background:rgb(8 19 29 / 48%);border:0;border-radius:0}
+  body:has(.rail-drawer:not([hidden])) {overflow:hidden}
+  #rail .rail-room .rail-room-options,#rail #add-room,#rail .rail-icon,#rail #logout,#rail #workspace-appearance {min-height:44px;min-width:44px}
+  #rail #room {height:44px;font-size:16px}
+  #rail .account {flex-wrap:nowrap}
+  #toolbar .toolbar-actions {flex:0 0 auto;min-width:max-content;width:auto}
+  #toolbar #finder-open {min-height:44px;white-space:nowrap}
+  #workspace .chat-actions button {min-height:44px}
+}
+@media (max-width:570px){
+  #toolbar #finder-open::after {display:none}
+  #workspace .desk>.screen {padding-block:18px}
+  #workspace #chat>.section-head>div:first-child,#workspace #chat>.section-head>div.chat-actions {flex:0 1 auto;max-width:100%}
+  #workspace #chat>.section-head>div.chat-actions {justify-content:flex-start;width:100%}
+  #workspace #chat>.section-head {gap:8px}
+  #workspace .conversation {height:calc(100dvh - 263px); min-height:320px}
+  #workspace .rail .brand {grid-column:auto}
+}
+@media (max-height:640px) {
+  #rail {gap:8px;padding-block:9px}
+  #rail .rail-footer {padding-top:4px}
+  #rail #nav {padding-bottom:8px}
+}
+@media (prefers-reduced-motion: reduce){
+  #rail button,.rail-room {transition:none}
+}
+
+#chat-extras {position:relative;min-width:0}
+#chat-extras:not(:has(button:not([hidden]))) {display:none}
+#chat-extras summary {display:flex;align-items:center;gap:8px;padding:7px 10px;list-style:none;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;cursor:pointer;min-height:35px;font-size:13px;font-weight:540}
+#chat-extras summary::-webkit-details-marker {display:none}
+#chat-extras summary::after {content:"";width:6px;height:6px;transform:rotate(45deg);border-right:1.5px solid;border-bottom:1.5px solid;margin-bottom:3px}
+#chat-extras summary:hover,#chat-extras[open] summary {background:var(--hover)}
+#chat-extras[open] summary::after {transform:rotate(225deg);margin:3px 0 0}
+#chat-extras>div {position:absolute;inset:auto 0 auto auto;top:calc(100% + 6px);display:grid;min-width:166px;background:var(--surface);padding:5px;border:1px solid var(--line);box-shadow:0 9px 34px rgb(9 19 24 / 12%);border-radius:12px;z-index:7}
+#workspace #chat-extras button {text-align:left;border:0;background:transparent;justify-content:flex-start;max-width:none;white-space:normal;padding-inline:12px}
+#workspace #chat-extras button:hover {background:var(--hover)}
+@media(max-width:860px){#chat-extras summary {min-height:44px}}
+@media(max-width:570px){
+  #chat-extras {margin-inline-start:auto}
+  #workspace #chat>.section-head {flex-direction:column;align-items:stretch}
+  #workspace #chat .chat-actions {flex-wrap:wrap}
+  #workspace #chat .chat-actions #model-shortcut {font-size:12px;max-width:38vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #workspace .conversation {height:calc(100dvh - 247px)}
+}

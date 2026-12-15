@@ -1,6 +1,6 @@
 "use strict";
 
-(() => {
+window.appearancePage = (() => {
   const key = "aionema.appearance.v1";
   const root = document.documentElement;
   const system = matchMedia("(prefers-color-scheme: dark)");
@@ -19,7 +19,12 @@
       ["light", "dark", "system"].includes(input?.mode)
         ? input.mode
         : "light";
-    const result = { mode };
+    const result = {
+      mode,
+      density: input?.density === "compact" ? "compact" : "comfortable",
+      font: ["system", "serif"].includes(input?.font) ? input.font : "default",
+      size: input?.size === "large" ? "large" : "standard",
+    };
     for (const name of Object.keys(defaults)) {
       result[name] = { ...defaults[name] };
       for (const field of Object.keys(defaults[name])) {
@@ -139,6 +144,9 @@
       if (color !== applied[name]) root.style.setProperty("--" + name, color);
     applied = next;
     root.dataset.theme = scheme(value);
+    root.dataset.uiFont = value.font;
+    root.dataset.uiSize = value.size;
+    root.dataset.uiDensity = value.density;
     root.style.colorScheme =
       foreground(palette.background) === white ? "dark" : "light";
     document.querySelector('meta[name="theme-color"]').content = palette.sidebar;
@@ -159,57 +167,130 @@
     control.onclick = action;
     return control;
   }
-  const dialog = node("dialog");
-  dialog.id = "appearance-dialog";
-  dialog.setAttribute("aria-labelledby", "appearance-title");
-  document.body.append(dialog);
-  let onSchemeChange;
-  // Sign-in can switch languages in place. Build labels in the current locale.
-  function openEditor() {
+  const login = document.getElementById("login-view");
+  const signIn = login.querySelector(".login-main");
+  const loginButton = document.getElementById("login-appearance");
+  const entryPage = node("main");
+  entryPage.id = "login-preferences";
+  entryPage.hidden = true;
+  signIn.after(entryPage);
+  loginButton.removeAttribute("aria-haspopup");
+  loginButton.setAttribute("aria-controls", entryPage.id);
+  let editor = null;
+
+  function close() {
+    if (!editor) return;
+    const { entry, container, skipTarget, skipLabel } = editor;
+    editor = null;
+    container.replaceChildren();
+    apply(saved);
+    if (!entry) return;
+    entryPage.hidden = true;
+    signIn.hidden = false;
+    loginButton.hidden = false;
+    const skip = document.getElementById("skip");
+    if (skip.getAttribute("href") === "#appearance-title") {
+      skip.href = skipTarget;
+      skip.textContent = skipLabel;
+    }
+  }
+
+  function returnToEntry() {
+    close();
+    if (!login.hidden) loginButton.focus();
+  }
+
+  function selectField(parent, id, label, options) {
+    const row = node("label", label, "appearance-field");
+    const control = node("select");
+    control.id = "appearance-" + id;
+    for (const [value, text] of Object.entries(options)) control.append(new Option(text, value));
+    row.append(control);
+    parent.append(row);
+    return control;
+  }
+
+  function sample() {
+    const view = node("aside", undefined, "appearance-preview");
+    const title = node("h2", t("即时预览", "Live preview"));
+    const canvas = node("div", undefined, "appearance-example");
+    canvas.setAttribute("aria-hidden", "true");
+    const rail = node("div", "✦  Aionema", "appearance-rail");
+    const area = node("div", undefined, "appearance-conversation");
+    area.append(
+      node("strong", t("会话", "Chat")),
+      node("p", t("今晚一起看星星吗？", "Shall we watch the stars tonight?"), "appearance-bubble"),
+      node("p", t("好啊，天黑后见。", "Yes, see you after sunset."), "appearance-bubble appearance-answer"),
+    );
+    const controls = node("div", undefined, "appearance-example-compose");
+    controls.append(node("span", t("输入消息…", "Message…")), node("strong", t("发送 ↗", "Send ↗")));
+    area.append(controls);
+    canvas.append(rail, area);
+    view.append(title, canvas, node("p", t(
+      "预览采用示例文字。设置保存在当前浏览器中。",
+      "This preview uses sample text. Settings are saved in this browser.",
+    ), "small"));
+    return view;
+  }
+
+  function openEditor(entry) {
+    if (editor?.entry === entry) return;
+    close();
+    const skip = document.getElementById("skip");
+    const container = entry ? entryPage : document.getElementById("preferences-editor");
+    const state = editor = {
+      entry, container, skipTarget: skip.getAttribute("href"), skipLabel: skip.textContent,
+    };
+    const title = entry ? node("h1") : document.getElementById("preferences-title");
+    title.textContent = t("WebUI 配置", "Web interface");
+    title.tabIndex = -1;
+    if (entry) {
+      // Keep the existing login/setup controls in place, including the draft name.
+      const naming = !document.getElementById("setup-view").hidden;
+      const back = button(naming ? t("← 返回首次设置", "← Back to setup") :
+        t("← 返回登录", "← Back to sign in"), "back", returnToEntry);
+      back.className = "quiet";
+      title.id = "appearance-title";
+      entryPage.append(back, title);
+      entryPage.setAttribute("aria-labelledby", title.id);
+      signIn.hidden = loginButton.hidden = true;
+      entryPage.hidden = false;
+      skip.href = "#appearance-title";
+      skip.textContent = t("跳到界面配置", "Skip to interface settings");
+    }
+
     let draft = preferences(saved);
-    const modes = {
-      light: t("浅色", "Light"),
-      dark: t("深色", "Dark"),
-      system: t("跟随系统", "System"),
-    };
-    const colors = {
-      accent: t("强调色", "Accent"),
-      background: t("背景色", "Background"),
-      sidebar: t("侧栏色", "Sidebar"),
-    };
-    const form = node("form");
+    const form = node("form", undefined, "appearance-form");
     form.autocomplete = "off";
-    const heading = node("header");
-    const title = node("h2", t("语言与外观", "Language & theme"));
-    title.id = "appearance-title";
-    const close = button("×", "close", () => dialog.close());
-    close.setAttribute("aria-label", t("关闭", "Close"));
-    heading.append(title, close);
+    const general = node("section", undefined, "appearance-block");
+    general.append(node("h2", t("语言与排版", "Language and layout")));
+    const layout = node("div", undefined, "appearance-layout");
+    const locale = selectField(layout, "locale", t("界面语言", "Language"),
+      { "zh-CN": "简体中文", en: "English" });
+    const font = selectField(layout, "font", t("字体", "Typeface"), {
+      default: t("默认字体", "Default"), system: t("系统字体", "System"), serif: t("衬线字体", "Serif"),
+    });
+    const size = selectField(layout, "size", t("正文大小", "Body text"), {
+      standard: t("标准", "Standard"), large: t("较大", "Large"),
+    });
+    const density = selectField(layout, "density", t("间距", "Spacing"), {
+      comfortable: t("舒展", "Comfortable"), compact: t("紧凑", "Compact"),
+    });
+    const reload = node("p", t("保存时会刷新页面以切换语言。",
+      "The page reloads when you save a language change."), "small");
+    general.append(layout, reload);
 
-    const language = node(
-      "label",
-      t("界面语言", "Language"),
-      "appearance-language",
-    );
-    const locale = node("select");
-    locale.id = "appearance-locale";
-    locale.append(new Option("简体中文", "zh-CN"), new Option("English", "en"));
-    language.append(locale);
-    const reload = node(
-      "p",
-      t("保存后将刷新页面并切换语言。", "Saving reloads the page in the new language."),
-      "small",
-    );
-    locale.onchange = () => {
-      reload.hidden = locale.value === window.uiLocale() || !document.getElementById("login-view").hidden;
-    };
-
+    const theme = node("section", undefined, "appearance-block");
+    theme.append(node("h2", t("主题", "Theme")));
     const modeGroup = node("fieldset");
     const switches = node("div", undefined, "appearance-modes");
     const radios = {};
     modeGroup.append(node("legend", t("显示模式", "Display mode")), switches);
-    for (const [mode, label] of Object.entries(modes)) {
-      const option = node("label"), input = node("input");
+    for (const [mode, label] of Object.entries({
+      light: t("浅色", "Light"), dark: t("深色", "Dark"), system: t("跟随系统", "System"),
+    })) {
+      const option = node("label");
+      const input = node("input");
       input.type = "radio";
       input.name = "appearance-mode";
       input.id = "appearance-" + mode;
@@ -230,7 +311,9 @@
     const grid = node("div", undefined, "appearance-colors");
     palette.append(paletteLabel, grid);
     const fields = {};
-    for (const [field, label] of Object.entries(colors)) {
+    for (const [field, label] of Object.entries({
+      accent: t("强调色", "Accent"), background: t("背景色", "Background"), sidebar: t("侧栏色", "Sidebar"),
+    })) {
       const row = node("div");
       const name = node("label", label);
       const picker = node("input"), code = node("input");
@@ -244,7 +327,6 @@
       code.maxLength = 7;
       code.autocapitalize = "none";
       const change = (value) => {
-        if (!hex(value)) return;
         code.setCustomValidity("");
         draft[scheme(draft)][field] = value.toLowerCase();
         apply(draft);
@@ -255,9 +337,7 @@
       };
       code.oninput = () => {
         if (!hex(code.value)) {
-          code.setCustomValidity(
-            t("请输入六位色值，如 #245855。", "Enter a hex color such as #245855."),
-          );
+          code.setCustomValidity(t("请输入六位色值，如 #245855。", "Enter a hex color such as #245855."));
           return;
         }
         picker.value = code.value;
@@ -267,77 +347,105 @@
       grid.append(row);
       fields[field] = { picker, code };
     }
+    theme.append(modeGroup, palette);
+
+    const feedback = node("p", undefined, "appearance-feedback");
+    feedback.setAttribute("role", "status");
     function preview() {
       const active = scheme(draft);
       radios[draft.mode].checked = true;
-      paletteLabel.textContent =
-        active === "dark"
-          ? t("深色主题配色", "Dark colors")
-          : t("浅色主题配色", "Light colors");
+      font.value = draft.font;
+      size.value = draft.size;
+      density.value = draft.density;
+      paletteLabel.textContent = active === "dark" ? t("深色主题配色", "Dark colors") : t("浅色主题配色", "Light colors");
       for (const [field, { picker, code }] of Object.entries(fields)) {
         code.setCustomValidity("");
         code.value = picker.value = draft[active][field];
       }
       apply(draft);
     }
-    const error = node("p", undefined, "feedback");
-    error.setAttribute("role", "alert");
+    function syncLocale() {
+      reload.hidden = locale.value === window.uiLocale() ||
+        (entry && (!!document.getElementById("token").value || !document.getElementById("setup-view").hidden));
+    }
+    locale.onchange = syncLocale;
+    for (const [key, input] of Object.entries({ font, density, size })) {
+      input.onchange = () => {
+        draft[key] = input.value;
+        apply(draft);
+      };
+    }
+    form.oninput = () => { feedback.textContent = ""; };
     const footer = node("footer");
-    const reset = button(t("恢复默认主题", "Reset theme"), "reset", () => {
+    const reset = button(t("恢复默认外观", "Reset appearance"), "reset", () => {
       draft = preferences();
       preview();
+      feedback.textContent = t("正在预览默认外观。", "Previewing the default appearance.");
+      feedback.classList.remove("feedback");
     });
     reset.className = "quiet";
-    const cancel = button(t("取消", "Cancel"), "cancel", () => dialog.close());
+    const cancel = button(t("取消", "Cancel"), "cancel", () => {
+      if (entry) return returnToEntry();
+      draft = preferences(saved);
+      locale.value = window.uiLocale();
+      syncLocale();
+      preview();
+      feedback.classList.remove("feedback");
+      feedback.textContent = t("已还原上次保存的配置。", "Restored your saved settings.");
+    });
     const save = node("button", t("保存", "Save"), "primary");
     save.id = "appearance-save";
     save.type = "submit";
     footer.append(reset, cancel, save);
-    form.append(heading, language, reload, modeGroup, palette, error, footer);
-    dialog.replaceChildren(form);
+    const controls = node("div", undefined, "appearance-controls");
+    controls.append(general, theme);
+    form.append(controls, sample(), feedback, footer);
+    container.append(form);
     form.onsubmit = (event) => {
       event.preventDefault();
+      if (editor !== state || !form.reportValidity()) return;
       const value = preferences(draft);
       try {
         localStorage.setItem(key, JSON.stringify(value));
         saved = value;
         if (locale.value !== window.uiLocale()) window.setUiLocale(locale.value);
       } catch {
-        error.textContent = t(
-          "浏览器无法保存设置，请检查本地存储权限。",
-          "Could not save your settings. Check your browser’s storage settings.",
-        );
+        feedback.classList.add("feedback");
+        feedback.textContent = t("浏览器无法保存设置，请检查本地存储权限。",
+          "Could not save your settings. Check your browser’s storage settings.");
         return;
       }
-      dialog.close();
+      if (entry) return returnToEntry();
+      feedback.classList.remove("feedback");
+      feedback.textContent = t("已保存界面配置。", "Interface settings saved.");
     };
-    locale.value = window.uiLocale();
-    reload.hidden = true;
-    onSchemeChange = () => {
+    state.onSchemeChange = () => {
       if (draft.mode === "system") preview();
     };
+    locale.value = window.uiLocale();
+    syncLocale();
     preview();
-    dialog.showModal();
-    locale.focus();
+    title.focus();
   }
-  dialog.onclose = () => {
-    if (dialog.open) return;
-    onSchemeChange = null;
-    dialog.replaceChildren();
-    apply(saved);
+
+  function open() {
+    if (!document.getElementById("preferences").hidden && login.hidden) openEditor(false);
+  }
+  loginButton.onclick = () => {
+    if (!login.hidden && !loginButton.disabled) openEditor(true);
   };
-  for (const id of ["login-appearance", "workspace-appearance"]) {
-    const open = document.getElementById(id);
-    open.setAttribute("aria-controls", dialog.id);
-    open.onclick = openEditor;
-  }
+  new MutationObserver(() => {
+    if (login.hidden && editor?.entry) close();
+  }).observe(login, { attributes: true, attributeFilter: ["hidden"] });
   system.addEventListener("change", () => {
-    if (dialog.open) onSchemeChange();
+    if (editor) editor.onSchemeChange();
     else if (saved.mode === "system") apply(saved);
   });
   window.addEventListener("storage", (event) => {
     if (event.key !== key && event.key !== null) return;
     saved = read();
-    if (!dialog.open) apply(saved);
+    if (!editor) apply(saved);
   });
+  document.addEventListener("aionema-session-ended", close);
+  return { open, close };
 })();

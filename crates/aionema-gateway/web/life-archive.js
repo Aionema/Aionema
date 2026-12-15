@@ -1,9 +1,9 @@
 "use strict";
 
-(() => {
+window.lifeArchivePage = (() => {
   const base = "/api/life-archive",
     limit = 32 * 1024 * 1024,
-    dialog = $("life-archive-dialog"),
+    page = $("life-archive"),
     file = $("life-archive-file"),
     restore = $("life-archive-restore"),
     download = $("life-archive-export"),
@@ -14,12 +14,14 @@
     selection = 0,
     pending = false,
     restored = null,
+    shown = false,
+    operator = null,
     host = null;
 
   function note(text, error = false) {
     message.textContent = text;
     message.classList.toggle("archive-error", error);
-    if (error && dialog.open) message.scrollIntoView({ block: "nearest" });
+    if (error && shown) message.focus();
   }
   function fileError(chosen) {
     if (!chosen.size)
@@ -39,34 +41,34 @@
     includePersonality.disabled = pending || !!store.continuity;
     file.disabled = pending || !!store.continuity;
     restore.disabled = file.disabled || !file.files[0] || !!fileError(file.files[0]);
+    $("life-archive-option-note").hidden = !includePersonality.checked;
+    page.querySelector(".life-archive-actions").setAttribute("aria-busy", String(pending));
   }
+  includePersonality.onchange = controls;
   function validSession(n) {
-    return n === generation && host === $("life-id").textContent && !$("workspace").hidden;
+    return n === generation && host === $("life-id").textContent &&
+      operator === $("operator").textContent && !$("workspace").hidden;
   }
   function visible(n) {
-    return validSession(n) && dialog.open;
+    return validSession(n) && shown && store.view === "life-archive" && !page.hidden;
   }
   function clearSession() {
     generation++;
-    selection++;
-    host = restored = null;
+    host = operator = restored = null;
     pending = false;
-    includePersonality.checked = false;
-    file.value = "";
-    note("");
-    replace("life-archive-result");
-    $("life-archive-identity").textContent = "";
-    controls();
+    close();
   }
   document.addEventListener("aionema-session-ended", clearSession);
-  dialog.addEventListener("close", () => {
-    if (dialog.open) return;
+  function close() {
+    shown = false;
     selection++;
     file.value = "";
     includePersonality.checked = false;
+    $("life-archive-identity").textContent = "";
     replace("life-archive-result");
+    if (!pending) note("");
     controls();
-  });
+  }
 
   function resultRecord(value, life) {
     if (
@@ -167,7 +169,8 @@
             "These records come from the latest local snapshot.",
           ),
         ];
-    const title = el("h3", heading);
+    const title = el("h2", heading);
+    title.id = "life-archive-result-title";
     title.tabIndex = -1;
     const details = el("dl", undefined, "archive-origin");
     details.hidden = true;
@@ -178,8 +181,7 @@
     replace("life-archive-result", title, el("p", text), details, continuation, history);
     if (record) {
       showDetails(details, record);
-      dialog.scrollTop = 0;
-      title.focus({ preventScroll: true });
+      title.focus();
     }
     void showHistory(restored, details, history);
   }
@@ -203,7 +205,7 @@
         );
       showDetails(details, resultRecord(data, life));
       const rooms = data.rooms;
-      const title = el("h4", uiText("会话资料", "Chat records"));
+      const title = el("h3", uiText("会话资料", "Chat records"));
       const total = (field) => rooms.reduce((sum, r) => sum + r[field], 0);
       const counts = (messages, items) =>
         [
@@ -221,7 +223,7 @@
       );
       if (!rooms.length) return;
       const select = el("select"),
-        label = el("label", uiText("选择会话", "Choose a chat"), "sr"),
+        label = el("label", uiText("选择会话", "Choose a chat")),
         scope = el("p", "", "meta"),
         contents = el("div", undefined, "life-archive-catalog");
       const placeholder = el(
@@ -256,8 +258,9 @@
           ticket = ++requestNumber;
         contents.replaceChildren();
         scope.textContent = "";
-        if (!id) return;
+        if (!id || !valid()) return;
         const room = rooms.find((r) => r.id === id);
+        if (!room) return;
         scope.textContent = uiText("正在读取目录…", "Loading the catalog…");
         try {
           const data = await api(route + "/rooms/" + encodeURIComponent(id) + "/catalog");
@@ -306,30 +309,31 @@
               uiError(e.message),
             "feedback",
           ),
-          button(uiText("重新读取会话", "Reload chats"), () =>
-            showHistory(life, details, target),
-          ),
+          button(uiText("重新读取会话", "Reload chats"), () => {
+            if (valid()) showHistory(life, details, target);
+          }),
         );
     }
   }
 
-  $("life-archive-open").onclick = () => {
-    if ($("workspace").hidden) return;
-    if (host !== $("life-id").textContent) clearSession();
+  function open() {
+    if ($("workspace").hidden || store.view !== "life-archive" || page.hidden) return;
+    if (!validSession(generation)) clearSession();
+    if (shown) return;
+    shown = true;
     host = $("life-id").textContent;
+    operator = $("operator").textContent;
     $("life-archive-identity").textContent = $("life-name").textContent + " · " + host;
     $("life-archive-import").hidden = !!store.continuity;
     $("life-archive-option").hidden = !!store.continuity;
     includePersonality.checked = false;
     if (!pending) note("");
     controls();
-    dialog.showModal();
-    dialog.scrollTop = 0;
     $("life-archive-title").focus();
-    if (restored && !store.continuity) showResult();
-  };
+    if (restored && !store.continuity && !pending) showResult();
+  }
   download.onclick = async () => {
-    if (pending || $("workspace").hidden) return;
+    if (pending || !visible(generation)) return;
     const n = generation,
       include = includePersonality.checked && !store.continuity;
     pending = true;
@@ -378,6 +382,7 @@
     }
   };
   file.onchange = () => {
+    if (!visible(generation) || store.continuity || pending) return;
     const chosen = file.files[0];
     if (chosen) {
       selection++;
@@ -390,7 +395,7 @@
   $("life-archive-form").onsubmit = async (e) => {
     e.preventDefault();
     const chosen = file.files[0];
-    if (pending || !chosen || fileError(chosen) || store.continuity || $("workspace").hidden)
+    if (pending || !chosen || fileError(chosen) || store.continuity || !visible(generation))
       return;
     const n = generation;
     selection++;
@@ -416,7 +421,7 @@
       if (!validSession(n)) return;
       restored = record.life;
       file.value = "";
-      if (dialog.open) {
+      if (visible(n)) {
         note("");
         showResult(record);
       }
@@ -434,4 +439,5 @@
       }
     }
   };
+  return { open, close };
 })();

@@ -16,6 +16,7 @@
     />
     <link rel="icon" href="/brand.svg" />
     <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/workspace.css" />
     <link rel="stylesheet" href="/connections.css" />
     <link rel="stylesheet" href="/model-tasks.css" />
     <link rel="stylesheet" href="/model-tuning.css" />
@@ -34,6 +35,7 @@
     <script defer src="/model-tasks.js"></script>
     <script defer src="/threads.js"></script>
     <script defer src="/connections.js"></script>
+    <script defer src="/workspace.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/plugins.js"></script>
     <script defer src="/archive-review.js"></script>
@@ -49,7 +51,7 @@
       <div class="login-brand">
         <img class="brand-mark" src="/brand.svg" alt="" /> Aionema
         <span>恒宇</span>
-        <button id="login-appearance" type="button" aria-haspopup="dialog">语言与外观 · English</button>
+        <button id="login-appearance" type="button">语言与外观 · English</button>
       </div>
       <main class="login-main">
         <section class="hero login-hero" data-enter>
@@ -124,71 +126,64 @@
       </footer>
     </div>
     <div id="workspace" class="workspace" hidden>
-      <aside class="rail">
+      <aside class="rail" id="rail" aria-label="工作区侧栏">
         <div class="brand">
-          <img class="brand-mark" src="/brand.svg" alt="" /><strong
-            >Aionema</strong
-          ><span>恒宇</span>
+          <img class="brand-mark" src="/brand.svg" alt="" />
+          <strong>Aionema</strong><span>恒宇</span>
+          <button type="button" class="rail-icon" id="rail-fold" aria-controls="rail" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏" data-icon="panel"></button>
         </div>
         <nav aria-label="管理台导航" id="nav">
-          <button data-view="continuity" hidden>
-            <span aria-hidden="true">◇</span>影子登记
-          </button>
-          <button data-view="chat" aria-current="page">
-            <span aria-hidden="true">◌</span>会话
-          </button>
-          <button data-view="library">
-            <span aria-hidden="true">▤</span>学习目录
-          </button>
-          <button data-view="models">
-            <span aria-hidden="true">⌘</span>模型服务
-          </button>
-          <button data-view="platforms">
-            <span aria-hidden="true">↗</span>平台接入
-          </button>
-          <button type="button" id="plugins-nav" data-view="plugins" hidden>
-            <span aria-hidden="true">▦</span>插件
-          </button>
-          <button type="button" id="life-archive-open" aria-haspopup="dialog">
-            <span aria-hidden="true">↓</span>生命档案
-          </button>
-          <button type="button" id="workspace-appearance" aria-haspopup="dialog">
-            <span aria-hidden="true">◐</span>语言与外观
-          </button>
+          <button type="button" data-view="continuity" data-icon="archive" hidden>影子登记</button>
+          <button type="button" data-view="chat" data-icon="chat" aria-current="page">会话</button>
+          <button type="button" data-view="library" data-icon="book">学习</button>
+          <button type="button" data-view="models" data-icon="cube">模型</button>
+          <button type="button" data-view="platforms" data-icon="signal">适配器</button>
+          <button type="button" data-view="plugins" id="plugins-nav" data-icon="puzzle" hidden>插件</button>
+          <button type="button" data-view="life-archive" id="life-archive-open" data-icon="archive">生命档案</button>
         </nav>
-        <div class="identity">
-          <div>
-            <span class="online-dot"></span
-            ><strong id="life-name"></strong>
+        <section class="chat-switcher" aria-labelledby="room-list-label">
+          <div class="switcher-head">
+            <h2 id="room-list-label">所有对话</h2>
+            <span id="room-count"></span>
+            <button type="button" class="rail-icon" id="add-room" data-icon="plus" title="新建会话" aria-label="新建会话"></button>
           </div>
-          <small id="life-id"></small
-          ><button class="quiet" id="life-control" type="button">
-            暂停主体
-          </button>
-        </div>
-        <div class="source-links">
-          <a href="/source">源码</a><a href="/license">AGPLv3</a>
-          <span id="host-version" aria-label="当前程序版本"></span>
-        </div>
-        <div class="account">
-          <span id="operator"></span
-          ><button id="logout" class="quiet">退出</button>
+          <label class="rail-search" id="room-label" for="room">
+            <span data-icon="search" aria-hidden="true"></span>
+            <input id="room" type="search" autocomplete="off" placeholder="筛选对话" aria-label="筛选对话" />
+          </label>
+          <div id="room-list" role="list"></div>
+        </section>
+        <div class="rail-footer">
+          <div class="identity">
+            <div><span class="online-dot"></span><strong id="life-name"></strong>
+            <button class="quiet" id="life-control" type="button">暂停主体</button></div>
+            <small id="life-id"></small>
+          </div>
+          <div class="account">
+            <button type="button" id="workspace-appearance" data-view="preferences" data-icon="settings" title="WebUI 配置">WebUI 配置</button>
+            <span id="operator"></span>
+            <button id="logout" type="button" data-icon="exit" title="退出" aria-label="退出"></button>
+          </div>
+          <div class="source-links">
+            <a href="/source">源码</a><a href="/license">AGPLv3</a>
+            <span id="host-version" aria-label="当前程序版本"></span>
+          </div>
         </div>
       </aside>
+      <button id="rail-dismiss" type="button" tabindex="-1" aria-label="关闭侧栏" hidden></button>
       <main id="main" class="desk" tabindex="-1">
         <header id="toolbar" class="toolbar">
+          <button id="rail-open" type="button" aria-expanded="false" aria-controls="rail" data-icon="menu" aria-label="打开侧栏"></button>
           <div class="crumb">管理台 <span>/</span> <b id="crumb">会话</b></div>
           <div class="toolbar-actions">
-            <label class="sr" for="room" id="room-label">当前会话</label
-            ><select id="room"></select
-            ><button
+            <button
               id="finder-open"
               type="button"
               title="查找会话与资料（Ctrl / ⌘ K）"
               aria-keyshortcuts="Control+k Meta+k"
             >
               查找</button
-            ><button id="add-room">新建会话</button>
+            >
           </div>
         </header>
         <p id="status" class="feedback global" role="status" hidden></p>
@@ -242,25 +237,17 @@
               <h1 id="room-title">会话</h1>
             </div>
             <div class="rowhead chat-actions">
-              <button
-                id="life-branches-open"
-                type="button"
-                aria-haspopup="dialog"
-                hidden
-              >
-                独立分支
-              </button>
-              <button id="chat-learning-settings" type="button" hidden>
-                学习设置
-              </button>
-              <button id="chat-participation-settings" type="button" aria-haspopup="dialog" hidden>
-                聊天节奏
-              </button>
-              <button id="chat-participation-records" type="button" aria-haspopup="dialog" hidden>
-                发言记录
-              </button>
-              <button id="chat-access" type="button" hidden>来源与用量</button>
               <button id="model-shortcut" class="pill"></button>
+              <button id="chat-participation-records" type="button" aria-haspopup="dialog" hidden>发言记录</button>
+              <details id="chat-extras">
+                <summary>更多操作</summary>
+                <div>
+                  <button id="chat-learning-settings" type="button" hidden>学习设置</button>
+                  <button id="chat-participation-settings" type="button" aria-haspopup="dialog" hidden>聊天节奏</button>
+                  <button id="chat-access" type="button" hidden>来源与用量</button>
+                  <button id="life-branches-open" type="button" aria-haspopup="dialog" hidden>独立分支</button>
+                </div>
+              </details>
             </div>
           </div>
           <p id="personality-paused" class="feedback" role="status" hidden></p>
@@ -633,6 +620,80 @@
           <div id="profile-list" class="profile-list"></div>
           <div id="binding-history"></div>
         </section>
+        <section id="preferences" class="screen" aria-labelledby="preferences-title" hidden>
+          <div class="section-head">
+            <div>
+              <h1 id="preferences-title" tabindex="-1"></h1>
+            </div>
+          </div>
+          <div id="preferences-editor"></div>
+        </section>
+        <section id="life-archive" class="screen" aria-labelledby="life-archive-title" hidden>
+          <div class="section-head">
+            <div>
+              <h1 id="life-archive-title" tabindex="-1">生命档案</h1>
+              <p class="small" id="life-archive-version"></p>
+            </div>
+          </div>
+          <div class="life-archive-actions">
+            <section class="life-archive-section" aria-labelledby="life-export-title">
+              <h2 id="life-export-title">下载当前主体</h2>
+              <p id="life-archive-identity" class="archive-id"></p>
+              <p>
+                默认下载 v1 档案，包含当前主体的会话和记忆。独立分支与临时研究会话留在本机。档案不含凭据、发送权限或模型权重，请妥善保管。
+              </p>
+              <div id="life-archive-option">
+                <label>
+                  <input
+                    type="checkbox"
+                    id="life-archive-personality"
+                    autocomplete="off"
+                    aria-describedby="life-archive-option-note"
+                  />
+                  附带 Ethos5M 延续信息
+                </label>
+                <p id="life-archive-option-note" class="small">
+                  存在可延续的记录时生成 v2 档案。按时间顺序附加整个主体获准观察的引用和模型指纹。恢复后为该主体授权一次，使用相同版本的 Ethos5M 和 E5 在本机重放。
+                </p>
+              </div>
+              <button type="button" id="life-archive-export" class="primary">下载 .lifebundle</button>
+            </section>
+            <section
+              id="life-archive-import"
+              class="life-archive-section"
+              aria-labelledby="life-restore-title"
+            >
+              <h2 id="life-restore-title">从文件恢复</h2>
+              <p>
+                只需导入文件，无需连接原设备。其他主体会恢复到独立目录。只有未经本机修改的恢复副本，才会随同源的新快照更新。
+              </p>
+              <form id="life-archive-form" class="fields">
+                <label for="life-archive-file">选择原生 .lifebundle 文件</label>
+                <input
+                  type="file"
+                  id="life-archive-file"
+                  accept=".lifebundle"
+                  aria-describedby="life-archive-limit"
+                  required
+                />
+                <small id="life-archive-limit" class="meta"
+                  >网页上限为 32 MiB，解压后为 64
+                  MiB。更大的档案可用本机命令行恢复。</small
+                >
+                <button
+                  type="submit"
+                  id="life-archive-restore"
+                  disabled
+                >
+                  恢复到本机
+                </button>
+              </form>
+            </section>
+          </div>
+          <p class="feedback" id="life-archive-status" role="status" tabindex="-1"></p>
+          <section id="life-archive-result" class="life-archive-section"></section>
+        </section>
+
       </main>
     </div>
     <dialog id="plugins-import-dialog" aria-labelledby="plugins-import-title">
@@ -831,71 +892,6 @@
             <p class="small">主线对照只供查阅。返回会话即可与父主体聊天。</p>
           </section>
         </div>
-      </section>
-    </dialog>
-    <dialog id="life-archive-dialog" aria-labelledby="life-archive-title">
-      <header class="life-archive-heading">
-        <h2 id="life-archive-title" tabindex="-1">生命档案</h2>
-        <form method="dialog" class="dialog-close">
-          <button aria-label="关闭生命档案">×</button>
-        </form>
-      </header>
-      <p class="hint" id="life-archive-version"></p>
-      <div id="life-archive-result" class="life-archive-section"></div>
-      <section
-        id="life-archive-import"
-        class="life-archive-section"
-        aria-labelledby="life-restore-title"
-      >
-        <h3 id="life-restore-title">从文件恢复</h3>
-        <p>
-          只需导入文件，无需连接原设备。其他主体会恢复到独立目录。只有未经本机修改的恢复副本，才会随同源的新快照更新。
-        </p>
-        <form id="life-archive-form" class="fields">
-          <label for="life-archive-file">选择原生 .lifebundle 文件</label>
-          <input
-            type="file"
-            id="life-archive-file"
-            accept=".lifebundle"
-            aria-describedby="life-archive-limit"
-            required
-          />
-          <small id="life-archive-limit" class="meta"
-            >网页上限为 32 MiB，解压后为 64
-            MiB。更大的档案可用本机命令行恢复。</small
-          >
-          <button
-            type="submit"
-            class="primary"
-            id="life-archive-restore"
-            disabled
-          >
-            恢复到本机
-          </button>
-        </form>
-      </section>
-      <p class="feedback" id="life-archive-status" role="status"></p>
-      <section class="life-archive-section" aria-labelledby="life-export-title">
-        <h3 id="life-export-title">下载当前主体</h3>
-        <p id="life-archive-identity" class="archive-id"></p>
-        <p>
-          默认下载 v1 档案，包含当前主体的会话和记忆。独立分支与临时研究会话留在本机。档案不含凭据、发送权限或模型权重，请妥善保管。
-        </p>
-        <div id="life-archive-option">
-          <label>
-            <input
-              type="checkbox"
-              id="life-archive-personality"
-              autocomplete="off"
-              aria-describedby="life-archive-option-note"
-            />
-            附带 Ethos5M 延续信息
-          </label>
-          <p id="life-archive-option-note" class="small">
-            存在可延续的记录时生成 v2 档案。按时间顺序附加整个主体获准观察的引用和模型指纹。恢复后为该主体授权一次，使用相同版本的 Ethos5M 和 E5 在本机重放。
-          </p>
-        </div>
-        <button type="button" id="life-archive-export">下载 .lifebundle</button>
       </section>
     </dialog>
     <dialog id="finder-dialog" aria-labelledby="finder-title">

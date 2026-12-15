@@ -1303,6 +1303,15 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/workspace.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/workspace.css"),
+                )
+            }),
+        )
+        .route(
             "/connections.css",
             get(|| async {
                 (
@@ -1317,6 +1326,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/workspace.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/workspace.js"),
                 )
             }),
         )

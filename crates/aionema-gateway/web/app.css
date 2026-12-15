@@ -2491,7 +2491,7 @@ dialog::backdrop {
 #intake-title:focus-visible,
 #archive-review-title:focus-visible,
 #life-archive-title:focus-visible,
-#life-archive-result h3:focus-visible,
+#life-archive-result h2:focus-visible,
 #learning-settings-title:focus-visible,
 #learning-settings-status:focus-visible {
   outline: 2px solid var(--action);
@@ -3084,13 +3084,7 @@ dialog::backdrop {
   font-size: 13px;
   margin-bottom: 8px;
 }
-#life-archive-dialog {
-  width: min(660px, calc(100vw - 24px));
-  max-height: 88svh;
-  padding: 0 clamp(16px, 4vw, 26px);
-  scroll-padding-top: 80px;
-  overscroll-behavior: contain;
-}
+/* Shared heading for the other dialogs that still use it. */
 .life-archive-heading {
   position: sticky;
   top: 0;
@@ -3102,110 +3096,172 @@ dialog::backdrop {
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-#life-archive-dialog button,
-#life-archive-dialog select {
+
+#life-archive {
+  overflow-wrap: anywhere;
+}
+#life-archive :is(button, select) {
   min-height: 44px;
 }
-#life-archive-dialog .dialog-close button {
-  min-width: 44px;
+#life-archive-version {
+  margin: 10px 0 0;
+}
+.life-archive-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(345px, 100%), 1fr));
+  gap: 18px;
+}
+.life-archive-actions,
+#life-archive-result,
+#life-archive-status {
+  max-width: 1080px;
 }
 .life-archive-section {
-  padding-block: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+  padding: clamp(16px, 2.4vw, 26px);
 }
-#life-archive-result:not(:empty),
-#life-archive-import {
-  border-bottom: 1px solid var(--line);
+.life-archive-actions > section {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+.life-archive-section :is(h2, h3, p) {
+  margin: 0;
+}
+.life-archive-section h2 {
+  font-size: 19px;
+  line-height: 1.35;
 }
 .life-archive-section h3 {
-  width: fit-content;
-  margin: 0 0 6px;
   font-size: 17px;
 }
-.life-archive-section p {
-  margin: 6px 0 12px;
+.archive-id {
+  color: var(--muted);
+  font-size: 14px;
 }
 #life-archive-option {
-  margin-block: 12px;
+  padding-block: 4px;
   border-block: 1px solid var(--line);
 }
 #life-archive-option p {
-  margin-top: 0;
+  margin-bottom: 10px;
 }
-#life-archive-continuation {
-  border-left: 3px solid var(--action);
-  padding: 6px 12px;
-}
-.archive-id,
-#life-archive-result {
-  overflow-wrap: anywhere;
-}
-.archive-id {
-  font-size: 13px;
-  color: var(--muted);
+#life-archive-export {
+  margin-top: auto;
+  align-self: flex-start;
 }
 #life-archive-form {
+  margin-top: auto;
   grid-template-columns: minmax(0, 1fr);
-  gap: 7px;
+  gap: 10px;
 }
-#life-archive-form input {
-  width: 100%;
+#life-archive-file {
   min-width: 0;
+  width: 100%;
   padding: 6px;
 }
 #life-archive-file::file-selector-button {
-  background: var(--paper);
+  background: var(--well);
   border: 1px solid var(--line);
-  border-radius: 5px;
-  margin-right: 10px;
-  padding: 6px 10px;
   color: var(--ink);
+  padding: 8px 10px;
   font: inherit;
+  border-radius: 6px;
   cursor: pointer;
+  margin-inline-end: 10px;
 }
-#life-archive-form .primary {
+#life-archive-restore {
   justify-self: start;
-  margin-top: 6px;
+}
+#life-archive-restore:disabled {
+  cursor: default;
+}
+#life-archive-status {
+  margin: 12px 0;
 }
 #life-archive-status:not(.archive-error),
-#life-archive-result h3 {
+#life-archive-result h2 {
   color: var(--action);
 }
-#life-archive-result dl {
-  margin: 12px 0;
-  border-radius: 8px;
-  padding: 12px;
-  background: var(--paper);
-  font-size: 14px;
-}
-#life-archive-result dt {
-  color: var(--muted);
-}
-#life-archive-result .archive-room {
-  margin-top: 8px;
-  border-top: 1px solid var(--line);
-  padding-block: 8px;
+#life-archive-result {
+  margin-top: 20px;
 }
 #life-archive-result:empty {
   display: none;
 }
+#life-archive-result-title {
+  scroll-margin-top: 24px;
+}
+#life-archive-result p {
+  margin-block: 6px;
+}
+#life-archive-result dl {
+  margin: 14px 0;
+  padding: 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  background: var(--well);
+}
+#life-archive-result dt {
+  color: var(--muted);
+}
+#life-archive-continuation {
+  border-inline-start: 3px solid var(--action);
+  padding: 6px 12px;
+}
 .life-archive-history {
   margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
 }
-.life-archive-history h4 {
-  margin: 0;
-  font-size: 15px;
+.life-archive-history label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-top: 12px;
 }
-.life-archive-history label,
+.life-archive-history select {
+  margin-block: 6px;
+  width: min(100%, 580px);
+  min-width: 0;
+}
+.life-archive-catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
+  gap: 16px;
+}
+.life-archive-catalog .archive-room {
+  border-top: 1px solid var(--line);
+  min-width: 0;
+  padding-block: 10px;
+}
 .life-archive-catalog strong {
   display: block;
 }
-.life-archive-history select {
-  margin-block: 4px;
-  width: 100%;
+.life-archive-catalog small {
+  color: var(--muted);
 }
 .life-archive-catalog p {
   white-space: pre-wrap;
-  margin: 4px 0;
+}
+@media (max-width: 600px) {
+  #life-archive-export,
+  #life-archive-restore {
+    width: 100%;
+  }
+  #life-archive-result dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #life-archive-result dt:not(:first-child) {
+    margin-top: 6px;
+  }
+  .life-archive-history select {
+    font-size: 16px;
+  }
 }
 
 #life-branches-dialog {
