@@ -1,0 +1,235 @@
+//! Project ledger order without serializing an event, action, provider body or receipt ID.
+use super::*;
+use crate::{Choice, Receipt, ToolStatus};
+
+#[derive(Default)]
+struct Timeline {
+    steps: Vec<Value>,
+    model: Option<usize>,
+    tool: Option<usize>,
+    plugin: Option<usize>,
+    continuation: bool,
+}
+
+fn empty() -> Value {
+    json!({"state":"not_retained","kind":null,"text":null,"truncated":false})
+}
+
+fn reading(detail: &Detail) -> Value {
+    if detail.withheld {
+        return empty();
+    }
+    if let Some(text) = &detail.text {
+        return json!({"state":"available","kind":if detail.summary{"summary"}else{"content"},
+            "text":text,"truncated":detail.truncated});
+    }
+    json!({"state":"not_provided","kind":null,"text":null,"truncated":false})
+}
+
+impl Timeline {
+    fn push(&mut self, kind: &str, role: &str, status: &str, at: i64) -> usize {
+        let i = self.steps.len();
+        self.steps.push(json!({
+            "index":i+1,"kind":kind,"role":role,"status":status,"at_ms":at,
+            "provider":null,"model":null,"profile":null,"plugin":null,
+            "component":null,"usage":null,"reasoning":empty()
+        }));
+        i
+    }
+
+    fn model_result(&mut self, at: i64, call: &ModelCall, detail: Option<&Detail>, status: &str) {
+        let i = self
+            .model
+            .take()
+            .unwrap_or_else(|| self.push("model", "planner", "requested", at));
+        let item = &mut self.steps[i];
+        if call.template == "conversation-replyer-v1" {
+            item["role"] = json!("replyer");
+        }
+        item["status"] = json!(status);
+        item["finished_at_ms"] = json!(at);
+        item["provider"] = json!(call.provider);
+        item["profile"] = json!(call.profile);
+        item["model"] = json!(call.requested_model);
+        item["usage"] = json!(call.usage);
+        item["reasoning"] = detail.map_or_else(empty, reading);
+    }
+
+    fn finish(&mut self, i: usize, status: Value, at: i64) {
+        self.steps[i]["status"] = status;
+        self.steps[i]["finished_at_ms"] = json!(at);
+    }
+
+    fn interrupt(&mut self, status: &str, at: i64) {
+        if let Some(i) = self.model.take() {
+            self.finish(i, json!(status), at);
+        }
+        if let Some(i) = self.plugin.take() {
+            self.finish(i, json!(status), at);
+        }
+        if let Some(i) = self.tool.take() {
+            self.finish(i, json!(status), at);
+        }
+    }
+}
+
+pub(super) fn steps(
+    s: &Snapshot,
+    event: &Event,
+    extras: &[Detail],
+    plugin: Option<&str>,
+) -> Vec<Value> {
+    let mut t = Timeline::default();
+    let mut details = extras.iter();
+    for row in s.trace().iter().filter(|r| r.event == event.id) {
+        let at = row.at;
+        match &row.stage {
+            Stage::ModelRequested => {
+                if let Some(i) = t.tool.take() {
+                    t.finish(i, json!("completed"), at);
+                }
+                let role = if t.continuation { "replyer" } else { "planner" };
+                t.model = Some(t.push("model", role, "requested", at));
+            }
+            Stage::PlannerCall(call) => {
+                t.model_result(at, call, details.next(), "completed");
+                t.continuation = true;
+            }
+            Stage::ToolCall {
+                plugin,
+                name,
+                status,
+                model_call,
+            } => {
+                t.model_result(at, model_call, details.next(), "completed");
+                let i = t.push("tool", "plugin", "requested", at);
+                let item = &mut t.steps[i];
+                item["status"] = json!(status);
+                item["plugin"] = json!(plugin);
+                item["component"] = json!(name);
+                if let Some(shape) = extras.iter().find_map(|e| e.tool.as_ref()).filter(|v| {
+                    plugin.as_ref() == Some(&v.plugin) && name.as_ref() == Some(&v.component)
+                }) {
+                    item["arguments"] = json!(shape.arguments);
+                    item["result"] = json!({"bytes":shape.bytes,"characters":shape.characters});
+                }
+                if *status == ToolStatus::Requested {
+                    t.tool = Some(i);
+                }
+                t.continuation = true;
+            }
+            Stage::ToolStopped(reason) | Stage::ReplyStopped(reason) => {
+                if let Some(i) = t.tool.take() {
+                    t.finish(i, json!(reason), at);
+                }
+                if let Some(i) = t.model.take() {
+                    t.finish(i, json!(reason), at);
+                }
+                let i = t.push("decision", "host", "stopped", at);
+                t.steps[i]["reason"] = json!(reason);
+            }
+            Stage::PluginRequested => {
+                let i = t.push("plugin", "plugin", "requested", at);
+                t.steps[i]["plugin"] = json!(plugin);
+                if plugin.is_some() {
+                    t.steps[i]["component"] =
+                        json!(plugins::command(&event.text).map(|(_, name, _)| name));
+                }
+                t.plugin = Some(i);
+            }
+            Stage::PluginHistory {
+                plugin,
+                messages,
+                replies,
+            } => {
+                let i = t.push("history", "plugin", "completed", at);
+                t.steps[i]["plugin"] = json!(plugin);
+                t.steps[i]["component"] = json!("message.get_recent");
+                t.steps[i]["result"] = json!({"messages":messages,"replies":replies});
+            }
+            Stage::PluginGeneration {
+                plugin,
+                attempted,
+                status,
+                model_call,
+            } => {
+                let i = if let Some(call) = model_call {
+                    let i = t.model.unwrap_or(t.steps.len());
+                    t.model_result(at, call, None, "completed");
+                    i
+                } else {
+                    t.model
+                        .take()
+                        .unwrap_or_else(|| t.push("model", "planner", "requested", at))
+                };
+                t.finish(i, json!(status), at);
+                t.steps[i]["attempted"] = json!(attempted);
+                t.steps[i]["component"] = json!("llm.generate");
+                t.steps[i]["plugin"] = json!(plugin);
+            }
+            Stage::DiscardedModelCall(call) => t.model_result(at, call, None, "discarded"),
+            Stage::Decision {
+                choice, model_call, ..
+            } => {
+                if let Some(call) = model_call {
+                    t.model_result(at, call, details.next(), "completed");
+                }
+                if let Some(i) = t.plugin.take() {
+                    t.finish(i, json!("completed"), at);
+                }
+                let outcome = match choice {
+                    Choice::Reply(_) if row.plugin_image.is_some() => "image",
+                    Choice::Reply(_) => "reply",
+                    Choice::Sticker { .. } => "sticker",
+                    Choice::Rest => "rest",
+                    Choice::Wait => "wait",
+                    Choice::Decline => "decline",
+                    Choice::Silence => "silence",
+                };
+                t.push("decision", "host", outcome, at);
+            }
+            Stage::Dispatching => {
+                t.push("delivery", "host", "dispatching", at);
+            }
+            Stage::Receipt(receipt) => {
+                let status = match receipt {
+                    Receipt::Delivered(_) => "delivered",
+                    Receipt::Rejected(_) => "rejected",
+                    Receipt::Unknown => "unknown",
+                };
+                t.push("delivery", "host", status, at);
+            }
+            Stage::ParticipationHeld(_) | Stage::SendDenied => {
+                t.push(
+                    "delivery",
+                    "host",
+                    if row.stage == Stage::SendDenied {
+                        "suppressed"
+                    } else {
+                        "held"
+                    },
+                    at,
+                );
+            }
+            Stage::Gated
+            | Stage::Cancelled
+            | Stage::EvidenceChanged
+            | Stage::Budget(_)
+            | Stage::Expired
+            | Stage::DecisionUnavailable => {
+                let status = match row.stage {
+                    Stage::Gated => "gated",
+                    Stage::Cancelled => "cancelled",
+                    Stage::EvidenceChanged => "stale",
+                    Stage::Budget(_) => "budget",
+                    Stage::Expired => "expired",
+                    _ => "unavailable",
+                };
+                t.interrupt(status, at);
+                t.push("decision", "host", status, at);
+            }
+            _ => {}
+        }
+    }
+    t.steps
+}

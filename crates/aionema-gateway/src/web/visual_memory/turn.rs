@@ -339,6 +339,10 @@ impl VisualPlanner {
 }
 
 impl Model for VisualPlanner {
+    fn take_turn_notes(&mut self) -> Option<aionema_runtime::provider::turn_notes::Notes> {
+        self.model.take_turn_notes()
+    }
+
     fn replyer(&self) -> Option<&aionema_runtime::store::chat_roles::Replyer> {
         self.model.replyer()
     }

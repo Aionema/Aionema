@@ -5,6 +5,7 @@ pub mod chat_roles;
 mod personality;
 pub mod plugin;
 pub mod tasks;
+pub mod turn_notes;
 mod wire;
 
 use crate::store::study::{StudyChoice, StudyInput, StudyModel};
@@ -297,6 +298,7 @@ pub struct ApiModel {
     client: Client,
     tokenizer: Option<Box<dyn RequestTokenizer>>,
     writer: Option<chat_roles::Writer>,
+    notes: std::sync::Mutex<turn_notes::Notes>,
     chat_guard: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     #[cfg(feature = "ethos5m")]
     personality: Option<personality::Signal>,
@@ -383,6 +385,7 @@ impl ApiModel {
             client,
             tokenizer: None,
             writer: None,
+            notes: Default::default(),
             chat_guard: None,
             #[cfg(feature = "ethos5m")]
             personality: None,
@@ -617,8 +620,13 @@ impl ApiModel {
 
     fn proposal(&self, context: &Context) -> Result<DecisionPlan, ProviderError> {
         let (template, instructions, data) = self.planner_payload(context)?;
-        let (answer, call) =
-            self.generate(&context.question.scope, template, &instructions, &data)?;
+        let (answer, call) = self.generate(
+            &context.question.scope,
+            template,
+            &instructions,
+            &data,
+            Some(context),
+        )?;
         let (mut choice, mut learning, mut knowledge, topic, mut commitments, tool) =
             if let Some(chat) = context
                 .chat
@@ -678,13 +686,18 @@ impl ApiModel {
         template: &str,
         instructions: &str,
         data: &str,
+        turn: Option<&Context>,
     ) -> Result<(String, ModelCall), ProviderError> {
         if !self.scopes.contains(scope) {
             return Err(ProviderError::Scope);
         }
         let body = self.profile.request(instructions, data);
         let response = self.post(self.endpoint.clone(), &body)?;
-        self.profile.decode(&self.label, template, &response)
+        let result = self.profile.decode(&self.label, template, &response)?;
+        if let Some(ctx) = turn {
+            self.note_response(ctx, &result.1, &response, instructions, data);
+        }
+        Ok(result)
     }
 
     fn quote_payload(
@@ -782,6 +795,10 @@ impl ApiModel {
 }
 
 impl Model for ApiModel {
+    fn take_turn_notes(&mut self) -> Option<turn_notes::Notes> {
+        self.drain_notes()
+    }
+
     fn replyer(&self) -> Option<&crate::store::chat_roles::Replyer> {
         self.writer.as_ref().map(|w| &w.binding)
     }
@@ -859,7 +876,7 @@ impl ApiModel {
     ) -> Result<(StudyChoice, ModelCall), String> {
         let data = serde_json::to_string(input).map_err(|_| "could not encode study input")?;
         let (answer, call) = self
-            .generate(input.scope(), template, instructions, &data)
+            .generate(input.scope(), template, instructions, &data, None)
             .map_err(|e| e.to_string())?;
         let answer = answer.trim();
         let json = answer
@@ -916,6 +933,7 @@ impl crate::store::reflection::Reflector for ApiModel {
             "isolated-reflection-v1",
             REFLECT_TEMPLATE,
             &data,
+            None,
         )
         .map_err(|e| e.to_string())?;
         let s = text.trim();

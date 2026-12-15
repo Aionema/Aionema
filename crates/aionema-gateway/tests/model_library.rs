@@ -16,13 +16,13 @@ fn accepted(response: Response) -> Value {
     assert!(!data.to_string().contains(KEY));
     data
 }
-fn listen() -> (TcpListener, String) {
+pub(super) fn listen() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     (listener, url)
 }
-fn exchange<T>(
+pub(super) fn exchange<T>(
     listener: &TcpListener,
     status: &str,
     headers: &str,
@@ -90,7 +90,7 @@ fn discover(h: &Host, p: &Value) -> Response {
         json!({"life":h.info()["life"],"id":p["id"],"generation":p["generation"]}),
     )
 }
-fn remote(text: &str) -> Value {
+pub(super) fn remote(text: &str) -> Value {
     json!({"model":"fixture","choices":[{"finish_reason":"stop",
         "message":{"role":"assistant","content":json!({"choice":"reply","text":text}).to_string()}}],
         "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}})

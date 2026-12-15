@@ -966,6 +966,7 @@ mod platforms;
 mod sources;
 mod speaker;
 mod threads;
+mod turn_trace;
 
 #[test]
 fn operator_jobs_show_separate_layers_and_governance_erases_sticker_data() {

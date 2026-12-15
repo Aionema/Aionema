@@ -102,10 +102,13 @@ impl ApiModel {
         ctx: &Context,
     ) -> Result<DecisionPlan, ProviderError> {
         let data = self.writer_payload(writer, ctx)?;
-        let (answer, call) =
-            writer
-                .model
-                .generate(&ctx.question.scope, "conversation-replyer-v1", WRITE, &data)?;
+        let (answer, call) = writer.model.generate(
+            &ctx.question.scope,
+            "conversation-replyer-v1",
+            WRITE,
+            &data,
+            Some(ctx),
+        )?;
         let (choice, tool) = match wire::candidate(&answer) {
             Ok(Choice::Reply(text)) if text.len() <= 16384 => (Choice::Reply(text), None),
             Ok(Choice::Silence | Choice::Decline) => (Choice::Silence, None),

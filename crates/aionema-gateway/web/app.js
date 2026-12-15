@@ -723,6 +723,7 @@ function navigate(view, push = true) {
     view = "continuity";
   if (!store.continuity && view === "continuity") view = "chat";
   if (store.view === "platforms" && view !== "platforms") window.platformConnections?.close();
+  if (store.view === "chat" && view !== "chat") window.turnTrace.reset();
   if (store.view === "chat" && view === "models") status("");
   if (store.view === "models" && view !== "models") {
     window.modelWorkspace.close();
@@ -798,6 +799,7 @@ function media(m, alt, branch = false) {
   return img;
 }
 async function reload(savedComposer = null) {
+  window.turnTrace.reset();
   window.modelTasks.reset();
   window.visualMemory.reset();
   window.modelTuning.reset();
@@ -920,6 +922,7 @@ function pictureButton(id) {
   return b;
 }
 function renderTimeline() {
+  window.turnTrace.reset();
   if ($("status").dataset.decision && store.messages.at(-1)?.initiative) status("");
   const decorate = window.chatThreads.timeline(store.messages);
   const nodes = store.messages.map((line) => {
@@ -956,6 +959,7 @@ function renderTimeline() {
       actions.prepend(sources);
     }
     if (actions.childElementCount) bubble.append(actions);
+    window.turnTrace.attach(bubble, { question:line.event, room:store.room, actions, line });
     row.append(avatar, bubble);
     return row;
   });
@@ -2805,6 +2809,7 @@ function acceptDialogue(dialogue) {
   if (!room || dialogue.version < room.version) return false;
   if (updateRoomAccess(room, dialogue)) renderRoomOptions();
   dialogueRead++;
+  if (dialogueCursor !== dialogue.cursor) window.turnTrace.reset();
   dialogueCursor = dialogue.cursor;
   store.dialogueVersion = dialogue.version;
   store.messages = dialogue.messages;
@@ -2821,6 +2826,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
   renderRoomOptions();
   submittedChats.delete(sendScope(room.id));
   if (room.id === store.room) {
+    window.turnTrace.reset();
     dialogueRead++;
     store.dialogueVersion = null;
     resetComposer(true);

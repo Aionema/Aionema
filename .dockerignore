@@ -18,11 +18,13 @@
 !crates/aionema-gateway/web/
 !crates/aionema-gateway/web/index.html
 !crates/aionema-gateway/web/app.css
+!crates/aionema-gateway/web/turn-trace.css
 !crates/aionema-gateway/web/model-workspace.css
 !crates/aionema-gateway/web/chat-options.css
 !crates/aionema-gateway/web/workspace.css
 !crates/aionema-gateway/web/connections.css
 !crates/aionema-gateway/web/app.js
+!crates/aionema-gateway/web/turn-trace.js
 !crates/aionema-gateway/web/model-workspace.js
 !crates/aionema-gateway/web/chat-options.js
 !crates/aionema-gateway/web/workspace.js

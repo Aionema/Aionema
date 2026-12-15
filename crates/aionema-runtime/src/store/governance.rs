@@ -295,6 +295,7 @@ pub(super) fn erase_native(
     for key in &tainted {
         tx.execute("DELETE FROM deliveries WHERE question=?1", [key])?;
         tx.execute("DELETE FROM plugin_command_calls WHERE event=?1", [key])?;
+        tx.execute("DELETE FROM operator_turns WHERE event=?1", [key])?;
         study::invalidate(tx, key)?;
         r.removed_reflections += tx.execute(
             "DELETE FROM reflections WHERE EXISTS(SELECT 1 FROM json_each(reflections.basis) WHERE value=?1)",

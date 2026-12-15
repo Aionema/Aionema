@@ -468,6 +468,12 @@ pub struct VisualBasis {
 }
 
 pub trait Model {
+    /// Drain operator-only material from this turn after all model calls.
+    /// No default model, simulation or plugin receives it as input.
+    fn take_turn_notes(&mut self) -> Option<crate::provider::turn_notes::Notes> {
+        None
+    }
+
     /// An independent, pinned final writer for ordinary external turns.
     fn replyer(&self) -> Option<&crate::store::chat_roles::Replyer> {
         None

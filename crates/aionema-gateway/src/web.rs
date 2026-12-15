@@ -570,6 +570,32 @@ async fn conversation(
 struct SourceQuery {
     event: String,
 }
+async fn turn_trace(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Route(room): Route<String>,
+    Query(query): Query<SourceQuery>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || {
+        if app.shadow || query.event.is_empty() || query.event.len() > 512 {
+            return Err(HostError::NotFound);
+        }
+        let mut db = app.ledger()?;
+        app.settings()?
+            .with_registry(&mut db, Some(&who), |c, _, db| {
+                let state = db.snapshot()?;
+                let scope = resolve_state(&state, &room)?;
+                let grant = plugins::turn_grant(c, &state.birth().life_id.to_string());
+                let result = db
+                    .turn_trace(&who, &scope, &query.event, grant.as_deref(), &WallClock)?
+                    .ok_or(HostError::NotFound)?;
+                config::Settings::login_expiry(c, &who)?;
+                Ok(Json(result))
+            })
+    })
+    .await
+}
+
 async fn reply_sources(
     State(app): State<App>,
     Route(room): Route<String>,
@@ -1095,6 +1121,7 @@ pub fn router(app: App) -> Router {
     } else {
         let ordinary = queries
             .route("/api/setup/life", post(create_life))
+            .route("/api/rooms/{room}/turn-trace", get(turn_trace))
             .route("/api/lifecycle", post(change_life))
             .route("/api/rooms", post(add_room))
             .route("/api/rooms/{room}/messages", post(send))
@@ -1310,6 +1337,15 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/turn-trace.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/turn-trace.css"),
+                )
+            }),
+        )
+        .route(
             "/model-workspace.css",
             get(|| async {
                 (
@@ -1351,6 +1387,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/turn-trace.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/turn-trace.js"),
                 )
             }),
         )

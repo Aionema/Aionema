@@ -552,6 +552,7 @@ fn quiescent(db: &Connection) -> Result<bool> {
         OR EXISTS(SELECT 1 FROM plugin_command_state)
         OR EXISTS(SELECT 1 FROM plugin_command_calls)
         OR EXISTS(SELECT 1 FROM plugin_source_revocations)
+        OR EXISTS(SELECT 1 FROM operator_turns)
         OR EXISTS(SELECT 1 FROM visual_access)
         OR EXISTS(SELECT 1 FROM visual_sources)
         OR EXISTS(SELECT 1 FROM visual_calls)

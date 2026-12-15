@@ -1077,6 +1077,7 @@ impl Ledger {
                 .map_err(|e| e.to_string())
         });
         let failed = generated.as_ref().err().cloned();
+        let notes = super::turn_trace::take(model);
         let chat_current = model.chat_current();
         self.change_in_room(clock, "settle_model", &topic.scope, |tx, state, at| {
             let visual_current = state.visual_current(tx, &topic.scope, model.visual_basis())?;
@@ -1209,6 +1210,7 @@ impl Ledger {
             }
             state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
+            super::turn_trace::record(tx, state, id, notes)?;
             Ok(((), true))
         })?;
         if let Some(error) = failed {

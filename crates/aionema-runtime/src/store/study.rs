@@ -96,6 +96,9 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 23 {
         super::editor::maintenance::migrate(tx)?;
     }
+    if version <= 24 {
+        super::turn_trace::migrate(tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

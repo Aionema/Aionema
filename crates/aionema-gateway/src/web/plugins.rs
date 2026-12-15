@@ -162,7 +162,7 @@ async fn refresh(
             .map_err(|_| HostError::Bad("目录正在同步。"))?;
         let snapshot = app.plugins.mai_catalog()?;
         owner(&app, &who, |c, _, _| market::refresh(c, &snapshot))?;
-        Ok(StatusCode::NO_CONTENT)
+        finish_cleanup(&app)
     })
     .await
 }
@@ -180,7 +180,7 @@ async fn sync_registry(
             .map_err(|_| HostError::Bad("目录正在同步。"))?;
         let snapshot = app.plugins.native_catalog()?;
         owner(&app, &who, |c, _, _| market::refresh_registry(c, &snapshot))?;
-        Ok(StatusCode::NO_CONTENT)
+        finish_cleanup(&app)
     })
     .await
 }
@@ -199,6 +199,12 @@ async fn import(
     .await
 }
 
+pub(super) fn turn_grant(c: &Connection, life: &str) -> Option<String> {
+    market::hooks(c, life)
+        .ok()
+        .and_then(|items| hooks::generation(&items))
+}
+
 impl App {
     pub(super) fn clean_plugin_storage(&self) -> Result<(), HostError> {
         if self.is_shadow() || self.setup_required() {
@@ -206,8 +212,10 @@ impl App {
         }
         let db = self.ledger()?;
         let life = db.snapshot()?.birth().life_id.to_string();
-        self.settings()?
-            .with_plugin_host(|c| market::storage::cleanup(c, &db, &life))
+        self.settings()?.with_plugin_host(|c| {
+            db.retire_turn_hooks(turn_grant(c, &life).as_deref())?;
+            market::storage::cleanup(c, &db, &life)
+        })
     }
 }
 

@@ -1,0 +1,166 @@
+/* Keep the message at its natural width while the timeline uses the room below it. */
+.msg .bubble:has(> .turn-trace:not([hidden])) {
+  flex: 0 1 36rem;
+}
+.msg .bubble:has(> .turn-trace:not([hidden])) > .bodytext {
+  width: fit-content;
+  max-width: 100%;
+}
+.msg.own .bubble:has(> .turn-trace:not([hidden])) > :is(.bodytext, .media, .thread-reference) {
+  margin-inline-start: auto;
+}
+.msg.own .bubble:has(> .turn-trace) > .thread-actions {
+  justify-content: flex-end;
+}
+.turn-trace-toggle::after {
+  content: "";
+  display: inline-block;
+  margin-inline: 8px 3px;
+  width: 6px;
+  height: 6px;
+  border-inline-end: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+.turn-trace-toggle[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+}
+.turn-trace {
+  min-width: 0;
+  max-width: 100%;
+  margin-block: 4px 12px;
+  padding: 12px 14px;
+  text-align: start;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.turn-trace p,
+.turn-trace ol {
+  margin: 0;
+}
+.turn-trace-status,
+.turn-step-meta {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.turn-trace-list {
+  list-style: none;
+  padding: 12px 0 0;
+}
+.turn-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+}
+.turn-step:not(:last-child) {
+  padding-bottom: 18px;
+}
+.turn-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 11px;
+  inset-block: 24px 0;
+  border-inline-start: 1px solid var(--line);
+}
+.turn-step-index {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  font: 600 12px/1 ui-monospace, monospace;
+  color: var(--action);
+  background: var(--pale);
+  border-radius: 50%;
+}
+.turn-step-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.turn-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 24px;
+}
+.turn-step-state {
+  max-width: 100%;
+  padding: 2px 7px;
+  color: var(--muted);
+  background: var(--well);
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.turn-step-state.done {
+  color: var(--action);
+  background: var(--pale);
+}
+.turn-step-state.issue {
+  color: var(--notice-ink);
+  background: var(--notice);
+}
+.turn-step-service {
+  font: 13px/1.5 ui-monospace, monospace;
+  user-select: text;
+}
+.turn-trace .turn-note-label {
+  margin-top: 6px;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+}
+.turn-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  font-size: 1rem;
+  line-height: 1.65;
+  max-block-size: min(42svh, 22rem);
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--well);
+  scrollbar-width: thin;
+}
+.turn-note:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+@media (max-width: 570px) {
+  .turn-trace {
+    padding: 10px;
+  }
+  .turn-step {
+    gap: 7px;
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+  .turn-step-index {
+    width: 20px;
+    height: 20px;
+    margin-top: 2px;
+  }
+  .turn-step:not(:last-child)::before {
+    inset-inline-start: 9px;
+    inset-block-start: 22px;
+  }
+  .turn-step-meta,
+  .turn-step-service {
+    font-size: 12px;
+  }
+  .turn-note {
+    padding: 8px;
+  }
+  .turn-trace button,
+  .turn-trace-toggle {
+    min-height: 44px;
+  }
+}

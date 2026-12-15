@@ -26,6 +26,7 @@ pub mod reflection_rules;
 pub mod social;
 pub mod study;
 mod tools;
+mod turn_trace;
 pub mod visual;
 
 use super::{Birth, BirthProfile, Clock, Error, Event, Gate, Memory, Model, Subject, Trace};
@@ -43,7 +44,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -563,6 +564,7 @@ impl Ledger {
             personality_study::retire(&tx, &snapshot, operation, room)?;
             plugins::retire(&tx, &mut snapshot, operation, room)?;
             visual::retire(&tx, &snapshot, operation, room)?;
+            turn_trace::retire(&tx, &snapshot, operation, room)?;
             branches::reconcile(&tx, &snapshot, operation, room, at)?;
             life_archive::retain_previous_anchor(&tx, snapshot.revision)?;
             if snapshot.is_shadow() && at > floor {
@@ -860,6 +862,7 @@ impl Ledger {
                 tool_sources = step.evidence;
             }
         }
+        let notes = turn_trace::take(model);
         let chat_current = model.chat_current();
         let accepted = self.change_in_room(clock, "decision", &scope, |tx, state, at| {
             if at < started {
@@ -908,6 +911,7 @@ impl Ledger {
             state.apply_commitments(id, changes, at);
             state.start_reply_wait(id, at);
             state.attach_images(id, model.visual_basis());
+            turn_trace::record(tx, state, id, notes)?;
             if let Some(queued) = state.subject.outbox.get_mut(id) {
                 queued.hook_generation = model.hook_generation().map(str::to_owned);
             }
