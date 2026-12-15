@@ -1,3 +1,4 @@
+mod inspection;
 use super::*;
 use aionema_life::LifeId;
 use aionema_runtime::store::editor::Edit;
@@ -264,6 +265,10 @@ pub(super) fn routes() -> Router<App> {
         )
         .route("/api/rooms/{room}/research/media/{id}", get(media))
         .route("/api/rooms/{room}/research/context", post(context))
+        .route(
+            "/api/rooms/{room}/research/memory-inspection",
+            get(inspection::bounds).post(inspection::run),
+        )
         .route("/api/rooms/{room}/research/trial", post(trial))
         .route(
             "/api/rooms/{room}/research/repair/{id}/preview",

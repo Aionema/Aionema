@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 mod chronicle;
 pub mod dense;
+pub mod inspect;
 pub mod media;
 mod network;
 mod projection;

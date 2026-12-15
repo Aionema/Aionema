@@ -167,6 +167,7 @@ function editorSession() { return store.maintenance || store.research; }
 function clearEditorSession() {
   clearTimeout(editExpiry);
   store.maintenance = store.research = null;
+  document.dispatchEvent(new Event("aionema-inspection-reset"));
 }
 function canManageLife() {
   return store.dailyReady && store.lifecycle === "active" &&

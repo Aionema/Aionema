@@ -1534,6 +1534,15 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/memory-inspection.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/memory-inspection.js"),
+                )
+            }),
+        )
+        .route(
             "/learning-settings.js",
             get(|| async {
                 (
