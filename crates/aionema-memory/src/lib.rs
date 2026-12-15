@@ -5,6 +5,7 @@ pub mod knowledge;
 pub mod learning;
 pub mod long_term;
 pub mod reflection;
+pub mod vector;
 
 use aionema_life::Scope;
 use serde::{Deserialize, Serialize};

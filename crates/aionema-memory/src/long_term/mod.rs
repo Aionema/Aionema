@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub mod episode;
+pub mod graph;
+pub mod policy;
 mod recall;
 pub use recall::*;
 
