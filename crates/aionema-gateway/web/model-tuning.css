@@ -187,3 +187,12 @@
     justify-content: flex-start;
   }
 }
+#model-tuning-dialog :is(.tuning-content, .tuning-row output) {
+  overflow-wrap: anywhere;
+}
+#model-tuning-dialog .tuning-reference[hidden] {
+  display: none;
+}
+#model-tuning-dialog .tuning-row output strong {
+  font-variant-numeric: tabular-nums;
+}

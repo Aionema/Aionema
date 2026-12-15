@@ -1,0 +1,309 @@
+//! Real console requests, temporary Lives and synthetic loopback model services.
+use super::*;
+use bindings::Endpoint;
+
+const CHAT: &str = "/api/model-tasks/chat";
+const BIND: &str = "/api/model-tasks/chat/bind";
+const PROBE: &str = "/api/model-tasks/chat/probe";
+const TUNING: &str = "/api/model-tuning";
+
+fn read(r: Response) -> Value {
+    let code = r.status();
+    let value: Value = r.json().unwrap();
+    assert!(code.is_success(), "{code} {value}");
+    assert!(!value.to_string().contains("synthetic-private-key"));
+    value
+}
+fn reply(text: &str) -> Value {
+    json!({"choice":"reply","text":text})
+}
+fn ticket(h: &Host, role: &str, name: &str) -> Value {
+    let info = read(h.get(CHAT));
+    let profile = info["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap();
+    let probe = read(h.post(
+        PROBE,
+        json!({"life":info["life"],"role":role,"name":name,
+        "generation":profile["generation"],"version":info[role]["version"]}),
+    ));
+    assert_eq!(probe["usage"]["total"], 16);
+    json!({"role":role,"life":info["life"],"version":probe["version"],"probe_id":probe["probe_id"]})
+}
+fn set(h: &Host, role: &str, name: &str) -> Value {
+    let t = ticket(h, role, name);
+    let response = read(h.post(BIND, t.clone()));
+    assert_eq!(h.post(BIND, t).status(), 409);
+    assert_eq!(response[role]["valid"], true);
+    assert_eq!(response[role]["target"]["name"], name);
+    response
+}
+fn inherit(h: &Host) {
+    let info = read(h.get(CHAT));
+    let view=read(h.post(BIND,json!({"life":info["life"],"role":"replyer","version":info["replyer"]["version"],"probe_id":null})));
+    assert_eq!(view["replyer"]["mode"], "inherit");
+    assert_eq!(view["replyer"]["target"], view["planner"]["target"]);
+}
+
+#[test]
+fn separate_profiles_send_only_the_final_reply_and_charge_each_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let plan = Endpoint::scripted(
+        "plan",
+        vec![],
+        vec![
+            reply("Ready"),
+            reply("outline"),
+            json!({"choice":"silence"}),
+            reply("not for delivery"),
+            reply("one pass"),
+        ],
+    );
+    let write = Endpoint::scripted(
+        "write",
+        vec![],
+        vec![
+            reply("Ready"),
+            reply("hello from writer"),
+            json!({"choice":"tool","tool":1,"arguments":{}}),
+        ],
+    );
+    plan.install_protocol(&h, "plan", "openai");
+    write.install_protocol(&h, "write", "gemini");
+    assert_eq!(set(&h, "planner", "plan")["replyer"]["mode"], "inherit");
+    assert_eq!(set(&h, "replyer", "write")["replyer"]["mode"], "explicit");
+    let room_path = format!("/api/rooms/{room}/options");
+    let opts = read(h.get(&room_path));
+    read(h.post(
+        &room_path,
+        json!({
+            "life":opts["life"],"version":opts["version"],"source_version":opts["source_version"],
+            "options":{"prompt":"Keep units in kilometres.","alias":"private desk"}
+        }),
+    ));
+    let r = h.send(&room, "first", "Welcome", None);
+    assert_eq!(r["decision"]["reply"], "hello from writer");
+    assert!(!r["messages"].to_string().contains("outline"));
+    let request = write.request(1);
+    let ctx: Value =
+        serde_json::from_str(request["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ctx["reply_draft"], "outline");
+    assert_eq!(ctx["chat"]["room_prompt"], "Keep units in kilometres.");
+    assert!(!ctx.to_string().contains("private desk"));
+    assert!(
+        plan.request(1)
+            .to_string()
+            .contains("Keep units in kilometres.")
+    );
+    assert_eq!(ctx["question"]["text"], "Welcome");
+    assert!(ctx["chat"].get("tools").is_none());
+    let log = read(h.get(&format!("/api/rooms/{room}/participation")));
+    assert_eq!(log["today"]["planning"], 2);
+    assert_eq!(log["records"][0]["tokens"], 32);
+    assert_eq!(log["today"]["known_tokens"], 32);
+    assert!(log["records"][0].get("tool").is_none());
+    h.send(&room, "first", "Welcome", None);
+    assert_eq!(
+        h.send(&room, "quiet", "Excuse me", None)["decision"],
+        "silence"
+    );
+    assert_eq!((plan.count(), write.count()), (3, 2));
+    drop(h);
+    let h = Host::start(dir.path());
+    assert_eq!(read(h.get(CHAT))["replyer"]["target"]["name"], "write");
+    let bad = h.send(&room, "invalid", "Please continue", None);
+    assert!(bad["decision"].is_null() && bad["delivery"].is_null());
+    assert!(!bad["messages"].to_string().contains("not for delivery"));
+    let log = read(h.get(&format!("/api/rooms/{room}/participation")));
+    assert_eq!(log["today"]["planning"], 5);
+    assert_eq!(log["today"]["known_tokens"], 80);
+    write.install_protocol(&h, "write", "gemini");
+    assert_eq!(read(h.get(CHAT))["replyer"]["valid"], false);
+    assert_eq!(
+        h.post(
+            &format!("/api/rooms/{room}/messages"),
+            json!({"id":"blocked","text":"Hello"})
+        )
+        .status(),
+        409
+    );
+    assert_eq!((plan.count(), write.count()), (4, 3));
+    inherit(&h);
+    assert_eq!(
+        h.send(&room, "joint", "Hi again", None)["decision"]["reply"],
+        "one pass"
+    );
+    assert_eq!((plan.count(), write.count()), (5, 3));
+}
+
+#[test]
+fn choosing_the_same_profile_twice_uses_two_independent_parameter_sets() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let endpoint = Endpoint::scripted(
+        "shared",
+        vec![],
+        vec![
+            reply("Ready"),
+            reply("Ready"),
+            reply("draft"),
+            reply("final"),
+        ],
+    );
+    endpoint.install(&h, "shared");
+    bindings::activate_initial(&h, &room, "shared");
+    let obsolete = ticket(&h, "replyer", "shared");
+    for (role, temperature, effort) in [("chat", 0.15, "minimal"), ("replyer", 0.83, "medium")] {
+        let view = read(h.get(TUNING));
+        let changed = read(h.post(
+            TUNING,
+            json!({"life":view["life"],"version":view["version"],
+                "name":"shared","generation":view["profiles"][0]["generation"],"task":role,
+                "values":{"temperature":temperature,"reasoning_effort":effort}
+            }),
+        ));
+        assert_eq!(
+            changed["profiles"][0]["effective"][role]["temperature"],
+            temperature
+        );
+    }
+    assert_eq!(h.post(BIND, obsolete).status(), 409);
+    set(&h, "replyer", "shared");
+    let response = h.send(&room, "first", "Go", None);
+    assert_eq!(response["decision"]["reply"], "final");
+    assert_eq!(endpoint.count(), 4);
+    for (index, temp, effort) in [(2, 0.15, "minimal"), (3, 0.83, "medium")] {
+        assert_eq!(endpoint.request(index)["temperature"], temp);
+        assert_eq!(endpoint.request(index)["reasoning_effort"], effort);
+    }
+}
+
+#[test]
+fn revoked_writer_cannot_finish_an_inflight_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let plan = Endpoint::scripted("plan", vec![], vec![reply("draft only")]);
+    let write = Endpoint::scripted("write", vec![], vec![reply("Ready"), reply("discard this")]);
+    plan.install(&h, "plan");
+    write.install(&h, "write");
+    bindings::activate_initial(&h, &room, "plan");
+    set(&h, "replyer", "write");
+    write.set_hold(true);
+    let result = std::thread::scope(|s| {
+        let pending = s.spawn(|| h.send(&room, "raced", "Reply please", None));
+        initiative::until(|| write.count() == 2);
+        inherit(&h);
+        write.set_hold(false);
+        pending.join().unwrap()
+    });
+    assert!(result["delivery"].is_null() && result["decision"].is_null());
+    assert!(!result["messages"].to_string().contains("discard this"));
+    let log = read(h.get(&format!("/api/rooms/{room}/participation")));
+    assert_eq!(log["today"]["known_tokens"], 32);
+    assert_eq!(log["today"]["planning"], 2);
+}
+
+#[test]
+fn authorized_tool_result_goes_to_the_writer_for_the_only_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let item = || read(h.get("/api/plugins?q=starlight"))["items"][0].clone();
+    if read(h.get("/api/plugins"))["python"] != true {
+        return;
+    }
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let plan = Endpoint::scripted(
+        "plan",
+        vec![],
+        vec![json!({"choice":"tool","tool":1,"arguments":{}})],
+    );
+    let write = Endpoint::scripted("write", vec![], vec![reply("Ready"), reply("zero")]);
+    plan.install(&h, "plan");
+    write.install(&h, "write");
+    bindings::activate_initial(&h, &room, "plan");
+    set(&h, "replyer", "write");
+    for action in ["install", "enable"] {
+        let p = item();
+        assert_eq!(h.post("/api/plugins/manage",json!({"key":p["key"],"version_token":p["version_token"],"action":action,"confirm":true})).status(),204);
+    }
+    assert_eq!(
+        h.send(&room, "tool", "How many stars?", None)["decision"]["reply"],
+        "zero"
+    );
+    assert_eq!((plan.count(), write.count()), (1, 2));
+    assert_eq!(
+        plan.last_chat_context()["chat"]["tools"][0]["name"],
+        "count"
+    );
+    let context = write.last_chat_context();
+    assert!(context["chat"].get("tools").is_none());
+    assert_eq!(context["chat"]["tool_result"]["text"], "0");
+    let log = read(h.get(&format!("/api/rooms/{room}/participation")));
+    assert_eq!(log["records"][0]["tool"]["status"], "completed");
+    assert_eq!(log["today"]["known_tokens"], 32);
+}
+
+#[test]
+fn probes_stay_with_their_login_role_and_generation_without_bypassing_planner_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Host::start(dir.path());
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let plan = Endpoint::scripted("plan", vec![], vec![reply("first")]);
+    let other = Endpoint::scripted("other", vec![], vec![reply("test"); 3]);
+    plan.install(&h, "plan");
+    other.install(&h, "other");
+    bindings::activate_initial(&h, &room, "plan");
+    let switch = ticket(&h, "planner", "other");
+    assert_eq!(h.post(BIND, switch).status(), 409);
+    let original = ticket(&h, "replyer", "other");
+    let mut forged = original.clone();
+    forged["role"] = json!("planner");
+    assert_eq!(h.post(BIND, forged).status(), 409);
+    let prior = h.cookie.clone();
+    h.cookie = h.login(ADMIN);
+    assert_eq!(h.post(BIND, original.clone()).status(), 409);
+    h.cookie = prior;
+    other.install(&h, "other");
+    assert_eq!(h.post(BIND, original).status(), 409);
+    let view = read(h.get(CHAT));
+    assert_eq!(view["planner"]["target"]["name"], "plan");
+    assert_eq!(view["replyer"]["mode"], "inherit");
+    assert_eq!(
+        h.send(&room, "one", "Can we talk?", None)["decision"]["reply"],
+        "first"
+    );
+    assert_eq!((plan.count(), other.count()), (1, 2));
+}
+
+#[test]
+fn withdrawing_writer_permission_during_planning_prevents_the_second_disclosure() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let plan = Endpoint::scripted("plan", vec![], vec![reply("not a final answer")]);
+    let writer = Endpoint::scripted("write", vec![], vec![reply("Ready")]);
+    plan.install(&h, "plan");
+    writer.install(&h, "write");
+    bindings::activate_initial(&h, &room, "plan");
+    set(&h, "replyer", "write");
+    plan.set_hold(true);
+    let pending = std::thread::scope(|s| {
+        let run = s.spawn(|| h.send(&room, "stale", "Check this", None));
+        initiative::until(|| plan.count() == 1);
+        inherit(&h);
+        plan.set_hold(false);
+        run.join().unwrap()
+    });
+    assert!(pending["decision"].is_null() && pending["delivery"].is_null());
+    assert_eq!((plan.count(), writer.count()), (1, 1));
+    let log = read(h.get(&format!("/api/rooms/{room}/participation")));
+    assert_eq!(log["today"]["planning"], 1);
+    assert_eq!(log["today"]["known_tokens"], 16);
+}

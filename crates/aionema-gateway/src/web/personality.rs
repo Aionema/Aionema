@@ -293,7 +293,7 @@ pub(super) fn routes() -> Router<App> {
 }
 
 pub(super) fn plan(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), HostError> {
-    let (version, model) = app.settings()?.bound_model(db, scope)?;
+    let (version, model) = chat_roles::resolve(app, db, scope)?;
     let state = db.snapshot()?;
     if !state.needs_plan(id) {
         return Ok(());

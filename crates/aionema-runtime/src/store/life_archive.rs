@@ -101,6 +101,7 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
     if let Some(binding) = &mut s.subject.model_binding {
         binding.target = None;
     }
+    s.replyer = None;
     s.subject.personality = None;
     s.subject.room_options.clear();
     s.initiative.portable();

@@ -48,10 +48,12 @@
 !/crates/aionema-gateway/web/
 !/crates/aionema-gateway/web/index.html
 !/crates/aionema-gateway/web/app.css
+!/crates/aionema-gateway/web/model-workspace.css
 !/crates/aionema-gateway/web/chat-options.css
 !/crates/aionema-gateway/web/workspace.css
 !/crates/aionema-gateway/web/connections.css
 !/crates/aionema-gateway/web/app.js
+!/crates/aionema-gateway/web/model-workspace.js
 !/crates/aionema-gateway/web/chat-options.js
 !/crates/aionema-gateway/web/workspace.js
 !/crates/aionema-gateway/web/connections.js
@@ -194,5 +196,7 @@
 !/crates/aionema-gateway/tests/speaker/
 !/crates/aionema-gateway/tests/speaker/mod.rs
 
+!/crates/aionema-gateway/tests/chat_roles.rs
+!/crates/aionema-gateway/tests/model_library.rs
 !/crates/aionema-gateway/tests/model_tasks/
 !/crates/aionema-gateway/tests/model_tasks/mod.rs

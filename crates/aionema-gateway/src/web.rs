@@ -4,6 +4,7 @@ use super::*;
 mod archive_review;
 mod binding;
 mod branches;
+mod chat_roles;
 #[cfg(feature = "ethos5m")]
 mod ethos;
 #[cfg(feature = "ethos5m")]
@@ -12,6 +13,7 @@ mod initiative;
 mod intake;
 mod learning_settings;
 mod life_archive;
+mod model_library;
 mod model_tasks;
 mod model_tuning;
 mod participation;
@@ -1103,7 +1105,9 @@ pub fn router(app: App) -> Router {
             .merge(branches::routes())
             .merge(intake::routes())
             .merge(learning_settings::routes())
+            .merge(model_library::routes())
             .merge(model_tasks::routes())
+            .merge(chat_roles::routes())
             .merge(model_tuning::routes())
             .merge(participation::routes())
             .merge(sources::routes())
@@ -1306,6 +1310,15 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/model-workspace.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/model-workspace.css"),
+                )
+            }),
+        )
+        .route(
             "/chat-options.css",
             get(|| async {
                 (
@@ -1338,6 +1351,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/model-workspace.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/model-workspace.js"),
                 )
             }),
         )

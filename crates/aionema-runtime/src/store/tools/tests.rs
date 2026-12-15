@@ -1,6 +1,6 @@
 //! Strict scheduling against a synthetic planner and a second ledger connection.
 use super::*;
-use crate::{Choice, EventKind, PlannerTool, TokenQuote, TokenUsage};
+use crate::{Choice, EventKind, PlannerTool, TokenQuote, TokenUsage, ToolRequest};
 use aionema_life::{Audience, Grant, Scope};
 use std::cell::Cell;
 use std::result::Result as ModelResult;
@@ -52,9 +52,21 @@ struct Planner {
     quotes: Cell<u64>,
     calls: u64,
     reads: u64,
+    writer: Option<chat_roles::Replyer>,
+    writing: bool,
 }
 
 impl Model for Planner {
+    fn replyer(&self) -> Option<&chat_roles::Replyer> {
+        self.writer.as_ref()
+    }
+    fn begin_reply(&mut self, draft: Option<&str>) -> ModelResult<(), String> {
+        assert_eq!(draft, Some("Brief outline"));
+        assert!(!self.writing);
+        self.writing = true;
+        Ok(())
+    }
+
     fn hook_generation(&self) -> Option<&str> {
         Some("fixture")
     }
@@ -88,9 +100,9 @@ impl Model for Planner {
 
     fn token_quote(&self, _: &Context) -> ModelResult<TokenQuote, String> {
         self.quotes.set(self.quotes.get() + 1);
-        assert_eq!(self.calls, self.reads);
+        assert_eq!(self.calls, self.reads + u64::from(self.writing));
         Ok(TokenQuote {
-            input: if self.reads == 0 { 4 } else { 11 },
+            input: if self.calls == 0 { 4 } else { 11 },
             max_output: 6,
         })
     }
@@ -117,19 +129,23 @@ impl Model for Planner {
             };
             assert!(self.observer.recall_chat(recall, &NOW).unwrap());
         }
-        let tool = (first || self.answer == Answer::Repeat).then(|| ToolRequest {
-            tool: 1,
-            arguments: serde_json::json!({}),
+        let tool = ((first && self.writer.is_none()) || self.answer == Answer::Repeat).then(|| {
+            ToolRequest {
+                tool: 1,
+                arguments: serde_json::json!({}),
+            }
         });
         Ok(DecisionPlan {
             choice: if tool.is_some() {
                 Choice::Silence
+            } else if first {
+                Choice::Reply("Brief outline".into())
             } else {
                 Choice::Reply("Seven.".into())
             },
             tool,
             model: Some(ModelCall {
-                profile: "fixture".into(),
+                profile: if self.writing { "writer" } else { "fixture" }.into(),
                 provider: "synthetic".into(),
                 requested_model: "fixed".into(),
                 returned_model: None,
@@ -153,6 +169,9 @@ impl Model for Planner {
 }
 
 fn run(answer: Answer, calls: u64, daily: u64, turn: u64) -> Snapshot {
+    scenario(answer, calls, daily, turn, false)
+}
+fn scenario(answer: Answer, calls: u64, daily: u64, turn: u64, split: bool) -> Snapshot {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("life");
     let birth = BirthProfile {
@@ -189,7 +208,28 @@ fn run(answer: Answer, calls: u64, daily: u64, turn: u64) -> Snapshot {
     };
     db.select_room_model(&input().scope, 0, Some(profile), "owner", &NOW)
         .unwrap();
+    let writer = if split {
+        let operator = editor::EditorIdentity {
+            operator: "owner".into(),
+            login: "session".into(),
+            expected_branch: None,
+        };
+        let state = db.snapshot().unwrap();
+        let target = binding::ModelRef {
+            name: "writer".into(),
+            generation: "two".into(),
+            provider: "synthetic".into(),
+            model: "fixed".into(),
+        };
+        db.set_replyer(&operator, state.birth().life_id, 0, 1, Some(target), &NOW)
+            .unwrap();
+        Some(db.snapshot().unwrap().replyer())
+    } else {
+        None
+    };
     let mut planner = Planner {
+        writer,
+        writing: false,
         observer: Ledger::open(&path).unwrap(),
         menu: [PlannerTool {
             plugin: "demo.stars".into(),
@@ -225,7 +265,7 @@ fn run(answer: Answer, calls: u64, daily: u64, turn: u64) -> Snapshot {
     db.decide(ID, &NOW, &mut planner).unwrap();
     let state = db.snapshot().unwrap();
     assert!(!state.needs_plan(ID));
-    assert_eq!(planner.reads, 1);
+    assert_eq!(planner.reads, u64::from(!split));
     assert!(!db.receive_chat(input(), &NOW).unwrap());
     db.decide(ID, &NOW, &mut planner).unwrap();
     assert_eq!(db.snapshot().unwrap().revision(), state.revision());
@@ -273,4 +313,41 @@ fn repeated_selection_and_inflight_recall_charge_both_calls_without_a_reply() {
             Stage::ToolStopped(status)
         );
     }
+}
+
+#[test]
+fn separate_writer_uses_the_remaining_turn_budget_and_never_sends_the_outline() {
+    let state = scenario(Answer::Reply, 2, 23, 23, true);
+    check_usage(&state, 2, 20);
+    assert_eq!(state.queued_action(ID).unwrap().text, "Seven.");
+    assert!(
+        state
+            .trace()
+            .iter()
+            .any(|r| matches!(&r.stage,Stage::PlannerCall(call) if call.profile=="fixture"))
+    );
+    assert!(state.trace().iter().any(
+        |r| matches!(&r.stage,Stage::Decision{model_call:Some(call),..} if call.profile=="writer")
+    ));
+    assert!(
+        !serde_json::to_string(&state)
+            .unwrap()
+            .contains("Brief outline")
+    );
+    for (calls, day, turn) in [(1, 23, 23), (2, 22, 23), (2, 23, 22)] {
+        let state = scenario(Answer::Reply, calls, day, turn, true);
+        check_usage(&state, 1, 6);
+        assert!(!state.queued_reply(ID));
+        assert_eq!(
+            state.trace().last().unwrap().stage,
+            Stage::ReplyStopped(ToolStatus::Budget)
+        );
+    }
+    let recalled = scenario(Answer::Recall, 2, 23, 23, true);
+    check_usage(&recalled, 2, 20);
+    assert!(!recalled.queued_reply(ID));
+    assert_eq!(
+        recalled.trace().last().unwrap().stage,
+        Stage::ReplyStopped(ToolStatus::Stale)
+    );
 }

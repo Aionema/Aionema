@@ -468,6 +468,21 @@ pub struct VisualBasis {
 }
 
 pub trait Model {
+    /// An independent, pinned final writer for ordinary external turns.
+    fn replyer(&self) -> Option<&crate::store::chat_roles::Replyer> {
+        None
+    }
+
+    /// The ledger alone authorizes moving a claimed turn into its final stage.
+    fn begin_reply(&mut self, _draft: Option<&str>) -> Result<(), String> {
+        Err("no independent replyer".into())
+    }
+
+    /// Check host-side profile and task versions outside the ledger writer.
+    fn chat_current(&self) -> bool {
+        true
+    }
+
     /// Identifiers of image observations sent to the external planner.
     fn visual_basis(&self) -> Option<&VisualBasis> {
         None
@@ -585,6 +600,10 @@ pub enum Stage {
     Cancelled,
     /// An external model attempt was claimed. No response is implied.
     ModelRequested,
+    /// The planner chose an ordinary reply. The draft stays in process.
+    PlannerCall(Box<ModelCall>),
+    /// The authorized second model could not produce a usable answer.
+    ReplyStopped(ToolStatus),
     /// First generation of a tool turn. No arguments or result text are stored.
     ToolCall {
         plugin: Option<String>,

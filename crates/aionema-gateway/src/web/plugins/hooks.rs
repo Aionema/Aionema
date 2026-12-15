@@ -268,6 +268,7 @@ struct Planner<'a, M> {
     revision: Option<i64>,
     // Strict budget scheduling quotes and sends the identical request.
     prepared: OnceCell<Context>,
+    writing: bool,
 }
 
 impl<M: Model> Planner<'_, M> {
@@ -290,6 +291,18 @@ impl<M: Model> Planner<'_, M> {
 }
 
 impl<M: Model> Model for Planner<'_, M> {
+    fn replyer(&self) -> Option<&aionema_runtime::store::chat_roles::Replyer> {
+        self.model.replyer()
+    }
+    fn begin_reply(&mut self, draft: Option<&str>) -> Result<(), String> {
+        self.model.begin_reply(draft)?;
+        self.writing = true;
+        Ok(())
+    }
+    fn chat_current(&self) -> bool {
+        self.model.chat_current()
+    }
+
     fn filter_report(&self) -> commands::FilterReport {
         self.chain.filters.get()
     }
@@ -443,7 +456,19 @@ impl<M: Model> Model for Planner<'_, M> {
                 plan.choice = Choice::Silence;
             }
         }
-        if self.chain.edit(input, &mut plan, revision).is_err() {
+        // Filter proposals while they still belong to the planner. Text hooks
+        // run only on the final answer and never see the intermediate draft.
+        let result = if self.replyer().is_some()
+            && !self.writing
+            && plan.choice.message().is_some_and(|s| !s.trim().is_empty())
+        {
+            self.chain
+                .check(revision)
+                .and_then(|_| self.chain.filter_learning(revision, input, &mut plan))
+        } else {
+            self.chain.edit(input, &mut plan, revision)
+        };
+        if result.is_err() {
             // Keep the provider's meter. Never send the raw draft as fallback
             // when an authorized filter could not finish or was revoked.
             plan.choice = Choice::Silence;
@@ -488,6 +513,7 @@ pub(in crate::web) fn decide(
             model,
             external,
             prepared: OnceCell::new(),
+            writing: false,
             revision: None,
         };
         db.decide_with_binding(id, Some(version), &WallClock, &mut planner)?;

@@ -1,40 +1,119 @@
 #model-tasks {
-  margin-top: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+#model-tasks .rowhead,
+.model-task-controls,
+.model-task-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 #model-tasks .rowhead {
   justify-content: space-between;
-  flex-wrap: wrap;
 }
-#model-tasks .detail-title {
+#model-tasks :is(h2, h3, p) {
   margin: 0;
 }
-#model-tasks p {
-  margin: 4px 0;
+#model-tasks h2 {
+  font-size: 19px;
+}
+#model-tasks h3 {
+  font-size: 17px;
+  line-height: 1.3;
+}
+#model-tasks :is(button, select, summary) {
+  min-height: 44px;
+}
+#model-tasks button:disabled {
+  cursor: default;
+}
+#model-tasks .model-tasks-heading {
+  margin-bottom: 4px;
+}
+.model-task-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.model-task,
+.model-task-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  padding: clamp(16px, 2cqi, 22px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  text-align: start;
 }
 .model-task {
-  display: grid;
-  grid-template-columns: minmax(140px, 23%) minmax(0, 1fr);
-  gap: 16px;
-  padding: 16px 4px;
-  border-bottom: 1px solid var(--line);
+  gap: 5px;
 }
-.model-task h3 {
-  margin: 0;
-  font-size: 16px;
+.model-task-name {
+  font-weight: 600;
+  margin-top: 10px;
 }
-.model-task-controls {
-  display: flex;
-  gap: 8px;
+.model-task-badge {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--well);
+  border-radius: 6px;
+  padding: 3px 8px;
 }
-.model-task-controls select {
-  flex: 1;
+.model-task-badge.active {
+  background: var(--pale);
+  color: var(--action);
+}
+.model-task-badge.invalid,
+#model-tasks .model-task-notice {
+  background: var(--notice);
+  color: var(--notice-ink);
+}
+.model-task-values {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#model-tasks .model-task .model-task-values {
+  margin-top: auto;
+  padding-block: 10px;
+}
+.model-task-footer {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.model-task-editor {
+  margin-top: 16px;
+  gap: 12px;
+  max-width: 780px;
+}
+.model-task-editor label {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.model-task-editor select {
   min-width: 0;
-  min-height: 44px;
+  width: 100%;
   text-overflow: ellipsis;
 }
-.model-task-controls button {
-  flex-shrink: 0;
+.model-task-notice {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.model-task-notice strong {
+  display: block;
+  margin-top: 6px;
 }
 .model-task-active,
 .model-task-feedback,
@@ -42,41 +121,51 @@
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
-.model-task-active,
+#model-tasks .model-task-active,
 .model-task-feedback,
 .model-task-result summary {
   color: var(--action);
 }
-.model-task-feedback:empty {
+.model-task-editor > :empty {
   display: none;
 }
 .model-task-result {
-  margin-top: 10px;
+  background: var(--well);
+  border-radius: 8px;
+  color: var(--ink);
+  padding: 12px;
 }
-.model-task-result summary {
-  cursor: pointer;
-  width: fit-content;
-  padding-block: 4px;
+#model-tasks .model-task-result p {
+  margin-top: 6px;
 }
 .model-task-result code {
   font-size: 13px;
   user-select: all;
 }
-@media (max-width: 760px) {
-  .model-task {
+.model-task-detach {
+  border-top: 1px solid var(--line);
+}
+.model-task-detach :is(summary, button) {
+  color: var(--danger);
+}
+.model-task-detach button {
+  margin-top: 10px;
+}
+#model-tasks summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 10px;
+}
+@container (max-width: 650px) {
+  .model-task-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-    padding-inline: 0;
+    gap: 12px;
   }
-  .model-task-controls {
-    flex-wrap: wrap;
-  }
-  .model-task-controls select {
-    flex-basis: 100%;
+  .model-task-editor select {
     font-size: 16px;
   }
   .model-task-controls button {
-    flex: 1;
-    padding-inline: 8px;
+    font-size: 14px;
+    padding-inline: 9px;
   }
 }

@@ -30,6 +30,30 @@ pub(crate) struct Parameters {
 }
 
 impl Parameters {
+    fn inherit(&self, parent: &Parameters) -> Parameters {
+        Self {
+            temperature: self.temperature.or(parent.temperature),
+            top_p: self.top_p.or(parent.top_p),
+            max_output_tokens: self.max_output_tokens.or(parent.max_output_tokens),
+            timeout_seconds: self.timeout_seconds.or(parent.timeout_seconds),
+            reasoning_effort: self
+                .reasoning_effort
+                .clone()
+                .or_else(|| parent.reasoning_effort.clone()),
+        }
+    }
+
+    pub(super) fn apply_to(mut self, mut config: Value) -> Result<Value, HostError> {
+        self.validate()?;
+        if let Some(effort) = self.reasoning_effort.take() {
+            config["reasoning"] = json!({"effort":effort});
+        }
+        if let Value::Object(fields) = serde_json::to_value(self)? {
+            config.as_object_mut().ok_or(INVALID)?.extend(fields);
+        }
+        Ok(config)
+    }
+
     pub(super) fn import(config: &Value) -> Result<Self, HostError> {
         serde_json::from_value(json!({
             "temperature":config["temperature"],
@@ -76,18 +100,24 @@ pub(crate) struct ModelTuning {
     pub version: i64,
     pub defaults: BTreeMap<String, Parameters>,
     overrides: BTreeMap<String, Override>,
+    #[serde(default)]
+    role_overrides: BTreeMap<String, BTreeMap<String, Override>>,
 }
 
 pub(crate) struct TunedProfile {
     base: Value,
     profile: Profile,
     pub overrides: Parameters,
+    pub provider_defaults: Parameters,
+    pub role_overrides: BTreeMap<String, Parameters>,
 }
 
 impl ModelTuning {
     pub fn read(c: &Connection, life: LifeId) -> Result<Self, HostError> {
         let version = Settings::tuning_version(c, life)?;
-        let mut keys = std::iter::once("chat").chain(ModelTask::ALL.map(ModelTask::as_str));
+        let mut keys = ["chat", "replyer"]
+            .into_iter()
+            .chain(ModelTask::ALL.map(ModelTask::as_str));
         if version == 0 {
             let defaults = keys
                 .map(|task| (task.to_owned(), Parameters::default()))
@@ -96,6 +126,7 @@ impl ModelTuning {
                 version,
                 defaults,
                 overrides: BTreeMap::new(),
+                role_overrides: BTreeMap::new(),
             });
         }
         let record: String = c.query_row(
@@ -104,7 +135,8 @@ impl ModelTuning {
             |r| r.get(0),
         )?;
         let mut settings: Self = serde_json::from_str(&record)?;
-        if settings.defaults.len() != 1 + ModelTask::ALL.len()
+        settings.defaults.entry("replyer".into()).or_default();
+        if settings.defaults.len() != 2 + ModelTask::ALL.len()
             || !keys.all(|key| settings.defaults.contains_key(key))
         {
             return Err(INVALID);
@@ -114,12 +146,14 @@ impl ModelTuning {
     }
 
     pub fn profile(&self, c: &Connection, pin: &ModelRef) -> Result<TunedProfile, HostError> {
-        let encoded: String = c
+        let (encoded,defaults): (String,Option<String>) = c
             .query_row(
-                "SELECT p.config FROM profiles p JOIN profile_versions v ON p.name=v.name
-             WHERE p.name=?1 AND v.generation=?2",
+                "SELECT p.config,s.defaults FROM profiles p JOIN profile_versions v ON p.name=v.name
+                 LEFT JOIN provider_models m ON m.name=p.name
+                 LEFT JOIN model_providers s ON s.id=m.provider_id
+                 WHERE p.name=?1 AND v.generation=?2",
                 params![pin.name, pin.generation],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?,r.get(1)?)),
             )
             .optional()?
             .ok_or(StoreError::Stale)?;
@@ -139,10 +173,29 @@ impl ModelTuning {
             fields.remove(field);
         }
         let profile = serde_json::from_value(base.clone())?;
+        let role_overrides = ["chat", "replyer"]
+            .into_iter()
+            .map(|role| {
+                let values = self
+                    .role_overrides
+                    .get(&pin.name)
+                    .and_then(|roles| roles.get(role))
+                    .filter(|row| row.generation == pin.generation)
+                    .map(|r| r.values.clone())
+                    .unwrap_or_default();
+                (role.to_string(), values)
+            })
+            .collect();
         Ok(TunedProfile {
             base,
             profile,
             overrides,
+            provider_defaults: defaults
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default(),
+            role_overrides,
         })
     }
 
@@ -164,6 +217,7 @@ impl ModelTuning {
         &mut self,
         c: &Connection,
         pin: &ModelRef,
+        role: Option<&str>,
         values: Parameters,
     ) -> Result<(), HostError> {
         if let Some(effort) = &values.reasoning_effort {
@@ -175,13 +229,22 @@ impl ModelTuning {
                 return Err(HostError::Bad("该模型不支持所选思考力度。"));
             }
         }
-        self.overrides.insert(
-            pin.name.clone(),
-            Override {
-                generation: pin.generation.clone(),
-                values,
-            },
-        );
+        let row = Override {
+            generation: pin.generation.clone(),
+            values,
+        };
+        match role {
+            Some(role @ ("chat" | "replyer")) => {
+                self.role_overrides
+                    .entry(pin.name.clone())
+                    .or_default()
+                    .insert(role.into(), row);
+            }
+            None => {
+                self.overrides.insert(pin.name.clone(), row);
+            }
+            _ => return Err(INVALID),
+        }
         Ok(())
     }
 
@@ -218,8 +281,11 @@ impl TunedProfile {
 
     /// None denotes ordinary generation, including studies and comparisons.
     pub fn effective(&self, tuning: &ModelTuning, task: Option<ModelTask>) -> Parameters {
-        let defaults = &tuning.defaults[task.map_or("chat", ModelTask::as_str)];
-        let own = &self.overrides;
+        let Some(task) = task else {
+            return self.chat_parameters(tuning, false);
+        };
+        let defaults = &tuning.defaults[task.as_str()];
+        let own = self.overrides.inherit(&self.provider_defaults);
         let mut values = Parameters {
             timeout_seconds: own
                 .timeout_seconds
@@ -227,7 +293,7 @@ impl TunedProfile {
                 .or(Some(60)),
             ..Parameters::default()
         };
-        if task.is_none() || task == Some(ModelTask::Vision) {
+        if task == ModelTask::Vision {
             values.temperature = own.temperature.or(defaults.temperature);
             values.top_p = own.top_p.or(defaults.top_p);
             values.max_output_tokens = own
@@ -244,26 +310,40 @@ impl TunedProfile {
         values
     }
 
+    pub fn chat_parameters(&self, tuning: &ModelTuning, replyer: bool) -> Parameters {
+        let defaults = if replyer {
+            tuning.defaults["replyer"].inherit(&tuning.defaults["chat"])
+        } else {
+            tuning.defaults["chat"].clone()
+        };
+        let mut values = self.role_overrides[if replyer { "replyer" } else { "chat" }]
+            .inherit(&self.overrides)
+            .inherit(&self.provider_defaults)
+            .inherit(&defaults);
+        values.timeout_seconds.get_or_insert(60);
+        values.max_output_tokens.get_or_insert(1024);
+        values.reasoning_effort = values
+            .reasoning_effort
+            .filter(|s| self.profile.supports_reasoning_effort(s));
+        values
+    }
+
     fn config(
         &self,
         tuning: &ModelTuning,
         task: Option<ModelTask>,
         cap: Option<u32>,
     ) -> Result<Value, HostError> {
-        let mut params = self.effective(tuning, task);
+        self.apply(self.effective(tuning, task), cap)
+    }
+
+    fn apply(&self, mut params: Parameters, cap: Option<u32>) -> Result<Value, HostError> {
         params.validate()?;
         // Experiment budgets constrain the fully merged parameters.
         if let (Some(limit), Some(tokens)) = (cap, params.max_output_tokens.as_mut()) {
             *tokens = (*tokens).min(limit);
         }
-        let mut config = self.base.clone();
-        if let Some(effort) = params.reasoning_effort.take() {
-            config["reasoning"] = json!({"effort":effort});
-        }
-        if let Value::Object(fields) = serde_json::to_value(params)? {
-            config.as_object_mut().ok_or(INVALID)?.extend(fields);
-        }
-        Ok(config)
+        params.apply_to(self.base.clone())
     }
 
     pub fn fingerprint(
@@ -371,11 +451,41 @@ impl Settings {
     ) -> Result<ApiModel, HostError> {
         let tuning = ModelTuning::read(conn, life)?;
         let config = tuning.profile(conn, profile)?.config(&tuning, task, cap)?;
+        Self::connect_config(conn, profile, scopes, config)
+    }
+
+    pub(crate) fn connect_writer(
+        conn: &Connection,
+        life: LifeId,
+        profile: &ModelRef,
+        scopes: Vec<Scope>,
+    ) -> Result<ApiModel, HostError> {
+        let tuning = ModelTuning::read(conn, life)?;
+        let tuned = tuning.profile(conn, profile)?;
+        let config = tuned.apply(tuned.chat_parameters(&tuning, true), None)?;
+        Self::connect_config(conn, profile, scopes, config)
+    }
+
+    fn connect_config(
+        conn: &Connection,
+        profile: &ModelRef,
+        scopes: Vec<Scope>,
+        config: Value,
+    ) -> Result<ApiModel, HostError> {
         let key: Option<String> = conn
             .query_row(
-                "SELECT p.secret FROM profiles p JOIN profile_versions v ON v.name=p.name
-            WHERE p.name=?1 AND v.generation=?2",
-                params![profile.name, profile.generation],
+                "SELECT CASE WHEN m.provider_id IS NULL THEN p.secret ELSE s.secret END
+                 FROM profiles p JOIN profile_versions v ON v.name=p.name
+                 LEFT JOIN provider_models m ON m.name=p.name
+                 LEFT JOIN model_providers s ON s.id=m.provider_id
+                 WHERE p.name=?1 AND v.generation=?2 AND
+                   (m.provider_id IS NULL OR (s.provider=?3 AND s.base_url=?4))",
+                params![
+                    profile.name,
+                    profile.generation,
+                    config["provider"].as_str(),
+                    config["base_url"].as_str()
+                ],
                 |r| r.get(0),
             )
             .optional()?

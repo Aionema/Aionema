@@ -7,6 +7,7 @@ pub mod attention;
 pub mod binding;
 pub mod branches;
 pub mod chat;
+pub mod chat_roles;
 pub mod continuity;
 mod delivery;
 pub mod editor;
@@ -98,6 +99,8 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shadow: bool,
     subject: Subject,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replyer: Option<chat_roles::Replyer>,
     #[serde(default)]
     activity: activity::ActivityState,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -286,6 +289,7 @@ impl Ledger {
             lifecycle: Lifecycle::Staged,
             shadow: registration.is_some(),
             subject,
+            replyer: None,
             activity: activity::ActivityState::default(),
             access: Vec::new(),
             attention: None,
@@ -743,6 +747,9 @@ impl Ledger {
         model: &mut impl Model,
     ) -> Result<()> {
         let base = self.snapshot()?;
+        if base.event(id).is_some_and(personality::model_turn) && !base.permits_replyer(model) {
+            return Err(StoreError::Stale);
+        }
         if base.attention.is_some() {
             return self.decide_scheduled(id, expected, clock, model);
         }
@@ -835,11 +842,10 @@ impl Ledger {
         };
         let mut tool_sources = None;
         if let Some(t) = turn.as_mut() {
-            if let Some(request) = &t.decision.tool {
-                let Some(step) = self.continue_tool(
+            if tools::needs_continuation(&t.decision, model) {
+                let Some(step) = self.continue_generation(
                     &t.context,
-                    &t.decision,
-                    request,
+                    &mut t.decision,
                     model,
                     clock,
                     revision,
@@ -851,9 +857,10 @@ impl Ledger {
                 };
                 revision = step.revision;
                 t.decision = step.plan;
-                tool_sources = Some(step.evidence);
+                tool_sources = step.evidence;
             }
         }
+        let chat_current = model.chat_current();
         let accepted = self.change_in_room(clock, "decision", &scope, |tx, state, at| {
             if at < started {
                 return Err(Error::Clock.into());
@@ -868,6 +875,7 @@ impl Ledger {
                         )?
                         .current(state));
             if stale
+                || !chat_current
                 || (initiative && !state.initiative_valid(id, at))
                 || state.subject.learning_version() != base.subject.learning_version()
                 || state.subject.room_generation(&scope) != base.subject.room_generation(&scope)

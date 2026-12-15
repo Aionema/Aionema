@@ -1,5 +1,6 @@
 //! Local operator credentials and model configuration, outside the subject archive.
 
+pub(crate) mod library;
 mod models;
 pub(crate) use models::{ModelTuning, Parameters};
 
@@ -59,6 +60,13 @@ impl Settings {
           CREATE TABLE IF NOT EXISTS operators (name TEXT PRIMARY KEY, digest BLOB NOT NULL UNIQUE, owner INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS sessions (digest BLOB PRIMARY KEY, name TEXT NOT NULL REFERENCES operators(name) ON DELETE CASCADE, expires INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, config TEXT NOT NULL, secret TEXT);
+          CREATE TABLE IF NOT EXISTS model_providers(
+            id TEXT PRIMARY KEY,generation TEXT NOT NULL,name TEXT NOT NULL UNIQUE,
+            provider TEXT NOT NULL,base_url TEXT NOT NULL,defaults TEXT NOT NULL,secret TEXT);
+          CREATE TABLE IF NOT EXISTS provider_models(
+            name TEXT PRIMARY KEY REFERENCES profiles(name) ON DELETE CASCADE,
+            provider_id TEXT NOT NULL REFERENCES model_providers(id) ON DELETE RESTRICT);
+          CREATE INDEX IF NOT EXISTS models_by_provider ON provider_models(provider_id);
           CREATE TABLE IF NOT EXISTS model_tasks(life TEXT NOT NULL,task TEXT NOT NULL,version INTEGER NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,task));
           CREATE TABLE IF NOT EXISTS model_tuning(life TEXT PRIMARY KEY NOT NULL,version INTEGER NOT NULL,record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS visual_grants(life TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL);
@@ -326,6 +334,15 @@ impl Settings {
             aionema_runtime::store::Ledger::open_read_only(path)?
                 .check_life_operator(who, &crate::WallClock)?;
             Self::login_expiry(&tx, who)?;
+        }
+        // The standalone editor may never rewrite a model that borrows a
+        // provider credential, even if the caller knows its profile name.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM provider_models WHERE name=?1)",
+            [name],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(HostError::Bad("请在模型库中编辑供应商管理的模型。"));
         }
         tx.execute("INSERT INTO profiles VALUES (?1,?2,?3) ON CONFLICT(name) DO UPDATE SET config=excluded.config,secret=excluded.secret",
             params![name,serde_json::to_string(&config)?,key.filter(|k|!k.is_empty())])?;

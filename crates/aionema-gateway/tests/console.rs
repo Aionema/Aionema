@@ -957,6 +957,7 @@ fn network_users_can_retrieve_the_license_and_find_source_from_chat() {
 mod archives;
 mod bindings;
 mod branches;
+mod chat_roles;
 mod initiative;
 mod learning_settings;
 mod life_archive;
@@ -1244,6 +1245,7 @@ fn social_predictions_require_observed_modalities_and_confirmed_receipts() {
 #[cfg(feature = "ethos5m")]
 mod ethos;
 mod maintenance;
+mod model_library;
 mod model_tasks;
 mod plugins;
 mod visual;

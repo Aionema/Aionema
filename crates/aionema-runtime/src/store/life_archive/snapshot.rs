@@ -18,6 +18,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
             && s.subject.grants.is_some()
             && s.subject.pending.is_empty()
             && s.subject.outbox.is_empty()
+            && s.replyer.is_none()
             && s.subject.personality.is_none()
             && s.subject.room_options.is_empty()
             && s.outstanding_topics() == 0

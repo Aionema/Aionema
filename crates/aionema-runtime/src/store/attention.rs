@@ -1037,12 +1037,12 @@ impl Ledger {
             quote,
         });
         let mut tool_sources = None;
-        if let Ok(plan) = &generated {
-            if let Some(request) = &plan.tool {
-                let Some(step) = self.continue_tool(
+        let mut composed = false;
+        if let Ok(plan) = &mut generated {
+            if super::tools::needs_continuation(plan, model) {
+                let Some(step) = self.continue_generation(
                     &ctx,
                     plan,
-                    request,
                     model,
                     clock,
                     reserved_revision,
@@ -1055,7 +1055,8 @@ impl Ledger {
                 generated = Ok(step.plan);
                 reserved_revision = step.revision;
                 booking = step.booking;
-                tool_sources = Some(step.evidence);
+                tool_sources = step.evidence;
+                composed = model.replyer().is_some();
             }
         }
         let meter = generated
@@ -1064,15 +1065,19 @@ impl Ledger {
             .and_then(|p| p.model.as_ref())
             .map(|m| m.usage.clone());
         let generated = generated.and_then(|p| {
-            base.subject
-                .check_model_call(&ctx.question, &p)
-                .map_err(|e| e.to_string())?;
+            // The continuation already checked both calls against their pinned roles.
+            if !composed {
+                base.subject
+                    .check_model_call(&ctx.question, &p)
+                    .map_err(|e| e.to_string())?;
+            }
             base.subject
                 .validate_plan(&p, &ctx)
                 .map(|_| p)
                 .map_err(|e| e.to_string())
         });
         let failed = generated.as_ref().err().cloned();
+        let chat_current = model.chat_current();
         self.change_in_room(clock, "settle_model", &topic.scope, |tx, state, at| {
             let visual_current = state.visual_current(tx, &topic.scope, model.visual_basis())?;
             let authorized =
@@ -1091,6 +1096,7 @@ impl Ledger {
                 return Ok(((), true));
             };
             if !authorized
+                || !chat_current
                 || !visual_current
                 || state.subject.learning_version() != learning
                 || state.subject.room_generation(&topic.scope) != room_generation
@@ -1106,7 +1112,7 @@ impl Ledger {
                 || at >= a.topics[i].deadline
                 || Attention::context(&state.subject, &a.topics[i], at) != ctx
             {
-                if tool_sources.is_some() {
+                if tool_sources.is_some() || composed {
                     if let Ok(ref p) = generated {
                         if let Some(call) = &p.model {
                             state.subject.log(
@@ -1137,7 +1143,7 @@ impl Ledger {
                 return Ok(((), true));
             };
             if mismatch {
-                if tool_sources.is_some() {
+                if tool_sources.is_some() || composed {
                     if let Some(call) = plan.model {
                         state.subject.log(
                             at,
@@ -1149,7 +1155,11 @@ impl Ledger {
                     state.subject.log(
                         at,
                         id,
-                        Stage::ToolStopped(crate::ToolStatus::Budget),
+                        if tool_sources.is_some() {
+                            Stage::ToolStopped(crate::ToolStatus::Budget)
+                        } else {
+                            Stage::ReplyStopped(crate::ToolStatus::Budget)
+                        },
                         vec![id.into()],
                     );
                 }

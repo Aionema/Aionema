@@ -1,0 +1,315 @@
+/* Shared subpage shell for Life-wide model roles, providers and models. */
+#models {
+  max-width: 1360px;
+  margin-inline: auto;
+  min-width: 0;
+}
+#models #models-title {
+  font-size: clamp(25px, 2.4vw, 36px);
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+}
+#models .section-head {
+  margin: 0 0 15px;
+}
+#model-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+#model-pages button {
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 8px 8px 0 0;
+  font-size: 14px;
+  font-weight: 550;
+  padding: 10px 15px;
+  min-height: 44px;
+}
+#model-pages button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+#model-pages button[aria-current] {
+  color: var(--action);
+  background: var(--pale);
+}
+#model-pages button[aria-current]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--action);
+}
+#model-workspace-notice {
+  margin: 0 0 14px;
+  color: var(--action);
+  font-size: 14px;
+}
+#model-workspace-notice.feedback {
+  color: var(--danger);
+}
+#model-directory {
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#model-directory h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+#model-directory h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#model-directory small,
+#model-directory code {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#model-directory button,
+#model-directory input:not([type="checkbox"]),
+#model-directory select {
+  min-height: 44px;
+}
+#model-directory input:not([type="checkbox"]),
+#model-directory select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  display: block;
+  padding: 10px 12px;
+}
+#model-directory .small {
+  margin: 4px 0;
+}
+.model-directory-header,
+.model-inline-actions,
+.model-save-actions,
+.model-tags,
+.model-discovery,
+.model-assign {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+.model-directory-header {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.model-inline-actions {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.model-inline-actions button {
+  font-size: 14px;
+  padding-inline: 14px;
+}
+.model-library-list {
+  margin-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.model-library-row {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.model-library-meta {
+  flex: 1 1 270px;
+  min-width: 0;
+}
+.model-library-meta code {
+  display: block;
+  margin: 5px 0 0;
+}
+.model-key-state {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.model-tags {
+  gap: 6px;
+  margin-top: 8px;
+}
+.model-library-empty {
+  padding: 40px 10px;
+  text-align: center;
+  color: var(--muted);
+}
+.model-assign {
+  gap: 12px;
+  margin: 22px 0;
+}
+.model-assign button {
+  padding: 14px 20px;
+}
+.model-library-form {
+  padding: 22px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  margin-top: 16px;
+  min-width: 0;
+}
+.model-fields-grid,
+.model-library-filters,
+.model-params-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 22px;
+}
+.model-library-filters {
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr);
+  margin: 18px 0 0;
+}
+.model-params-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 16px;
+}
+.model-field {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.model-field input,
+.model-field select {
+  font-size: 15px;
+  font-weight: 400;
+}
+.model-key-clear {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  min-height: 44px;
+  margin-top: 12px;
+}
+.model-defaults {
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 12px 0 9px;
+  margin: 25px 0 16px;
+  min-width: 0;
+}
+.model-defaults legend {
+  padding: 0 12px 0 0;
+  font-weight: 630;
+  font-size: 16px;
+}
+.model-save-actions {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+.model-discovery {
+  padding-top: 16px;
+}
+.model-discovery .small {
+  flex: 1 1 180px;
+}
+.model-remove {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 12px;
+}
+.model-remove summary {
+  min-height: 40px;
+  line-height: 40px;
+  cursor: pointer;
+  color: var(--danger);
+  font-size: 14px;
+}
+#model-directory .model-danger {
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+#model-compare .model-chat-heading {
+  margin-top: 0;
+}
+#model-memory {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+#model-memory .platform-card {
+  margin: 0;
+}
+@container (max-width:780px) {
+  .model-params-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:550px) {
+  .model-params-grid,
+  .model-fields-grid,
+  .model-library-filters {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .model-library-form {
+    padding: 16px;
+  }
+  .model-inline-actions {
+    gap: 7px;
+  }
+  .model-inline-actions button {
+    font-size: 13px;
+    padding: 8px 11px;
+  }
+  .model-library-row {
+    gap: 9px;
+    padding: 16px 0;
+  }
+  .model-field input,
+  .model-field select {
+    font-size: 16px;
+  }
+  .model-save-actions button {
+    flex: 1;
+  }
+}
+@media (max-width: 600px) {
+  #models #model-pages {
+    gap: 2px;
+    margin-bottom: 16px;
+  }
+  #models #model-pages button {
+    padding: 7px 9px;
+    font-size: 13px;
+    border-radius: 6px;
+  }
+}
+
+.model-task-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  color: var(--action);
+  background: var(--pale);
+  font-size: 14px;
+}

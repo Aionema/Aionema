@@ -10,7 +10,7 @@ fn view(c: &Connection, life: LifeId, tuning: &ModelTuning) -> Result<Json<Value
     let mut profiles = Vec::new();
     for pin in Settings::registry(c)?.values() {
         let profile = tuning.profile(c, pin)?;
-        let mut effective = json!({"chat":profile.effective(tuning, None)});
+        let mut effective = json!({"chat":profile.effective(tuning, None), "replyer":profile.chat_parameters(tuning,true)});
         for task in ModelTask::ALL {
             effective[task.as_str()] = if profile.fingerprint(tuning, task)?.is_some() {
                 json!(profile.effective(tuning, Some(task)))
@@ -20,7 +20,7 @@ fn view(c: &Connection, life: LifeId, tuning: &ModelTuning) -> Result<Json<Value
         }
         profiles.push(json!({
             "name":pin.name,"generation":pin.generation,"model":pin.model,"provider":pin.provider,
-            "overrides":profile.overrides,"effective":effective,"reasoning_efforts":profile.efforts()
+            "provider_defaults":profile.provider_defaults,"overrides":profile.overrides,"role_overrides":profile.role_overrides,"effective":effective,"reasoning_efforts":profile.efforts()
         }));
     }
     Ok(Json(json!({
@@ -67,16 +67,23 @@ async fn save(
             let registry = Settings::registry(c)?;
             let old = registry
                 .values()
-                .map(|pin| Ok((pin, tuning.profile(c, pin)?.effective(&tuning, None))))
+                .map(|pin| {
+                    let profile = tuning.profile(c, pin)?;
+                    Ok((
+                        pin,
+                        profile.effective(&tuning, None),
+                        profile.chat_parameters(&tuning, true),
+                    ))
+                })
                 .collect::<Result<Vec<_>, HostError>>()?;
             match (update.task, update.name, update.generation) {
                 (Some(task), None, None) => tuning.set_default(&task, update.values)?,
-                (None, Some(name), Some(generation)) => {
+                (role, Some(name), Some(generation)) => {
                     let pin = registry
                         .get(&name)
                         .filter(|pin| pin.generation == generation)
                         .ok_or(StoreError::Stale)?;
-                    tuning.set_override(c, pin, update.values)?;
+                    tuning.set_override(c, pin, role.as_deref(), update.values)?;
                 }
                 _ => return Err(HostError::Bad("请选择一个任务或一份模型配置。")),
             }
@@ -87,10 +94,20 @@ async fn save(
             // A comparison applies only to the generation parameters actually
             // tested. Keep unrelated reviews and the current chat binding.
             let mut changed = Vec::new();
-            for (pin, values) in old {
-                if tuning.profile(c, pin)?.effective(&tuning, None) != values {
+            let mut db = app.ledger()?;
+            let state = db.snapshot()?;
+            let mut fence = false;
+            for (pin, values, writer) in old {
+                let profile = tuning.profile(c, pin)?;
+                if profile.effective(&tuning, None) != values {
                     changed.push(pin.name.as_str());
+                    fence |= state.global_model_binding().target.as_ref() == Some(pin);
                 }
+                fence |= state.replyer().target.as_ref() == Some(pin)
+                    && profile.chat_parameters(&tuning, true) != writer;
+            }
+            if fence && state.replyer().target.is_some() {
+                db.chat_parameters_changed(&who, life, &WallClock)?;
             }
             if !changed.is_empty() {
                 app.ledger()?.retire_tuned_comparisons(life, &changed)?;

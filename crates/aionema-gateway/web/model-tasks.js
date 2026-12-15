@@ -3,20 +3,35 @@
 window.modelTasks = (() => {
   const path = "/api/model-tasks";
   const labels = {
-    vision: uiText("视觉理解", "Vision"),
+    replyer: uiText("回复 · Replyer", "Replyer"),
+    planner: uiText("规划 · Planner", "Planner"),
+    vision: uiText("图片理解", "Image understanding"),
     text_embedding: uiText("文字向量", "Text embeddings"),
     image_embedding: uiText("图片向量", "Image embeddings"),
   };
+  const descriptions = {
+    replyer: uiText("把规划草稿或工具结果写成最终回复，也可以保持沉默。",
+      "Writes the final reply from a draft or tool result and can stay silent."),
+    planner: uiText("理解消息，决定是否回应、等待或使用工具。", "Interprets messages and decides whether to reply, wait or use a tool."),
+    vision: uiText("为获准使用的图片生成文字描述。", "Describes images approved for processing."),
+    text_embedding: uiText("将文字转为向量，按语义检索记忆。", "Encodes text for semantic memory search."),
+    image_embedding: uiText("将图片转为向量，查找相似图片。", "Encodes images to find visually similar ones."),
+  };
+  const chatRole = (task) => task === "replyer" || task === "planner";
+  const tuningKey = (task) => task === "planner" ? "chat" : task;
+  const number = new Intl.NumberFormat(uiLocale(), { maximumFractionDigits: 8 });
   let current = null;
 
   function authorized() {
     return store.view === "models" && canManageLife();
   }
   function active(s) {
-    return s && s === current && authorized() && s.life === $("life-id").textContent;
+    return s && s === current && authorized() && !s.controller.signal.aborted &&
+      !s.panel.hidden && s.life === $("life-id").textContent && s.operator === $("operator").textContent;
   }
   function reset() {
     current?.controller.abort();
+    if (current) for (const task of current.tickets.keys()) forget(current, task);
     current = null;
     const panel = $("model-tasks");
     panel.hidden = true;
@@ -41,7 +56,7 @@ window.modelTasks = (() => {
       binding.probe.dimensions === probe.dimensions
     );
   }
-  function usage(counts) {
+  function usage(counts = {}) {
     const values = [
       [uiText("输入", "Input"), counts.input],
       [uiText("输出", "Output"), counts.output],
@@ -50,7 +65,7 @@ window.modelTasks = (() => {
     if (!values.length)
       return uiText("服务未返回用量", "The service did not report token usage.");
     return (
-      uiText("用量（tokens）", "Tokens · ") + values.map(([k, n]) => k + " " + n).join(" · ")
+      uiText("用量（tokens） · ", "Tokens · ") + values.map(([k, n]) => k + " " + n).join(" · ")
     );
   }
   function latest(last, profiles) {
@@ -102,236 +117,434 @@ window.modelTasks = (() => {
     result.append(details);
     return result;
   }
-  function taskRow(s, item, profiles) {
-    const { task, binding, last, version } = item;
-    const name = labels[task];
-    const id = "model-task-" + task;
-    const row = el("section", undefined, "model-task");
-    row.id = id;
-    const summary = el("div");
-    const title = el("h3", name);
-    title.id = id + "-title";
-    row.setAttribute("aria-labelledby", title.id);
-    summary.append(title);
-    if (!binding) summary.append(el("p", uiText("未配置", "Not configured"), "small"));
-    else if (!binding.valid)
-      summary.append(
-        el(
-          "p",
-          binding.name +
-            uiText(" 已失效，请重新试测。", " is no longer valid. Run a new test."),
-          "feedback",
-        ),
-      );
-    else {
-      const info = [uiText("已应用", "Active"), binding.name];
-      if (binding.probe.dimensions != null)
-        info.push(binding.probe.dimensions + uiText(" 维", " dimensions"));
-      summary.append(el("p", info.join(" · "), "model-task-active"));
+  function taskState(s, task) {
+    if (chatRole(task)) {
+      const role = s.chat[task];
+      const follows = task === "replyer" && role.mode === "inherit";
+      const profiles = s.chat.profiles.filter((p) => p.provider !== "local");
+      const state = follows
+        ? role.valid ? uiText("跟随规划", "Follows Planner") : uiText("等待规划模型", "Needs Planner")
+        : role.valid ? task === "replyer" ? uiText("独立回复", "Separate") : uiText("已应用", "Active")
+        : role.target ? uiText("需重新核对", "Needs review") : uiText("未配置", "Not configured");
+      return { task, profiles, state, follows, target: role.target, valid: role.valid, version: role.version };
     }
+    const item = s.media.items.find((row) => row.task === task);
+    const profiles = s.media.profiles.filter((p) => p.tasks.includes(task));
+    const valid = !!item.binding?.valid;
+    const state = !item.binding ? uiText("未配置", "Not configured")
+      : valid ? uiText("已应用", "Active") : uiText("需重新试测", "Retest required");
+    return { ...item, profiles, state, target: item.binding, valid };
+  }
+  function parameters(s, task, profile) {
+    const key = tuningKey(task);
+    const pin = s.tuning.profiles.find((p) => matches(p, profile));
+    const effective = pin?.effective[key];
+    const values = effective || {
+      ...(key === "replyer" ? s.tuning.defaults.chat : {}),
+      ...s.tuning.defaults[key],
+    };
+    const text = [];
+    if (!effective) text.push(uiText("任务默认", "Task defaults"));
+    if (!task.endsWith("_embedding")) {
+      text.push(uiText("温度 ", "Temp ") + (values.temperature == null ? uiText("默认", "default") : number.format(values.temperature)));
+      if (values.top_p != null) text.push("Top P " + number.format(values.top_p));
+      text.push(number.format(values.max_output_tokens ?? 1024) + " tokens");
+      if (values.reasoning_effort) text.push(uiText("思考 ", "Effort ") + values.reasoning_effort);
+    }
+    text.push(uiText("超时 ", "Timeout ") + number.format(values.timeout_seconds ?? 60) + " s");
+    return text.join(" · ");
+  }
+  function control(s, task, kind, label, run, cls) {
+    const node = button(label, () => {
+      if (active(s) && node.isConnected && !s.busy) return run();
+    }, cls);
+    node.id = "model-task-" + task + "-" + kind;
+    node.setAttribute("aria-label", label + " · " + labels[task]);
+    return node;
+  }
+  function summary(s, info) {
+    const { task, target, profiles, valid, state, follows } = info;
+    const box = el("section", undefined, "model-task");
+    box.id = "model-task-" + task;
+    const heading = el("div", undefined, "rowhead");
+    const title = el("h3", labels[task]);
+    title.id = box.id + "-title";
+    box.setAttribute("aria-labelledby", title.id);
+    const badge = el("span", state, "model-task-badge");
+    if (valid) badge.classList.add("active");
+    else if (target) badge.classList.add("invalid");
+    heading.append(title, badge);
+    const assigned = profiles.find((p) => matches(p, target));
+    const pin = assigned || target;
+    const model = el("strong", pin?.name || uiText("未指定模型", "No model assigned"), "model-task-name");
+    const extra = [pin?.provider, pin?.model];
+    if (info.binding?.probe?.dimensions != null)
+      extra.push(info.binding.probe.dimensions + uiText(" 维", " dimensions"));
+    const description = follows
+      ? uiText("由规划模型直接回复。也可指定模型单独撰写。", "The Planner replies directly. Choose a separate model to write the final text.")
+      : descriptions[task];
+    box.append(heading, el("p", description, "small"), model);
+    if (extra.some(Boolean)) box.append(el("span", extra.filter(Boolean).join(" · "), "small"));
+    const params = parameters(s, follows ? "planner" : task, valid ? assigned : null);
+    box.append(el("p", params, "model-task-values"));
+    const footer = el("div", undefined, "model-task-footer");
+    const edit = control(s, task, "settings", uiText("设置", "Settings"), () => {
+      s.editing = task;
+      display(s);
+      const select = $("model-task-" + task + "-service");
+      (select.disabled ? $("model-task-" + task + "-library") : select).focus();
+    });
+    footer.append(edit);
+    if (task === "planner" && info.version > 0)
+      footer.append(control(s, task, "compare", uiText("比较后切换", "Compare and switch"),
+        () => window.modelWorkspace.compare(), "quiet"));
+    box.append(footer);
+    return box;
+  }
+  function sampleNote(task) {
+    const sample = chatRole(task) ? uiText("固定的模拟对话", "a fixed sample conversation")
+      : task === "text_embedding" ? uiText("英文短句“A red circle on a blue square.”",
+        "the sample sentence “A red circle on a blue square.”")
+      : uiText("蓝底红圆 PNG", "a PNG of a red circle on a blue background");
+    return uiText("试测会向所选服务发送" + sample + "，可能产生费用。",
+      "Testing sends " + sample + " to the selected service. Charges may apply.");
+  }
+  function chatResult(ticket) {
+    const result = el("div", undefined, "model-task-result");
+    result.tabIndex = -1;
+    const data = ticket.result;
+    result.append(el("strong", [uiText("试测成功", "Test passed"), ticket.profile.name,
+      data.latency_ms + " ms"].join(" · ")));
+    if (data.preview) result.append(el("p", data.preview, "detail-text"));
+    if (data.returned_model)
+      result.append(el("p", uiText("返回模型 · ", "Reported model · ") + data.returned_model, "small"));
+    result.append(el("p", usage(data.usage), "small"));
+    return result;
+  }
 
-    const editor = el("div");
-    const controls = el("div", undefined, "model-task-controls");
+  function editor(s, info) {
+    const { task, version, profiles, binding, last, target } = info;
+    const chat = chatRole(task), replyer = task === "replyer", planner = task === "planner";
+    const compare = planner && version > 0;
+    const key = tuningKey(task);
+    const id = "model-task-" + task;
+    const row = el("section", undefined, "model-task-editor");
+    row.id = id;
+    const header = el("div", undefined, "rowhead");
+    const back = control(s, task, "back", uiText("← 返回分工", "← Back to tasks"), () => {
+      s.editing = null;
+      display(s);
+      $(id + "-settings").focus();
+    }, "quiet");
+    header.append(el("h3", labels[task]), back);
+    const activeName = [info.state, target?.name, target?.model].filter(Boolean).join(" · ");
+    row.append(header, el("p", activeName, "model-task-active"));
     const select = el("select");
     select.id = id + "-service";
-    select.setAttribute("aria-label", name + uiText("服务", " service"));
     select.autocomplete = "off";
-    select.append(
-      new Option(
-        profiles.length
-          ? uiText("选择服务", "Choose a service")
-          : uiText("暂无可用服务", "No services available"),
-        "",
-      ),
-    );
-    select.disabled = profiles.length === 0;
-    for (const p of profiles)
-      select.append(new Option([p.name, p.provider, p.model].join(" · "), p.name));
-    const selected = s.choices.has(task) ? s.choices.get(task) : (last ?? binding);
-    select.value = profiles.find((p) => matches(p, selected))?.name ?? "";
+    const label = el("label", uiText("选择模型", "Choose model"));
+    label.htmlFor = select.id;
+    select.append(new Option(profiles.length
+      ? uiText("选择模型", "Choose a model") : uiText("暂无可用模型", "No eligible models"), ""));
+    for (const p of profiles) select.append(new Option([p.name, p.provider, p.model].join(" · "), p.name));
+    select.disabled = !profiles.length;
+    const chosen = s.choices.has(task) ? s.choices.get(task) : (last ?? target);
+    select.value = profiles.find((p) => matches(p, chosen))?.name ?? "";
     const profile = () => profiles.find((p) => p.name === select.value);
-    const tuning = button(uiText("任务参数", "Task parameters"), () =>
-      window.modelTuning.task(task, tuning, profile()?.name ?? null), "quiet",
-    );
-    tuning.id = id + "-tuning";
-    tuning.setAttribute("aria-label", name + uiText("参数", " parameters"));
-    tuning.setAttribute("aria-haspopup", "dialog");
-    summary.append(tuning);
-    const canApply = (p) =>
-      matches(p, last) &&
-      last.id != null &&
-      !last.error &&
-      last.probe?.task === task &&
-      !applied(p, binding, last.probe);
-    const note = el("p", undefined, "small");
-    note.id = id + "-sample";
-    const sample =
-      task === "text_embedding"
-        ? uiText(
-            "英文短句“A red circle on a blue square.”",
-            "the sample sentence “A red circle on a blue square.”",
-          )
-        : uiText("蓝底红圆 PNG", "a PNG of a red circle on a blue background");
-    note.textContent =
-      uiText("试测会向所选服务发送", "The test sends ") +
-      sample +
-      uiText("，可能产生费用。", " to the selected service. Charges may apply.");
-    note.hidden = !profiles.length;
-    const feedback = el("p", undefined, "model-task-feedback");
+    const defaults = control(s, task, "tuning", uiText("任务默认参数", "Task defaults"),
+      () => window.modelTuning.task(key, defaults, profile()?.name ?? null), "quiet");
+    defaults.setAttribute("aria-haspopup", "dialog");
+    const override = control(s, task, "override", chat
+      ? uiText("此模型的角色参数", "Role overrides") : uiText("通用模型参数", "Model parameters"), () => {
+      if (!profile()) return;
+      if (chat) return window.modelTuning.role(key, profile(), override);
+      return window.modelTuning.profile(profile(), override);
+    }, "quiet");
+    override.setAttribute("aria-haspopup", "dialog");
+    const params = el("p", undefined, "model-task-values");
+    const tools = el("div", undefined, "model-task-controls");
+    tools.append(defaults, override);
+    row.append(label, select, params, tools);
+    if (!profiles.length)
+      row.append(control(s, task, "library", uiText("打开模型库", "Open model library"), () => window.modelWorkspace.library()));
+    const sample = el("p", sampleNote(task), "small");
+    sample.id = id + "-sample";
+    sample.hidden = !profiles.length;
+    const note = el("p", undefined, "model-task-notice");
+    note.id = id + "-effect";
+    if (replyer) {
+      note.textContent = uiText(
+        "独立回复服务会收到本轮获准的文字、人格信息、规划草稿或工具结果。即使选用同一模型，每轮最多生成两次，分别计入用量。",
+        "A separate Replyer receives authorized text, personality context and the planner’s draft or tool result. Even with the same model, a turn can use up to two separately metered generations.",
+      );
+      if (!s.chat.planner.valid)
+        note.append(el("strong", uiText("先设置规划模型，再应用独立回复。", "Set up the Planner before applying a separate Replyer.")));
+    } else if (compare) {
+      note.textContent = uiText(
+        "切换规划模型需用所选会话的资料做受控比较。此处试测只检查连接和回复格式。",
+        "Switching planners requires a comparison using the selected chat. This test checks connectivity and response format.",
+      );
+    } else if (planner) {
+      note.textContent = uiText("首次应用后，所有获准会话共用此规划模型。",
+        "The first assignment applies to all authorized chats for this Life.");
+    } else {
+      note.textContent = uiText("图文记忆的访问权限由部署者另行授权。",
+        "The deployer authorizes access to visual memory separately.");
+    }
+    const feedback = el("div", undefined, "model-task-feedback");
+    feedback.id = id + "-feedback";
     feedback.setAttribute("role", "status");
     feedback.tabIndex = -1;
-    const base = { life: s.life, task, version };
-    const action = (kind, label, run) => {
-      const control = button(label, () => {
-        if (!active(s) || s.busy || !row.isConnected) return;
-        return run(profile());
-      });
-      control.id = id + "-" + kind;
-      control.setAttribute(
-        "aria-label",
-        uiText(label + name, label + " " + name.toLowerCase()),
-      );
-      return control;
-    };
-    const test = action("probe", uiText("试测", "Test"), (p) => {
-      if (!p) return;
-      feedback.textContent = uiText("正在试测 ", "Testing ") + p.name + "…";
-      return update(s, "/probe", {
-        ...base,
-        name: p.name,
-        generation: p.generation,
-      });
-    });
-    test.setAttribute("aria-describedby", note.id);
-    const bind = (probe_id) => {
-      feedback.textContent = uiText("正在保存…", "Saving…");
-      return update(s, "/bind", { ...base, probe_id });
-    };
-    const apply = action(
-      "apply",
-      uiText("应用", "Apply"),
-      (p) => canApply(p) && bind(last.id),
-    );
-    controls.append(select, test, apply);
-    if (binding)
-      controls.append(action("disable", uiText("停用", "Disable"), () => bind(null)));
-    const sync = () => {
+    const probe = control(s, task, "probe", uiText("试测", "Test"), () => {
       const p = profile();
-      test.disabled = !p;
-      apply.disabled = !canApply(p);
-      apply.classList.toggle("primary", !apply.disabled);
+      if (p) return submit(s, info, "probe", { name: p.name, generation: p.generation }, p);
+    });
+    probe.setAttribute("aria-describedby", sample.id);
+    const bind = (probe_id) => submit(s, info, "bind", { probe_id });
+    const canApply = () => {
+      const p = profile();
+      if (!p || compare) return false;
+      if (!chat) return matches(p, last) && !!last.id && !last.error &&
+        last.probe?.task === task && !applied(p, binding, last.probe);
+      const ticket = s.tickets.get(task);
+      return !!ticket && matches(p, ticket.profile) && ticket.result.version === version &&
+        ticket.expires > Date.now() && (!replyer || s.chat.planner.valid) &&
+        !(info.valid && !info.follows && matches(p, target));
     };
+    const apply = control(s, task, "apply", replyer
+      ? uiText("应用独立回复", "Apply separate Replyer") : uiText("应用", "Apply"),
+      () => canApply() && bind(chat ? s.tickets.get(task).result.probe_id : last.id));
+    apply.setAttribute("aria-describedby", note.id);
+    const actions = el("div", undefined, "model-task-controls model-task-actions");
+    actions.append(probe);
+    if (compare) actions.append(control(s, task, "compare", uiText("比较后切换", "Compare and switch"),
+      () => window.modelWorkspace.compare(), "primary"));
+    else actions.append(apply);
+    if (replyer && !info.follows)
+      actions.append(control(s, task, "inherit", uiText("恢复跟随规划", "Follow Planner"), () => bind(null)));
+    if (!chat && binding)
+      actions.append(control(s, task, "disable", uiText("停用", "Disable"), () => bind(null)));
+    const output = el("div");
+    function sync() {
+      const p = profile();
+      params.textContent = (replyer ? uiText("独立回复 · ", "Separate Replyer · ") : "") + parameters(s, task, p);
+      probe.disabled = override.disabled = !p;
+      apply.disabled = !canApply();
+      apply.classList.toggle("primary", !apply.disabled);
+      output.replaceChildren();
+      const ticket = s.tickets.get(task);
+      if (ticket && matches(p, ticket.profile)) output.append(chatResult(ticket));
+      if (last) output.append(latest(last, profiles));
+    }
     select.onchange = () => {
       s.choices.set(task, profile() || null);
       feedback.textContent = "";
       sync();
     };
     sync();
-    editor.append(controls, note, feedback);
-    if (last) editor.append(latest(last, profiles));
-    row.append(summary, editor);
+    row.append(sample, note, actions, feedback, output);
+    if (planner && info.target) {
+      const detach = el("details", undefined, "model-task-detach");
+      detach.append(el("summary", uiText("解绑规划模型", "Unassign Planner")),
+        el("p", uiText(
+          "解绑后，所有会话的外部规划和回复会暂停。重新绑定规划模型需要比较。",
+          "Unassigning pauses external planning and replies in all chats. Reassigning a planner requires a comparison.",
+        ), "small"),
+        control(s, task, "disable", uiText("确认解绑", "Confirm unassignment"), () => bind(null)));
+      row.append(detach);
+    }
     return row;
   }
-  function display(s, data, body) {
-    const rows = [];
-    for (const task of Object.keys(labels)) {
-      const item = data.items.find((entry) => entry.task === task);
-      const profiles = data.profiles.filter((p) => p.tasks.includes(task));
-      rows.push(taskRow(s, item, profiles));
+  function display(s) {
+    if (s.editing) {
+      s.content.replaceChildren(editor(s, taskState(s, s.editing)));
+      return;
     }
-    const hint = uiText(
-      "各项服务试测通过后可单独应用。图文记忆由部署者另行授权。",
-      "Apply each service after testing it. The deployer authorizes visual memory separately.",
-    );
-    s.content.replaceChildren(
-      el(
-        "p",
-        data.profiles.length
-          ? hint
-          : hint + uiText("请先在上方添加服务。", " Add a service above to get started."),
-        "small",
-      ),
-      ...rows,
-    );
-    if (body) {
-      const row = $("model-task-" + body.task);
-      if ("probe_id" in body) {
-        const feedback = row.querySelector(".model-task-feedback");
-        feedback.textContent =
-          body.probe_id === null
-            ? uiText("已停用。", "Disabled.")
-            : uiText("已应用。", "Applied.");
-        feedback.focus({ preventScroll: true });
-      } else row.querySelector(".model-task-result")?.focus({ preventScroll: true });
+    const grid = el("div", undefined, "model-task-grid");
+    for (const task of Object.keys(labels)) grid.append(summary(s, taskState(s, task)));
+    s.content.replaceChildren(grid);
+    if (!s.chat.profiles.length && store.owner) {
+      const first=el("div",undefined,"model-task-setup");
+      first.append(el("span",uiText("先设置供应商，再添加模型并分配工作。","Connect a provider, add a model and assign its tasks.")),
+        button(uiText("设置供应商","Set up provider"),()=>window.modelWorkspace.provider(),"primary"));
+      s.content.prepend(first);
     }
   }
-  async function update(s, suffix = "", body) {
-    if (!active(s) || s.busy) return;
-    s.busy = true;
-    const panel = $("model-tasks");
-    panel.inert = true;
-    panel.setAttribute("aria-busy", "true");
+  function forget(s, task) {
+    clearTimeout(s.tickets.get(task)?.timer);
+    s.tickets.delete(task);
+  }
+  function chatTicket(s, info, profile, result, start) {
+    if (result.role !== info.task || result.version !== info.version ||
+        typeof result.probe_id !== "string" || !result.probe_id)
+      throw Object.assign(new Error(), { status: 409 });
+    const expires = start + 15 * 60 * 1000;
+    const ticket = { profile, result, expires };
+    s.tickets.set(info.task, ticket);
+    ticket.timer = setTimeout(() => {
+      if (!active(s) || s.tickets.get(info.task) !== ticket) return;
+      forget(s, info.task);
+      if (s.editing !== info.task || s.busy) return;
+      const apply = $("model-task-" + info.task + "-apply");
+      if (apply && !apply.disabled) {
+        apply.disabled = true;
+        apply.classList.remove("primary");
+        $("model-task-" + info.task + "-feedback").textContent =
+          uiText("试测已过期，请重新试测。", "The test expired. Run a new test.");
+      }
+    }, Math.max(0, expires - Date.now()));
+  }
+  function busy(s, flag) {
+    s.busy = flag;
+    s.panel.inert = flag;
+    s.panel.setAttribute("aria-busy", String(flag));
+  }
+  async function read(s, endpoint, body) {
+    const response = await request(endpoint, body ? "POST" : "GET", body, s.controller.signal);
+    const data = await response.json();
+    if (data.life !== s.life) throw Object.assign(new Error(), { status: 409 });
+    return data;
+  }
+  function failure(s, error) {
+    if (!active(s)) return;
+    const stale = error.status === 409;
+    const failed = "模型试测失败。请检查服务、凭据和 JSON 回复格式。";
+    const text = stale ? uiText("模型、参数或试测结果已变化。请重新读取后再试。",
+      "Models, parameters or test results changed. Refresh before trying again.")
+      : error.message === failed ? uiText(failed, "The model test failed. Check the service, credentials and JSON reply format.")
+        : uiError(error.message);
+    const alert = el("p", text, "feedback");
+    alert.tabIndex = -1;
+    alert.setAttribute("role", "alert");
+    if (s.editing && s.chat && error.status === 400) {
+      display(s);
+      $("model-task-" + s.editing + "-feedback").append(alert);
+    } else {
+      s.choices.clear();
+      s.editing = null;
+      for (const task of s.tickets.keys()) forget(s, task);
+      s.content.replaceChildren(alert);
+    }
+    alert.focus();
+  }
+  function finish(s) {
+    if (s !== current) return;
+    if (!active(s)) return reset();
+    busy(s, false);
+    if (s.refresh) render();
+  }
+  async function submit(s, info, operation, fields, profile) {
+    if (!active(s) || s.busy || info.task !== s.editing) return;
+    const task = info.task;
+    const chat = chatRole(task), bind = operation === "bind";
+    const id = "model-task-" + task;
+    const body = { life: s.life, version: info.version, ...fields };
+    if (chat) body.role = task;
+    else body.task = task;
+    const started = Date.now();
+    if (chat) forget(s, task);
+    busy(s, true);
+    $(id + "-feedback").textContent = bind ? uiText("正在保存…", "Saving…") : uiText("正在试测…", "Testing…");
     try {
-      const response = await request(
-        path + suffix,
-        body ? "POST" : "GET",
-        body,
-        s.controller.signal,
-      );
-      const data = await response.json();
+      const data = await read(s, path + (chat ? "/chat/" : "/") + operation, body);
       if (!active(s)) return;
-      if (data.life !== s.life) return reset();
-      panel.inert = false;
-      display(s, data, body);
-      if (suffix === "/bind") window.visualMemory.render();
+      if (!chat) s.media = data;
+      else if (!bind) chatTicket(s, info, profile, data, started);
+      else {
+        s.chat = data;
+        for (const role of s.tickets.keys()) forget(s, role);
+      }
+      busy(s, false);
+      if (bind) {
+        s.refresh = false;
+        s.choices.delete(task);
+        s.editing = null;
+        display(s);
+        const message = fields.probe_id ? uiText("已应用", "Applied")
+          : task === "replyer" ? uiText("已恢复跟随规划", "Following Planner")
+          : uiText("已停用", "Disabled");
+        status(labels[task] + " · " + message);
+        $(id + "-settings").focus();
+      } else {
+        display(s);
+        $(id).querySelector(".model-task-result")?.focus();
+      }
     } catch (error) {
       if (!active(s)) return;
-      const message =
-        error.status === 409
-          ? uiText(
-              "模型或任务配置已变化，请重新读取。",
-              "The model or task settings have changed. Refresh to continue.",
-            )
-          : uiError(error.message);
-      const failure = el("p", message, "feedback");
-      failure.setAttribute("role", "alert");
-      s.content.replaceChildren(failure);
-      s.choices.clear();
+      busy(s, false);
+      failure(s, error);
+      return;
     } finally {
-      if (s === current && !active(s)) reset();
-      else if (active(s)) {
-        panel.inert = false;
-        panel.removeAttribute("aria-busy");
-        s.busy = false;
-        if (s.refresh) render();
+      finish(s);
+    }
+    if (bind && active(s)) {
+      const sameSession = () => authorized() && s.life === $("life-id").textContent &&
+        s.operator === $("operator").textContent;
+      try {
+        await window.modelWorkspace.changed();
+        if (sameSession() && !current?.editing) $(id + "-settings")?.focus({ preventScroll: true });
+      } catch (error) {
+        if (sameSession()) status(uiError(error.message));
       }
     }
   }
-  function render() {
+  async function load(s) {
+    busy(s, true);
+    try {
+      const [chat, media, tuning] = await Promise.all([
+        read(s, path + "/chat"), read(s, path), read(s, "/api/model-tuning"),
+      ]);
+      if (!active(s)) return;
+      if (chat.tuning_version !== tuning.version ||
+          chat.profiles.length !== tuning.profiles.length ||
+          media.profiles.length !== tuning.profiles.length ||
+          !tuning.profiles.every((p) => chat.profiles.some((v) => matches(v, p)) &&
+            media.profiles.some((v) => matches(v, p))))
+        throw Object.assign(new Error(), { status: 409 });
+      Object.assign(s, { chat, media, tuning });
+      display(s);
+    } catch (error) {
+      if (!active(s)) return;
+      busy(s, false);
+      failure(s, error);
+    } finally {
+      finish(s);
+    }
+  }
+  function render(selection) {
     if (!authorized()) return reset();
     if (active(current) && current.busy) {
       current.refresh = true;
       return;
     }
-    const choices = active(current) ? current.choices : new Map();
+    const previous = active(current) ? current : null;
     reset();
     const panel = $("model-tasks");
-    const heading = el("div", undefined, "rowhead");
-    const title = el("h2", uiText("模型分工", "Model tasks"), "detail-title");
-    title.id = "model-tasks-title";
-    panel.setAttribute("aria-labelledby", title.id);
-    heading.append(title, button(uiText("重新读取", "Refresh"), render));
-    const content = el("div");
-    content.append(el("p", uiText("正在读取模型任务…", "Loading model tasks…"), "small"));
-    panel.replaceChildren(heading, content);
-    panel.hidden = false;
-    current = {
-      life: $("life-id").textContent,
-      choices,
-      content,
-      controller: new AbortController(),
+    const s = current = {
+      panel, life: $("life-id").textContent, operator: $("operator").textContent,
+      choices: previous?.choices || new Map(), tickets: new Map(),
+      editing: previous?.editing ?? null, content: el("div"), controller: new AbortController(),
     };
-    return update(current);
+    if (selection?.task && Object.hasOwn(labels, selection.task)) {
+      s.editing = selection.task;
+      if (selection.model) s.choices.set(selection.task, selection.model);
+    }
+    const heading = el("div", undefined, "rowhead model-tasks-heading");
+    const title = el("h2", uiText("模型分工", "Model tasks"));
+    title.id = "model-tasks-title";
+    title.tabIndex = -1;
+    panel.setAttribute("aria-labelledby", title.id);
+    const actions = el("div", undefined, "model-task-controls");
+    actions.append(control(s, "all", "refresh", uiText("重新读取", "Refresh"), () => render(), "quiet"));
+    heading.append(title, actions);
+    const hint = el("p", uiText("所有会话共用这些分工。试测使用合成样本，图文记忆需另行授权。",
+      "These assignments apply across chats. Tests use synthetic samples. Visual memory requires separate permission."), "small");
+    s.content.append(el("p", uiText("正在读取分工和参数…", "Loading tasks and parameters…"), "small"));
+    panel.replaceChildren(heading, hint, s.content);
+    panel.hidden = false;
+    return load(s);
   }
+  document.addEventListener("aionema-session-ended", reset);
+  window.addEventListener("pagehide", reset);
   return { render, reset };
 })();

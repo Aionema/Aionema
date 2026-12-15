@@ -3,6 +3,15 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["请检查供应商名称、协议、API 地址与密钥。","Check the provider name, protocol, API base URL and key."],
+    ["请检查模型名称、模型 ID、参数与供应商协议。","Check the model name, ID, parameters and provider protocol."],
+    ["供应商地址或协议已变化，请重新输入密钥。","Enter the key again for the new base URL or protocol."],
+    ["未能读取模型列表。请检查供应商配置，或手动填写模型 ID。","Could not fetch the model list. Check the provider settings or enter an ID manually."],
+    ["该供应商名称已存在。","That provider name is already in use."],
+    ["模型名称已存在，请选择另一个本地名称。","Choose a unique local name for this model."],
+    ["请先移除该供应商下的模型。","Remove this provider’s models first."],
+    ["请在模型库中编辑供应商管理的模型。","Edit this provider-backed model in the model library."],
+    ["请检查供应商和模型字段。","Check the provider and model fields."],
     ["请选择实时检修，或为独立实验填写名称。", "Choose live editing or enter a name for an isolated experiment."],
     ["上传超时，请重新选择 ZIP 文件。", "Upload timed out. Select the ZIP again."],
     ["首次导入的 ZIP 文件上限为 4 GiB。", "Select a ZIP no larger than 4 GiB."],

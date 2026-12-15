@@ -724,7 +724,10 @@ function navigate(view, push = true) {
   if (!store.continuity && view === "continuity") view = "chat";
   if (store.view === "platforms" && view !== "platforms") window.platformConnections?.close();
   if (store.view === "chat" && view === "models") status("");
-  if (store.view === "models" && view !== "models") personality.closeReadout();
+  if (store.view === "models" && view !== "models") {
+    window.modelWorkspace.close();
+    personality.closeReadout();
+  }
   if (store.view === "preferences" && view !== store.view) window.appearancePage.close();
   if (store.view === "life-archive" && view !== store.view) window.lifeArchivePage.close();
   if (store.view === "chat-options" && view !== store.view) window.chatOptions.close();
@@ -2095,8 +2098,9 @@ function renderModelRows(room, version) {
   );
 }
 function renderModels() {
-  window.modelTasks.render();
-  window.visualMemory.render();
+  window.modelWorkspace.render();
+}
+function renderModelComparison() {
   $("chat-tuning").disabled = !canManageLife();
   const room = store.room;
   const generation = ++bindingFetch;

@@ -1,5 +1,6 @@
 //! Named HTTP model providers. Each binding authorizes one service for exact conversation scopes.
 
+pub mod chat_roles;
 #[cfg(feature = "ethos5m")]
 mod personality;
 pub mod plugin;
@@ -31,7 +32,8 @@ pub enum Provider {
 }
 
 impl Provider {
-    fn name(self) -> &'static str {
+    /// Stable protocol identifier used in local profiles.
+    pub fn name(self) -> &'static str {
         match self {
             Self::Openai => "openai",
             Self::OpenaiCompatible => "openai_compatible",
@@ -41,7 +43,8 @@ impl Provider {
         }
     }
 
-    fn base(self) -> Option<&'static str> {
+    /// Default API root, if this protocol has one.
+    pub fn base(self) -> Option<&'static str> {
         match self {
             Self::Openai => Some("https://api.openai.com/v1"),
             Self::Deepseek => Some("https://api.deepseek.com"),
@@ -293,6 +296,8 @@ pub struct ApiModel {
     scopes: Vec<Scope>,
     client: Client,
     tokenizer: Option<Box<dyn RequestTokenizer>>,
+    writer: Option<chat_roles::Writer>,
+    chat_guard: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     #[cfg(feature = "ethos5m")]
     personality: Option<personality::Signal>,
 }
@@ -377,6 +382,8 @@ impl ApiModel {
             scopes,
             client,
             tokenizer: None,
+            writer: None,
+            chat_guard: None,
             #[cfg(feature = "ethos5m")]
             personality: None,
         })
@@ -609,7 +616,7 @@ impl ApiModel {
     }
 
     fn proposal(&self, context: &Context) -> Result<DecisionPlan, ProviderError> {
-        let (template, instructions, data) = self.chat_payload(context)?;
+        let (template, instructions, data) = self.planner_payload(context)?;
         let (answer, call) =
             self.generate(&context.question.scope, template, &instructions, &data)?;
         let (mut choice, mut learning, mut knowledge, topic, mut commitments, tool) =
@@ -775,16 +782,44 @@ impl ApiModel {
 }
 
 impl Model for ApiModel {
+    fn replyer(&self) -> Option<&crate::store::chat_roles::Replyer> {
+        self.writer.as_ref().map(|w| &w.binding)
+    }
+    fn begin_reply(&mut self, draft: Option<&str>) -> Result<(), String> {
+        self.start_writer(draft)
+    }
+    fn chat_current(&self) -> bool {
+        self.chat_guard.as_ref().is_none_or(|check| check())
+    }
+
     #[cfg(feature = "ethos5m")]
     fn personality_basis(&self) -> Option<&crate::store::personality::PersonalityBasis> {
         self.personality.as_ref().map(|signal| &signal.basis)
     }
 
     fn plan(&mut self, c: &Context) -> Result<DecisionPlan, String> {
-        self.proposal(c).map_err(|e| e.to_string())
+        if !self.chat_current() {
+            return Err("chat assignment changed".into());
+        }
+        match self.active_writer() {
+            Some(writer) => self.propose_reply(writer, c),
+            None => self.proposal(c),
+        }
+        .map_err(|e| e.to_string())
     }
     fn token_quote(&self, input: &Context) -> Result<TokenQuote, String> {
-        let (_, instructions, data) = self.chat_payload(input).map_err(|e| e.to_string())?;
+        if !self.chat_current() {
+            return Err("chat assignment changed".into());
+        }
+        if let Some(writer) = self.active_writer() {
+            let data = self
+                .writer_payload(writer, input)
+                .map_err(|e| e.to_string())?;
+            return writer
+                .model
+                .quote_payload(&input.question.scope, chat_roles::WRITE, &data);
+        }
+        let (_, instructions, data) = self.planner_payload(input).map_err(|e| e.to_string())?;
         self.quote_payload(&input.question.scope, &instructions, &data)
     }
 

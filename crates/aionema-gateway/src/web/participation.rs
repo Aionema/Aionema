@@ -94,6 +94,8 @@ struct Record<'a> {
     #[serde(skip)]
     request_at: Option<i64>,
     #[serde(skip)]
+    first_call: Option<(i64, Option<u64>)>,
+    #[serde(skip)]
     outcome_at: i64,
 }
 
@@ -125,6 +127,16 @@ impl Record<'_> {
                 }
                 "planning"
             }
+            Stage::PlannerCall(call) => {
+                self.first_call = Some((self.request_at.take().unwrap_or(at), usage(&call.usage)));
+                self.planner = "external";
+                "planning"
+            }
+            Stage::ReplyStopped(status) => match status {
+                ToolStatus::Stale => "changed",
+                ToolStatus::Budget => "budget",
+                _ => "unavailable",
+            },
             Stage::ToolCall {
                 plugin,
                 name,
@@ -274,7 +286,11 @@ impl Record<'_> {
             }
         }
         // Charge each request on its own UTC day, including a failed continuation.
-        let first = self.tool.as_ref().map(|t| (t.first_at, t.first_tokens));
+        let first = self
+            .tool
+            .as_ref()
+            .map(|t| (t.first_at, t.first_tokens))
+            .or(self.first_call);
         for (requested, total) in first
             .into_iter()
             .chain(self.request_at.map(|at| (at, self.tokens)))
@@ -403,6 +419,7 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             plugin_history: None,
             filters: None,
             request_at: None,
+            first_call: None,
             outcome_at: row.at,
         });
     }
@@ -438,7 +455,12 @@ fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'
     let mut today = Today::default();
     for record in &mut records {
         record.count(&mut today, now);
-        if let Some(first) = record.tool.as_ref().and_then(|t| t.first_tokens) {
+        if let Some(first) = record
+            .tool
+            .as_ref()
+            .and_then(|t| t.first_tokens)
+            .or_else(|| record.first_call.and_then(|(_, n)| n))
+        {
             record.tokens = Some(first.saturating_add(record.tokens.unwrap_or(0)));
         }
     }

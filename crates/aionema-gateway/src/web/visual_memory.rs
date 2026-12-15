@@ -92,6 +92,7 @@ struct Services {
     life: LifeId,
     planner: Option<ModelRef>,
     planner_version: i64,
+    replyer: Option<ModelRef>,
     vision: Option<Target>,
     embedding: Option<Target>,
     image_embedding: Option<Target>,
@@ -120,6 +121,10 @@ impl Services {
             life,
             planner,
             planner_version: binding.version,
+            replyer: state
+                .replyer()
+                .target
+                .filter(|pin| registry.get(&pin.name) == Some(pin)),
             vision: target(ModelTask::Vision),
             embedding: target(ModelTask::TextEmbedding),
             image_embedding: target(ModelTask::ImageEmbedding),
@@ -136,16 +141,20 @@ impl Services {
                 target.1.dimensions
             ])
         };
+        let mut recipients = vec![
+            json!(self.life),
+            json!(self.planner),
+            json!(self.planner_version),
+            json!(self.vision.as_ref().map(key)),
+            json!(semantic.then(|| self.embedding.as_ref().map(key))),
+            json!(image.then(|| self.image_embedding.as_ref().map(key))),
+        ];
+        if let Some(writer) = &self.replyer {
+            recipients.push(json!(writer));
+        }
         Ok(format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(&json!([
-                self.life,
-                self.planner,
-                self.planner_version,
-                self.vision.as_ref().map(key),
-                semantic.then(|| self.embedding.as_ref().map(key)),
-                image.then(|| self.image_embedding.as_ref().map(key))
-            ]))?)
+            Sha256::digest(serde_json::to_vec(&recipients)?)
         ))
     }
     fn current(&self, policy: &Policy) -> Result<bool, HostError> {
@@ -163,7 +172,7 @@ impl Services {
             "embedding":self.embedding.as_ref().map(|t|&t.0.name),
             "image_embedding":self.image_embedding.as_ref().map(|t|&t.0.name),
             "image_semantic":policy.image.is_some(),
-            "planner":self.planner.as_ref().map(|p|&p.name),"stats":stats}),
+            "planner":self.planner.as_ref().map(|p|&p.name),"replyer":self.replyer.as_ref().map(|p|&p.name),"stats":stats}),
         ))
     }
 }

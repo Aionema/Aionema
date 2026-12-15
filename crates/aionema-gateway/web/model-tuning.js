@@ -3,7 +3,8 @@
 window.modelTuning = (() => {
   const path = "/api/model-tuning";
   const tasks = {
-    chat: uiText("规划与回答", "Planning and replies"),
+    chat: uiText("规划 · Planner", "Planner"),
+    replyer: uiText("回复 · Replyer", "Replyer"),
     vision: uiText("视觉理解", "Vision"),
     text_embedding: uiText("文字向量", "Text embeddings"),
     image_embedding: uiText("图片向量", "Image embeddings"),
@@ -24,8 +25,10 @@ window.modelTuning = (() => {
   const embedding = (task) => task === "text_embedding" || task === "image_embedding";
   const numbers = new Intl.NumberFormat(uiLocale(), { maximumFractionDigits: 20 });
   const sources = {
+    role: uiText("角色覆盖", "Role override"),
     model: uiText("模型", "Model"),
     task: uiText("任务", "Task"),
+    planner: uiText("规划默认值", "Planner defaults"),
     host: uiText("恒宇默认", "Aionema default"),
     api: uiText("API 默认", "API default"),
   };
@@ -39,7 +42,19 @@ window.modelTuning = (() => {
     return store.view === "models" && canManageLife();
   }
   function active(s) {
-    return current === s && dialog.open && authorized() && s.life === $("life-id").textContent;
+    return current === s && dialog.open && sameSession(s);
+  }
+  function sameSession(s) {
+    return authorized() && s.life === $("life-id").textContent && s.operator === $("operator").textContent;
+  }
+  async function refreshWorkspace(s, saved = false) {
+    if (!sameSession(s)) return;
+    try {
+      await window.modelWorkspace.changed();
+      if (saved && sameSession(s)) status(uiText("参数已保存。", "Parameters saved."));
+    } catch (error) {
+      if (sameSession(s)) status(uiError(error.message));
+    }
   }
   function reset() {
     const s = current;
@@ -47,7 +62,7 @@ window.modelTuning = (() => {
     s?.controller.abort();
     if (dialog.open) dialog.close();
     dialog.replaceChildren();
-    if (s?.opener?.isConnected && authorized() && s.life === $("life-id").textContent)
+    if (s?.opener?.isConnected && sameSession(s))
       s.opener.focus({ preventScroll: true });
   }
   dialog.onclose = () => {
@@ -103,6 +118,7 @@ window.modelTuning = (() => {
   }
 
   function editor(s, data, model) {
+    const roleOverride = !!model && !!s.task;
     const form = el("form");
     form.autocomplete = "off";
     const reference = el("select");
@@ -113,7 +129,10 @@ window.modelTuning = (() => {
     label.htmlFor = reference.id;
     const preview = el("div", undefined, "tuning-reference");
     preview.append(label, reference);
-    if (model) {
+    if (roleOverride) {
+      preview.hidden = true;
+      reference.append(new Option(tasks[s.task], s.task));
+    } else if (model) {
       for (const [task, title] of Object.entries(tasks))
         if (model.effective[task]) reference.append(new Option(title, task));
     } else {
@@ -125,19 +144,29 @@ window.modelTuning = (() => {
         reference.append(option);
       }
     }
-    const scope = model ? model.name + " · " + model.model : tasks[s.task];
-    const hint = model
-      ? uiText("模型参数优先。留空时继承各任务的设置。", "Model values take priority. Blank fields inherit each task’s settings.")
-      : uiText("模型可覆盖单项设置。留空时使用默认值。", "Models can override individual values. Leave a field blank to use its default.");
+    const scope = [tasks[s.task], model?.name, model?.model].filter(Boolean).join(" · ");
+    const hint = roleOverride
+      ? uiText("只覆盖此模型在该角色下的参数。留空依次继承通用模型值和任务默认值。",
+        "Overrides apply to this model in this role. Blank fields inherit model values, then task defaults.")
+      : model
+        ? uiText("通用模型值优先于任务默认值。角色单独设置的参数优先级最高。",
+          "Model values override task defaults. Role overrides take precedence over both.")
+        : uiText("模型可覆盖单项设置。留空时使用默认值。",
+          "Models can override individual values. Leave a field blank to use its default.");
     const heading = el("div", undefined, "tuning-head");
     heading.append(
       el("span", uiText("参数", "Parameter")),
-      el("span", model ? uiText("模型值", "Model value") : uiText("任务值", "Task value")),
+      el("span", roleOverride ? sources.role : model ? uiText("模型值", "Model value") : uiText("任务值", "Task value")),
       el("span", uiText("生效值 · 来源", "Effective value · Source")),
     );
-    const initial = model ? model.overrides : data.defaults[s.task];
+    const initial = roleOverride ? model.role_overrides[s.task] : model ? model.overrides : data.defaults[s.task];
     const controls = new Map();
-    form.append(el("strong", scope), el("p", hint, "small"), preview, heading);
+    form.append(el("strong", scope), el("p", hint, "small"));
+    if (s.task === "replyer") form.append(el("p", uiText(
+      "独立回复的任务默认值留空时，继承规划任务的默认值。跟随规划时直接使用规划模型的参数。",
+      "Blank Replyer defaults inherit Planner defaults. When following the Planner, replies use its effective parameters.",
+    ), "small"));
+    form.append(preview, heading);
     for (const [key, field] of Object.entries(fields)) {
       if (embedding(s.task) && key !== "timeout_seconds") continue;
       const control = setting(key, field, model, initial[key]);
@@ -181,11 +210,16 @@ window.modelTuning = (() => {
           result.textContent = uiText("不适用", "Not applicable");
           continue;
         }
-        const override = model ? values[key] : profile?.overrides[key];
-        const fallback = model ? data.defaults[task][key] : values[key];
-        const source = override != null ? "model" : fallback != null ? "task"
-          : fields[key].fallback != null ? "host" : "api";
-        const param = override ?? fallback;
+        // Keep this order aligned with TunedProfile::chat_parameters. Inheriting
+        // a planner task default does not inherit the planner model's overrides.
+        const layers = [
+          ["role", roleOverride ? values[key] : profile?.role_overrides?.[task]?.[key]],
+          ["model", model && !roleOverride ? values[key] : profile?.overrides[key]],
+          ["task", model ? data.defaults[task][key] : values[key]],
+          ["planner", task === "replyer" ? data.defaults.chat[key] : undefined],
+          ["host", fields[key].fallback],
+        ];
+        const [source, param] = layers.find(([, v]) => v != null) ?? ["api", null];
         const efforts = profile?.reasoning_efforts;
         if (
           key === "reasoning_effort" &&
@@ -196,10 +230,7 @@ window.modelTuning = (() => {
           continue;
         }
         // The server owns the current effective value. Recompute just the draft.
-        const unchanged = !changed || (!model && override != null);
-        const value = unchanged && effective
-          ? effective[key]
-          : param ?? fields[key].fallback;
+        const value = !changed && effective ? effective[key] : param;
         if (value == null) {
           result.textContent = sources.api;
           continue;
@@ -209,7 +240,7 @@ window.modelTuning = (() => {
       }
       clear.disabled = !Object.keys(values).length;
       save.disabled = !dirty;
-      retest.hidden = !dirty || s.task === "chat";
+      retest.hidden = !dirty || s.task === "chat" || s.task === "replyer";
       return values;
     }
     form.oninput = () => {
@@ -222,9 +253,8 @@ window.modelTuning = (() => {
       if (!active(s) || s.busy || !form.isConnected) return;
       const values = refresh();
       if (save.disabled || !form.reportValidity()) return;
-      const target = model
-        ? { name: model.name, generation: model.generation }
-        : { task: s.task };
+      const target = s.task ? { task: s.task } : {};
+      if (model) Object.assign(target, { name: model.name, generation: model.generation });
       return sync(s, { life: s.life, version: data.version, ...target, values });
     };
     refresh();
@@ -246,9 +276,7 @@ window.modelTuning = (() => {
       if (data.life !== s.life) return reset();
       if (body) {
         reset();
-        renderModels();
-        status(uiText("参数已保存。", "Parameters saved."));
-        return;
+        return refreshWorkspace(s, true);
       }
       const model = s.name && data.profiles.find((p) => p.name === s.name);
       if (s.name && (!model || (s.generation != null && model.generation !== s.generation)))
@@ -269,7 +297,10 @@ window.modelTuning = (() => {
         : uiError(error.message);
       if (!body || stale) {
         const reload = button(uiText("重新读取", "Reload"), () => {
-          s.generation = null;
+          if (s.name) {
+            reset();
+            return refreshWorkspace(s);
+          }
           sync(s);
         });
         reload.id = "model-tuning-reload";
@@ -288,9 +319,9 @@ window.modelTuning = (() => {
     if (!authorized()) return;
     reset();
     const header = el("header");
-    const title = el("h2", target.task
-      ? uiText("任务参数", "Task parameters")
-      : uiText("模型参数", "Model parameters"));
+    const title = el("h2", target.task && target.name
+      ? uiText("角色参数覆盖", "Role overrides")
+      : target.task ? uiText("任务默认参数", "Task defaults") : uiText("模型参数", "Model parameters"));
     title.id = "model-tuning-title";
     const close = button("×", reset);
     close.setAttribute("aria-label", uiText("关闭", "Close"));
@@ -303,7 +334,7 @@ window.modelTuning = (() => {
     dialog.replaceChildren(header, content);
     current = {
       ...target, opener, content, feedback,
-      life: $("life-id").textContent,
+      life: $("life-id").textContent, operator: $("operator").textContent,
       controller: new AbortController(),
     };
     dialog.showModal();
@@ -316,6 +347,10 @@ window.modelTuning = (() => {
     },
     task(task, opener, profileName = null) {
       if (Object.hasOwn(tasks, task)) return open({ task, profileName }, opener);
+    },
+    role(task, profile, opener) {
+      if ((task === "chat" || task === "replyer") && profile?.name && profile.generation)
+        return open({ task, name: profile.name, generation: profile.generation }, opener);
     },
     reset,
   };

@@ -131,11 +131,11 @@ impl TaskBindings {
             let changed = |name: &str| {
                 self.services
                     .get(name)
-                    .and_then(|s| s.fingerprints.get(&task))
+                    .map(|s| (&s.pin.generation, s.fingerprints.get(&task)))
                     != after
                         .services
                         .get(name)
-                        .and_then(|s| s.fingerprints.get(&task))
+                        .map(|s| (&s.pin.generation, s.fingerprints.get(&task)))
             };
             let Some(item) = self.items.get_mut(&task) else {
                 continue;

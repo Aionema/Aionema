@@ -1,8 +1,7 @@
 //! A tool is an intermediate planning choice. Only this stack frame may
 //! continue the already claimed turn. Never persist arguments or raw results.
 use super::*;
-use crate::{Context, DecisionPlan, ModelCall, Stage, ToolEvidence, ToolRequest, ToolStatus};
-use aionema_life::Scope;
+use crate::{Choice, Context, DecisionPlan, ModelCall, Stage, ToolEvidence, ToolStatus};
 use attention::Booking;
 
 #[cfg(test)]
@@ -12,7 +11,26 @@ pub(super) struct Continuation {
     pub revision: i64,
     pub booking: Option<Booking>,
     pub plan: DecisionPlan,
-    pub evidence: ToolEvidence,
+    pub evidence: Option<ToolEvidence>,
+}
+
+pub(super) fn needs_continuation(plan: &DecisionPlan, model: &impl Model) -> bool {
+    plan.tool.is_some()
+        || (model.replyer().is_some()
+            && plan.model.is_some()
+            && plan.choice.message().is_some_and(|s| !s.trim().is_empty()))
+}
+
+fn current(model: &impl Model, tool: bool) -> bool {
+    (model.hook_generation().is_none() && !tool || model.tool_current()) && model.chat_current()
+}
+
+fn stopped(tool: bool, status: ToolStatus) -> Stage {
+    if tool {
+        Stage::ToolStopped(status)
+    } else {
+        Stage::ReplyStopped(status)
+    }
 }
 
 impl Snapshot {
@@ -26,23 +44,42 @@ impl Snapshot {
         model: &impl Model,
     ) -> Result<bool> {
         let id = &ctx.question.id;
-        Ok(at < deadline
-            && self.allows_chat_hooks(id)
-            && self.subject.context(id, at).question == ctx.question
-            && (self.revision == revision
-                || Ledger::plugin_revision_current(tx, revision, &ctx.question.scope)?)
+        if at >= deadline
+            || !self.allows_planning_hooks(id)
+            || !self.permits_replyer(model)
+            || !self.initiative_valid(id, at)
+        {
+            return Ok(false);
+        }
+        if self.revision != revision {
+            if !Ledger::plugin_revision_current(tx, revision, &ctx.question.scope)? {
+                return Ok(false);
+            }
+            // A grant can be revoked and restored between two external calls.
+            for source in ctx.knowledge.iter().flat_map(|k| &k.permit.evidence) {
+                let Some(event) = self.event(source) else {
+                    return Ok(false);
+                };
+                if !Ledger::plugin_revision_current(tx, revision, &event.scope)? {
+                    return Ok(false);
+                }
+            }
+        }
+        let fresh = self.subject.context(id, at);
+        Ok(fresh.question == ctx.question
+            && fresh.knowledge == ctx.knowledge
             && self.subject.closed(id, at).is_none()
             && !editor::locked(tx, &ctx.question.scope, at)?
             && self.visual_current(tx, &ctx.question.scope, model.visual_basis())?)
     }
 
-    fn stop_tool(&mut self, id: &str, at: i64, reason: ToolStatus) {
+    fn stop_tool(&mut self, id: &str, at: i64, tool: bool, reason: ToolStatus) {
         if let Some(attention) = &mut self.attention {
             attention.claimed_for_delivery(id);
         }
         if self.event(id).is_some() {
             self.subject
-                .log(at, id, Stage::ToolStopped(reason), vec![id.into()]);
+                .log(at, id, stopped(tool, reason), vec![id.into()]);
         }
     }
 
@@ -77,28 +114,26 @@ impl Ledger {
     // while a provider counts tokens. Recheck even for non-HTTP models.
     fn tool_current(
         &self,
-        scope: &Scope,
+        ctx: &Context,
         revision: i64,
+        tool: bool,
         model: &impl Model,
         deadline: i64,
         clock: &impl Clock,
     ) -> bool {
-        clock.now() < deadline
-            && model.tool_current()
-            && self.head_revision().is_ok_and(|head| {
-                head == revision
-                    || Self::plugin_revision_current(&self.connection, revision, scope)
-                        .unwrap_or(false)
-            })
+        let allowed = || -> Result<bool> {
+            let tx = self.connection.unchecked_transaction()?;
+            Self::read(&tx)?.tool_allowed(&tx, ctx, revision, clock.now(), deadline, model)
+        };
+        clock.now() < deadline && current(model, tool) && allowed().unwrap_or(false)
     }
 
     // All Python and provider calls run outside writer transactions. The
     // grant generation is also checked in the gateway at delivery time.
-    pub(super) fn continue_tool(
+    pub(super) fn continue_generation(
         &mut self,
         ctx: &Context,
-        first: &DecisionPlan,
-        request: &ToolRequest,
+        first: &mut DecisionPlan,
         model: &mut impl Model,
         clock: &impl Clock,
         revision: i64,
@@ -108,13 +143,23 @@ impl Ledger {
         let id = &ctx.question.id;
         let scope = &ctx.question.scope;
         let call = first.model.as_ref().ok_or(StoreError::Stale)?;
-        let selected = request.resolve(model.tool_menu());
+        let request = first.tool.as_ref();
+        let tool = request.is_some();
+        let selected = request.and_then(|r| r.resolve(model.tool_menu()));
         let plugin = selected.map(|t| t.plugin.clone());
         let name = selected.map(|t| t.name.clone());
-        let valid =
-            selected.is_some() && ctx.allows_planner_tools() && model.hook_generation().is_some();
-        let current = valid && model.tool_current();
-        let next = self.change_in_room(clock, "planner_tool", scope, |tx, state, at| {
+        let valid = if tool {
+            selected.is_some() && ctx.allows_planner_tools() && model.hook_generation().is_some()
+        } else {
+            needs_continuation(first, model)
+        };
+        let first_current = valid && current(model, tool);
+        let operation = if tool {
+            "planner_tool"
+        } else {
+            "planner_reply"
+        };
+        let next = self.change_in_room(clock, operation, scope, |tx, state, at| {
             let (mismatch, used) = if let Some(b) = booking {
                 b.settle(
                     state.attention.as_mut().ok_or(StoreError::Stale)?,
@@ -132,7 +177,7 @@ impl Ledger {
                 ToolStatus::Budget
             } else if !valid || state.subject.validate_plan(first, ctx).is_err() {
                 ToolStatus::Invalid
-            } else if !current
+            } else if !first_current
                 || !state.tool_allowed(tx, ctx, revision, at, deadline, model)?
                 || state.subject.external_profile(scope).is_none()
                 || state
@@ -147,15 +192,24 @@ impl Ledger {
             state.subject.log(
                 at,
                 id,
-                Stage::ToolCall {
-                    plugin: plugin.clone(),
-                    name: name.clone(),
-                    status,
-                    model_call: Box::new(call.clone()),
+                if tool {
+                    Stage::ToolCall {
+                        plugin: plugin.clone(),
+                        name: name.clone(),
+                        status,
+                        model_call: Box::new(call.clone()),
+                    }
+                } else {
+                    Stage::PlannerCall(Box::new(call.clone()))
                 },
-                vec![id.clone()],
+                ctx.evidence(),
             );
             if status != ToolStatus::Requested {
+                if !tool {
+                    state
+                        .subject
+                        .log(at, id, stopped(false, status), vec![id.clone()]);
+                }
                 if let Some(a) = &mut state.attention {
                     a.claimed_for_delivery(id);
                 }
@@ -168,16 +222,26 @@ impl Ledger {
         };
         model.planning_revision(revision);
         let prepared = (|| {
-            if !self.tool_current(scope, revision, model, deadline, clock) {
+            if !self.tool_current(ctx, revision, tool, model, deadline, clock) {
                 return Err(ToolStatus::Stale);
             }
-            let evidence = model.read_tool(ctx, request)?;
-            if Some(&evidence.plugin) != plugin.as_ref()
-                || Some(&evidence.name) != name.as_ref()
-                || evidence.sources.len() > 1024
-                || !self.tool_current(scope, revision, model, deadline, clock)
-            {
-                return Err(ToolStatus::Stale);
+            let evidence = if let Some(request) = request {
+                let evidence = model.read_tool(ctx, request)?;
+                if Some(&evidence.plugin) != plugin.as_ref()
+                    || Some(&evidence.name) != name.as_ref()
+                    || evidence.sources.len() > 1024
+                    || !self.tool_current(ctx, revision, tool, model, deadline, clock)
+                {
+                    return Err(ToolStatus::Stale);
+                }
+                Some(evidence)
+            } else {
+                None
+            };
+            if model.replyer().is_some() {
+                model
+                    .begin_reply(first.choice.message())
+                    .map_err(|_| ToolStatus::Invalid)?;
             }
             let quote = if booking.is_some() {
                 // Count the exact filtered request including the actual tool output.
@@ -187,26 +251,34 @@ impl Ledger {
             };
             Ok((evidence, quote))
         })();
-        let current = model.tool_current();
-        let reservation =
-            self.change_in_room(clock, "reserve_tool_answer", scope, |tx, state, at| {
+        let current = current(model, tool);
+        let reservation = self.change_in_room(
+            clock,
+            if tool {
+                "reserve_tool_answer"
+            } else {
+                "reserve_reply"
+            },
+            scope,
+            |tx, state, at| {
                 if !current || !state.tool_allowed(tx, ctx, revision, at, deadline, model)? {
-                    state.stop_tool(id, at, ToolStatus::Stale);
+                    state.stop_tool(id, at, tool, ToolStatus::Stale);
                     return Ok((None, true));
                 }
                 let (evidence, quote) = match prepared {
                     Ok(data) => data,
                     Err(status) => {
-                        state.stop_tool(id, at, status);
+                        state.stop_tool(id, at, tool, status);
                         return Ok((None, true));
                     }
                 };
-                if !plugins::history_valid(&state.subject, scope, &evidence.history)
-                    || !evidence.sources.iter().all(|source| {
-                        plugins::tool_source(&state.subject, scope, source, &evidence.plugin)
-                    })
-                {
-                    state.stop_tool(id, at, ToolStatus::Stale);
+                if evidence.as_ref().is_some_and(|evidence| {
+                    !plugins::history_valid(&state.subject, scope, &evidence.history)
+                        || !evidence.sources.iter().all(|source| {
+                            plugins::tool_source(&state.subject, scope, source, &evidence.plugin)
+                        })
+                }) {
+                    state.stop_tool(id, at, tool, ToolStatus::Stale);
                     return Ok((None, true));
                 }
                 let booking = if let Some(quote) = quote {
@@ -215,7 +287,7 @@ impl Ledger {
                         .as_mut()
                         .and_then(|a| a.book_generation(scope, at, quote, used))
                     else {
-                        state.stop_tool(id, at, ToolStatus::Budget);
+                        state.stop_tool(id, at, tool, ToolStatus::Budget);
                         return Ok((None, true));
                     };
                     Some(b)
@@ -226,21 +298,26 @@ impl Ledger {
                     .subject
                     .log(at, id, Stage::ModelRequested, vec![id.clone()]);
                 Ok((Some((state.revision + 1, booking, evidence)), true))
-            })?;
+            },
+        )?;
         let Some((revision, booking, evidence)) = reservation else {
             return Ok(None);
         };
         model.planning_revision(revision);
-        let allowed = self.tool_current(scope, revision, model, deadline, clock);
+        let allowed = self.tool_current(ctx, revision, tool, model, deadline, clock);
         let second = allowed.then(|| model.plan(ctx).ok()).flatten();
-        let status = if !allowed || !self.tool_current(scope, revision, model, deadline, clock) {
+        let status = if !allowed || !self.tool_current(ctx, revision, tool, model, deadline, clock)
+        {
             ToolStatus::Stale
         } else if let Some(reply) = &second {
             if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
                 ToolStatus::Invalid
             } else if reply.tool.is_some() {
                 ToolStatus::Repeated
-            } else if reply.model.as_ref().is_none_or(|m| !same_service(call, m))
+            } else if reply
+                .model
+                .as_ref()
+                .is_none_or(|m| !same_service(call, m, model))
                 || self.snapshot()?.subject.validate_plan(reply, ctx).is_err()
                 || !reply.learning.is_empty()
                 || reply.knowledge.is_some()
@@ -255,40 +332,66 @@ impl Ledger {
             ToolStatus::Unavailable
         };
         if status == ToolStatus::Completed {
+            let mut plan = second.expect("accepted response");
+            if !tool && matches!(plan.choice, Choice::Reply(_)) {
+                if let Choice::Sticker { digest, .. } = &first.choice {
+                    plan.choice = Choice::Sticker {
+                        digest: digest.clone(),
+                        text: plan.choice.message().unwrap().to_owned(),
+                    };
+                }
+                plan.topic = first.topic.take();
+                plan.commitments = std::mem::take(&mut first.commitments);
+                plan.knowledge = first.knowledge.take();
+                plan.learning = std::mem::take(&mut first.learning);
+            }
             return Ok(Some(Continuation {
                 revision,
                 booking,
-                plan: second.expect("accepted response"),
+                plan,
                 evidence,
             }));
         }
-        self.change_in_room(clock, "stop_tool", scope, |_, state, at| {
-            let meter = second.and_then(|plan| plan.model);
-            if let Some(b) = booking {
-                b.settle(
-                    state.attention.as_mut().ok_or(StoreError::Stale)?,
-                    scope,
-                    meter.as_ref().map(|m| &m.usage),
-                    allowed,
-                )?;
-            }
-            if state.event(id).is_some() {
-                if let Some(m) = meter {
-                    state.subject.log(
-                        at,
-                        id,
-                        Stage::DiscardedModelCall(Box::new(m)),
-                        vec![id.clone()],
-                    );
+        self.change_in_room(
+            clock,
+            if tool { "stop_tool" } else { "stop_reply" },
+            scope,
+            |_, state, at| {
+                let meter = second.and_then(|plan| plan.model);
+                if let Some(b) = booking {
+                    b.settle(
+                        state.attention.as_mut().ok_or(StoreError::Stale)?,
+                        scope,
+                        meter.as_ref().map(|m| &m.usage),
+                        allowed,
+                    )?;
                 }
-                state.stop_tool(id, at, status);
-            }
-            Ok((None, true))
-        })
+                if state.event(id).is_some() {
+                    if let Some(m) = meter {
+                        state.subject.log(
+                            at,
+                            id,
+                            Stage::DiscardedModelCall(Box::new(m)),
+                            vec![id.clone()],
+                        );
+                    }
+                    state.stop_tool(id, at, tool, status);
+                }
+                Ok((None, true))
+            },
+        )
     }
 }
 
-fn same_service(first: &ModelCall, second: &ModelCall) -> bool {
+fn same_service(first: &ModelCall, second: &ModelCall, model: &impl Model) -> bool {
+    if let Some(writer) = model.replyer() {
+        return !writer.invalidated
+            && writer.target.as_ref().is_some_and(|p| {
+                p.name == second.profile
+                    && p.provider == second.provider
+                    && p.model == second.requested_model
+            });
+    }
     first.profile == second.profile
         && first.provider == second.provider
         && first.requested_model == second.requested_model

@@ -339,6 +339,16 @@ impl VisualPlanner {
 }
 
 impl Model for VisualPlanner {
+    fn replyer(&self) -> Option<&aionema_runtime::store::chat_roles::Replyer> {
+        self.model.replyer()
+    }
+    fn begin_reply(&mut self, draft: Option<&str>) -> Result<(), String> {
+        self.model.begin_reply(draft)
+    }
+    fn chat_current(&self) -> bool {
+        self.model.chat_current()
+    }
+
     fn personality_basis(&self) -> Option<&PersonalityBasis> {
         self.model.personality_basis()
     }

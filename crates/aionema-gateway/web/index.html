@@ -16,6 +16,7 @@
     />
     <link rel="icon" href="/brand.svg" />
     <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/model-workspace.css" />
     <link rel="stylesheet" href="/chat-options.css" />
     <link rel="stylesheet" href="/workspace.css" />
     <link rel="stylesheet" href="/connections.css" />
@@ -38,6 +39,7 @@
     <script defer src="/connections.js"></script>
     <script defer src="/workspace.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/model-workspace.js"></script>
     <script defer src="/chat-options.js"></script>
     <script defer src="/plugins.js"></script>
     <script defer src="/archive-review.js"></script>
@@ -545,10 +547,20 @@
           <div class="section-head">
             <div>
               <span class="sub" id="models-life"></span>
-              <h1 id="models-title">模型服务</h1>
+              <h1 id="models-title" tabindex="-1">模型服务</h1>
             </div>
-            <button id="add-model" class="primary">添加服务</button>
           </div>
+          <nav id="model-pages" aria-label="模型设置">
+            <button type="button" data-model-page="tasks" aria-current="page">分工</button>
+            <button type="button" data-model-page="providers">供应商</button>
+            <button type="button" data-model-page="library">模型库</button>
+            <button type="button" data-model-page="memory">人格与记忆</button>
+            <button type="button" data-model-page="compare">切换记录</button>
+          </nav>
+          <div id="model-workspace-notice" role="status" hidden></div>
+          <section id="model-tasks" hidden></section>
+          <section id="model-directory" hidden aria-labelledby="model-directory-title"></section>
+          <div id="model-memory" hidden>
           <section
             id="personality-panel"
             class="platform-card"
@@ -617,10 +629,12 @@
               重新读取设置
             </button>
           </section>
-          <section id="model-tasks" class="platform-card" hidden></section>
           <section id="visual-settings" class="platform-card" hidden></section>
+          </div>
+          <section id="model-compare" hidden>
+            <button type="button" id="add-model" hidden>添加服务</button>
           <div class="rowhead model-chat-heading">
-            <h2 class="detail-title">规划与回答</h2>
+            <h2 class="detail-title">规划模型切换</h2>
             <button type="button" id="chat-tuning" aria-haspopup="dialog">任务参数</button>
           </div>
           <p id="model-cost">
@@ -629,6 +643,7 @@
           <p class="small" id="model-sample-scope"></p>
           <div id="profile-list" class="profile-list"></div>
           <div id="binding-history"></div>
+          </section>
         </section>
         <section id="preferences" class="screen" aria-labelledby="preferences-title" hidden>
           <div class="section-head">

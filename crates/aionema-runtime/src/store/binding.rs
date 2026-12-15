@@ -216,7 +216,8 @@ impl Ledger {
                 )?;
             }
             review::invalidate_profiles(tx, registry, at)?;
-            Ok(((), changed))
+            let retired = s.retire_changed_replyer(registry, at)?;
+            Ok(((), changed || retired))
         })
     }
     /// Trusted local host provisioning. Console requests must use `select_room_model_as`.
