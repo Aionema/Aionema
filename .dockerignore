@@ -43,7 +43,12 @@
 !sdk/python/
 !sdk/python/aionema_plugin/
 !sdk/python/aionema_plugin/__init__.py
+!sdk/python/aionema_plugin/dependencies.py
 !sdk/python/examples/
+!sdk/python/examples/compass/
+!sdk/python/examples/compass/manifest.json
+!sdk/python/examples/compass/plugin.py
+!sdk/python/examples/compass/build_wheels.py
 !sdk/python/examples/filters/
 !sdk/python/examples/filters/manifest.json
 !sdk/python/examples/filters/plugin.py

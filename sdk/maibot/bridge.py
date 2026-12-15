@@ -93,6 +93,22 @@ write_bytes write_text read_bytes read_text unlink touch mkdir rmdir rename open
 CONTEXT = {"config": {"get", "get_all"}, "send": {"text"},
            "logger": {"debug", "info", "warning", "warn", "error", "exception", "critical"},
            "storage": {"get", "items", "keys", "values", "pop", "clear", "setdefault", "update"}}
+# Only declared third-party imports use the per-version wheel directory.
+# A package named after an unsupported standard library module cannot opt it in.
+DISTRIBUTIONS = set(filter(None, os.environ.pop("AIONEMA_PYTHON_DISTRIBUTIONS", "").split(",")))
+IMPORT_NAMES = {"pillow": "PIL", "beautifulsoup4": "bs4", "pyyaml": "yaml",
+                "python-dateutil": "dateutil", "opencv-python": "cv2",
+                "opencv-python-headless": "cv2", "scikit-learn": "sklearn",
+                "pycryptodome": "Crypto", "python-dotenv": "dotenv",
+                "rapidfuzz": "rapidfuzz", "msgpack": "msgpack"}
+DECLARED = {IMPORT_NAMES.get(d, d.replace("-", "_")) for d in DISTRIBUTIONS}
+DECLARED -= sys.stdlib_module_names | {"maibot_sdk", "aionema_plugin", "plugin", "bridge", "pydantic"}
+
+
+def declared(module):
+    return module and module.partition(".")[0] in DECLARED
+
+
 MISSING = object()
 
 
@@ -319,13 +335,15 @@ class Plan:
                 self.owners[node] = source
             if isinstance(node, ast.Import):
                 for imp in node.names:
-                    require(imp.name in LIBRARIES or imp.name in SDK_MODULES or imp.name in VIRTUAL_MODULES)
+                    require(imp.name in LIBRARIES or imp.name in SDK_MODULES or imp.name in VIRTUAL_MODULES
+                            or declared(imp.name))
                     aliases[imp.asname or imp.name.partition(".")[0]] = (
                         imp.name if imp.asname else imp.name.partition(".")[0])
             elif isinstance(node, ast.ImportFrom) and node.level:
                 self.sibling(source, node)
             elif isinstance(node, ast.ImportFrom):
-                require(node.module in LIBRARIES | SDK_MODULES | {"pydantic"} | set(VIRTUAL_MODULES))
+                require(node.module in LIBRARIES | SDK_MODULES | {"pydantic"} | set(VIRTUAL_MODULES)
+                        or declared(node.module))
                 for imp in node.names:
                     require(imp.name != "*" and not imp.name.startswith("__"))
                     require(imp.name not in UNSUPPORTED_ATTRS)
@@ -817,7 +835,7 @@ class Loader:
             return SimpleNamespace(Path=PackagePath)
         if name == "shutil":
             return SimpleNamespace(copy2=no_copy)
-        require(name in LIBRARIES or name in SDK_MODULES or name == "pydantic")
+        require(name in LIBRARIES or name in SDK_MODULES or name == "pydantic" or declared(name))
         return builtins.__import__(name, globals, locals, fromlist, level)
 
 
@@ -1207,6 +1225,10 @@ def main():
         sys.stdout.buffer.write(response + b"\n")
         return
     require(not plan.missing)
+    site = os.environ.pop("AIONEMA_PYTHON_SITE", None)
+    if DISTRIBUTIONS:
+        require(site and os.path.isabs(site) and os.path.isdir(site))
+        sys.path.append(site)
     request = parse(plan, sys.stdin.buffer.readline(256 * 1024 + 1))
     with os.fdopen(os.dup(1), "wb") as channel:
         with open(os.devnull, "wb") as sink:

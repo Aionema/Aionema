@@ -20,7 +20,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
             records.append(f"{name},sha256={digest.decode('ascii')},{len(data)}\n")
 
-        for module in ("__init__.py", "__main__.py"):
+        for module in ("__init__.py", "__main__.py", "dependencies.py"):
             path = f"aionema_plugin/{module}"
             add(path, (root / path).read_bytes())
         add(f"{info}/METADATA", (

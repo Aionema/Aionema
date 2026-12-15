@@ -23,6 +23,8 @@ const BOOT: &str = r#"import os,sys
 with os.fdopen(os.dup(1),'wb') as pipe,open(os.devnull,'wb') as sink:
     os.dup2(sink.fileno(),1)
     sys.path.insert(0,sys.argv[1])
+    if len(sys.argv)==3:
+        sys.path.append(sys.argv[2])
     import plugin
     plugin.plugin.serve(pipe)
 "#;
@@ -102,6 +104,7 @@ pub(super) struct Invocation<'a> {
 
 pub(super) fn run(
     python: &Path,
+    site: Option<&Path>,
     package: &Package,
     config: &Config,
     storage: &Storage,
@@ -110,6 +113,9 @@ pub(super) fn run(
     package.validate()?;
     let manifest = &package.manifest;
     manifest.validate_config(config)?;
+    if site.is_some() == manifest.dependencies.is_empty() {
+        return Err(dependencies::MISSING);
+    }
     let observing = subscription(call.kind);
     let limit = if hook(call.kind) || call.kind == "message_observed" {
         16 * 1024
@@ -211,10 +217,19 @@ pub(super) fn run(
         super::compat::verify(package)?;
         write_modules(root, &proof.modules)?;
         std::fs::write(root.join("bridge.py"), BRIDGE)?;
-        command.arg("bridge.py");
+        command.arg("bridge.py").env(
+            "AIONEMA_PYTHON_DISTRIBUTIONS",
+            dependencies::imports(&manifest.dependencies),
+        );
+        if let Some(site) = site {
+            command.env("AIONEMA_PYTHON_SITE", site);
+        }
     } else {
         std::fs::write(root.join("aionema_plugin.py"), SDK)?;
         command.arg("-c").arg(BOOT).arg(root);
+        if let Some(site) = site {
+            command.arg(site);
+        }
     }
     let bytes = worker(command, root, payload)?;
     let result: Outcome = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
@@ -274,6 +289,7 @@ pub(super) fn inspect(
     python: &Path,
     code: &str,
     modules: &compat::Modules,
+    requirements: &[dependencies::Dependency],
 ) -> Result<Vec<u8>, HostError> {
     compat::verify_files(code, modules)?;
     let dir = tempfile::Builder::new()
@@ -283,7 +299,10 @@ pub(super) fn inspect(
     std::fs::write(dir.path().join("bridge.py"), BRIDGE)?;
     write_modules(dir.path(), modules)?;
     let mut cmd = process(python);
-    cmd.args(["bridge.py", "inspect"]);
+    cmd.args(["bridge.py", "inspect"]).env(
+        "AIONEMA_PYTHON_DISTRIBUTIONS",
+        dependencies::imports(requirements),
+    );
     worker(cmd, dir.path(), vec![])
         .map_err(|_| HostError::Bad("当前插件需要尚未支持的模块、配置或接口，未安装。"))
 }

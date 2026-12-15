@@ -73,10 +73,15 @@
 !/sdk/python/build_sdk.py
 !/sdk/python/aionema_plugin/
 !/sdk/python/aionema_plugin/__init__.py
+!/sdk/python/aionema_plugin/dependencies.py
 !/sdk/python/aionema_plugin/__main__.py
 !/sdk/python/tests/
 !/sdk/python/tests/test_sdk.py
 !/sdk/python/examples/
+!/sdk/python/examples/compass/
+!/sdk/python/examples/compass/manifest.json
+!/sdk/python/examples/compass/plugin.py
+!/sdk/python/examples/compass/build_wheels.py
 !/sdk/python/examples/filters/
 !/sdk/python/examples/filters/manifest.json
 !/sdk/python/examples/filters/plugin.py
@@ -113,6 +118,7 @@
 !/crates/aionema-gateway/tests/plugins/mod.rs
 !/crates/aionema-gateway/tests/plugins/tools.rs
 !/crates/aionema-gateway/tests/plugins/filters.rs
+!/crates/aionema-gateway/tests/plugins/dependencies.rs
 !/assets/screens/plugins.png
 !/docs/guides/adapter.en.md
 !/docs/guides/adapter.zh-CN.md

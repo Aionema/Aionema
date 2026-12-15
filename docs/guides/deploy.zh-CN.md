@@ -12,6 +12,8 @@
 
 **插件市场。** 在「插件」中可搜索 MaiBot 发布目录并直接安装支持的组件。插件安装、启用和配置适用于同一 LifeId 的所有会话。一键包附带 Python SDK，运行插件需要 Python 3.10 或更新版本。Docker 镜像已包含解释器。插件以宿主系统账号运行，只授权你信任的代码。[插件与开发文档](plugins.zh-CN.md)
 
+`alpha.25` 源码版支持[插件独立依赖](plugins.zh-CN.md#dependencies)。仅带依赖的插件需要在所选解释器上另备 pip 22.2 或更新版本。源码版 Docker 镜像包含 pip。使用离线 wheel 时，将宿主机目录以只读方式挂载到容器内，并把容器内的绝对路径传给 `AIONEMA_PLUGIN_WHEELHOUSE`。
+
 ## 一键启动包
 
 从官方预览版下载适配本机的压缩包及 `SHA256SUMS`。完整解压后运行启动器。每个包都包含聊天管理台、离线研究命令、AGPL 许可证、依赖声明和对应源码入口。[预览版下载](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24)

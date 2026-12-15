@@ -14,6 +14,32 @@ New installations start disabled. Review the version and permissions before gran
 
 Running plugins and installing MaiBot releases require **Python 3.10 or later**. Docker includes Python. Native deployments search `PATH` or use the absolute path specified by `AIONEMA_PLUGIN_PYTHON`. Restart the service after changing interpreters.
 
+<a id="dependencies"></a>
+
+## Prepare private Python packages
+
+The `alpha.25` source build gives each installed release its own package directory. Two plugins in one Life can use different versions of the same library. Plugins with no dependencies can proceed straight to activation.
+
+1. Open a plugin as the deployer. Review package names and ranges under **Private Python packages**. Installation leaves the plugin disabled. Setup needs pip 22.2 or newer in the selected Python interpreter.
+2. **For offline setup**, set `AIONEMA_PLUGIN_WHEELHOUSE` to an absolute directory path before starting Aionema. Include compatible wheels and all transitive dependencies. Select **Prepare local packages**. A missing wheel stops setup. Without a local directory, you can explicitly allow PyPI access for this request, then select **Prepare from PyPI**. That sends package queries to the index and downloads matching wheels.
+3. Expand **Installed packages**. Review versions, source and wheel SHA-256 digests before enabling the plugin for this Life. Failed setup leaves the previous environment intact. If you change interpreters or the files are missing or modified, disable the plugin and select **Rebuild packages**.
+4. An update needs fresh preparation and authorization. A native rollback can reuse the previous environment. Uninstall removes current and retained package directories. Separate import paths isolate dependency versions. The process still has the host account’s file and network access.
+
+**Try the offline compass.** From `sdk/python`, run the following commands. The [builder](../../sdk/python/examples/compass/build_wheels.py) creates two versions of an example library and one shared dependency in a new directory. The [manifest](../../sdk/python/examples/compass/manifest.json) selects 1.x. Its [handler](../../sdk/python/examples/compass/plugin.py) returns `NE` for `45`.
+
+```sh
+python3 examples/compass/build_wheels.py compass-wheels
+python3 -m aionema_plugin check examples/compass
+python3 -m aionema_plugin run examples/compass --wheelhouse compass-wheels --text 45
+python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
+```
+
+Set the environment variable above to the absolute path of the new directory, start Aionema and import the package. Search for `demo.compass`, prepare local packages, authorize and enable it. Send `/compass 45` in chat.
+
+**Manifest format.** Use `"dependencies":[{"type":"python_package","name":"aionema-example-bearing","version_spec":">=1.0,<2","local_only":true}]` in a native manifest. Version comparisons are optional. Set `local_only` to require local wheels. Declare up to 16 distinct package names. The bridge recognizes [MaiBot v2 Python package requirements](https://docs.maibot.chat/en/develop/plugin/manifest) and treats plugin-to-plugin dependencies separately.
+
+Setup accepts wheels only. It excludes source builds, VCS references, direct URLs, installer commands and system tools. The timeout is 120 seconds. Each environment supports up to 128 resolved packages, 256 MiB and 30,000 filesystem entries. Where import names differ from distribution names, the bridge maps known aliases only.
+
 ## Compare chat and debugging with Starlight
 
 1. In **插件 → 市场** (Marketplace), search for `starlight`. No catalog sync is needed. Open **查看详情** (Details) and check the Aionema source, ID `aionema.starlight` and version `0.1.0-alpha.25`.
@@ -88,7 +114,7 @@ The links point to the exact source revisions exercised with synthetic input. A 
 
 If sync fails, the last successful local snapshot remains searchable. Clear **仅兼容** to see why a release is missing. **可检查** (Eligible for inspection) offers **检查并安装** (Check and install). **可试运行** (Ready to test) means static checks passed and behavior still needs verification. **未验证**, **不兼容** and **已撤下** entries are listed for reference only. A successful refresh disables an upstream installation if its source, commit or version no longer matches an eligible release.
 
-The adapter recognizes selected v2 declarations, including nested settings and relative imports of up to eight sibling Python modules. Each source file is limited to 128 KiB and combined source to 512 KiB. Check the extra file names and SHA-256 values in Details after installation. Supported blocking hooks map `maisaka.planner.before_request` to role filtering, `maisaka.replyer.before_request` to a planning hint, `maisaka.reply.before_post_process` or `maisaka.replyer.before_post_process` to reply editing and `send_service.before_send` to outgoing text. Inspect the installed components. Extra dependencies, private host APIs, custom databases, other hook interfaces, adapters and WebUI extensions are outside this support. Each call starts a fresh process, so module state and timers do not carry over.
+The adapter recognizes selected v2 declarations, including nested settings and relative imports of up to eight sibling Python modules. Each source file is limited to 128 KiB and combined source to 512 KiB. Check the extra file names and SHA-256 values in Details after installation. Supported blocking hooks map `maisaka.planner.before_request` to role filtering, `maisaka.replyer.before_request` to a planning hint, `maisaka.reply.before_post_process` or `maisaka.replyer.before_post_process` to reply editing and `send_service.before_send` to outgoing text. Inspect the installed components. [Declared Python packages](#dependencies) can be installed separately per release. Plugin-to-plugin dependencies, private host APIs, custom databases, other hook interfaces, adapters and WebUI extensions are outside this support. Each call starts a fresh process, so module state and timers do not carry over.
 
 For supported blocking [MaiBot hooks](https://docs.maibot.chat/develop/plugin/hooks), an omitted or empty name uses the method name. At either text editing stage, returning `{"action":"abort"}` stops the chain and withholds the reply. A reason in `custom_result` never becomes a message. Positive `timeout_ms` values can shorten the wait for async handlers. The host still caps the entire worker at five seconds. Host failure handling takes precedence over upstream error policies. See [read-only subscriptions](#subscriptions) for observer support.
 
@@ -105,7 +131,7 @@ After an update or rollback, review the configuration and permissions before ena
 
 ## Develop a native plugin
 
-Start at the root of the repository or the extracted one-click package. The SDK uses the Python standard library and runs directly from [sdk/python](../../sdk/python/). If your interpreter is named `python`, use that command after checking it is Python 3.10 or later.
+Start at the root of the repository or the extracted one-click package. The SDK uses the Python standard library for checking and packaging. Run it directly from [sdk/python](../../sdk/python/). If your interpreter is named `python`, use that command after checking it is Python 3.10 or later.
 
 ```sh
 cd sdk/python

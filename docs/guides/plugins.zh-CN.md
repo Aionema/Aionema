@@ -14,6 +14,32 @@
 
 运行插件和安装 MaiBot 插件需要 **Python 3.10 或更新版本**。Docker 镜像已包含 Python。原生部署从 `PATH` 查找解释器，也可以将 `AIONEMA_PLUGIN_PYTHON` 设为解释器的绝对路径。更换解释器后重启服务。
 
+<a id="dependencies"></a>
+
+## 为每个插件准备独立的 Python 依赖
+
+`alpha.25` 源码版给每个安装版本单独的包目录。同一个人格里的两个插件可以使用同名库的不同版本。没有额外依赖的插件可以直接核对权限并启用。
+
+1. 部署者打开插件详情，查看「独立 Python 依赖」中的包名和版本范围。安装插件后仍处于停用状态。准备依赖需要当前插件解释器装有 pip 22.2 或更新版本。
+2. **离线安装**时，在启动恒宇前将 `AIONEMA_PLUGIN_WHEELHOUSE` 设为专用 wheel 目录的绝对路径。放入当前系统和 Python 对应的 wheel，包括间接依赖，点「准备本机依赖」。本机模式缺包时会停止。未配置本机目录时，可在详情中勾选本次访问 PyPI 的许可，点「从 PyPI 准备依赖」。联网准备会向包索引查询所需包并下载匹配的 wheel。
+3. 展开「查看已安装的包」，核对版本、来源、各 wheel 的 SHA-256。确认这个人格的插件权限后启用。准备失败时原环境保留。更换解释器、文件缺失或校验失败时，停用插件后点「重新准备依赖」。
+4. 新版在准备依赖和授权后生效。原生插件回退时可复用保留的上一版本环境。卸载会清理当前和已留存的依赖目录。插件的依赖与其他版本分开加载，进程仍使用宿主账号的文件和网络权限。
+
+**用指南针做离线练习。** 在 `sdk/python` 下执行以下命令。[构建脚本](../../sdk/python/examples/compass/build_wheels.py)会在新目录中生成首方示例库的两个版本和一个间接依赖。[插件清单](../../sdk/python/examples/compass/manifest.json)选择 1.x，[处理函数](../../sdk/python/examples/compass/plugin.py)在输入 `45` 时返回 `NE`。
+
+```sh
+python3 examples/compass/build_wheels.py compass-wheels
+python3 -m aionema_plugin check examples/compass
+python3 -m aionema_plugin run examples/compass --wheelhouse compass-wheels --text 45
+python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
+```
+
+把新目录的绝对路径设为上述环境变量，再启动恒宇，导入生成的包，搜索 `demo.compass`。准备本机依赖、授权并启用后，在聊天里发送 `/compass 45`。
+
+**清单格式。** 在原生清单里用 `"dependencies":[{"type":"python_package","name":"aionema-example-bearing","version_spec":">=1.0,<2","local_only":true}]`。可省略版本范围，`local_only` 限制该依赖只能从本机准备。支持最多 16 个不同的包名和常用版本比较符。兼容层也读取 [MaiBot v2 的 Python 包依赖](https://docs.maibot.chat/develop/plugin/manifest)，插件间依赖另行处理。
+
+只接受 wheel。源码构建、VCS、直接 URL、安装命令和系统工具不在此流程内。每次准备最多 120 秒，解析结果最多 128 个包，单环境上限 256 MiB 和 30,000 个目录项。依赖的导入名不同于包名时，兼容层只映射已知名称。
+
 ## 用 Starlight 区分聊天和调试
 
 1. 在「插件 → 市场」搜索 `starlight`，无需同步上游目录。打开「查看详情」，核对来源 Aionema、ID `aionema.starlight` 和版本 `0.1.0-alpha.25`。
@@ -88,7 +114,7 @@ python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
 
 同步失败时可继续查询上次成功同步的本机目录。若找不到某个版本，取消「仅兼容」查看原因。「可检查」的条目可以点击「检查并安装」。「可试运行」表示静态检查通过，组件行为仍待本机验证。「未验证」「不兼容」「已撤下」仅展示信息。成功同步后，若已安装的上游版本、提交或来源不再匹配可用条目，恒宇会停用该安装。
 
-兼容层支持部分 v2 声明、嵌套配置和同目录相对导入，最多 8 个附加 Python 模块。每个源文件不超过 128 KiB，源码合计不超过 512 KiB。安装后可在详情中核对附加文件名和 SHA-256。已映射的阻塞式钩子包括 `maisaka.planner.before_request` 对应角色筛选，`maisaka.replyer.before_request` 对应规划提示，`maisaka.reply.before_post_process` 或 `maisaka.replyer.before_post_process` 对应回复后处理，`send_service.before_send` 对应发送前文本处理。可用组件以安装详情为准。额外依赖、私有宿主接口、专用数据库、其他钩子、平台适配器和 WebUI 扩展不在此范围。每次调用使用独立进程，模块内存和计时器不会跨调用保留。
+兼容层支持部分 v2 声明、嵌套配置和同目录相对导入，最多 8 个附加 Python 模块。每个源文件不超过 128 KiB，源码合计不超过 512 KiB。安装后可在详情中核对附加文件名和 SHA-256。已映射的阻塞式钩子包括 `maisaka.planner.before_request` 对应角色筛选，`maisaka.replyer.before_request` 对应规划提示，`maisaka.reply.before_post_process` 或 `maisaka.replyer.before_post_process` 对应回复后处理，`send_service.before_send` 对应发送前文本处理。可用组件以安装详情为准。[清单中的 Python 包](#dependencies)可按版本独立准备。插件间依赖、私有宿主接口、专用数据库、其他钩子、平台适配器和 WebUI 扩展不在此范围。每次调用使用独立进程，模块内存和计时器不会跨调用保留。
 
 对已支持的阻塞式 [MaiBot 钩子](https://docs.maibot.chat/develop/plugin/hooks)，省略或留空名称时使用方法名。两个文本处理阶段都可返回 `{"action":"abort"}` 来停止后续处理并拦截回复。`custom_result` 中的原因不会发到聊天里。正数 `timeout_ms` 可缩短异步处理函数的等待时间，整个进程仍受宿主 5 秒上限约束。异常按恒宇宿主规则处理。只读订阅见[事件订阅](#subscriptions)。
 
@@ -105,7 +131,7 @@ python3 -m aionema_plugin pack examples/units -o units.aionema-plugin
 
 ## 开发原生插件
 
-在仓库或一键包的解压根目录执行以下命令。SDK 仅依赖 Python 标准库，可直接在 [sdk/python](../../sdk/python/) 中运行。若系统使用 `python` 作为命令名，请确认它指向 Python 3.10 或更新版本。
+在仓库或一键包的解压根目录执行以下命令。SDK 的检查和打包使用 Python 标准库，可直接在 [sdk/python](../../sdk/python/) 中运行。若系统使用 `python` 作为命令名，请确认它指向 Python 3.10 或更新版本。
 
 ```sh
 cd sdk/python

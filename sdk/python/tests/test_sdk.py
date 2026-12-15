@@ -17,6 +17,7 @@ HOOKS = ROOT / "examples" / "hooks"
 OBSERVER = ROOT / "examples" / "observer"
 UNITS = ROOT / "examples" / "units"
 FILTERS = ROOT / "examples" / "filters"
+COMPASS = ROOT / "examples" / "compass"
 
 
 def hook_request(kind):
@@ -33,7 +34,7 @@ class PluginTests(unittest.TestCase):
         self.assertRegex(__release__, r"^0\.\d+\.\d+-alpha\.\d+$")
         self.assertEqual(self.cli("--version").decode().strip(), __release__)
         self.assertEqual(__version__, __release__.replace("-alpha.", "a"))
-        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS):
+        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS, COMPASS):
             self.assertEqual(json.loads((sample / "manifest.json").read_bytes())["version"], __release__)
         with tempfile.TemporaryDirectory() as temp:
             wheel = build_wheel(temp)
@@ -103,6 +104,32 @@ class PluginTests(unittest.TestCase):
             m["manifest"]["capabilities"].remove("filter_recall")
             path.write_text(json.dumps(m), encoding="utf-8")
             self.cli("check", path, success=False)
+
+    def test_dependencies_are_declarative_and_the_simulator_is_offline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "compass.aionema-plugin"
+            self.cli("pack", COMPASS, "-o", path)
+            package = json.loads(path.read_bytes())
+            spec = package["manifest"]["dependencies"][0]
+            self.cli("run", path, "--name", "compass", "--text", "45", success=False)
+            for bad in ([spec, dict(spec, name="Aionema_Example.Bearing")],
+                        [dict(spec, type="plugin")], [dict(spec, name="--user")],
+                        [dict(spec, name="pip")], [dict(spec, local_only=0)],
+                        [dict(spec, version_spec=">=1 -r foo")], [dict(spec, version_spec="file:///tmp")],
+                        [dict(spec, extra=True)], [spec]*17):
+                package["manifest"]["dependencies"] = bad
+                path.write_text(json.dumps(package), encoding="utf-8")
+                self.cli("check", path, success=False)
+            if subprocess.run([sys.executable, "-I", "-B", "-c", "import pip"],
+                              capture_output=True).returncode == 0:
+                wheelhouse = Path(temp) / "wheels"
+                subprocess.run([sys.executable, "-I", "-B", COMPASS / "build_wheels.py", wheelhouse],
+                               check=True)
+                for version, reply in (("1.0", "NE"), ("2.0", "Northeast")):
+                    package["manifest"]["dependencies"] = [dict(spec, version_spec="==" + version)]
+                    path.write_text(json.dumps(package), encoding="utf-8")
+                    out = self.cli("run", path, "--text", "45", "--wheelhouse", wheelhouse)
+                    self.assertEqual(json.loads(out)["text"], reply)
 
     def test_scaffold_and_static_packaging_never_import_plugin(self):
         with tempfile.TemporaryDirectory() as temp:

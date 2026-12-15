@@ -12,6 +12,8 @@
 
 **Plugin marketplace.** Search the MaiBot catalog and install supported components inside the console. Installation and grants cover this life across all chats. The native packages include a Python SDK. Running plugins requires Python 3.10 or later. The container includes Python. Only authorize trusted code, which runs under the host account. [Plugin and SDK guide](plugins.en.md)
 
+The `alpha.25` source build supports [private plugin packages](plugins.en.md#dependencies). Plugins with dependencies require pip 22.2 or newer in the selected interpreter. The source Docker image includes pip. To use local wheels with Docker, mount the wheel directory read-only and set `AIONEMA_PLUGIN_WHEELHOUSE` to its absolute path inside the container.
+
 ## One-click package
 
 Download your archive and `SHA256SUMS` from the official preview. Extract the entire archive before starting the launcher. Each package includes the console, the offline research commands, the AGPL license, dependency notices and a corresponding-source link. [Preview downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-alpha.24)

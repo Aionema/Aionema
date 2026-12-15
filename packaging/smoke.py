@@ -582,6 +582,8 @@ def native(package):
         launchers = [f for f in folder.iterdir() if f.name.startswith("Start Aionema.")]
         assert len(launchers) == 1
         assert (folder / "sdk" / "python" / "aionema_plugin" / "__main__.py").is_file()
+        assert (folder / "sdk" / "python" / "aionema_plugin" / "dependencies.py").is_file()
+        assert (folder / "sdk" / "python" / "examples" / "compass" / "build_wheels.py").is_file()
         assert (folder / "sdk" / "python" / "examples" / "filters" / "manifest.json").is_file()
         assert (folder / "sdk" / "python" / "examples" / "filters" / "plugin.py").is_file()
         assert (folder / "sdk" / "python" / "examples" / "units" / "manifest.json").is_file()

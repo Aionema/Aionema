@@ -1,0 +1,18 @@
+{
+  "format": "aionema.plugin.v1",
+  "id": "demo.compass",
+  "name": "Trail compass 徒步指南针",
+  "version": "0.1.0-alpha.25",
+  "author": "Aionema",
+  "license": "AGPL-3.0-only",
+  "description": "Translate a bearing to a compass point using an isolated local wheel.",
+  "tags": ["directions", "方位", "example"],
+  "dependencies": [
+    {"type": "python_package", "name": "aionema-example-bearing", "version_spec": ">=1.0,<2", "local_only": true}
+  ],
+  "components": [
+    {"kind": "command", "name": "compass", "description": "Read the direction for a bearing in degrees."}
+  ],
+  "settings": [],
+  "capabilities": ["reply"]
+}

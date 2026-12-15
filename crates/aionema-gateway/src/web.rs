@@ -72,13 +72,14 @@ impl App {
         if gateway_token.as_ref().is_some_and(|s| s.len() < 24) {
             return Err(HostError::Bad("adapter token needs at least 24 characters"));
         }
+        let plugins = Arc::new(plugins::Host::new(&data));
         Ok(Self {
             #[cfg(feature = "ethos5m")]
             ethos: Arc::new(ethos::Backend::configured(shadow, &data)),
             data,
             shadow,
             instance_marker,
-            plugins: Arc::new(plugins::Host::default()),
+            plugins,
             vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
             vision_jobs: Default::default(),
             rebuild_ready: Default::default(),

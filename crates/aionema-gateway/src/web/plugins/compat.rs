@@ -224,8 +224,7 @@ pub(super) fn eligible(item: &catalog::Entry) -> bool {
         && item.commit.len() == 40
         && item.commit.bytes().all(|c| c.is_ascii_hexdigit())
         && m["manifest_version"] == 2
-        && m.get("dependencies")
-            .is_none_or(|v| v.as_array().is_some_and(|a| a.is_empty()))
+        && dependencies::upstream(m).is_ok()
         && m.get("capabilities").is_none_or(|v| {
             v.as_array().is_some_and(|a| {
                 a.iter()
@@ -319,7 +318,8 @@ pub(super) fn checked_release(
     if tested(item).is_some_and(|pin| pin.entry != sha(&code) || pin.manifest != original_sha256) {
         return Err(CHANGED);
     }
-    let (analysis, modules) = resolve(python, &code, |module| {
+    let dependencies = dependencies::upstream(&original)?;
+    let (analysis, modules) = resolve(python, &code, &dependencies, |module| {
         let bytes = get(&format!("{module}.py"), 128 * 1024)?;
         String::from_utf8(bytes).map_err(|_| CHANGED)
     })?;
@@ -346,6 +346,7 @@ pub(super) fn checked_release(
             .cloned()
             .collect(),
         components: analysis.components,
+        dependencies,
         settings: analysis.settings,
         capabilities: analysis.capabilities,
     };
@@ -377,11 +378,12 @@ struct Missing {
 fn resolve(
     python: &std::path::Path,
     code: &str,
+    requirements: &[dependencies::Dependency],
     mut get: impl FnMut(&str) -> Result<String, HostError>,
 ) -> Result<(Analysis, Modules), HostError> {
     let mut modules = Modules::new();
     loop {
-        let report = runner::inspect(python, code, &modules)?;
+        let report = runner::inspect(python, code, &modules, requirements)?;
         if let Ok(analysis) = serde_json::from_slice::<Analysis>(&report) {
             return Ok((analysis, modules));
         }

@@ -83,9 +83,35 @@ def _parameters(items: object) -> None:
         _text(param["description"], 200, "parameter description")
 
 
+def _dependencies(items: object) -> list[str]:
+    """Accept package names and version comparisons only, never raw pip options."""
+    names = set()
+    specs = []
+    for item in _list(items, "dependencies", 16):
+        _fields(item, "type name", "dependency", optional="version_spec local_only")
+        name, spec = item["name"], item.get("version_spec", "")
+        _require(item["type"] == "python_package" and type(name) is str
+                 and re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]{0,78}[a-zA-Z0-9])?", name),
+                 "expected a Python package name")
+        key = re.sub(r"[-_.]+", "-", name.lower())
+        _require(key not in names and key not in {"pip", "aionema-plugin", "maibot-plugin-sdk"},
+                 "reserved or duplicate dependency")
+        names.add(key)
+        _require(type(item.get("local_only", False)) is bool, "local_only must be boolean")
+        _require(type(spec) is str and len(spec) <= 128 and spec.isascii()
+                 and not any(c in spec for c in "\n\r\t"), "invalid version specification")
+        parts = spec.split(",") if spec else []
+        _require(len(parts) <= 8 and all(re.fullmatch(
+            r" *(?:==|!=|>=|<=|~=|>|<) *[vV]?[0-9][a-zA-Z0-9.*!+_-]* *", part)
+            for part in parts), "use a version comparison such as >=1.0,<2")
+        specs.append(name + spec.replace(" ", ""))
+    return specs
+
+
 def _manifest(m: dict) -> dict[tuple[str, str], int]:
     _fields(m, "format id name version author license description tags components settings capabilities",
-            "manifest")
+            "manifest", optional="dependencies")
+    _dependencies(m.get("dependencies", []))
     _require(m["format"] == FORMAT, "unsupported manifest format")
     _require(type(m["id"]) is str and _ID.fullmatch(m["id"]), "invalid plugin ID")
     match = _VERSION.fullmatch(m["version"]) if type(m["version"]) is str else None
@@ -231,6 +257,8 @@ _BOOTSTRAP = """import os, sys
 with os.fdopen(os.dup(1), 'wb') as pipe, open(os.devnull, 'wb') as sink:
     os.dup2(sink.fileno(), 1)
     sys.path.insert(0, sys.argv[1])
+    if len(sys.argv) == 3:
+        sys.path.append(sys.argv[2])
     import plugin
     plugin.plugin.serve(pipe)
 """
@@ -300,8 +328,23 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
         (root / "plugin.py").write_bytes(package["code"].encode("utf-8"))
         environment = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "TMPDIR", "TMP", "TEMP")
                        if k in os.environ}
+        command = [sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c", _BOOTSTRAP, directory]
+        dependencies = _dependencies(manifest.get("dependencies", []))
+        if dependencies:
+            _require(args.wheelhouse is not None, "pass --wheelhouse DIR to run with local dependencies")
+            env = dict(environment, HOME=directory, TMPDIR=directory, TEMP=directory, TMP=directory)
+            (root / "requirements.json").write_bytes(_encode(dict(
+                source="local", directory=str(args.wheelhouse.resolve()), specs=dependencies)))
+            setup = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", "-c",
+                 files("aionema_plugin").joinpath("dependencies.py").read_text(encoding="utf-8")],
+                cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=False,
+            )
+            _require(setup.returncode == 0, "could not prepare local wheels with this interpreter and pip")
+            command.append(str(root / "site"))
         child = subprocess.run(
-            [sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c", _BOOTSTRAP, directory],
+            command,
             input=frame, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd=directory, env=environment, timeout=5, check=False,
         )
@@ -358,6 +401,7 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--platform", help="subscription platform (default local)")
             cmd.add_argument("--audience", choices=_AUDIENCES, help="subscription audience (default group)")
             cmd.add_argument("--status", choices=_STATUSES, help="required for delivery_recorded only")
+            cmd.add_argument("--wheelhouse", type=Path, help="directory with all required local wheels")
             cmd.add_argument("--config", default="{}", help="JSON configuration overrides")
             cmd.add_argument("--storage", default="{}", help="JSON map of string values")
     return parser

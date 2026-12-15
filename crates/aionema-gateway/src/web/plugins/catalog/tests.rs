@@ -119,3 +119,18 @@ fn refresh_only_accepts_a_full_commit_and_public_github_repositories() {
         assert!(repository(url).is_err());
     }
 }
+
+#[test]
+fn the_compatibility_layer_distinguishes_python_packages_from_plugin_dependencies() {
+    let mut entry = release("1.0.0");
+    entry["manifest"]["dependencies"] =
+        json!([{"type":"python_package","name":"example-bearing","version_spec":"~=1.1"}]);
+    let eligible = |record| {
+        let list = fixture(vec![record], json!([]), json!([])).unwrap();
+        super::super::compat::eligible(&list.items[0])
+    };
+    assert!(eligible(entry.clone()));
+    entry["manifest"]["dependencies"] =
+        json!([{"type":"plugin","id":"example.other","version_spec":">=1.0"}]);
+    assert!(!eligible(entry));
+}

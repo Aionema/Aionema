@@ -1,4 +1,5 @@
 //! Owner-only local marketplace and synthetic commands. Never refresh the remote index.
+mod dependencies;
 mod filters;
 mod tools;
 

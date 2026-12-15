@@ -37,6 +37,7 @@
       "上游版本已变更，运行已停用。请重新检查并更新。",
       "The upstream version changed. Inspect and update the plugin to run it again.",
     ],
+    ["此版本需要其他插件或尚不支持的依赖格式。", "This release needs another plugin or an unsupported dependency format."],
     ["当前目录已不再提供此版本。", "This version is no longer in the catalog."],
     [
       "发布包未使用受支持的第 2 版插件清单。",
@@ -395,7 +396,8 @@
   }
   function installation(item) {
     if (!item.installed) return "";
-    const state = item.enabled ? uiText("已启用", "Enabled") : uiText("已停用", "Disabled");
+    const state = item.enabled ? uiText("已启用", "Enabled") : needsPackages(item) && !item.environment
+      ? uiText("待准备依赖", "Setup required") : uiText("已停用", "Disabled");
     return (
       state +
       " · " +
@@ -685,6 +687,9 @@
         uiText("配置项", "Settings"),
         item.settings.map((setting) => setting.label || setting.key).join(uiText("、", ", ")),
       ]);
+    if (item.update && (needsPackages(item) || item.update_dependencies?.length))
+      pairs.push([uiText("新版依赖", "New dependencies"),
+        requirementsText(item.update_dependencies || []) || uiText("无", "None")]);
     if (item.update && item.update_capabilities)
       pairs.push([
         uiText("新版权限", "Permissions in the update"),
@@ -1409,6 +1414,84 @@
     return box;
   }
 
+  const needsPackages = (item) => (item.dependencies?.length ?? 0) > 0;
+  const requirementsText = (specs) =>
+    specs.map((spec) => spec.name + (spec.version_spec || "")).join(", ");
+  function dependencyPanel(d, allowed) {
+    const { item } = d;
+    const panel = el("section", undefined, "plugin-dependencies");
+    const environment = item.environment;
+    const local = item.dependency_source === "local";
+    const source = (key) => key === "local" ? uiText("本机 wheel 目录", "Local wheel directory") : "PyPI";
+    const heading = el("div", undefined, "rowhead");
+    heading.append(el("h3", uiText("独立 Python 依赖", "Private Python packages")));
+    if (item.installed) heading.append(el("span",
+      environment ? uiText("已准备", "Prepared") : uiText("待准备", "Setup required"),
+      "plugin-badge" + (environment ? " compatible" : ""),
+    ));
+    panel.append(heading);
+    const requested = el("ul", undefined, "plugin-requirements");
+    for (const dep of item.dependencies) {
+      const row = el("li");
+      row.append(el("code", dep.name), el("span", dep.version_spec || uiText("不限版本", "Any version")));
+      if (dep.local_only) row.append(el("small", uiText("仅本机", "Local only")));
+      requested.append(row);
+    }
+    panel.append(requested);
+    if (environment) {
+      const expanded = el("details", undefined, "plugin-files");
+      const size = environment.bytes < 1024 ? environment.bytes + " B"
+        : environment.bytes < 1048576 ? (environment.bytes / 1024).toFixed(1) + " KiB"
+        : (environment.bytes / 1048576).toFixed(2) + " MiB";
+      expanded.append(el("summary",
+        uiText("查看已安装的包", "Installed packages") + " · " + environment.packages.length +
+        " · " + source(environment.source) + " · " + size,
+      ));
+      for (const dep of environment.packages) {
+        expanded.append(el("strong", dep.name + " " + dep.version), el("code", "SHA-256 " + dep.sha256));
+      }
+      panel.append(expanded);
+    }
+    if (!local && item.dependencies.some((dep) => dep.local_only)) {
+      panel.append(el("p", uiText(
+        "这个插件需要本机 wheel。把 AIONEMA_PLUGIN_WHEELHOUSE 设为存放依赖的目录，再重启恒宇。",
+        "This plugin requires local wheels. Set AIONEMA_PLUGIN_WHEELHOUSE to their directory and restart Aionema.",
+      ), "small"));
+      return panel;
+    }
+    if (allowed && d.session.python && item.installed && !item.enabled) {
+      const prepare = action(d, "prepare",
+        environment ? uiText("重新准备依赖", "Rebuild packages") :
+          local ? uiText("准备本机依赖", "Prepare local packages") : uiText("从 PyPI 准备依赖", "Prepare from PyPI"),
+        environment ? "" : "primary",
+      );
+      if (!local) {
+        const label = el("label", undefined, "plugin-consent");
+        const allow = el("input");
+        allow.type = "checkbox";
+        allow.autocomplete = "off";
+        allow.onchange = () => { prepare.disabled = !allow.checked; };
+        prepare.disabled = true;
+        d.allowIndex = allow;
+        label.append(allow, el("span", uiText(
+          "允许本次连接 PyPI 下载上述包及其依赖，仅安装到此插件的独立目录。",
+          "Allow this request to fetch these packages and their dependencies from PyPI into this plugin’s private directory.",
+        )));
+        panel.append(label);
+      } else {
+        panel.append(el("p", uiText(
+          "从本机 wheel 目录安装，供这个插件单独使用。准备完成后可查看版本和文件校验值。",
+          "Install from local wheels for this plugin only. Review versions and checksums after setup.",
+        ), "small"));
+      }
+      if (environment) panel.append(el("p", uiText(
+        "重新准备时会按当前版本范围重新选择依赖。失败时保留原环境。",
+        "Rebuilding resolves the declared ranges again. The previous environment stays in place if setup fails.",
+      ), "small"));
+      panel.append(prepare);
+    }
+    return panel;
+  }
   function show(s, item, success = "") {
     if (!active(s)) return;
     clearDetail();
@@ -1456,6 +1539,7 @@
           "feedback",
         ),
       );
+    if (needsPackages(item)) body.append(dependencyPanel(d, allowed));
     if (item.installed && allowed && item.settings.length) {
       const fields = settings(d);
       fields.append(
@@ -1474,7 +1558,7 @@
       );
     if (item.installed) {
       if (item.enabled) actions.append(action(d, "disable", uiText("停用", "Disable")));
-      else if (allowed && s.python) {
+      else if (allowed && s.python && (!needsPackages(item) || item.environment)) {
         const label = el("label", undefined, "plugin-consent");
         const consent = el("input");
         consent.type = "checkbox";
@@ -1549,6 +1633,7 @@
   }
 
   const saved = {
+    prepare: uiText("依赖已准备。请核对版本后授权。", "Packages prepared. Review the versions before enabling."),
     install: uiText("已安装，授权后即可启用。", "Installed. Review permissions to enable it."),
     enable: uiText("已在全部会话启用。", "Enabled in all chats."),
     disable: uiText("已停用。", "Disabled."),
@@ -1577,8 +1662,17 @@
         if (!data.config) return;
       }
     }
+    if (action === "prepare") {
+      if (detail?.item !== item || !dialog.open || item.enabled || !needsPackages(item)) return;
+      if (item.dependency_source !== "local" && !detail.allowIndex?.checked) return;
+      data.dependency_source = item.dependency_source;
+      data.confirm = true;
+    }
     if (action === "remove") data.confirm = true;
-    return write(s, "manage", data, saved[action]);
+    const success = action === "install" && needsPackages(item)
+      ? uiText("已安装。准备独立依赖后可启用。", "Installed. Prepare the private packages before enabling.")
+      : saved[action];
+    return write(s, "manage", data, success);
   }
   function busy(s, value) {
     s.busy = value;
@@ -1592,6 +1686,11 @@
     const interrupted = list.inert;
     stopSearch(s);
     detail?.stopDebug?.();
+    if (detail?.allowIndex) {
+      detail.allowIndex.checked = false;
+      const prepare = $("plugin-prepare");
+      if (prepare) prepare.disabled = true;
+    }
     if (detail?.consent) {
       detail.consent.checked = false;
       detail.enable.disabled = true;
@@ -1604,7 +1703,9 @@
       target(),
       operation === "refresh"
         ? uiText("正在同步 MaiBot 目录信息…", "Syncing the MaiBot catalog…")
-        : uiText("正在处理…", "Working…"),
+        : body.action === "prepare"
+          ? uiText("正在准备独立依赖，最长 120 秒…", "Preparing private packages. This can take up to 120 seconds…")
+          : uiText("正在处理…", "Working…"),
     );
     try {
       await request(s.base + "/" + operation, "POST", body, controller.signal);

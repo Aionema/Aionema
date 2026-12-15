@@ -1391,6 +1391,27 @@ dialog::backdrop {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+#plugin-dialog .plugin-requirements {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0;
+}
+.plugin-requirements li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.plugin-requirements code {
+  color: var(--action);
+  margin-right: auto;
+}
+.plugin-dependencies .plugin-files {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
 #plugin-debug summary {
   cursor: pointer;
   min-height: 44px;

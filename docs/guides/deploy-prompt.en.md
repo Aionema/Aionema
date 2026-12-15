@@ -11,7 +11,7 @@ For a native installation, download the matching archive and SHA256SUMS from the
 
 If I request Docker, check out v0.1.0-alpha.24. Check whether the default project name aionema-alpha24 is available and whether COMPOSE_PROJECT_NAME overrides it. Choose a separate project name and AIONEMA_PORT if needed. Run docker compose up --build -d. Keep the same project name and volume for restarts of this version.
 
-The selected model, learning settings, personality and plugin grants apply to this entire LifeId, including future conversations. Plugins run under the host account. Only download, install, enable or invoke external plugins on explicit request.
+The selected model, learning settings, personality and plugin grants apply to this entire LifeId, including future conversations. Plugins run under the host account. Only download, install, enable or invoke external plugins, or fetch their dependencies online, on explicit request.
 
 Keep live adapters in receive-only mode until a provider is selected. Leave provider binding, everyday Ethos5M and adapter simulation off unless requested. Warn me that even unmentioned group messages can incur charges after binding.
 

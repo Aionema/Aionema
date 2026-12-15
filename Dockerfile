@@ -19,7 +19,7 @@ LABEL org.opencontainers.image.title="Aionema 恒宇" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/Aionema/Aionema" \
       org.opencontainers.image.revision=$REVISION
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 aionema && useradd --system --uid 10001 --gid aionema --home-dir /data aionema \
     && install -d -o aionema -g aionema /data /usr/share/doc/aionema
 COPY --from=build /work/target/release/aionema /work/target/release/aionema-replay /work/target/release/aionema-ledger /work/target/release/aionema-study /work/target/release/aionema-attention /work/target/release/aionema-reflect /work/target/release/aionema-society /work/target/release/aionema-import /work/target/release/aionema-ethos /usr/local/bin/

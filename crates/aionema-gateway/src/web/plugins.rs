@@ -2,6 +2,7 @@
 //! A separate, explicit grant is scoped to a life across all of its current and future conversations.
 mod catalog;
 mod compat;
+mod dependencies;
 mod events;
 pub(super) use events::{Batch, delivery};
 mod hooks;
@@ -16,14 +17,24 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-#[derive(Default)]
 pub(super) struct Host {
+    environments: dependencies::Manager,
     observers: events::Observers,
     python: OnceLock<Option<PathBuf>>,
     syncing: Mutex<()>,
     executing: Mutex<()>,
 }
 impl Host {
+    pub(super) fn new(data: &Path) -> Self {
+        Self {
+            environments: dependencies::Manager::new(data),
+            observers: Default::default(),
+            python: OnceLock::new(),
+            syncing: Mutex::new(()),
+            executing: Mutex::new(()),
+        }
+    }
+
     fn python(&self) -> Option<&Path> {
         self.python.get_or_init(runner::detect).as_deref()
     }
@@ -42,6 +53,7 @@ impl Host {
             .ok_or(HostError::Bad("运行插件需要 Python 3.10 或更新版本。"))?;
         runner::run(
             python,
+            self.environments.verify(installed, python)?.as_deref(),
             installed.package(),
             installed.config(),
             storage,
@@ -87,6 +99,7 @@ async fn list(
                 q,
                 app.plugins.python().is_some(),
                 &app.plugins.observers,
+                app.plugins.environments.source(),
             )?))
         })
     })
@@ -139,12 +152,40 @@ async fn manage(
         } else {
             None
         };
-        owner(&app, &who, |c, db, key| {
+        // Download and resolve before the final compare-and-swap. No
+        // settings transaction is held while the installer runs.
+        let staged = if data.action == "prepare" {
+            let package = owner(&app, &who, |c, _, key| {
+                market::for_dependencies(c, key, &data)
+            })?;
+            let python = app
+                .plugins
+                .python()
+                .ok_or(HostError::Bad("运行插件需要 Python 3.10 或更新版本。"))?;
+            Some(app.plugins.environments.stage(
+                &package,
+                python,
+                data.dependency_source.ok_or(HostError::Forbidden)?,
+            )?)
+        } else {
+            None
+        };
+        let retired = owner(&app, &who, |c, db, key| {
             if data.action == "enable" && db.snapshot()?.lifecycle() != Lifecycle::Active {
                 return Err(HostError::Forbidden);
             }
-            let keep = matches!(data.action.as_str(), "enable" | "disable" | "configure");
-            let plugin = market::manage(c, key, data, fetched, app.plugins.python().is_some())?;
+            let keep = matches!(
+                data.action.as_str(),
+                "enable" | "disable" | "configure" | "prepare"
+            );
+            let (plugin, retired) = market::manage(
+                c,
+                key,
+                data,
+                fetched,
+                &app.plugins,
+                staged.as_ref().map(|s| s.record.clone()),
+            )?;
             let current = if keep {
                 market::installed(c, key, &plugin)?
             } else {
@@ -154,8 +195,13 @@ async fn manage(
                 &plugin,
                 current.as_ref().map(|p| p.generation.as_str()),
             )?;
-            Ok(StatusCode::NO_CONTENT)
-        })
+            Ok(retired)
+        })?;
+        if let Some(staged) = staged {
+            staged.commit();
+        }
+        app.plugins.environments.cleanup(retired);
+        Ok(StatusCode::NO_CONTENT)
     })
     .await
 }

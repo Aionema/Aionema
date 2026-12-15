@@ -295,6 +295,7 @@ fn observe(host: &Host, data: &Path, job: &Job) -> Result<ResultKind, HostError>
     // Discard even valid logs after completion, keeping only aggregate counts.
     runner::run(
         python,
+        host.environments.verify(&item, python)?.as_deref(),
         item.package(),
         item.config(),
         &runner::Storage::new(),

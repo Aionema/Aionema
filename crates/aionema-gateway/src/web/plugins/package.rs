@@ -77,6 +77,8 @@ pub(super) struct Manifest {
     pub components: Vec<Component>,
     pub settings: Vec<Setting>,
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<dependencies::Dependency>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,6 +233,9 @@ impl Package {
     }
     pub fn validate(&self) -> Result<(), HostError> {
         let m = &self.manifest;
+        if !dependencies::valid(&m.dependencies) {
+            return Err(dependencies::BAD_SPEC);
+        }
         let mut components = BTreeSet::new();
         let mut keys = BTreeSet::new();
         let mut capabilities = BTreeSet::new();

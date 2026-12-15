@@ -1,6 +1,7 @@
 """Contract checks with self-contained, synthetic source only."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -117,7 +118,7 @@ def create_plugin():
 
 
 class BridgeTests(unittest.TestCase):
-    def call(self, code, *, probe=False, ok=True, modules=None, **values):
+    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
@@ -132,7 +133,11 @@ class BridgeTests(unittest.TestCase):
             request.update(values)
             if probe:
                 args.append("inspect")
-            result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6,
+            env = dict(os.environ, AIONEMA_PYTHON_DISTRIBUTIONS=packages)
+            env.pop("AIONEMA_PYTHON_SITE", None)
+            if site is not None:
+                env["AIONEMA_PYTHON_SITE"] = str(site)
+            result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6, env=env,
                                     input=json.dumps(request).encode() + b"\n")
             self.assertEqual(set(Path(tmp).iterdir()), files)
         if not ok:
@@ -152,6 +157,19 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(set(output), fields)
             self.assertEqual((output["request_id"], output["protocol"]), ("synthetic", 1))
         return output
+
+    def test_declared_python_imports_are_local_to_the_worker(self):
+        code = "from aionema_example_bearing import direction\n" + source("return direction(45)")
+        self.call(code, probe=True, ok=False)
+        self.call("import os\n" + source("return 1"), packages="os", probe=True, ok=False)
+        self.call(code, packages="aionema-example-bearing", probe=True)
+        self.call(code, packages="aionema-example-bearing", ok=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            module = Path(tmp) / "aionema_example_bearing.py"
+            module.write_text('def direction(angle): return "NE" if angle == 45 else "N"', encoding="utf-8")
+            self.call(code, site=tmp, ok=False)
+            result = self.call(code, packages="aionema-example-bearing", site=tmp)
+            self.assertEqual(result["text"], "NE")
 
     def test_analysis_is_static_and_bounded(self):
         # Even a pre-declaration exception cannot run in inspection mode.

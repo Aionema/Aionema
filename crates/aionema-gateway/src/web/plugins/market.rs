@@ -28,12 +28,15 @@ pub(super) struct Manage {
     pub config: Option<Config>,
     #[serde(default)]
     pub confirm: bool,
+    pub dependency_source: Option<dependencies::Source>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Revision {
     package: Package,
     config: Config,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    environment: Option<dependencies::Environment>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +50,9 @@ pub(super) struct Install {
 impl Install {
     pub fn package(&self) -> &Package {
         &self.current.package
+    }
+    pub fn environment(&self) -> Option<&dependencies::Environment> {
+        self.current.environment.as_ref()
     }
     pub fn config(&self) -> &Config {
         &self.current.config
@@ -335,6 +341,7 @@ impl Listing {
         let remote = candidate.then(|| e.clone());
         let meta = Manifest {
             format: "maibot".into(),
+            dependencies: dependencies::upstream(&e.manifest).unwrap_or_default(),
             id: e.id,
             version: e.version,
             name: e.name,
@@ -361,6 +368,8 @@ impl Listing {
                 pin.description.into()
             } else if candidate {
                 "安装时检查依赖和接口。".into()
+            } else if e.status == "unverified" && dependencies::upstream(&e.manifest).is_err() {
+                "此版本需要其他插件或尚不支持的依赖格式。".into()
             } else {
                 e.reason
             },
@@ -440,10 +449,22 @@ impl Listing {
                 .chain(self.aliases.iter())
                 .any(|v| v.to_lowercase().contains(query)))
     }
-    fn view(&self, life: &str, observers: &events::Observers) -> Result<Value, HostError> {
+    fn view(
+        &self,
+        life: &str,
+        observers: &events::Observers,
+        source: dependencies::Source,
+    ) -> Result<Value, HostError> {
         let i = self.installed.as_ref();
         let m = i.map_or(&self.meta, |v| &v.package().manifest);
         let mut row = serde_json::to_value(m)?;
+        row["environment"] = i
+            .and_then(Install::environment)
+            .map_or(Value::Null, dependencies::Environment::summary);
+        if self.upgrade() {
+            row["update_dependencies"] = json!(self.meta.dependencies);
+        }
+        row["dependency_source"] = json!(source);
         row["observers"] = if let Some(item) = i {
             observers.stats(item)
         } else {
@@ -573,6 +594,7 @@ pub(super) fn search(
     query: Search,
     python: bool,
     observers: &events::Observers,
+    source: dependencies::Source,
 ) -> Result<Value, HostError> {
     if query.q.chars().count() > 120 {
         return Err(HostError::Bad("搜索词最多 120 个字符。"));
@@ -606,7 +628,7 @@ pub(super) fn search(
         .iter()
         .skip((page - 1).saturating_mul(PAGE))
         .take(PAGE)
-        .map(|i| i.view(life, observers))
+        .map(|i| i.view(life, observers, source))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(
         json!({"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,
@@ -627,6 +649,28 @@ pub(super) fn requested_release(
         return item.remote.map(Some).ok_or(HostError::Forbidden);
     }
     Ok(None)
+}
+
+pub(super) fn for_dependencies(
+    c: &Connection,
+    life: &str,
+    m: &Manage,
+) -> Result<Package, HostError> {
+    let row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
+    if !matches!(row.status.as_str(), "compatible" | "inspected")
+        || m.action != "prepare"
+        || !m.confirm
+        || m.config.is_some()
+        || m.dependency_source.is_none()
+    {
+        return Err(HostError::Forbidden);
+    }
+    let item = row
+        .installed
+        .filter(|i| !i.enabled && !i.package().manifest.dependencies.is_empty())
+        .ok_or(HostError::Forbidden)?;
+    item.check()?;
+    Ok(item.current.package)
 }
 
 pub(super) fn for_debug(
@@ -660,8 +704,13 @@ pub(super) fn manage(
     life: &str,
     m: Manage,
     fetched: Option<Package>,
-    python: bool,
-) -> Result<String, HostError> {
+    host: &Host,
+    staged: Option<dependencies::Environment>,
+) -> Result<(String, Vec<dependencies::Environment>), HostError> {
+    let mut retired = Vec::new();
+    if (m.action == "prepare") != m.dependency_source.is_some() {
+        return Err(HostError::Forbidden);
+    }
     let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
     let id = row.id().to_owned();
     if let Some(p) = &fetched {
@@ -695,7 +744,11 @@ pub(super) fn manage(
             let config = p.manifest.defaults();
             Install {
                 source: row.source.into(),
-                current: Revision { package: p, config },
+                current: Revision {
+                    package: p,
+                    config,
+                    environment: None,
+                },
                 previous: None,
                 enabled: false,
                 generation: String::new(),
@@ -706,12 +759,26 @@ pub(super) fn manage(
                 "DELETE FROM plugin_installs WHERE life=?1 AND plugin=?2",
                 params![life, id],
             )?;
-            return Ok(id);
+            if let Some(item) = row.installed.take() {
+                retired.extend(item.current.environment);
+                retired.extend(item.previous.and_then(|r| r.environment));
+            }
+            return Ok((id, retired));
         }
         action => {
             let mut item = row.installed.take().ok_or(HostError::Forbidden)?;
             match action {
-                "enable" if m.confirm && !item.enabled && python => item.enabled = true,
+                "prepare" if m.confirm && !item.enabled && m.config.is_none() => {
+                    let environment = staged.ok_or(HostError::Forbidden)?;
+                    retired.extend(item.current.environment.replace(environment));
+                    host.environments
+                        .verify(&item, host.python().ok_or(dependencies::MISSING)?)?;
+                }
+                "enable" if m.confirm && !item.enabled && host.python().is_some() => {
+                    host.environments
+                        .verify(&item, host.python().ok_or(dependencies::MISSING)?)?;
+                    item.enabled = true;
+                }
                 "disable" if item.enabled => item.enabled = false,
                 "configure" if m.config.is_some() => {}
                 "update"
@@ -720,12 +787,20 @@ pub(super) fn manage(
                     let p = row.package.or(fetched).ok_or(HostError::Forbidden)?;
                     let next = Revision {
                         config: p.manifest.defaults(),
+                        environment: None,
                         package: p,
                     };
-                    item.previous = Some(std::mem::replace(&mut item.current, next));
+                    retired.extend(item.previous.take().and_then(|r| r.environment));
+                    let old = std::mem::replace(&mut item.current, next);
+                    if item.source == NATIVE {
+                        item.previous = Some(old);
+                    } else {
+                        retired.extend(old.environment);
+                    }
                     item.enabled = false;
                 }
                 "rollback" if item.source == NATIVE => {
+                    retired.extend(item.current.environment.take());
                     item.current = item.previous.take().ok_or(StoreError::Stale)?;
                     item.enabled = false;
                 }
@@ -743,5 +818,5 @@ pub(super) fn manage(
     install.generation = uuid::Uuid::new_v4().to_string();
     install.check()?;
     save(c, life, &install)?;
-    Ok(id)
+    Ok((id, retired))
 }
