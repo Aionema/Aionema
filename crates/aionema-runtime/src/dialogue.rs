@@ -50,6 +50,7 @@ impl Subject {
                 .as_ref()
                 .map(|(id, p)| p.view(&event.scope.audience, id)),
             chat: Some(ChatView {
+                subject_name: self.birth.profile.name.clone(),
                 tools: vec![],
                 tool_result: None,
                 commitments,

@@ -20,6 +20,9 @@ impl App {
         }
         let app = self.clone();
         Some(tokio::spawn(async move {
+            while app.setup_required() {
+                app.rebuild_ready.notified().await;
+            }
             loop {
                 let host = app.clone();
                 let step = blocking(move || advance(&host)).await;

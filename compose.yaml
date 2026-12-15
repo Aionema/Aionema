@@ -11,6 +11,7 @@ services:
       - "127.0.0.1:${AIONEMA_PORT:-8787}:8787"
     environment:
       - AIONEMA_ADMIN_TOKEN
+      - AIONEMA_LIFE_NAME
       - AIONEMA_GATEWAY_TOKEN
       - AIONEMA_SOURCE_URL
       - AIONEMA_PUBLIC_ORIGIN

@@ -153,7 +153,10 @@ function resetComposer(keepDialogue = false) {
   setComposerBusy(false);
 }
 function lifeLabel() {
-  return $("life-name").textContent + " · LifeId " + $("life-id").textContent.slice(0, 8);
+  return lifeName() + " · LifeId " + $("life-id").textContent.slice(0, 8);
+}
+function lifeName() {
+  return $("life-name").textContent;
 }
 function lifeScope() {
   return lifeLabel() + uiText(" · 所有现有和未来会话", " · All current and future chats");
@@ -204,7 +207,66 @@ function status(text) {
   $("status").textContent = text;
   $("status").hidden = !text;
 }
+let setupSession = null;
+const nameError = "请输入 1 至 64 个字符的名字，不能包含控制字符。";
+function setupNotice(text, error = false) {
+  $("setup-notice").textContent = text;
+  $("setup-notice").classList.toggle("feedback", error);
+}
+function setupBusy(busy) {
+  $("setup-name").readOnly = busy;
+  for (const id of ["setup-create", "setup-refresh", "setup-logout", "login-appearance"])
+    $(id).disabled = busy;
+  $("setup-form").setAttribute("aria-busy", String(busy));
+}
+function resetSetupName() {
+  $("setup-name").value = "";
+  $("setup-name").removeAttribute("aria-invalid");
+  $("setup-count").textContent = "0 / 64";
+}
+function clearSetup() {
+  setupSession = null;
+  setupBusy(false);
+  resetSetupName();
+  setupNotice("");
+  $("setup-view").hidden = $("setup-form").hidden = true;
+  $("setup-wait").hidden = $("setup-created").hidden = true;
+  $("login-form").hidden = false;
+}
+function entrySkip() {
+  $("skip").href = setupSession
+    ? ($("setup-form").hidden ? "#setup-refresh" : "#setup-name")
+    : "#token";
+  $("skip").textContent = setupSession
+    ? uiText("跳到首次设置", "Skip to initial setup")
+    : uiText("跳到登录表单", "Skip to sign-in");
+}
+function showSetup(owner) {
+  if (!$("workspace").hidden) loginView();
+  resumeView = null;
+  clearSetup();
+  setupSession = { owner };
+  $("token").value = "";
+  $("login-error").textContent = "";
+  $("login-form").hidden = true;
+  $("login-view").hidden = $("setup-view").hidden = false;
+  $("setup-form").hidden = !owner;
+  $("setup-wait").hidden = owner;
+  entrySkip();
+  $(owner ? "setup-name" : "setup-wait").focus();
+}
+document.addEventListener("aionema-entry-locale", () => {
+  entrySkip();
+  if (setupSession) {
+    const invalid = $("setup-name").hasAttribute("aria-invalid");
+    setupNotice(invalid ? uiError(nameError) : "", invalid);
+  }
+});
+window.addEventListener("pagehide", resetSetupName);
 function loginView() {
+  if (setupSession || !$("workspace").hidden) $("token").value = "";
+  clearSetup();
+  status("");
   resumeView = null;
   submittedChats.clear();
   window.modelTasks.reset();
@@ -233,6 +295,9 @@ function loginView() {
   for (const id of ["model-form", "room-form", "research-form", "reflect-form"])
     $(id).reset();
   for (const id of [
+    "life-id",
+    "life-name",
+    "operator",
     "detail-body",
     "repair-diff",
     "probe-output",
@@ -271,8 +336,8 @@ function loginView() {
   ])
     $(id).replaceChildren();
   $("ethos-file").value = "";
-  $("skip").href = "#token";
-  $("skip").textContent = uiText("跳到登录表单", "Skip to sign-in");
+  $("message").removeAttribute("placeholder");
+  entrySkip();
   $("workspace").hidden = true;
   $("login-view").hidden = false;
 }
@@ -336,6 +401,13 @@ async function initialize() {
   const generation = store.request;
   const data = await api("/api/state");
   if (generation !== store.request) return;
+  if (data.setup_required === true) return showSetup(data.operator.owner === true);
+  // The sign-in shell switches language without storing credentials or the draft name.
+  // Rebuild workspace labels only once a Life exists.
+  if (window.uiRefreshAfterLogin) return location.reload();
+  const fromSetup = !!setupSession;
+  if (fromSetup) clearSetup();
+  $("token").value = "";
   const previousRoom = store.room;
   const previousLife = $("life-id").textContent;
   const previousOperator = $("operator").textContent;
@@ -362,6 +434,7 @@ async function initialize() {
     .classList.toggle("inactive", data.lifecycle !== "active");
   $("operator").textContent = data.operator.name;
   $("life-name").textContent = data.name;
+  $("message").placeholder = uiText("给 " + data.name + " 发消息…", "Message " + data.name + "…");
   $("life-id").textContent = String(data.life);
   $("models-life").textContent = lifeLabel();
   $("room-life").textContent = lifeLabel() +
@@ -408,6 +481,7 @@ async function initialize() {
   $("skip").textContent = uiText("跳到工作区", "Skip to workspace");
   $("login-view").hidden = true;
   $("workspace").hidden = false;
+  if (fromSetup) $("main").focus();
   if (shadow) navigate(store.view);
   await reload(saved);
   if (!shadow) navigate(store.view);
@@ -685,7 +759,7 @@ function renderTimeline() {
     const empty = el("div", undefined, "empty");
     empty.append(el("span", "✦", "star"));
     if (window.chatThreads.canCompose()) empty.append(
-      el("h2", uiText("与 Aster 开始对话", "Start a chat with Aster")),
+      el("h2", uiText("与 " + lifeName() + " 开始对话", "Start a chat with " + lifeName())),
       el("p", uiText("介绍自己、分享表情，或解释群里常用的说法。", "Introduce yourself, share a sticker or explain a phrase your group uses.")),
     );
     else empty.append(el("h2", uiText("暂无聊天记录", "No messages yet")));
@@ -2291,36 +2365,108 @@ function modal(form, dlg, onSubmit, session = () => null) {
     }
   });
 }
+function entryError(error) {
+  if (!$("workspace").hidden) return status(error.message);
+  if (setupSession) {
+    setupNotice(error.message, true);
+    $("setup-notice").focus();
+    return;
+  }
+  $("login-error").textContent = error.message;
+  if (error.status === 401) $("token").focus();
+}
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const b = e.currentTarget.querySelector("button");
+  const b = $("login-submit");
+  if (b.disabled || e.currentTarget.hidden || $("login-view").hidden) return;
   b.disabled = true;
   try {
     await api("/api/login", "POST", { token: $("token").value });
     $("token").value = "";
     $("login-error").textContent = "";
-    if (window.uiRefreshAfterLogin) return location.reload();
     await initialize();
   } catch (err) {
-    $("login-error").textContent = err.message;
+    entryError(err);
   } finally {
     b.disabled = false;
   }
 });
-$("logout").onclick = async () => {
+function invalidSetupName(message) {
+  $("setup-name").setAttribute("aria-invalid", "true");
+  setupNotice(message, true);
+  $("setup-name").focus();
+}
+$("setup-name").onpaste = (event) => {
+  // Single-line inputs silently strip pasted line breaks before the input event.
+  if (/\p{Cc}/u.test(event.clipboardData?.getData("text/plain") || "")) {
+    event.preventDefault();
+    invalidSetupName(uiError(nameError));
+  }
+};
+$("setup-name").oninput = (e) => {
+  const field = e.currentTarget;
+  field.removeAttribute("aria-invalid");
+  $("setup-count").textContent = Array.from(field.value.trim()).length + " / 64";
+  setupNotice("");
+};
+async function setupLife(create) {
+  const session = setupSession;
+  if (!session || $("setup-refresh").disabled) return;
+  const input = $("setup-name").value;
+  const name = input.trim();
+  if (create) {
+    if (!session.owner || $("setup-form").hidden) return;
+    // HTML maxlength counts UTF-16 code units. The host counts Unicode code points.
+    if (!name || Array.from(name).length > 64 || /\p{Cc}/u.test(input))
+      return invalidSetupName(uiError(nameError));
+  }
+  setupBusy(true);
+  setupNotice(create ? uiText("正在创建主体…", "Creating your Life…") : uiText("正在读取…", "Refreshing…"));
+  try {
+    if (create) {
+      try {
+        await api("/api/setup/life", "POST", { name });
+      } catch (error) {
+        // Another tab can finish setup between the state read and the submission.
+        if (error.status !== 409) throw error;
+      }
+      if (setupSession !== session) return;
+      resetSetupName();
+      $("setup-form").hidden = true;
+      $("setup-created").hidden = false;
+      $("setup-created").focus();
+      entrySkip();
+      setupNotice(uiText("正在进入管理台…", "Opening the console…"));
+    }
+    await initialize();
+  } catch (error) {
+    if (setupSession === session && error.status === 400 && create && !$("setup-form").hidden)
+      invalidSetupName(error.message);
+    else entryError(error);
+  } finally {
+    if (setupSession === session) setupBusy(false);
+  }
+}
+$("setup-form").onsubmit = (event) => {
+  event.preventDefault();
+  setupLife(true);
+};
+$("setup-refresh").onclick = () => setupLife(false);
+$("logout").onclick = $("setup-logout").onclick = async () => {
+  if (setupSession) {
+    if ($("setup-logout").disabled) return;
+    resetSetupName();
+    setupNotice("");
+    setupBusy(true);
+  }
   try {
     await api("/api/logout", "POST");
-    store.messages = [];
-    store.items = [];
-    store.room = null;
-    replace("timeline");
-    replace("library-list");
-    replace("detail-body");
-    clearFile();
-    $("message").value = "";
     loginView();
+    $("token").focus();
   } catch (e) {
-    status(e.message);
+    entryError(e);
+  } finally {
+    if (setupSession) setupBusy(false);
   }
 };
 $("nav").addEventListener("click", (e) => {
@@ -2506,7 +2652,7 @@ function renderSendResults() {
     const hint = {
       sending: uiText("等待发送结果", "Waiting for send result"),
       unconfirmed: uiText("发送结果未确认", "Send not confirmed"),
-      waiting: uiText("仍在等待后续消息", "Still waiting for follow-up messages"),
+      waiting: lifeName() + uiText(" 仍在等待后续消息", " is waiting for follow-up messages"),
       failed: entry.error || uiText("发送未完成", "Send did not complete"),
     }[entry.state];
     const description = entry.replyTo
@@ -2553,12 +2699,13 @@ function sendErrorMessage(error) {
 
 function showSendDecision(decision) {
   if (typeof decision !== "string") return;
+  const name = lifeName();
   status(
     {
-      silence: uiText("Aster 选择了沉默。", "Aster chose to stay silent."),
-      decline: uiText("Aster 谢绝了这次邀请。", "Aster declined the invitation."),
-      rest: uiText("Aster 选择休息。", "Aster chose to rest."),
-      wait: uiText("Aster 决定再等等。", "Aster decided to wait."),
+      silence: name + uiText(" 选择了沉默。", " chose to stay silent."),
+      decline: name + uiText(" 谢绝了这次邀请。", " declined the invitation."),
+      rest: name + uiText(" 选择休息。", " chose to rest."),
+      wait: name + uiText(" 决定再等等。", " decided to wait."),
     }[decision] || "",
   );
   $("status").dataset.decision = decision;
@@ -2677,7 +2824,7 @@ $("composer").addEventListener("submit", async (e) => {
     );
     if (epoch !== composerEpoch) return;
     if (result.waiting === true) {
-      status(uiText("仍在等待后续消息。", "Still waiting for follow-up messages."));
+      status(lifeName() + uiText(" 仍在等待后续消息。", " is waiting for follow-up messages."));
       return;
     }
     const currentText = $("message").value.trim();
@@ -2765,9 +2912,10 @@ modal("model-form", "model-dialog", async (f) => {
   store.profiles = profiles;
   renderModels();
 });
+// Finish the browser's session check before accepting a new sign-in.
 initialize().catch((e) => {
-  if (e.status !== 401) $("login-error").textContent = e.message;
-});
+  if (e.status !== 401) entryError(e);
+}).finally(() => { $("login-submit").disabled = false; });
 
 function researchPath(suffix) {
   return "/api/rooms/" + encodeURIComponent(store.room) + "/research" + suffix;

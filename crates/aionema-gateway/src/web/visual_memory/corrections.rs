@@ -147,6 +147,7 @@ async fn context(
                     },
                 },
                 chat: Some(ChatView {
+                    subject_name: db.snapshot()?.birth().profile.name.clone(),
                     tools: vec![],
                     tool_result: None,
                     commitments: None,

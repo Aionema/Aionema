@@ -392,6 +392,7 @@ fn chat_context(scope: &Scope) -> Context {
             },
         },
         chat: Some(crate::ChatView {
+            subject_name: "Orbit".into(),
             tools: vec![],
             tool_result: None,
             commitments: None,

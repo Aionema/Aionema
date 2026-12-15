@@ -69,11 +69,41 @@
                 autocomplete="current-password"
                 required
               />
-              <button class="primary" type="submit">
+              <button class="primary" type="submit" id="login-submit" disabled>
                 进入管理台 <span aria-hidden="true">→</span>
               </button>
               <p class="feedback" id="login-error" role="status"></p>
             </form>
+            <div id="setup-view" class="login-form" hidden>
+              <form id="setup-form" class="login-form" aria-labelledby="setup-title" autocomplete="off" novalidate hidden>
+                <h1 id="setup-title">给新主体起个名字</h1>
+                <p>这个名字会显示在聊天中。以后接入的群聊和私聊也会共用这个主体。</p>
+                <label for="setup-name">主体名称</label>
+                <input
+                  type="text"
+                  id="setup-name"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  aria-describedby="setup-hint setup-notice"
+                  required
+                />
+                <div class="setup-hint small">
+                  <span id="setup-hint">1 至 64 个字符</span>
+                  <span id="setup-count" aria-hidden="true"></span>
+                </div>
+                <button type="submit" id="setup-create" class="primary">
+                  创建主体 <span aria-hidden="true">→</span>
+                </button>
+              </form>
+              <h1 id="setup-wait" tabindex="-1" hidden>等待部署者创建主体</h1>
+              <h1 id="setup-created" tabindex="-1" hidden>主体已创建</h1>
+              <p id="setup-notice" role="status" tabindex="-1"></p>
+              <div class="setup-actions">
+                <button type="button" id="setup-refresh">重新读取</button>
+                <button type="button" id="setup-logout" class="quiet">退出</button>
+              </div>
+            </div>
           </div>
         </section>
       </main>
@@ -117,7 +147,7 @@
         <div class="identity">
           <div>
             <span class="online-dot"></span
-            ><strong id="life-name">Aster</strong>
+            ><strong id="life-name"></strong>
           </div>
           <small id="life-id"></small
           ><button class="quiet" id="life-control" type="button">
@@ -240,7 +270,6 @@
                 ><textarea
                   id="message"
                   rows="2"
-                  placeholder="给 Aster 发消息…"
                   maxlength="16000"
                 ></textarea>
                 <div class="compose-tools">

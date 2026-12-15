@@ -479,6 +479,7 @@ impl Subject {
                 )
             };
             ChatView {
+                subject_name: self.birth.profile.name.clone(),
                 tools: vec![],
                 tool_result: None,
                 commitments: self.commitment_context(question, view),

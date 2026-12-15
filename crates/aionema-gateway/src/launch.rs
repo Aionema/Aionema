@@ -112,12 +112,24 @@ pub fn instance_marker(data: &Path, life: aionema_life::LifeId) -> std::io::Resu
     hash.update(data.canonicalize()?.as_os_str().as_encoded_bytes());
     Ok(format!("{:x}", hash.finalize()))
 }
+pub fn pending_marker(data: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"aionema-launcher-before-birth-v1\0");
+    hash.update(data.canonicalize()?.as_os_str().as_encoded_bytes());
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 pub fn healthy(addr: SocketAddr) -> bool {
     health_probe(addr, None)
 }
 pub fn serving_data(addr: SocketAddr, data: &Path) -> bool {
     let marker = (|| {
-        let ledger = aionema_runtime::store::Ledger::open_read_only(super::life_path(data)).ok()?;
+        let path = super::life_path(data);
+        if !path.try_exists().ok()? && super::config::Settings::path(data).is_file() {
+            return pending_marker(data).ok();
+        }
+        let ledger = aionema_runtime::store::Ledger::open_read_only(path).ok()?;
         instance_marker(data, ledger.snapshot().ok()?.birth().life_id).ok()
     })();
     marker.is_some_and(|m| health_probe(addr, Some(&m)))

@@ -30,6 +30,13 @@
     "管理员访问令牌": "Administrator access token",
     "粘贴访问令牌": "Paste your access token",
     "进入管理台": "Sign in",
+    "给新主体起个名字": "Name your Life",
+    "这个名字会显示在聊天中。以后接入的群聊和私聊也会共用这个主体。": "This name appears in chats. New group and direct chats will share the same Life.",
+    "主体名称": "Life name",
+    "1 至 64 个字符": "1 to 64 characters",
+    "创建主体": "Create Life",
+    "等待部署者创建主体": "Waiting for the deployer to create a Life",
+    "主体已创建": "Life created",
     "获取源码": "Source code",
     "管理台导航": "Console navigation",
     "影子登记": "Shadow registration",
@@ -147,7 +154,6 @@
     "关闭话题线索": "Close topic clues",
     "为便于查看，此处显示所选消息和最近的相关消息。": "This view shows the selected message and recent related messages.",
     "聊天消息": "Message",
-    "给 Aster 发消息…": "Message Aster…",
     "＋ 图片": "＋ Image",
     "发送": "Send",
     "平台会话由聊天适配器接收和投递。": "The platform adapter handles incoming and outgoing messages.",
@@ -448,15 +454,17 @@
   window.setUiLocale = (value) => {
     if (!["en", "zh-CN"].includes(value) || value === locale) return;
     localStorage.setItem(key, value);
-    // Keep an entered credential in its existing password control. Rebuild
-    // the authenticated views only after the sign-in completes.
-    if (!login.hidden && document.getElementById("token").value) {
+    // Keep credentials and an unsaved Life name in their existing controls.
+    // Neither field belongs in the workspace's locale handoff.
+    if (!login.hidden && (document.getElementById("token").value ||
+        !document.getElementById("setup-view").hidden)) {
       locale = value;
       document.documentElement.lang = locale;
       for (const render of loginLabels) render();
       document.title = uiText("恒宇 Aionema · 聊天管理台", labels["恒宇 Aionema · 聊天管理台"]);
       document.getElementById("login-error").textContent = "";
       window.uiRefreshAfterLogin = true;
+      document.dispatchEvent(new Event("aionema-entry-locale"));
       return;
     }
     if (login.hidden) window.prepareLocaleChange();

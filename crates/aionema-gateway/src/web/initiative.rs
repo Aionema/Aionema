@@ -246,6 +246,9 @@ impl App {
         }
         let app = self.clone();
         Some(tokio::spawn(async move {
+            while app.setup_required() {
+                app.initiative_ready.notified().await;
+            }
             loop {
                 let reader = app.clone();
                 let delay = match blocking(move || next(&reader)).await {

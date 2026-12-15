@@ -251,6 +251,11 @@ class Console:
             raise RuntimeError("Unauthenticated request reached operator data")
         self.call("/api/login", {"token": token})
         state = self.call("/api/state")
+        if state.get("setup_required"):
+            assert seed and state["operator"]["owner"]
+            self.call("/api/setup/life", {"name": "  星野 Orbit  "})
+            state = self.call("/api/state")
+        assert state["name"] == "星野 Orbit"
         room = state["rooms"][0]["id"]
         personality = self.call("/api/personality")
         assert personality["life"] == state["life"]
@@ -582,7 +587,10 @@ def native(package):
         launchers = [f for f in folder.iterdir() if f.name.startswith("Start Aionema.")]
         assert len(launchers) == 1
         assert not (folder / "sdk").exists()
-        assert "https://github.com/Aionema/Aionema-SDK" in (folder / "START-HERE.txt").read_text(encoding="utf-8")
+        start = (folder / "START-HERE.txt").read_text(encoding="utf-8")
+        assert "https://github.com/Aionema/Aionema-SDK" in start
+        assert "AIONEMA_LIFE_NAME" in start and "docs/guides/" not in start
+        assert all(f"https://docs.aionema.chat/{prefix}deploy/" in start for prefix in ("", "en/"))
         assert "GNU AFFERO GENERAL PUBLIC LICENSE" in (folder / "LICENSE").read_text()
         source_info = (folder / "SOURCE.txt").read_text().splitlines()
         source_revision = next(line.split(": ", 1)[1] for line in source_info if line.startswith("Revision: "))
@@ -603,6 +611,7 @@ def native(package):
         env = dict(os.environ, AIONEMA_LISTEN=f"127.0.0.1:{port}", AIONEMA_NO_BROWSER="1",
                    HOME=str(home), LOCALAPPDATA=str(home), XDG_DATA_HOME=str(home))
         env.pop("AIONEMA_DATA", None)
+        env.pop("AIONEMA_LIFE_NAME", None)
         base = home / ("Aionema" if os.name == "nt" else
                        "Library/Application Support/Aionema" if sys.platform == "darwin" else "aionema")
         expected_data = base / source_info[0].split()[1]
@@ -618,13 +627,17 @@ def native(package):
                 try:
                     console = Console(port)
                     console.ready()
-                    assert (expected_data / "life.db").is_file()
+                    assert (expected_data / "life.db").is_file() == (not first)
                     assert not (base / "life.db").exists()
                     subprocess.run([exe, "health"], env=env, check=True, capture_output=True)
                     if first:
+                        # Reopening the launcher during setup must find the same service.
+                        subprocess.run(launcher, cwd=folder, env=env, check=True, timeout=10, capture_output=True)
+                        assert not (expected_data / "life.db").exists()
                         line = next(s for s in log.read_text(encoding="utf-8", errors="replace").splitlines() if s.startswith("First administrator token"))
                         token = line.rsplit(": ", 1)[1]
                     life = console.verify(token, first)
+                    assert (expected_data / "life.db").is_file()
                     assert console.call("/api/state")["version"] == expected_data.name
                     if first:
                         identity = life
@@ -664,7 +677,7 @@ def container():
     check_document_context()
     port = free_port()
     token = "compose-smoke-only-operator-token"
-    env = dict(os.environ, AIONEMA_PORT=str(port), AIONEMA_ADMIN_TOKEN=token)
+    env = dict(os.environ, AIONEMA_PORT=str(port), AIONEMA_ADMIN_TOKEN=token, AIONEMA_LIFE_NAME="星野 Orbit")
     prefix = ["docker", "compose", "-p", f"aionema-preview-smoke-{os.getpid()}"]
     try:
         subprocess.run(prefix + ["up", "--build", "-d"], env=env, check=True)

@@ -95,21 +95,24 @@ impl Sender for ShadowSink {
 }
 impl SimulatedSender for ShadowSink {}
 enum Backend {
-    Local,
+    Local(String),
     Remote(Box<ApiModel>),
 }
 impl StudyModel for Backend {
     fn local_only(&self) -> bool {
-        matches!(self, Self::Local)
+        matches!(self, Self::Local(_))
     }
 
     fn choose(&mut self, input: &StudyInput) -> Result<(StudyChoice, ModelCall), String> {
-        if let Self::Remote(model) = self {
-            return model
-                .continuity_probe(PROBE_OUTPUT_LIMIT)
-                .map_err(|e| e.to_string())?
-                .choose(input);
-        }
+        let name = match self {
+            Self::Local(name) => name,
+            Self::Remote(model) => {
+                return model
+                    .continuity_probe(PROBE_OUTPUT_LIMIT)
+                    .map_err(|e| e.to_string())?
+                    .choose(input);
+            }
+        };
         // Present only the selected textual evidence to the same local rule used in chat.
         let scope = input.scope();
         let learned = input
@@ -156,6 +159,7 @@ impl StudyModel for Backend {
             related: vec![],
             knowledge: vec![],
             chat: Some(ChatView {
+                subject_name: name.clone(),
                 tools: vec![],
                 tool_result: None,
                 commitments: None,
@@ -218,7 +222,9 @@ async fn run(
                             .as_ref()
                             .map(remote)
                             .transpose()?
-                            .unwrap_or(Backend::Local),
+                            .unwrap_or(Backend::Local(
+                                ledger.snapshot()?.birth().profile.name.clone(),
+                            )),
                         remote(&v.candidate)?,
                     ))
                 })?;

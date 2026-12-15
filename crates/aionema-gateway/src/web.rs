@@ -54,7 +54,8 @@ use subtle::ConstantTimeEq;
 pub struct App {
     pub data: PathBuf,
     shadow: bool,
-    instance_marker: String,
+    instance_marker: Arc<std::sync::OnceLock<String>>,
+    pending_marker: String,
     archive_slots: Arc<tokio::sync::Semaphore>,
     serial: Arc<tokio::sync::Mutex<()>>,
     waiters: turns::Waiters,
@@ -71,10 +72,17 @@ pub struct App {
 }
 impl App {
     pub fn new(data: PathBuf, gateway_token: Option<String>) -> Result<Self, HostError> {
-        let db = Ledger::open_read_only(life_path(&data))?;
-        let snapshot = db.snapshot()?;
-        let shadow = snapshot.is_shadow();
-        let instance_marker = crate::launch::instance_marker(&data, snapshot.birth().life_id)?;
+        let instance_marker = Arc::new(std::sync::OnceLock::new());
+        let pending_marker = crate::launch::pending_marker(&data)?;
+        let path = life_path(&data);
+        let shadow = if path.try_exists()? {
+            let snapshot = Ledger::open_read_only(&path)?.snapshot()?;
+            let marker = crate::launch::instance_marker(&data, snapshot.birth().life_id)?;
+            let _ = instance_marker.set(marker);
+            snapshot.is_shadow()
+        } else {
+            false
+        };
         let gateway_token = if shadow { None } else { gateway_token };
         if gateway_token.as_ref().is_some_and(|s| s.len() < 24) {
             return Err(HostError::Bad("adapter token needs at least 24 characters"));
@@ -86,6 +94,7 @@ impl App {
             data,
             shadow,
             instance_marker,
+            pending_marker,
             plugins,
             vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
             vision_jobs: Default::default(),
@@ -104,6 +113,9 @@ impl App {
                 && std::env::var_os("AIONEMA_LOCAL_SIMULATION").is_some_and(|s| s == "1"),
         })
     }
+    pub fn setup_required(&self) -> bool {
+        self.instance_marker.get().is_none()
+    }
     pub fn is_shadow(&self) -> bool {
         self.shadow
     }
@@ -111,6 +123,9 @@ impl App {
         config::Settings::open(&config::Settings::path(&self.data))
     }
     pub(crate) fn ledger(&self) -> Result<Ledger, HostError> {
+        if self.setup_required() {
+            return Err(HostError::SetupRequired);
+        }
         if self.shadow {
             Ok(Ledger::open_read_only(life_path(&self.data))?)
         } else {
@@ -122,6 +137,8 @@ impl App {
 impl IntoResponse for HostError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
+            Self::AlreadyCreated => (StatusCode::CONFLICT, "主体已经创建，请重新读取。".into()),
+            Self::SetupRequired => (StatusCode::CONFLICT, "请先由部署者为新主体命名。".into()),
             Self::Intake(aionema_migration::Error::Store(StoreError::Stale)) => {
                 (StatusCode::CONFLICT, "导入结果已改变，请重新预览。".into())
             }
@@ -234,7 +251,15 @@ async fn admin(
     }
     let expected_branch = if bound { requested } else { None };
     let login_id = format!("{:x}", Sha256::digest(token.as_bytes()));
-    let op = blocking(move || app.settings()?.session(&token)).await?;
+    let setup_route = matches!(path, "/api/state" | "/api/logout" | "/api/setup/life");
+    let op = blocking({
+        let app = app.clone();
+        move || app.settings()?.session(&token)
+    })
+    .await?;
+    if app.setup_required() && !setup_route {
+        return Err(HostError::SetupRequired);
+    }
     req.extensions_mut().insert(EditorIdentity {
         operator: op.name.clone(),
         login: login_id,
@@ -286,7 +311,7 @@ async fn logout(
 ) -> Result<Response, HostError> {
     let session = cookie(&h).ok_or(HostError::Unauthorized)?.to_owned();
     blocking(move || {
-        if !app.shadow {
+        if !app.shadow && !app.setup_required() {
             app.ledger()?.disable_editor(&who, None)?;
         }
         app.settings()?.logout(&session)
@@ -305,6 +330,11 @@ async fn state(
     State(app): State<App>,
     Extension(op): Extension<config::Operator>,
 ) -> Result<Json<Value>, HostError> {
+    if app.setup_required() {
+        return Ok(Json(
+            json!({"setup_required":true,"operator":op,"version":env!("CARGO_PKG_VERSION")}),
+        ));
+    }
     blocking(move || {
         let ledger = app.ledger()?;
         let snapshot = ledger.snapshot()?;
@@ -327,6 +357,56 @@ async fn state(
             "ethos_text_probe":text_probe, "local_simulation":app.local_simulation})))
     }).await
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirstLife {
+    name: String,
+}
+
+async fn create_life(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(data): Json<FirstLife>,
+) -> Result<StatusCode, HostError> {
+    let slot = app.serial.clone().lock_owned().await;
+    blocking(move || {
+        let _slot = slot;
+        app.settings()?.with_login(&who, |conn| {
+            let owner: bool = conn.query_row(
+                "SELECT owner FROM operators WHERE name=?1",
+                [&who.operator],
+                |r| r.get(0),
+            )?;
+            if !owner {
+                return Err(HostError::Forbidden);
+            }
+            if !app.setup_required() {
+                return Err(HostError::AlreadyCreated);
+            }
+            let marker = crate::create_initial_life(&app.data, &data.name, conn)?;
+            app.instance_marker
+                .set(marker)
+                .map_err(|_| HostError::AlreadyCreated)?;
+            Ok(())
+        })?;
+        app.initiative_ready.notify_one();
+        app.rebuild_ready.notify_one();
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn require_life(
+    State(app): State<App>,
+    req: Request,
+    next: Next,
+) -> Result<Response, HostError> {
+    if app.setup_required() {
+        return Err(HostError::SetupRequired);
+    }
+    Ok(next.run(req).await)
+}
+
 #[derive(Deserialize)]
 struct ChangeLife {
     active: bool,
@@ -443,7 +523,7 @@ async fn conversation(
     blocking(move || {
         let ledger = Ledger::open_read_only(life_path(&app.data))?;
         let cursor = |revision: i64| {
-            let key = (&app.instance_marker, &operator.name, &id, revision);
+            let key = (app.instance_marker.get(), &operator.name, &id, revision);
             serde_json::to_vec(&key).map(|data| format!("{:x}", Sha256::digest(data)))
         };
         if let Some(after) = query.after.as_deref() {
@@ -977,7 +1057,8 @@ struct HealthQuery {
 async fn health(State(app): State<App>, Query(query): Query<HealthQuery>) -> Json<Value> {
     let mut health = json!({"app":"aionema","status":"ok","version":env!("CARGO_PKG_VERSION")});
     if let Some(marker) = query.instance {
-        health["same_instance"] = json!(marker == app.instance_marker);
+        health["same_instance"] =
+            json!(&marker == app.instance_marker.get().unwrap_or(&app.pending_marker));
     }
     Json(health)
 }
@@ -997,6 +1078,7 @@ pub fn router(app: App) -> Router {
         queries
     } else {
         let ordinary = queries
+            .route("/api/setup/life", post(create_life))
             .route("/api/lifecycle", post(change_life))
             .route("/api/rooms", post(add_room))
             .route("/api/rooms/{room}/messages", post(send))
@@ -1030,6 +1112,7 @@ pub fn router(app: App) -> Router {
             .route("/gateway/messages", post(ingress))
             .route("/gateway/initiative", post(initiative::poll))
             .route("/gateway/receipts", post(confirm))
+            .route_layer(middleware::from_fn_with_state(app.clone(), require_life))
     };
     Router::new()
         .route(

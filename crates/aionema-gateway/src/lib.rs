@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
+    #[error("the Life has already been created")]
+    AlreadyCreated,
+    #[error("waiting for the deployer to create the Life")]
+    SetupRequired,
     #[error("administrator authentication required")]
     Unauthorized,
     #[error("access denied")]
@@ -76,33 +80,84 @@ fn existing_console_ledger(path: &Path) -> Result<Ledger, HostError> {
     Ok(Ledger::open(path)?)
 }
 
+pub(crate) fn life_name(input: &str) -> Result<&str, HostError> {
+    let name = input.trim();
+    if input.chars().any(char::is_control) || !(1..=64).contains(&name.chars().count()) {
+        return Err(HostError::Bad(
+            "请输入 1 至 64 个字符的名字，不能包含控制字符。",
+        ));
+    }
+    Ok(name)
+}
+
+/// Publish a fully initialized local ledger in a single no-replace step.
+/// A competing console or an imported Life must never be overwritten.
+pub(crate) fn create_initial_life(
+    data: &Path,
+    name: &str,
+    conn: &rusqlite::Connection,
+) -> Result<String, HostError> {
+    let name = life_name(name)?;
+    let path = life_path(data);
+    if path.try_exists()? {
+        return Err(HostError::AlreadyCreated);
+    }
+    let profile = BirthProfile {
+        name: name.into(),
+        source: "native/chat".into(),
+        grants: vec![Grant {
+            scope: default_scope(),
+            can_send: true,
+        }],
+    };
+    let folder = tempfile::Builder::new()
+        .prefix("first-life-")
+        .tempdir_in(data)?;
+    let draft = tempfile::NamedTempFile::new_in(folder.path())?.into_temp_path();
+    let marker = {
+        let mut ledger = Ledger::create(&draft, profile, &WallClock, Gate::Relevant)?;
+        ledger.transition(Lifecycle::Active, &WallClock)?;
+        ledger.sync_model_registry(&config::Settings::registry(conn)?, &WallClock)?;
+        launch::instance_marker(data, ledger.snapshot()?.birth().life_id)?
+    };
+    // Closing SQLite checkpoints the WAL. Validate the main file in isolation
+    // before making it the data directory's active Life.
+    let check = Ledger::open_read_only(&draft)?;
+    let snapshot = check.snapshot()?;
+    if snapshot.birth().profile.name != name || snapshot.lifecycle() != Lifecycle::Active {
+        return Err(StoreError::Format.into());
+    }
+    drop(check);
+    draft.persist_noclobber(&path).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            HostError::AlreadyCreated
+        } else {
+            HostError::Io(e.error)
+        }
+    })?;
+    Ok(marker)
+}
+
 pub fn initialize(data: &Path, admin_token: Option<&str>) -> Result<Option<String>, HostError> {
     config::private_dir(data)?;
     let path = life_path(data);
-    let mut ledger = if path.exists() {
-        existing_console_ledger(&path)?
-    } else {
-        let profile = BirthProfile {
-            name: "Aster".into(),
-            source: "native/chat".into(),
-            grants: vec![Grant {
-                scope: default_scope(),
-                can_send: true,
-            }],
-        };
-        match Ledger::create(&path, profile, &WallClock, Gate::Relevant) {
-            Ok(v) => v,
-            Err(StoreError::Occupied) => existing_console_ledger(&path)?,
-            Err(e) => return Err(e.into()),
-        }
-    };
-    let snapshot = ledger.snapshot()?;
-    if !snapshot.is_shadow() && snapshot.lifecycle() == Lifecycle::Staged {
-        ledger.transition(Lifecycle::Active, &WallClock)?;
-    }
     let mut settings = config::Settings::open(&config::Settings::path(data))?;
-    if !snapshot.is_shadow() {
-        settings.with_registry(&mut ledger, None, |_, _, _| Ok(()))?;
+    if path.try_exists()? {
+        let mut ledger = existing_console_ledger(&path)?;
+        let snapshot = ledger.snapshot()?;
+        if !snapshot.is_shadow() {
+            if snapshot.lifecycle() == Lifecycle::Staged {
+                ledger.transition(Lifecycle::Active, &WallClock)?;
+            }
+            settings.with_registry(&mut ledger, None, |_, _, _| Ok(()))?;
+        }
+    } else if let Some(raw) = std::env::var_os("AIONEMA_LIFE_NAME") {
+        let name = raw
+            .into_string()
+            .map_err(|_| HostError::Bad("AIONEMA_LIFE_NAME must be valid Unicode"))?;
+        if !name.is_empty() {
+            settings.with_plugin_host(|conn| create_initial_life(data, &name, conn).map(|_| ()))?;
+        }
     }
     settings.bootstrap(admin_token)
 }
@@ -361,13 +416,7 @@ impl Model for LocalChat {
             return Ok(Choice::Reply("记住了，下次在这个会话里还可以问我。".into()));
         }
         if ["你好", "hello", "hi"].contains(&lower.as_str()) {
-            return Ok(Choice::Reply(format!(
-                "你好，我是 {}。",
-                c.persona
-                    .as_ref()
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("Aster")
-            )));
+            return Ok(Choice::Reply(format!("你好，我是 {}。", view.subject_name)));
         }
         if asking {
             return Ok(Choice::Reply("这件事我还没有记下来。".into()));

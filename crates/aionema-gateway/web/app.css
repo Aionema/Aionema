@@ -245,6 +245,40 @@ select {
   display: flex;
   justify-content: space-between;
 }
+#setup-view,
+#setup-form {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+#setup-view :is(input, button) {
+  min-height: 44px;
+}
+#setup-name {
+  font-size: 16px;
+  width: 100%;
+}
+#setup-name[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.setup-hint,
+.setup-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.setup-hint {
+  margin-top: -6px;
+  font-variant-numeric: tabular-nums;
+}
+.setup-actions {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+#setup-notice:empty {
+  display: none;
+}
 .workspace {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
@@ -319,6 +353,7 @@ select {
 .online-dot {
   width: 8px;
   height: 8px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: var(--online);
 }
@@ -451,6 +486,19 @@ select {
 }
 .empty .star {
   font-size: 36px;
+}
+.timeline .empty {
+  height: auto;
+  min-height: 100%;
+}
+.timeline .empty,
+.timeline .meta,
+#message,
+#life-name,
+#models-life,
+#model-life,
+#room-life {
+  overflow-wrap: anywhere;
 }
 .empty h2,
 .context h2,

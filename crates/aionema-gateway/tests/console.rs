@@ -42,6 +42,7 @@ impl Host {
             .env("AIONEMA_GATEWAY_TOKEN", BRIDGE)
             // These fixtures exercise platform protocols against local simulators.
             .env("AIONEMA_LOCAL_SIMULATION", "1")
+            .env("AIONEMA_LIFE_NAME", "Iris")
             .envs(envs.iter().map(|(k, v)| (*k, v)))
             .stdout(Stdio::piped())
             .spawn()
@@ -138,6 +139,101 @@ impl Host {
             .unwrap()
             .clone()
     }
+}
+
+#[test]
+fn first_run_owner_creates_one_life_and_restart_preserves_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::with_env(dir.path(), &[("AIONEMA_LIFE_NAME", String::new())]);
+    let path = "/api/setup/life";
+    let pending = host.info();
+    assert_eq!(pending["setup_required"], true);
+    assert_eq!(pending["operator"]["owner"], true);
+    assert!(pending.get("life").is_none());
+    assert_eq!(host.get("/api/personality").status(), 409);
+    assert_eq!(
+        host.client
+            .post(format!("{}/gateway/messages", host.url))
+            .bearer_auth(BRIDGE)
+            .json(&json!({}))
+            .send()
+            .unwrap()
+            .status(),
+        409
+    );
+    let issued = Command::new(env!("CARGO_BIN_EXE_aionema"))
+        .args(["admin", "add", "reviewer"])
+        .env("AIONEMA_DATA", dir.path())
+        .output()
+        .unwrap();
+    assert!(issued.status.success());
+    let line = String::from_utf8(issued.stdout).unwrap();
+    let cookie = host.login(line.split_whitespace().last().unwrap());
+    assert_eq!(
+        host.client
+            .post(format!("{}{path}", host.url))
+            .header("cookie", cookie)
+            .header("x-aionema-request", "console")
+            .json(&json!({"name":"Other"}))
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+    for bad in ["  ", "line\nbreak", "control\u{7f}", &"月".repeat(65)] {
+        assert_eq!(host.post(path, json!({"name":bad})).status(), 400);
+    }
+    assert!(!dir.path().join("life.db").exists());
+    let name = std::thread::scope(|s| {
+        let first = s.spawn(|| {
+            host.post(path, json!({"name":"  月白 Lyra  "}))
+                .status()
+                .as_u16()
+        });
+        let second = host
+            .post(path, json!({"name":"  织星  "}))
+            .status()
+            .as_u16();
+        match (first.join().unwrap(), second) {
+            (204, 409) => "月白 Lyra",
+            (409, 204) => "织星",
+            pair => panic!("unexpected setup results {pair:?}"),
+        }
+    });
+    let started = host.info();
+    assert_eq!(started["name"], name);
+    let room = started["rooms"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        host.send(room, "hello", "你好", None)["decision"]["reply"],
+        format!("你好，我是 {name}。")
+    );
+    let life = started["life"].clone();
+    assert!(life.is_string());
+    drop(host);
+    let restarted = Host::start(dir.path());
+    assert_eq!(restarted.info()["life"], life);
+    assert_eq!(restarted.info()["name"], name);
+    assert_eq!(
+        restarted.post(path, json!({"name":"Replacement"})).status(),
+        409
+    );
+}
+
+#[test]
+fn first_run_deployment_name_is_part_of_the_external_chat_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::with_env(dir.path(), &[("AIONEMA_LIFE_NAME", "  黎明 Dawn  ".into())]);
+    let state = host.info();
+    assert_eq!(state["name"], "黎明 Dawn");
+    let room = state["rooms"][0]["id"].as_str().unwrap();
+    let service = bindings::Endpoint::scripted("planner", vec![], vec![]);
+    service.install(&host, "planner");
+    bindings::activate_initial(&host, room, "planner");
+    host.send(room, "hello", "Hello", None);
+    assert_eq!(
+        service.last_chat_context()["chat"]["subject_name"],
+        "黎明 Dawn"
+    );
 }
 
 #[test]
