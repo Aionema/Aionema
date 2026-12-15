@@ -57,6 +57,13 @@ struct ToolDetail {
 }
 
 #[derive(Serialize)]
+struct PluginHistory {
+    plugin: String,
+    messages: u8,
+    replies: u8,
+}
+
+#[derive(Serialize)]
 struct PluginModel {
     plugin: String,
     model: Option<String>,
@@ -80,6 +87,8 @@ struct Record<'a> {
     tool: Option<ToolDetail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plugin_model: Option<PluginModel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_history: Option<PluginHistory>,
     #[serde(skip_serializing_if = "Option::is_none")]
     filters: Option<aionema_runtime::store::plugins::FilterReport>,
     #[serde(skip)]
@@ -147,6 +156,18 @@ impl Record<'_> {
                     ToolStatus::Budget => "budget",
                     _ => "unavailable",
                 }
+            }
+            Stage::PluginHistory {
+                plugin,
+                messages,
+                replies,
+            } => {
+                self.plugin_history = Some(PluginHistory {
+                    plugin: plugin.clone(),
+                    messages: *messages,
+                    replies: *replies,
+                });
+                "planning"
             }
             Stage::PluginGeneration {
                 plugin,
@@ -376,6 +397,7 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             tokens: None,
             tool: None,
             plugin_model: None,
+            plugin_history: None,
             filters: None,
             request_at: None,
             outcome_at: row.at,

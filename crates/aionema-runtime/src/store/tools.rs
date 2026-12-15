@@ -61,16 +61,11 @@ impl Snapshot {
         else {
             return;
         };
-        let add = |list: &mut Vec<String>| {
-            for source in &tool.sources {
-                if !list.contains(source) {
-                    list.push(source.clone());
-                }
-            }
-        };
-        add(&mut row.evidence);
+        plugins::append_sources(&mut row.evidence, &tool.sources, &tool.history);
+        plugins::append_answers(&mut row.reply_evidence, &tool.history);
         if let Some(queued) = self.subject.outbox.get_mut(id) {
-            add(&mut queued.evidence);
+            plugins::append_sources(&mut queued.evidence, &tool.sources, &tool.history);
+            queued.plugin_history = tool.history;
             queued.plugin_id = Some(tool.plugin);
             queued.plugin_sources = tool.sources;
         }
@@ -206,9 +201,11 @@ impl Ledger {
                         return Ok((None, true));
                     }
                 };
-                if !evidence.sources.iter().all(|source| {
-                    plugins::tool_source(&state.subject, scope, source, &evidence.plugin)
-                }) {
+                if !plugins::history_valid(&state.subject, scope, &evidence.history)
+                    || !evidence.sources.iter().all(|source| {
+                        plugins::tool_source(&state.subject, scope, source, &evidence.plugin)
+                    })
+                {
                     state.stop_tool(id, at, ToolStatus::Stale);
                     return Ok((None, true));
                 }

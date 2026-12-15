@@ -82,6 +82,7 @@ impl Model for Planner {
             plugin: tool.plugin.clone(),
             name: tool.name.clone(),
             sources: vec![],
+            history: vec![],
         })
     }
 

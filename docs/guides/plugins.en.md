@@ -63,6 +63,31 @@ Open **插件 → 已安装 → 查看详情 → 调试组件** (Installed → D
 
 In chat, use `/plugin-id:command arguments`. A unique enabled command also accepts `/starlight Mira` or `/birthday`. Use the qualified form for duplicate names and for commands named `source` or `knowledge`, which the host reserves. Explicit commands go directly to their handler and bypass ordinary chat hooks. Tools and events without an explicit subscription run in the debugger. For live platforms, bind an external model to the life and grant the originating conversation permission to send. [Platform setup](platforms.en.md)
 
+<a id="plugin-history"></a>
+
+## Catch up on a conversation
+
+The group agreed to visit North Ridge on Saturday. Did anyone settle on a meeting place? Enable the [Catch up example](../../sdk/python/examples/catchup/plugin.py) and send `/catchup`. It reads up to twelve recent lines in this chat and asks the [assigned model](#model-service) to distinguish decisions from suggestions in two sentences. Without a model or visible history, it stays silent.
+
+Start at the root of the `alpha.25` source tree with a mock exchange and response.
+
+```sh
+cd sdk/python
+python3 -m aionema_plugin run examples/catchup --history '[{"role":"user","text":"North Ridge this Saturday."},{"role":"assistant","text":"Meet by the bridge at seven?"}]' --model-response "Saturday at North Ridge is confirmed. The time and meeting point are open."
+python3 -m aionema_plugin pack examples/catchup -o catchup.aionema-plugin
+```
+
+Import and enable `demo.catchup`. Open **Test a component**. In **Sample chat**, switch between member and Life roles, add, edit or remove messages and enter a mock model response. Select **Run once**. The debugger uses only these samples. Send the command in **Chat** for a real generation, which may incur provider charges.
+
+| [Manifest permission](../../sdk/python/examples/catchup/manifest.json) | Command service |
+| --- | --- |
+| `message.get_recent` | Call `ctx.message.get_recent(limit=20, hours=24, include_replies=True)` once per command. The immutable tuple is ordered oldest first. Entries carry `role`, `text` and `at_ms` (local record time in Unix milliseconds). |
+| `message.build_readable` | `ctx.message.build_readable(rows)` formats the supplied lines locally. Also declare the read permission. |
+
+- **Scope.** Only the triggering source and topic, before the command. Request 1–100 lines. The host returns up to 32 texts from the past 24 hours, totaling up to 16 KiB. Only ordinary messages and delivered replies qualify. Disabled and receive-only inputs, imported archives, commands, confidential, recalled and superseded messages and answers with invalid sources are excluded. The service omits account IDs and attachments. Message text may contain personal information.
+- **Changes to sources.** **Reply log** shows the number of lines read and the number of Life replies. The host tracks dependencies of command results and retained plugin data. Recall invalidates dependent queued replies and storage. With generation permission, the plugin can send the selected texts to the assigned provider. [Check recall and erasure](research.en.md#plugin-history)
+- **MaiBot v2.** Supported [message methods](https://docs.maibot.chat/develop/plugin/api-reference) include `await self.ctx.message.get_recent(chat_id, limit=20)` and `await self.ctx.message.build_readable(rows)`. Pass the current `chat_id` supplied to the command. Use `filter_mai=True` to omit the Life’s replies. Entries include `processed_plain_text`, a timestamp and an invocation-local ID. Formatting uses the supplied list with role labels in place of real names. Global queries and arbitrary time ranges are unavailable.
+
 <a id="model-service"></a>
 
 ## Write a field note with a command
@@ -77,7 +102,7 @@ python3 -m aionema_plugin run examples/fieldnote --text "Two swifts, river" --mo
 python3 -m aionema_plugin pack examples/fieldnote -o fieldnote.aionema-plugin
 ```
 
-Import the package and enable `demo.fieldnote`. Enter just the observation in **Test a component** to see a fixed response. For a live answer, [assign a planner](providers.en.md#switch-model) under **Model services** and send the full command in **Chat**. This example stays silent with an empty observation or no bound model. Live commands can incur provider charges. The console debugger and SDK `run` use a mock model.
+Import the package and enable `demo.fieldnote`. In **Test a component**, enter the observation and a mock response to preview the result. For a live answer, [assign a planner](providers.en.md#switch-model) under **Model services** and send the full command in **Chat**. This example stays silent with an empty observation or no bound model. Live commands can incur provider charges. The console debugger and SDK `run` use a mock model.
 
 | [Manifest permission](../../sdk/python/examples/fieldnote/manifest.json) | Use in a command |
 | --- | --- |
@@ -187,6 +212,7 @@ Each invocation runs independently. The tool returns 3 because you supplied it t
 
 | Capability | Usage and limits |
 | --- | --- |
+| `message.get_recent` · `message.build_readable` | [Read a bounded window of this chat and format the lines locally](#plugin-history). |
 | `llm.get_available_models` · `llm.generate` | [Use the assigned model in a command](#model-service). Each method requires its own permission. |
 | `planner_tool` | Allow native tools with `parameters` to return a read-only result to the planner. This result needs no `reply` permission. |
 | `reply` | Return a text candidate from a command, manual tool or event. Input and output each allow up to 4096 UTF-8 bytes. |

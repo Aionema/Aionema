@@ -1419,6 +1419,29 @@ dialog::backdrop {
   color: var(--action);
   font-weight: 600;
 }
+#plugin-debug .plugin-history {
+  container-type: inline-size;
+}
+.plugin-history-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 24%) minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  margin-block: 8px;
+}
+.plugin-history-row :is(select, textarea) {
+  min-width: 0;
+  width: 100%;
+}
+@container (max-width: 420px) {
+  .plugin-history-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .plugin-history-row textarea {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
 #plugin-debug .plugin-candidates fieldset {
   max-height: none;
   overflow: visible;

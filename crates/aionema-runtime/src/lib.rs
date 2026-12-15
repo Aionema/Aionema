@@ -60,6 +60,9 @@ struct Queued {
     /// Ordered storage dependencies followed by the invoking command.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     plugin_sources: Vec<String>,
+    /// Original direction matters when a historical answer loses its sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    plugin_history: Vec<LineRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +229,11 @@ impl Subject {
             commitment_slot: None,
             topic: None,
             disabled_learning,
+            receive_only: stage == Stage::Observed
+                && self.event(id).is_some_and(|e| {
+                    matches!(e.kind, EventKind::Message { .. })
+                        && self.grant(&e.scope).is_none_or(|g| !g.can_send)
+                }),
             participation_revision: 0,
             initiative_revision: 0,
             follow_up_seconds: None,
@@ -729,6 +737,7 @@ impl Subject {
                     personality_version: self.personality_version(&context.question.scope),
                     personality_sources,
                     plugin_sources: Vec::new(),
+                    plugin_history: Vec::new(),
                     plugin_id: None,
                     hook_generation: None,
                     visual_basis: None,
@@ -842,7 +851,11 @@ impl Subject {
                 .expected_evidence
                 .as_deref()
                 .unwrap_or(&queued.evidence)
-            || decision.is_some_and(|row| row.reply_evidence != context.reply_evidence())
+            || decision.is_some_and(|row| {
+                let mut expected = context.reply_evidence();
+                store::plugins::append_answers(&mut expected, &queued.plugin_history);
+                row.reply_evidence != expected
+            })
             || queued.expected_topic.as_ref()
                 != context.chat.as_ref().and_then(|c| c.topic.as_ref())
             || context

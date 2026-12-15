@@ -93,6 +93,7 @@ write_bytes write_text read_bytes read_text unlink touch mkdir rmdir rename open
 """.split())
 CONTEXT = {"config": {"get", "get_all"}, "send": {"text"},
            "llm": {"generate", "get_available_models"},
+           "message": {"get_recent", "build_readable"},
            "logger": {"debug", "info", "warning", "warn", "error", "exception", "critical"},
            "storage": {"get", "items", "keys", "values", "pop", "clear", "setdefault", "update"}}
 # Only declared third-party imports use the per-version wheel directory.
@@ -280,9 +281,14 @@ class Plan:
         require(1 <= len(self.components) <= 16)
         require(len(self.fields) <= 16)
         self.settings({})
-        if any(cap.startswith("llm.") for cap in self.capabilities):
+        if any(cap.startswith(("llm.", "message.")) for cap in self.capabilities):
             require(any(kind == "command" for kind, _ in self.components))
-            self.check_model_context()
+            self.check_command_services()
+        if "message.build_readable" in self.capabilities:
+            require("message.get_recent" in self.capabilities)
+        if "message.get_recent" in self.capabilities:
+            self.notes.add("One history read per command, current chat only. Up to 32 texts in 24 hours, no account IDs.")
+        if any(cap.startswith("llm.") for cap in self.capabilities):
             self.notes.add("Commands share the assigned model. At most one text generation per invocation.")
         self.notes.add("Static interface check only. Trusted local code, one invocation, one text candidate at most.")
         if any(kind in ("tool", "event") for kind, _ in self.components):
@@ -386,17 +392,26 @@ class Plan:
                     require(chain[1] in CONTEXT)
                     if len(chain) >= 3:
                         require(chain[2] in CONTEXT[chain[1]])
-                        if chain[1] == "llm":
-                            self.capabilities.add("llm." + chain[2])
+                        if chain[1] in ("llm", "message"):
+                            self.capabilities.add(chain[1] + "." + chain[2])
                     if chain[1] in {"logger", "storage", "send"}:
                         self.capabilities.add({"logger": "log", "storage": "storage", "send": "reply"}[chain[1]])
                 if chain and aliases.get(chain[0], "").endswith(".logger"):
                     self.capabilities.add("log")
             if isinstance(node, ast.Call):
-                if attributes(node.func)[-2:] == ["llm", "generate"]:
+                operation = attributes(node.func)[-2:]
+                if len(operation) == 2 and operation[0] in ("llm", "message") and operation[1] in CONTEXT[operation[0]]:
+                    self.capabilities.add(".".join(operation))
+                if operation == ["message", "get_recent"]:
+                    require(len(node.args) <= 2 and {a.arg for a in node.keywords}
+                            <= {"chat_id", "limit", "hours", "limit_mode", "filter_mai"})
+                if operation == ["message", "build_readable"]:
+                    require(len(node.args) <= 1 and {a.arg for a in node.keywords}
+                            <= {"messages", "timestamp_mode", "truncate", "replace_bot_name"})
+                if operation == ["llm", "generate"]:
                     require(len(node.args) <= 4 and {a.arg for a in node.keywords}
                             <= {"prompt", "model", "temperature", "max_tokens"})
-                if attributes(node.func)[-2:] == ["llm", "get_available_models"]:
+                if operation == ["llm", "get_available_models"]:
                     require(not node.args and not node.keywords)
                 if attributes(node.func)[-2:] == ["send", "text"]:
                     keywords = {arg.arg for arg in node.keywords}
@@ -630,8 +645,8 @@ class Plan:
             self.capabilities.add("reply")
         self.components[kind, name] = (method.name, pattern, component)
 
-    def check_model_context(self):
-        """Reject identifiable model access outside the command handler."""
+    def check_command_services(self):
+        """Reject identifiable service access outside a command handler."""
         methods = {fn.name: fn for fn in functions(self.plugin.body)}
         pending = [methods.get(name) for name in ("on_load", "on_unload", "__init__")]
         pending.extend(methods[name] for (kind, _), (name, _, _) in self.components.items()
@@ -644,7 +659,7 @@ class Plan:
             seen.add(fn)
             for node in (n for line in fn.body for n in ast.walk(line)):
                 if isinstance(node, ast.Attribute):
-                    require(attributes(node)[-2:] != ["ctx", "llm"])
+                    require(attributes(node)[-2:] not in (["ctx", "llm"], ["ctx", "message"]))
                 elif isinstance(node, ast.Call):
                     chain = attributes(node.func)
                     if chain[:1] == ["self"] and len(chain) == 2:
@@ -1147,11 +1162,13 @@ def parse(plan, raw):
     request = decode(raw)
     fields = {"protocol", "request_id", "action", "kind", "name", "text", "config", "storage"}
     kind = request["kind"]
-    if kind == "command" and any(cap.startswith("llm.") for cap in plan.capabilities):
+    if kind == "command" and any(cap.startswith(("llm.", "message.")) for cap in plan.capabilities):
         fields.add("services")
         services = request["services"]
         require(type(services) is dict and ("models" in services) == ("llm.get_available_models" in plan.capabilities))
         require("llm.generate" in plan.capabilities or not services["generate"])
+        require(services.get("recent", False) == ("message.get_recent" in plan.capabilities))
+        require(services.get("readable", False) == ("message.build_readable" in plan.capabilities))
     if kind in EVENT_ARGS:
         fields.add("event")
         event = request["event"]
@@ -1183,13 +1200,16 @@ def parse(plan, raw):
     return request
 
 
-def model_client(request, pipe):
+def command_services(request, pipe):
     # Load the host's bundled SDK by absolute path before running plugin code.
     spec = importlib.util.spec_from_file_location("aionema_plugin", Path.cwd() / "aionema_plugin.py")
     sdk = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = sdk
     spec.loader.exec_module(sdk)
-    client = sdk.LLM(request["services"], sdk._exchange(pipe, request["request_id"]))
+    exchange = sdk._exchange(pipe, request["request_id"])
+    config = request["services"]
+    client = sdk.LLM(config, exchange)
+    history = sdk.Messages(exchange, config.get("readable", False))
 
     async def get_available_models():
         return client.get_available_models()
@@ -1197,12 +1217,46 @@ def model_client(request, pipe):
     async def generate(prompt, model="", temperature=None, max_tokens=None):
         return client.generate(prompt, model, temperature, max_tokens)
 
-    return SimpleNamespace(get_available_models=get_available_models, generate=generate)
+    async def get_recent(chat_id, limit=20, *, hours=24, limit_mode="latest", filter_mai=False):
+        require(chat_id == STREAM and limit_mode == "latest" and type(filter_mai) is bool)
+        rows = history.get_recent(limit, hours=hours, include_replies=not filter_mai)
+        return [dict(message_id=f"local-{i}", session_id=STREAM, platform="local",
+                     timestamp=str(row.at_ms / 1000), processed_plain_text=row.text,
+                     role=row.role, message_info={}, raw_message=[{"type": "text", "data": row.text}])
+                for i, row in enumerate(rows)]
+
+    async def build_readable(messages, *, replace_bot_name=True, timestamp_mode="relative", truncate=False):
+        import time
+        require(config.get("readable") and type(messages) is list and len(messages) <= 32
+                and type(replace_bot_name) is bool and type(truncate) is bool
+                and timestamp_mode in (None, "relative", "normal"))
+        lines = []
+        for message in messages:
+            require(message["session_id"] == STREAM and message["role"] in ("assistant", "user"))
+            role = "Bot" if replace_bot_name and message["role"] == "assistant" else message["role"]
+            body = text(message["processed_plain_text"], 16384)
+            if truncate and len(body) > 200:
+                body = body[:200] + "…"
+            stamp = float(message["timestamp"])
+            prefix = ""
+            if timestamp_mode == "relative":
+                prefix = f"[{max(0, int(time.time()-stamp))}s ago] "
+            elif timestamp_mode == "normal":
+                prefix = time.strftime("[%Y-%m-%d %H:%M:%S] ", time.localtime(stamp))
+            lines.append(f"{prefix}{role}: {body}")
+        return "\n".join(lines)
+
+    services = {}
+    if "models" in config or config.get("generate"):
+        services["llm"] = SimpleNamespace(get_available_models=get_available_models, generate=generate)
+    if config.get("recent"):
+        services["message"] = SimpleNamespace(get_recent=get_recent, build_readable=build_readable)
+    return services
 
 
 async def invoke(plan, request, pipe):
     kind, name = request["kind"], request["name"]
-    models = model_client(request, pipe) if "services" in request else None
+    services = command_services(request, pipe) if "services" in request else {}
     logger = Logger(hook=kind in HOOK_ARGS)
     facade(logger)
     loader = Loader(plan.sources)
@@ -1239,8 +1293,7 @@ async def invoke(plan, request, pipe):
     kwargs = arguments(fn, *tags[0], request)
     await call(plugin.on_load)
     try:
-        if models is not None:
-            ctx.llm = models
+        vars(ctx).update(services)
         send.active = kind not in HOOK_ARGS and kind not in EVENT_ARGS
         timeout = options.get("timeout_ms", 0) if kind in HOOK_ARGS or kind in EVENT_ARGS else 0
         require(type(timeout) is int and timeout >= 0)
@@ -1255,8 +1308,8 @@ async def invoke(plan, request, pipe):
             value = await call(fn, **kwargs)
     finally:
         send.active = False
-        if models is not None:
-            del ctx.llm
+        for service in services:
+            vars(ctx).pop(service, None)
         await call(plugin.on_unload)
     require(not send.rejected and (not logger.lines or "log" in plan.capabilities))
     outcome = dict(protocol=1, request_id=request["request_id"],

@@ -13,6 +13,7 @@ mod runner;
 
 use super::*;
 use aionema_runtime::store::plugins as commands;
+use runner::{Service, ServiceResult};
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -208,12 +209,23 @@ async fn manage(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HistorySample {
+    role: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Invoke {
     key: String,
     version_token: String,
     kind: String,
     name: String,
     text: String,
+    #[serde(default)]
+    history: Option<Vec<HistorySample>>,
+    #[serde(default)]
+    model_response: Option<String>,
 }
 
 async fn invoke(
@@ -276,15 +288,65 @@ async fn invoke(
         } else {
             vec![]
         };
-        // A preview never connects to a provider, even with a live binding.
-        let mut simulate = |_| Ok("Simulated model response".to_string());
+        // Preview services only see the operator's fixtures, never the active
+        // transcript, the persistent plugin store or a provider connection.
+        let permitted = |cap| data.kind == "command" && install.package().manifest.allows(cap);
+        if data.history.as_ref().is_some_and(|rows| {
+            !permitted("message.get_recent")
+                || rows.len() > 32
+                || rows.iter().any(|r| {
+                    !matches!(r.role.as_str(), "user" | "assistant") || r.text.trim().is_empty()
+                })
+                || rows.iter().map(|r| r.text.len()).sum::<usize>() > 16384
+        }) {
+            return Err(HostError::Bad(
+                "请填写最多 32 条 user 或 assistant 示例消息，合计不超过 16 KiB。",
+            ));
+        }
+        if data.model_response.as_ref().is_some_and(|text| {
+            !permitted("llm.generate") || text.trim().is_empty() || text.len() > 16384
+        }) {
+            return Err(HostError::Bad("请填写非空的模拟模型回答，最多 16 KiB。"));
+        }
+        let mut simulate = |request| match request {
+            Service::Generate(_) => Ok(ServiceResult::Text(
+                data.model_response
+                    .clone()
+                    .unwrap_or_else(|| "Simulated model response".to_string()),
+            )),
+            Service::Recent(query) => {
+                let samples = data.history.as_deref().unwrap_or_default();
+                let now = config::now();
+                let mut messages: Vec<_> = samples
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .filter(|(i, r)| {
+                        (*i as f64) * 60.0 <= query.hours * 3600.0
+                            && (query.include_replies || r.role == "user")
+                    })
+                    .take(query.limit)
+                    .map(|(i, r)| commands::Message {
+                        role: if r.role == "user" {
+                            "user"
+                        } else {
+                            "assistant"
+                        },
+                        at_ms: now - i as i64 * 60_000,
+                        text: r.text.clone(),
+                    })
+                    .collect();
+                messages.reverse();
+                Ok(ServiceResult::History(messages))
+            }
+        };
         let out = app.plugins.execute(
             &install,
             &storage,
             runner::Invocation {
                 services: (data.kind == "command").then_some(runner::Services {
                     model: Some("simulated"),
-                    generate: &mut simulate,
+                    call: &mut simulate,
                 }),
                 candidates: candidates.as_deref(),
                 kind: &data.kind,
@@ -316,8 +378,8 @@ async fn invoke(
     .await
 }
 
-/// A command is addressed to one exact plugin. No read API accepts the
-/// event object, the caller's credentials or the rest of the conversation.
+/// Only the addressed plugin can request a bounded text window. The host
+/// selects the chat from the consumed command, never from a worker argument.
 pub(super) fn plan(
     app: &App,
     db: &mut Ledger,
@@ -372,7 +434,18 @@ pub(super) fn plan(
     };
     let text = claim.text.clone();
     let storage = claim.storage.clone();
-    let mut generate = |params| {
+    let mut dispatch = |request| {
+        let params = match request {
+            Service::Recent(query) => {
+                return app.settings()?.with_plugin_host(|c| {
+                    check(c)?;
+                    Ok(ServiceResult::History(
+                        db.recent_for_plugin(&mut claim, query, &WallClock)?,
+                    ))
+                });
+            }
+            Service::Generate(params) => params,
+        };
         let target = pin.as_ref().ok_or(StoreError::Stale)?;
         let model = app.settings()?.with_plugin_host(|c| {
             check(c)?;
@@ -383,7 +456,9 @@ pub(super) fn plan(
                 .and_then(|mut s| s.with_plugin_host(check))
                 .is_ok()
         };
-        Ok(db.generate_for_plugin(&mut claim, target, model, params, &WallClock, current)?)
+        Ok(ServiceResult::Text(db.generate_for_plugin(
+            &mut claim, target, model, params, &WallClock, current,
+        )?))
     };
     let result = app.plugins.execute(
         &item,
@@ -391,7 +466,7 @@ pub(super) fn plan(
         runner::Invocation {
             services: Some(runner::Services {
                 model: pin.as_ref().map(|p| p.model.as_str()),
-                generate: &mut generate,
+                call: &mut dispatch,
             }),
             candidates: None,
             kind: "command",

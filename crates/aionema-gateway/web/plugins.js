@@ -217,6 +217,8 @@
     "config.get": uiText("读取插件配置", "Read plugin settings"),
     "send.text": uiText("发送文本", "Send text"),
     "llm.get_available_models": uiText("读取已绑定的模型名称", "Read the assigned model ID"),
+    "message.get_recent": uiText("读取触发命令的会话近期文字", "Read recent text in the triggering chat"),
+    "message.build_readable": uiText("将已读取的文字排成对话", "Format the retrieved text as a dialogue"),
     "llm.generate": uiText("用已绑定的模型生成文本", "Generate text with the assigned model"),
   };
   const bytes = (text) => new TextEncoder().encode(text).length;
@@ -1264,11 +1266,88 @@
       rows,
     );
   }
+  function historyEditor(clearPreview) {
+    const container = el("div", undefined, "plugin-history");
+    const list = el("div");
+    const heading = el("div", undefined, "rowhead");
+    const label = el("strong");
+    const entries = [];
+    function sync() {
+      label.textContent = uiText("模拟对话", "Sample chat") + " · " + entries.length + "/32";
+      add.disabled = entries.length >= 32;
+      for (const [i, row] of entries.entries()) {
+        row.role.setAttribute("aria-label", uiText("说话者 ", "Speaker ") + (i + 1));
+        row.text.setAttribute("aria-label", uiText("消息 ", "Message ") + (i + 1));
+        row.remove.setAttribute("aria-label", uiText("移除消息 ", "Remove message ") + (i + 1));
+      }
+    }
+    function append(role, value) {
+      const row = el("div", undefined, "plugin-history-row");
+      const source = el("select");
+      source.append(new Option(uiText("成员", "Member"), "user"), new Option(uiText("主体", "Life"), "assistant"));
+      source.value = role;
+      const note = el("textarea");
+      note.autocomplete = "off";
+      note.value = value;
+      note.rows = 2;
+      note.required = true;
+      const remove = button(uiText("移除", "Remove"), () => {
+        const pos = entries.findIndex((entry) => entry.text === note);
+        if (pos < 0) return;
+        entries.splice(pos, 1);
+        row.remove();
+        clearPreview();
+        sync();
+        (entries[pos]?.text ?? add).focus();
+      }, "quiet");
+      entries.push({ text: note, role: source, remove });
+      row.append(source, note, remove);
+      row.oninput = clearPreview;
+      list.append(row);
+      sync();
+      return note;
+    }
+    const add = button(uiText("添加消息", "Add message"), () => {
+      if (entries.length >= 32) return;
+      clearPreview();
+      append("user", "").focus();
+    });
+    heading.append(label, add);
+    container.append(heading, list);
+    append("user", uiText("周六去北坡看星星吗？", "Stargazing on North Ridge this Saturday?"));
+    append("assistant", uiText("七点在桥边集合怎么样？", "How about meeting by the bridge at seven?"));
+    return {
+      container,
+      read() {
+        let total = 0;
+        for (const { text } of entries) {
+          total += bytes(text.value);
+          if (!text.value.trim() || total > 16384) {
+            text.focus();
+            text.setCustomValidity(!text.value.trim()
+              ? uiText("填写消息或移除这一行。", "Fill in this message or remove it.")
+              : uiText("消息合计最多 16 KiB。", "Keep all messages within 16 KiB."));
+            text.reportValidity();
+            text.setCustomValidity("");
+            return null;
+          }
+        }
+        return entries.map((entry) => ({ role: entry.role.value, text: entry.text.value }));
+      },
+    };
+  }
   function debug(d) {
     const box = el("details");
     box.id = "plugin-debug";
     const fields = el("div", undefined, "fields");
-    let editor;
+    let editor, history;
+    const historyPanel = el("div");
+    const answerLabel = el("label", uiText("模拟模型回答", "Mock model response"));
+    const answer = el("textarea");
+    answer.id = "plugin-model-sample";
+    answer.autocomplete = "off";
+    answer.rows = 2;
+    answerLabel.htmlFor = answer.id;
     const candidates = el("div");
     const select = el("select"),
       text = el("textarea"),
@@ -1295,6 +1374,19 @@
           const values = editor.read();
           if (!values) return;
           input = JSON.stringify(values);
+        }
+        const services = {};
+        if (history) {
+          services.history = history.read();
+          if (!services.history) return;
+        }
+        if (!answer.hidden) {
+          if (!answer.value.trim() || bytes(answer.value) > 16384) {
+            answer.focus();
+            output.textContent = uiText("请填写非空的模拟模型回答，最多 16 KiB。", "Enter a mock response of up to 16 KiB.");
+            return;
+          }
+          services.model_response = answer.value;
         }
         const maxBytes = editor ? 65536 :
           isHook(component.kind) || component.kind === "message_observed" ? 16384 : 4096;
@@ -1332,6 +1424,7 @@
               kind: component.kind,
               name: component.name,
               text: input,
+              ...services,
             },
             controller.signal,
           );
@@ -1360,12 +1453,20 @@
       inputLabel = el("label");
     componentLabel.htmlFor = select.id;
     text.oninput = erase;
+    answer.oninput = erase;
     delivery.onchange = erase;
     select.onchange = () => {
       erase();
       const component = d.item.components[select.selectedIndex];
       const { kind } = component;
       const plannerTool = isPlannerTool(d.item, component);
+      history = kind === "command" && d.item.capabilities.includes("message.get_recent") ? historyEditor(erase) : null;
+      historyPanel.hidden = !history;
+      historyPanel.replaceChildren(...(history ? [history.container] : []));
+      answerLabel.hidden = answer.hidden = kind !== "command" || !d.item.capabilities.includes("llm.generate");
+      answer.value = history
+        ? uiText("大家在商量周六去北坡看星星，集合时间和地点还没定。", "Saturday stargazing on North Ridge is under discussion. The meeting time and place are open.")
+        : uiText("模拟模型回答", "Simulated model response");
       const receipt = kind === "delivery_recorded";
       delivery.hidden = !receipt;
       editor = isCandidateFilter(kind) ? candidateEditor(kind === "filter_learning", erase) : null;
@@ -1386,6 +1487,8 @@
         : trigger(kind)?.input ?? uiText("模拟输入", "Simulated input");
       hint.textContent = editor
         ? uiText("修改样例后试运行，查看每一项是否保留。调试不会改动目录。", "Edit the examples to see which items the filter keeps. The catalog stays unchanged.")
+        : history
+        ? uiText("按时间顺序填写示例。试运行只使用下方输入，不会读取真实聊天或调用模型服务。", "Add sample messages in order. This test uses only these inputs, with no live chat or model access.")
         : kind === "command" && d.item.capabilities.includes("llm.generate")
         ? uiText(
             "试运行使用模拟模型和临时空存储，不会向模型服务商发送请求。",
@@ -1415,7 +1518,7 @@
     box.ontoggle = () => {
       if (!box.open) select.onchange();
     };
-    fields.append(hint, componentLabel, select, inputLabel, text, delivery, candidates, run, output);
+    fields.append(hint, componentLabel, select, historyPanel, inputLabel, text, delivery, candidates, answerLabel, answer, run, output);
     box.append(el("summary", uiText("调试组件", "Test a component")), fields);
     d.stopDebug = erase;
     return box;
@@ -1517,6 +1620,11 @@
       el("p", item.description || uiText("暂无说明", "No description")),
       metadata(item),
     );
+    if (item.capabilities.includes("message.get_recent"))
+      body.append(el("p", uiText(
+        "每条命令可读取当前会话过去 24 小时内最多 32 条文字，包括已送达的回复。插件不会收到账号标识或附件。",
+        "Each command can read up to 32 texts from the last 24 hours in this chat, including delivered replies. Account IDs and attachments are omitted.",
+      ), "small"));
     if (item.capabilities.includes("llm.generate"))
       body.append(el("p", uiText(
         "每条插件命令最多调用一次当前人格的规划模型。请求计入模型用量，可能产生费用。",

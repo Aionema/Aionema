@@ -18,6 +18,7 @@ OBSERVER = ROOT / "examples" / "observer"
 UNITS = ROOT / "examples" / "units"
 FILTERS = ROOT / "examples" / "filters"
 COMPASS = ROOT / "examples" / "compass"
+CATCHUP = ROOT / "examples" / "catchup"
 FIELDNOTE = ROOT / "examples" / "fieldnote"
 
 
@@ -35,7 +36,7 @@ class PluginTests(unittest.TestCase):
         self.assertRegex(__release__, r"^0\.\d+\.\d+-alpha\.\d+$")
         self.assertEqual(self.cli("--version").decode().strip(), __release__)
         self.assertEqual(__version__, __release__.replace("-alpha.", "a"))
-        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS, COMPASS, FIELDNOTE):
+        for sample in (SAMPLE, HOOKS, OBSERVER, UNITS, FILTERS, COMPASS, CATCHUP, FIELDNOTE):
             self.assertEqual(json.loads((sample / "manifest.json").read_bytes())["version"], __release__)
         with tempfile.TemporaryDirectory() as temp:
             wheel = build_wheel(temp)
@@ -85,6 +86,44 @@ class PluginTests(unittest.TestCase):
             with self.assertRaises(PluginError):
                 plugin.invoke(dict(request, services=bad), host_call=simulate)
         self.assertEqual(len(calls), 1)
+
+    def test_command_history_is_a_single_read_and_keeps_roles(self):
+        plugin = Plugin()
+        history = [dict(role="user", text="Meet by the bridge", at_ms=8)]
+        calls = []
+
+        @plugin.command("brief")
+        def handle(ctx):
+            self.assertFalse(hasattr(ctx, "llm"))
+            for bad in [dict(limit=0), dict(limit=101), dict(hours=36), dict(include_replies=1)]:
+                with self.assertRaises(PluginError):
+                    ctx.message.get_recent(**bad)
+            rows = ctx.message.get_recent(1, hours=2, include_replies=False)
+            with self.assertRaises(PluginError):
+                ctx.message.get_recent()
+            self.assertEqual(rows[0].at_ms, 8)
+            self.assertFalse(hasattr(rows[0], "speaker"))
+            return ctx.message.build_readable(rows)
+
+        def fetch(method, params):
+            calls.append((method, params))
+            return {"messages": history}
+
+        args = dict(protocol=1, request_id="trial", action="invoke", kind="command", name="brief",
+                    text="", config={}, storage={}, services=dict(recent=True, readable=True))
+        self.assertEqual(plugin.invoke(args, host_call=fetch)["text"], "user: Meet by the bridge")
+        self.assertEqual(calls, [("message.get_recent", dict(limit=1, hours=2, include_replies=False))])
+        for bad in [dict(history[0], speaker="unknown"), dict(history[0], role="assistant")]:
+            with self.assertRaises(PluginError):
+                plugin.invoke(args, host_call=lambda *_: {"messages": [bad]})
+
+    def test_catchup_uses_only_the_supplied_chat_and_mock_answer(self):
+        sample = '[{"role":"user","text":"Seven at the bridge?"}]'
+        self.assertEqual(json.loads(self.cli("run", CATCHUP))["text"], "")
+        out = self.cli("run", CATCHUP, "--history", sample, "--model-response", "Seven is a suggestion.")
+        self.assertEqual(json.loads(out)["text"], "Seven is a suggestion.")
+        self.cli("run", CATCHUP, "--history", sample.replace("user", "system"), success=False)
+        self.cli("run", SAMPLE, "--history", sample, success=False)
 
     def test_fieldnote_simulates_without_a_provider(self):
         with tempfile.TemporaryDirectory() as temp:

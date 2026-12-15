@@ -64,6 +64,19 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - Turn learning and recommendations off independently. Check policy at observation and commitment. Invalid quotes, unsupported items and proposals for disabled categories stay out of filter input. Direct definitions still follow local learning settings.
 - Compare retained recall and proposal counts with actual writes and delivery. A hidden sticker cannot be sent from a history reference. Restart to verify the policy persists, then erase the source and verify removal of its dependent entries.
 
+<a id="plugin-history"></a>
+
+## Inspect what a recap can read
+
+Run these local cases at the root of the `alpha.25` source tree. The second requires Python 3.10 or later.
+
+```sh
+cargo test --locked --offline -p aionema-runtime --lib store::plugins::tests
+cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::history
+```
+
+Receive one line while the source is receive-only and another after enabling delivery. Only the second qualifies. Save a derived value, read it with a second command and recall the source. Check that the retained value and pending reply are invalidated. Compare preview, first invocation and redelivery of [Catch up](plugins.en.md#plugin-history). The mock model receives only the current chat’s greeting and its delivered answer. Erasing the greeting removes the derived recap from the timeline.
+
 <a id="model-service"></a>
 
 ## Account for generation from a command

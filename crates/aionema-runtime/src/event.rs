@@ -589,6 +589,12 @@ pub enum Stage {
     ToolStopped(ToolStatus),
     /// One explicitly addressed plugin component was claimed on the local host.
     PluginRequested,
+    /// Only the plugin and the size of its authorized window are logged.
+    PluginHistory {
+        plugin: String,
+        messages: u8,
+        replies: u8,
+    },
     /// The host records provider metadata separately from a command's
     /// text candidate. This record carries no prompt or response text.
     PluginGeneration {
@@ -639,6 +645,9 @@ pub struct Trace {
     /// Categories excluded from automatic learning at the original message observation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_learning: Vec<crate::LearnedKind>,
+    /// A later access grant cannot turn a receive-only message into plugin input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) receive_only: bool,
     /// Generation of the local room consent at observation time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personality_version: Option<i64>,

@@ -123,7 +123,7 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
     for tag in tags:
         _label(tag, "tag", 40)
     stages = (*_HOOKS, *_EVENTS)
-    services = ("llm.generate", "llm.get_available_models")
+    services = ("llm.generate", "llm.get_available_models", "message.get_recent", "message.build_readable")
     allowed = ("reply", "storage", "log", "planner_tool", *stages, *services)
     caps = _list(m["capabilities"], "capabilities", len(allowed))
     _require(all(cap in allowed for cap in caps)
@@ -147,7 +147,9 @@ def _manifest(m: dict) -> dict[tuple[str, str], int]:
         components[kind, name] = order
     _require(components, "declare at least one component")
     _require(not set(caps).intersection(services) or any(kind == "command" for kind, _ in components),
-             "model services require a command")
+             "host services require a command")
+    _require("message.build_readable" not in caps or "message.get_recent" in caps,
+             "message.build_readable requires message.get_recent")
     _require(("planner_tool" in caps) == any("parameters" in entry for entry in m["components"]),
              "declare planner_tool exactly when a tool has parameters")
     _require(set(caps).intersection(stages) == {kind for kind, _ in components if kind in stages},
@@ -263,8 +265,14 @@ with os.fdopen(os.dup(1), 'wb') as pipe, open(os.devnull, 'wb') as sink:
     if len(sys.argv) == 3:
         sys.path.append(sys.argv[2])
     import json
-    sample = json.loads(sys.stdin.buffer.readline())
+    sample, history = json.loads(sys.stdin.buffer.readline())
     def simulate(method, params):
+        if method == "message.get_recent":
+            import time
+            now = int(time.time() * 1000)
+            rows = [dict(row, at_ms=now-i*60000) for i, row in enumerate(reversed(history))
+                    if i*60 <= params["hours"] * 3600 and (params["include_replies"] or row["role"] == "user")]
+            return {"messages": list(reversed(rows[:params["limit"]]))}
         if method != "llm.generate" or params["model"] not in ("", "simulated"):
             raise ValueError("unavailable service")
         return dict(success=True, response=sample, model="simulated", model_name="simulated", reasoning="")
@@ -298,8 +306,16 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
     _require(service or args.model_response is None, "--model-response requires llm.generate")
     sample = "Simulated model response" if args.model_response is None else args.model_response
     _require(_text(sample, 16384, "simulation").strip(), "empty model response")
-    if args.kind == "command" and (service or "llm.get_available_models" in caps):
-        request["services"] = {"generate": service}
+    recent = args.kind == "command" and "message.get_recent" in caps
+    _require(recent or args.history is None, "--history requires message.get_recent")
+    history = [] if args.history is None else _list(json.loads(args.history), "history", 32)
+    for row in history:
+        _fields(row, "role text", "history line")
+        _require(row["role"] in ("user", "assistant") and _text(row["text"], 16384, "text").strip(),
+                 "invalid history line")
+    _require(sum(len(r["text"].encode()) for r in history) <= 16384, "history exceeds 16 KiB")
+    if args.kind == "command" and (recent or service or "llm.get_available_models" in caps):
+        request["services"] = {"generate": service, "recent": recent, "readable": "message.build_readable" in caps}
         if "llm.get_available_models" in caps:
             request["services"]["models"] = ["simulated"]
     is_hook = args.kind in _HOOKS
@@ -362,7 +378,7 @@ def _run(package: dict, args: argparse.Namespace) -> bytes:
             command.append(str(root / "site"))
         child = subprocess.run(
             command,
-            input=_encode(sample) + b"\n" + frame, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            input=_encode([sample, history]) + b"\n" + frame, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd=directory, env=environment, timeout=5, check=False,
         )
     _require(child.returncode == 0, "plugin process failed")
@@ -411,6 +427,7 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--kind", choices=_KINDS, default="command")
             cmd.add_argument("--name", help="default to the first component by order for this kind")
             cmd.add_argument("--text", default="", help="synthetic input text")
+            cmd.add_argument("--history", help="mock history as a JSON list of role and text objects")
             cmd.add_argument("--model-response", help="mock text for a command using llm.generate")
             cmd.add_argument("--arguments", help="JSON object for a planner tool (default {})")
             cmd.add_argument("--candidates", help="filter_recall or filter_learning only, a JSON array")

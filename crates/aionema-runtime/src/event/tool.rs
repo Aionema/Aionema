@@ -119,6 +119,7 @@ pub struct ToolEvidence {
     pub plugin: String,
     pub name: String,
     pub sources: Vec<String>,
+    pub history: Vec<LineRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

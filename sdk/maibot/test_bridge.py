@@ -118,7 +118,7 @@ def create_plugin():
 
 
 class BridgeTests(unittest.TestCase):
-    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, model_call=None, **values):
+    def call(self, code, *, probe=False, ok=True, modules=None, packages="", site=None, model_call=None, history_call=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plugin.py"
             path.write_text(textwrap.dedent(code), encoding="utf-8")
@@ -142,11 +142,19 @@ class BridgeTests(unittest.TestCase):
                 sdk = Path(tmp) / "aionema_plugin.py"
                 sdk.write_bytes((BRIDGE.parents[1] / "python/aionema_plugin/__init__.py").read_bytes())
                 files.add(sdk)
+            if history_call:
+                reply = dict(protocol=1, request_id="synthetic", action="host_result", result=dict(
+                    messages=[dict(role="user", text="Two swifts", at_ms=1234000)]))
+                frames += json.dumps(reply).encode() + b"\n"
             if model_call:
                 reply = dict(protocol=1, request_id="synthetic", action="host_result", result=dict(
                     success=True, model="sky", model_name="sky", reasoning="", response="Two swifts"))
                 frames += json.dumps(reply).encode() + b"\n"
             result = subprocess.run(args, cwd=tmp, capture_output=True, timeout=6, env=env, input=frames)
+            if history_call:
+                frame, result.stdout = result.stdout.split(b"\n", 1)
+                self.assertEqual(json.loads(frame), dict(protocol=1, request_id="synthetic", action="host_call",
+                                                        method="message.get_recent", params=history_call))
             if model_call:
                 frame, result.stdout = result.stdout.split(b"\n", 1)
                 self.assertEqual(json.loads(frame), dict(protocol=1, request_id="synthetic", action="host_call",
@@ -221,6 +229,22 @@ class BridgeTests(unittest.TestCase):
         ]:
             with self.subTest(bad=bad[:40]):
                 self.call(bad, probe=True, ok=False)
+
+    def test_command_history_can_only_read_the_current_stream(self):
+        code = source("""
+rows = await self.ctx.message.get_recent(chat_id, limit=8, filter_mai=True)
+assert rows[0]["timestamp"] == "1234.0" and "account_id" not in rows[0]
+return await self.ctx.message.build_readable(rows, timestamp_mode=None)""").replace(
+            "handler(self, **kwargs)", "handler(self, chat_id)")
+        self.assertEqual(self.call(code, probe=True)["capabilities"],
+                         ["message.build_readable", "message.get_recent", "reply"])
+        ops = dict(recent=True, readable=True, generate=False)
+        params = dict(limit=8, hours=24, include_replies=False)
+        self.assertEqual(self.call(code, services=ops, history_call=params)["text"], "user: Two swifts")
+        self.call(code.replace("get_recent(chat_id", 'get_recent("other"'), services=ops, ok=False)
+        self.call(code, services=dict(ops, recent=False), ok=False)
+        self.call(code.replace("get_recent", "get_by_time"), probe=True, ok=False)
+        self.call(handler("return await self.ctx.message.get_recent('chat')"), probe=True, ok=False)
 
     def test_command_model_operations_are_independent_and_limited(self):
         code = source("""

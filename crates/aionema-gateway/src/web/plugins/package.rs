@@ -292,8 +292,11 @@ impl Package {
             })
             && m.capabilities.iter().all(|c| {
                 (matches!(c.as_str(), "reply" | "storage" | "log")
-                    || (matches!(c.as_str(), "llm.generate" | "llm.get_available_models")
-                        && m.components.iter().any(|entry| entry.kind == "command"))
+                    || (matches!(
+                        c.as_str(),
+                        "llm.generate" | "llm.get_available_models" | "message.get_recent"
+                    ) && m.components.iter().any(|entry| entry.kind == "command"))
+                    || (c == "message.build_readable" && m.allows("message.get_recent"))
                     || (c == "planner_tool"
                         && m.components.iter().any(|entry| entry.parameters.is_some()))
                     || ((hook(c) || subscription(c))

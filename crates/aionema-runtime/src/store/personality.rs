@@ -491,6 +491,7 @@ impl Ledger {
                         matches!(
                             row.stage,
                             Stage::PluginRequested
+                                | Stage::PluginHistory { .. }
                                 | Stage::PluginGeneration {
                                     status: crate::ToolStatus::Completed,
                                     ..

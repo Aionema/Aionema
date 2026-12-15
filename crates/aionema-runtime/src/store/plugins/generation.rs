@@ -11,17 +11,18 @@ use crate::{
 };
 
 impl CommandClaim {
-    fn live(
+    pub(super) fn live(
         &self,
         tx: &Connection,
         state: &Snapshot,
         at: i64,
-        pin: &binding::ModelRef,
+        pin: Option<&binding::ModelRef>,
     ) -> Result<bool> {
         if self.life != state.birth().life_id
             || state.shadow
             || state.lifecycle != Lifecycle::Active
-            || state.subject.external_profile(&self.scope) != Some(pin)
+            || pin.is_some_and(|p| state.subject.external_profile(&self.scope) != Some(p))
+            || !history_valid(&state.subject, &self.scope, &self.history)
             || (self.revision != state.revision()
                 && !Ledger::plugin_revision_current(tx, self.revision, &self.scope)?)
             || !tool_source(&state.subject, &self.scope, &self.event, &self.plugin)
@@ -56,7 +57,7 @@ impl Ledger {
         let strict = {
             let tx = self.connection.unchecked_transaction()?;
             let s = Self::read(&tx)?;
-            if !claim.live(&tx, &s, clock.now(), pin)?
+            if !claim.live(&tx, &s, clock.now(), Some(pin))?
                 || s.trace().iter().any(|row| {
                     row.event == claim.event
                         && matches!(row.stage, Stage::ModelRequested | Stage::Decision { .. })
@@ -81,7 +82,7 @@ impl Ledger {
         let id = claim.event.clone();
         let scope = claim.scope.clone();
         let booked = self.change_in_room(clock, "reserve_plugin_model", &scope, |tx, s, at| {
-            if !claim.live(tx, s, at, pin)? || s.attention.is_some() != strict {
+            if !claim.live(tx, s, at, Some(pin))? || s.attention.is_some() != strict {
                 return Err(StoreError::Stale);
             }
             let booking = if let Some(quote) = quote {
@@ -113,7 +114,7 @@ impl Ledger {
         let allowed = authorized() && {
             let tx = self.connection.unchecked_transaction()?;
             let s = Self::read(&tx)?;
-            claim.live(&tx, &s, clock.now(), pin)?
+            claim.live(&tx, &s, clock.now(), Some(pin))?
         };
         let generated = allowed.then(|| request.run().ok()).flatten();
         let granted = allowed && authorized();
@@ -137,7 +138,7 @@ impl Ledger {
                 } else {
                     false
                 };
-                let status = if !granted || !claim.live(tx, s, at, pin)? {
+                let status = if !granted || !claim.live(tx, s, at, Some(pin))? {
                     ToolStatus::Stale
                 } else if mismatch {
                     ToolStatus::Budget

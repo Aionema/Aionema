@@ -93,7 +93,19 @@ pub(super) const INVALID_CANDIDATES: HostError =
 
 pub(super) struct Services<'a> {
     pub model: Option<&'a str>,
-    pub generate: &'a mut dyn FnMut(Generate) -> Result<String, HostError>,
+    pub call: &'a mut dyn FnMut(Service) -> Result<ServiceResult, HostError>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Service {
+    Generate(Generate),
+    Recent(commands::Recent),
+}
+
+pub(super) enum ServiceResult {
+    Text(String),
+    History(Vec<commands::Message>),
 }
 
 #[derive(Deserialize)]
@@ -103,30 +115,45 @@ struct HostCall {
     request_id: String,
     action: String,
     method: String,
-    params: Generate,
+    params: Service,
 }
 
 struct Channel<'a> {
     id: &'a str,
-    model: &'a str,
-    generate: &'a mut dyn FnMut(Generate) -> Result<String, HostError>,
+    model: Option<&'a str>,
+    history: bool,
+    call: &'a mut dyn FnMut(Service) -> Result<ServiceResult, HostError>,
 }
 
 impl Channel<'_> {
-    fn answer(self, row: &[u8]) -> Result<Vec<u8>, HostError> {
+    fn answer(&mut self, row: &[u8]) -> Result<Vec<u8>, HostError> {
         let call: HostCall = serde_json::from_slice(row).map_err(|_| INVALID)?;
-        if call.protocol != 1
-            || call.request_id != self.id
-            || call.action != "host_call"
-            || call.method != "llm.generate"
-            || !call.params.valid_for(self.model)
-        {
+        if call.protocol != 1 || call.request_id != self.id || call.action != "host_call" {
             return Err(INVALID);
         }
-        let text = (self.generate)(call.params)?;
+        let result = match (call.method.as_str(), call.params) {
+            ("llm.generate", Service::Generate(params)) => {
+                let model = self
+                    .model
+                    .take()
+                    .filter(|model| params.valid_for(model))
+                    .ok_or(INVALID)?;
+                let ServiceResult::Text(text) = (self.call)(Service::Generate(params))? else {
+                    return Err(INVALID);
+                };
+                json!({"success":true,"response":text,"reasoning":"","model":model,"model_name":model})
+            }
+            ("message.get_recent", Service::Recent(params)) if self.history && params.valid() => {
+                self.history = false;
+                let ServiceResult::History(history) = (self.call)(Service::Recent(params))? else {
+                    return Err(INVALID);
+                };
+                json!({"messages":history})
+            }
+            _ => return Err(INVALID),
+        };
         let mut bytes = serde_json::to_vec(&json!({
-            "protocol":1,"request_id":self.id,"action":"host_result",
-            "result":{"success":true,"response":text,"reasoning":"","model":self.model,"model_name":self.model}
+            "protocol":1,"request_id":self.id,"action":"host_result","result":result
         }))?;
         if bytes.len() >= 65536 {
             return Err(INVALID);
@@ -195,17 +222,20 @@ pub(super) fn run(
         Some(services) if call.kind == "command" => {
             let list = manifest.allows("llm.get_available_models");
             let generate = manifest.allows("llm.generate");
-            if list || generate {
-                request["services"] = json!({"generate": generate && services.model.is_some()});
+            let history = manifest.allows("message.get_recent");
+            let model = services.model.filter(|_| generate);
+            if list || generate || history {
+                request["services"] = json!({"generate": model.is_some(), "recent": history, "readable":manifest.allows("message.build_readable")});
                 if list {
                     request["services"]["models"] =
                         json!(services.model.into_iter().collect::<Vec<_>>());
                 }
             }
-            services.model.filter(|_| generate).map(|model| Channel {
+            (history || model.is_some()).then_some(Channel {
                 id: &id,
                 model,
-                generate: services.generate,
+                history,
+                call: services.call,
             })
         }
         Some(_) => return Err(INVALID),
@@ -391,21 +421,23 @@ fn worker(
         .map_err(|_| FAILURE)?;
     let mut input = child.stdin.take().ok_or(FAILURE)?;
     let output = child.stdout.take().ok_or(FAILURE)?;
-    // Each frame has a separate bound. A command may ask for one authorized
-    // service result, then must return its final outcome and close stdout.
+    // One history read and one generation, each in a bounded frame. The
+    // handler must then return its final outcome and close stdout.
     let interactive = channel.is_some();
     let (feed, replies) = mpsc::sync_channel::<Vec<u8>>(1);
     let (writer, reader) = mpsc::sync_channel(2);
     std::thread::spawn(move || {
         if input.write_all(&payload).is_ok() && interactive {
-            if let Ok(reply) = replies.recv() {
-                let _ = input.write_all(&reply);
+            for reply in replies.iter().take(2) {
+                if input.write_all(&reply).is_err() {
+                    break;
+                }
             }
         }
     });
     std::thread::spawn(move || {
         let mut output = BufReader::new(output);
-        for _ in 0..3 {
+        for _ in 0..4 {
             let mut row = Vec::new();
             match output.by_ref().take(65537).read_until(b'\n', &mut row) {
                 Ok(0) => {
@@ -434,8 +466,8 @@ fn worker(
                 })
         };
         let mut row = next(limit)?.ok_or(FAILURE)?;
-        if let Some(channel) = channel {
-            if serde_json::from_slice::<Value>(&row).is_ok_and(|v| v.get("action").is_some()) {
+        if let Some(mut channel) = channel {
+            while serde_json::from_slice::<Value>(&row).is_ok_and(|v| v.get("action").is_some()) {
                 let service_start = Instant::now();
                 let reply = channel.answer(&row)?;
                 // The provider enforces its own timeout. Only time spent in

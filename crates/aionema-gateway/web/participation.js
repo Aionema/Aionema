@@ -475,6 +475,12 @@
         }
         if (parts.length) summary.append(el("p", parts.join("　"), "meta"));
       }
+      if (record.plugin_history) {
+        const { plugin, messages, replies } = record.plugin_history;
+        const text = uiText("读取历史 " + messages + " 条，含主体回复 " + replies + " 条",
+          "History read · " + (messages - replies) + " from members · " + replies + " from the Life");
+        summary.append(el("p", (record.plugin_model ? "" : plugin + " · ") + text, "meta"));
+      }
       if (record.plugin_model) {
         const { plugin, model, status } = record.plugin_model;
         const result = status === "completed" ? uiText("生成完成", "Generated")

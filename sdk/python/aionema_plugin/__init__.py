@@ -12,7 +12,7 @@ import sys
 from types import MappingProxyType
 from typing import BinaryIO, Callable, Iterator, Mapping, MutableMapping
 
-__all__ = ["Candidate", "Config", "Context", "Event", "HookResult", "LLM", "Plugin", "PluginError", "Storage"]
+__all__ = ["Candidate", "Config", "Context", "Event", "HookResult", "LLM", "Message", "Messages", "Plugin", "PluginError", "Storage"]
 __release__ = "0.1.0-alpha.25"
 # Wheel names and Python metadata use the normalized PEP 440 spelling.
 __version__ = __release__.replace("-alpha.", "a")
@@ -130,12 +130,58 @@ def _exchange(pipe: BinaryIO, request_id: str) -> _HostCall:
     return call
 
 
+@dataclass(frozen=True)
+class Message:
+    """One historical text in ledger order, with time in Unix milliseconds."""
+
+    role: str
+    text: str
+    at_ms: int
+
+
+class Messages:
+    """A single, bounded read of the chat that triggered the command."""
+
+    def __init__(self, call: _HostCall | None, readable: bool = False) -> None:
+        self._call = call
+        self._readable = readable
+
+    def get_recent(self, limit: int = 20, *, hours: float = 24,
+                   include_replies: bool = True) -> tuple[Message, ...]:
+        """Get at most 32 visible lines before this command, oldest first."""
+        _require(self._call is not None, "message.get_recent unavailable or already used")
+        _require(type(limit) is int and 1 <= limit <= 100 and type(include_replies) is bool
+                 and type(hours) in (float, int) and 0 <= hours <= 24, "invalid history request")
+        call, self._call = self._call, None
+        result = call("message.get_recent", dict(limit=limit, hours=hours, include_replies=include_replies))
+        _require(type(result) is dict and result.keys() == {"messages"}, "invalid history")
+        rows = result["messages"]
+        _require(type(rows) is list and len(rows) <= min(limit, 32), "invalid history size")
+        lines = []
+        size = 0
+        for row in rows:
+            _require(type(row) is dict and row.keys() == {"role", "text", "at_ms"}
+                     and (row["role"] == "user" or (include_replies and row["role"] == "assistant"))
+                     and type(row["at_ms"]) is int and _text(row["text"], 16384, "message").strip(),
+                     "invalid history line")
+            size += len(row["text"].encode())
+            lines.append(Message(**row))
+        _require(size <= 16384, "history exceeds 16 KiB")
+        return tuple(lines)
+
+    def build_readable(self, messages: tuple[Message, ...]) -> str:
+        """Format the supplied text locally, with no second history lookup."""
+        _require(self._readable, "message.build_readable unavailable")
+        return "\n".join(f"{line.role}: {line.text}" for line in messages)
+
+
 class LLM:
     """Command-only access to the selected model through the host."""
 
     def __init__(self, services: Mapping, call: _HostCall | None) -> None:
-        _require(isinstance(services, Mapping) and services.keys() <= {"models", "generate"}
-                 and type(services.get("generate", False)) is bool, "invalid model services")
+        _require(isinstance(services, Mapping) and services.keys() <= {"models", "generate", "recent", "readable"}
+                 and all(type(services.get(k, False)) is bool for k in ("generate", "recent", "readable"))
+                 and (not services.get("readable") or services.get("recent")), "invalid command services")
         self._models = None
         if "models" in services:
             names = services["models"]
@@ -289,6 +335,14 @@ class Context:
     _arguments: Mapping[str, _Argument] | None = None
     candidates: tuple[Candidate, ...] = ()
     _llm: LLM | None = None
+    _message: Messages | None = None
+
+    @property
+    def message(self) -> Messages:
+        """A command's authorized chat history service."""
+        if self._message is None:
+            raise AttributeError("only authorized commands receive message history")
+        return self._message
 
     @property
     def llm(self) -> LLM:
@@ -504,11 +558,16 @@ class Plugin:
         extra = {"hook"} if is_hook else {"event"} if is_event else set()
         if is_planner:
             extra.add("arguments")
-        llm = None
+        llm = messages = None
         if "services" in request:
             _require(request.get("kind") == "command", "only commands can use host services")
             extra.add("services")
-            llm = LLM(request["services"], host_call)
+            services = request["services"]
+            llm = LLM(services, host_call)
+            if services.get("recent"):
+                messages = Messages(host_call, services.get("readable", False))
+                if not services.get("generate") and "models" not in services:
+                    llm = None
         _require(request.keys() == _FIELDS | extra, "unexpected invocation fields")
         _require(type(request["protocol"]) is int and request["protocol"] == 1
                  and request["action"] == "invoke", "unsupported protocol or action")
@@ -534,7 +593,7 @@ class Plugin:
             logs.append(_text(message, 512, "log entry"))
 
         ctx = Context(request_id, kind, name, text, settings, storage, log,
-                      roles, group_id, event, _arguments=arguments, candidates=candidates, _llm=llm)
+                      roles, group_id, event, _arguments=arguments, candidates=candidates, _llm=llm, _message=messages)
         result = self._handlers[kind, name](ctx)
         if is_event:
             _require(result is None and not storage, "subscriptions must return None and leave storage empty")

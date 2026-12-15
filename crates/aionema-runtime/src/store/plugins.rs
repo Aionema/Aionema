@@ -7,7 +7,13 @@ use std::collections::BTreeMap;
 
 mod filters;
 mod generation;
+mod history;
+use crate::LineRef;
 pub use filters::{Candidate, FilterCount, FilterReport};
+use history::Sources;
+pub(crate) use history::append_answers;
+pub use history::{Message, Recent};
+pub(super) use history::{append_sources, history_valid};
 
 pub type Storage = BTreeMap<String, String>;
 
@@ -186,6 +192,8 @@ pub struct CommandClaim {
     life: LifeId,
     generation: String,
     basis: Vec<String>,
+    history: Vec<LineRef>,
+    read: bool,
 }
 
 struct Answer(String);
@@ -219,6 +227,9 @@ pub(crate) fn tool_source(s: &Subject, scope: &Scope, id: &str, plugin: &str) ->
 /// A storage-derived reply must keep its own inputs even when the plugin
 /// clears its keys. Both delivery transactions recheck this exact dependency set.
 pub(crate) fn sources_valid(subject: &Subject, queued: &crate::Queued) -> bool {
+    if !history_valid(subject, &queued.action.scope, &queued.plugin_history) {
+        return false;
+    }
     let id = &queued.action.question;
     let Some((target, _, _)) = subject
         .event(id)
@@ -253,20 +264,17 @@ fn memory(
     scope: &Scope,
     plugin: &str,
     generation: &str,
-) -> Result<(Storage, Vec<String>)> {
+) -> Result<(Storage, Sources)> {
     let row: Option<(String, String)> = tx.query_row(
         "SELECT storage,basis FROM plugin_command_state WHERE room=?1 AND plugin=?2 AND generation=?3",
         params![serde_json::to_string(scope)?, plugin, generation],
         |r| Ok((r.get(0)?, r.get(1)?)),
     ).optional()?;
     let Some((encoded, basis)) = row else {
-        return Ok((Storage::new(), vec![]));
+        return Ok((Storage::new(), Sources::default()));
     };
-    let basis: Vec<String> = serde_json::from_str(&basis)?;
-    if basis
-        .iter()
-        .any(|id| !allowed(&state.subject, scope, id, plugin))
-    {
+    let basis: Sources = serde_json::from_str(&basis)?;
+    if !basis.valid(&state.subject, scope, plugin) {
         return Err(StoreError::Stale);
     }
     Ok((serde_json::from_str(&encoded)?, basis))
@@ -321,7 +329,7 @@ impl Ledger {
         plugin: &str,
         generation: &str,
         clock: &impl Clock,
-    ) -> Result<(Storage, Vec<String>)> {
+    ) -> Result<(Storage, Vec<String>, Vec<LineRef>)> {
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
         let at = clock.now();
@@ -338,12 +346,13 @@ impl Ledger {
         }
         let (storage, sources) = memory(&tx, &state, &event.scope, plugin, generation)?;
         if sources
+            .commands
             .iter()
             .any(|id| !tool_source(&state.subject, &event.scope, id, plugin))
         {
             return Err(StoreError::Stale);
         }
-        Ok((storage, sources))
+        Ok((storage, sources.commands, sources.history))
     }
 
     pub fn plugin_storage(&self, scope: &Scope, plugin: &str, generation: &str) -> Result<Storage> {
@@ -393,7 +402,9 @@ impl Ledger {
                 name: name.into(),
                 text: text.into(),
                 storage,
-                basis,
+                basis: basis.commands,
+                history: basis.history,
+                read: false,
             };
             tx.execute(
                 "INSERT INTO plugin_command_calls VALUES(?1,?2,?3,?4)",
@@ -425,6 +436,7 @@ impl Ledger {
             if (state.revision != claim.revision
                 && !Self::plugin_revision_current(tx, claim.revision, &scope)?)
                 || state.birth().life_id != claim.life
+                || !history_valid(&state.subject, &scope, &claim.history)
                 || !allowed(&state.subject, &scope, id, &claim.plugin)
                 || claim
                     .basis
@@ -449,22 +461,16 @@ impl Ledger {
                 queued.plugin_sources.clone_from(&basis);
                 queued.plugin_sources.push(id.clone());
                 queued.plugin_id = Some(claim.plugin.clone());
-                for source in &basis {
-                    if !queued.evidence.contains(source) {
-                        queued.evidence.push(source.clone());
-                    }
-                }
+                queued.plugin_history.clone_from(&claim.history);
+                append_sources(&mut queued.evidence, &basis, &claim.history);
             }
             if let Some(row) = state.subject.trace.last_mut().filter(|r| r.event == *id) {
-                for source in &basis {
-                    if !row.evidence.contains(source) {
-                        row.evidence.push(source.clone());
-                    }
-                }
+                append_sources(&mut row.evidence, &basis, &claim.history);
+                append_answers(&mut row.reply_evidence, &claim.history);
             }
             if !storage.is_empty() {
                 basis.push(id.clone());
-                if basis.len() > 1024 {
+                if basis.len() + claim.history.len() > 1024 {
                     return Err(StoreError::Budget("plugin state history limit reached"));
                 }
                 tx.execute(
@@ -474,7 +480,10 @@ impl Ledger {
                         claim.plugin,
                         claim.generation,
                         encoded,
-                        serde_json::to_string(&basis)?
+                        serde_json::to_string(&Sources {
+                            commands: basis,
+                            history: claim.history
+                        })?
                     ],
                 )?;
             } else {
@@ -550,6 +559,7 @@ pub(super) fn retire(
             | "terminate"
             | "knowledge_revocation"
             | "catalog_repair"
+            | "picture_edit"
     ) {
         return Ok(());
     }
@@ -583,10 +593,7 @@ pub(super) fn retire(
     drop(q);
     for (key, plugin, basis) in records {
         let scope: Scope = serde_json::from_str(&key)?;
-        if serde_json::from_str::<Vec<String>>(&basis)?
-            .iter()
-            .any(|id| !allowed(&state.subject, &scope, id, &plugin))
-        {
+        if !serde_json::from_str::<Sources>(&basis)?.valid(&state.subject, &scope, &plugin) {
             tx.execute(
                 "DELETE FROM plugin_command_state WHERE room=?1 AND plugin=?2",
                 params![key, plugin],
@@ -601,21 +608,22 @@ mod tests {
     use super::*;
     use aionema_life::{Audience, Grant};
 
-    #[test]
-    fn a_plugin_command_keeps_its_own_route_and_requires_every_prior_storage_source() {
-        const PLUGIN: &str = "knowledge.demo";
-        const AT: Timestamp = Timestamp(10);
-        let scope = Scope {
+    const PLUGIN: &str = "knowledge.demo";
+    const AT: Timestamp = Timestamp(10);
+    fn sample_scope() -> Scope {
+        Scope {
             platform: "console".into(),
             account: "local".into(),
             audience: Audience::Group,
             conversation: "test".into(),
             topic: None,
-        };
-        let message = |id: &str, speaker: &str, text: &str| Event {
+        }
+    }
+    fn message(id: &str, speaker: &str, text: &str) -> Event {
+        Event {
             version: crate::EVENT_VERSION,
             id: id.into(),
-            scope: scope.clone(),
+            scope: sample_scope(),
             speaker: speaker.into(),
             text: text.into(),
             platform_time: None,
@@ -626,7 +634,83 @@ mod tests {
                 deadline: 100,
                 media: None,
             },
+        }
+    }
+
+    #[test]
+    fn history_excludes_receive_only_and_recall_retires_dependent_storage_and_handoff() {
+        let scope = sample_scope();
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = BirthProfile {
+            name: "Synthetic".into(),
+            source: "native/test".into(),
+            grants: vec![Grant {
+                scope: scope.clone(),
+                can_send: false,
+            }],
         };
+        let mut db =
+            Ledger::create(tmp.path().join("life"), profile, &AT, Gate::MentionsOnly).unwrap();
+        db.transition(Lifecycle::Active, &AT).unwrap();
+        db.observe(message("before", "a", "unavailable"), &AT)
+            .unwrap();
+        db.grant_chat_scope(
+            Grant {
+                scope: scope.clone(),
+                can_send: true,
+            },
+            &AT,
+        )
+        .unwrap();
+        db.observe(message("history", "a", "visible"), &AT).unwrap();
+        db.observe(message("first", "a", "/knowledge.demo:remember"), &AT)
+            .unwrap();
+        let mut claim = db
+            .claim_plugin_command(&scope, "first", PLUGIN, "one", &AT)
+            .unwrap()
+            .unwrap();
+        let window = || Recent {
+            limit: 20,
+            include_replies: true,
+            hours: 24.0,
+        };
+        let rows = db.recent_for_plugin(&mut claim, window(), &AT).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "visible");
+        assert!(db.recent_for_plugin(&mut claim, window(), &AT).is_err());
+        let storage = Storage::from([("word".into(), "visible".into())]);
+        db.commit_plugin_command(claim, "one".into(), storage.clone(), &AT)
+            .unwrap();
+        assert_eq!(db.plugin_storage(&scope, PLUGIN, "one").unwrap(), storage);
+        db.observe(message("again", "a", "/knowledge.demo:remember"), &AT)
+            .unwrap();
+        let second = db
+            .claim_plugin_command(&scope, "again", PLUGIN, "one", &AT)
+            .unwrap()
+            .unwrap();
+        db.commit_plugin_command(second, "two".into(), storage, &AT)
+            .unwrap();
+        assert!(!db.guard_plugin_handoff("again", Some("one"), &AT).unwrap());
+        db.recall_chat(
+            Event {
+                kind: EventKind::Withdraw {
+                    question: "history".into(),
+                },
+                ..message("withdraw", "a", "recalled")
+            },
+            &AT,
+        )
+        .unwrap();
+        assert!(db.plugin_storage(&scope, PLUGIN, "one").unwrap().is_empty());
+        assert!(
+            !db.snapshot().unwrap().queued_reply("again")
+                || db.guard_plugin_handoff("again", Some("one"), &AT).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_plugin_command_keeps_its_own_route_and_requires_every_prior_storage_source() {
+        let scope = sample_scope();
         for hold in [true, false] {
             let tmp = tempfile::tempdir().unwrap();
             let profile = BirthProfile {

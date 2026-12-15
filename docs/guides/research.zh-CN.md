@@ -64,6 +64,19 @@ cargo test --locked --offline -p aionema-gateway --features ethos5m --test conso
 - 分别关闭自动学习和目录推荐，检查收件时与提交时的设置。虚构出处、超出范围和被关闭类别的模型提案不会交给筛选器。原文里明确说出的定义仍由本机按设置学习。
 - 对照管理台的检索保留数、提案保留数、实际写入和投递结果。验证隐藏的表情不能凭历史摘要发出，重启不会丢失策略，擦除移除依赖该消息的学习条目。
 
+<a id="plugin-history"></a>
+
+## 检查插件回顾的取材范围
+
+在 `alpha.25` 源码根目录运行以下本机用例。第二项需要 Python 3.10 或更新版本。
+
+```sh
+cargo test --locked --offline -p aionema-runtime --lib store::plugins::tests
+cargo test --locked --offline -p aionema-gateway --features ethos5m --test console plugins::history
+```
+
+先在只收模式记下一条消息，开放收发后再记一条。只有第二条可用。让插件保存派生值，并用第二次命令读回。撤回原文后，检查存储清空、待发内容失效。对照 [Catch up](plugins.zh-CN.md#plugin-history) 的试运行、首次命令和重复收件。模拟模型应只收到本来源的问候与已送达回复。擦除问候后，回顾及其派生回复不再出现在时间线上。
+
 <a id="model-service"></a>
 
 ## 核对显式命令的模型用量

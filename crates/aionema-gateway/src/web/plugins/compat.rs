@@ -235,6 +235,8 @@ pub(super) fn eligible(item: &catalog::Entry) -> bool {
                                 | "config.get"
                                 | "llm.generate"
                                 | "llm.get_available_models"
+                                | "message.get_recent"
+                                | "message.build_readable"
                         )
                     )
                 })
@@ -333,12 +335,14 @@ pub(super) fn checked_release(
         String::from_utf8(bytes).map_err(|_| CHANGED)
     })?;
     if analysis.capabilities.iter().any(|cap| {
-        cap.starts_with("llm.")
+        (cap.starts_with("llm.") || cap.starts_with("message."))
             && !original["capabilities"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|x| x == cap))
     }) {
-        return Err(HostError::Bad("插件清单未声明所需的模型权限，未安装。"));
+        return Err(HostError::Bad(
+            "插件清单缺少所需的模型或历史消息权限，未安装。",
+        ));
     }
     if analysis.capabilities.iter().any(|cap| cap == "reply")
         && !original["capabilities"]

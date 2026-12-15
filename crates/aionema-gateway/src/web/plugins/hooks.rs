@@ -291,7 +291,7 @@ impl<M: Model> Model for Planner<'_, M> {
                     && i.package().manifest.allows("planner_tool")
             })
             .ok_or(ToolStatus::Stale)?;
-        let (storage, sources) = if owner.package().manifest.allows("storage") {
+        let (storage, sources, history) = if owner.package().manifest.allows("storage") {
             Ledger::open_read_only(life_path(&self.chain.app.data))
                 .and_then(|db| {
                     db.planner_tool_storage(
@@ -305,7 +305,7 @@ impl<M: Model> Model for Planner<'_, M> {
                 })
                 .map_err(|_| ToolStatus::Stale)?
         } else {
-            (runner::Storage::new(), vec![])
+            (runner::Storage::new(), vec![], vec![])
         };
         self.chain.check(revision).map_err(|_| ToolStatus::Stale)?;
         let out = self
@@ -336,6 +336,7 @@ impl<M: Model> Model for Planner<'_, M> {
             plugin: tool.plugin.clone(),
             name: tool.name.clone(),
             sources,
+            history,
         };
         let result = ToolResult {
             scope: input.question.scope.clone(),

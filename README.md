@@ -102,11 +102,11 @@ In the `alpha.25` source build, [allow proactive messages](docs/guides/chat.en.m
 
 **“How many stars have we collected?”** With Starlight enabled, Aster can check the count for this chat and answer in its own words. Install once and each chat keeps its own stars. [Try planner tools in the `alpha.25` source build](docs/guides/plugins.en.md#planner-tools)
 
-**「河面上掠过两只雨燕。」** 用 [Field note 命令](docs/guides/plugins.zh-CN.md#model-service)把随手写下的片段整理成观察笔记。插件直接使用当前人格的模型，开发者无需再配一把密钥。
+**「刚才说好几点集合？」** [`/catchup`](docs/guides/plugins.zh-CN.md#plugin-history) 用两句话回顾这个群的近况，区分已经约好的事和还在讨论的建议。再用 [`/fieldnote`](docs/guides/plugins.zh-CN.md#model-service) 整理沿途的观察。两个示例都使用当前人格已绑定的模型。
 
 **把自己的点子带进聊天。** 从[插件市场](docs/guides/plugins.zh-CN.md)安装兼容的 MaiBot 插件，或用 Python SDK 0.1.0-alpha.25 [筛选记忆与学习提案](docs/guides/plugins.zh-CN.md#catalog-filters)、润色回复、[订阅收件与回执](docs/guides/plugins.zh-CN.md#subscriptions)。每个插件有[独立的 Python 依赖](docs/guides/plugins.zh-CN.md#dependencies)，授权一次即可用于整个人格。
 
-**“Two swifts above the river.”** Turn a few words into an observation with the [Field note command](docs/guides/plugins.en.md#model-service). The plugin uses the Life’s assigned model without a separate API key.
+**“What time did we agree to meet?”** [`/catchup`](docs/guides/plugins.en.md#plugin-history) recaps the chat in two sentences, separating plans from suggestions. Use [`/fieldnote`](docs/guides/plugins.en.md#model-service) to jot down what you see along the way. Both examples use the Life’s assigned model.
 
 **Bring your ideas into the conversation.** Install compatible MaiBot plugins from the [marketplace](docs/guides/plugins.en.md), or use Python SDK 0.1.0-alpha.25 to [filter memories and learning proposals](docs/guides/plugins.en.md#catalog-filters), edit replies and [observe messages and receipts](docs/guides/plugins.en.md#subscriptions). Give each plugin [its own Python packages](docs/guides/plugins.en.md#dependencies) and enable it once for the whole Life.
 

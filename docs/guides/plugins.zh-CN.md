@@ -63,6 +63,31 @@ python3 -m aionema_plugin pack examples/compass -o compass.aionema-plugin
 
 聊天命令可用 `/插件ID:命令名 参数`。已启用的命令名唯一时，也可以直接输入 `/starlight Mira` 或 `/birthday`。重名或命令名为宿主保留的 `source`、`knowledge` 时请用完整命令。明确的插件命令由宿主直接分派，跳过普通聊天钩子。工具和未指定订阅类型的事件可在调试面板手工运行。正式接入外部平台时，须为主体绑定外部模型，并确认来源会话有发送权限。[平台接入](platforms.zh-CN.md)
 
+<a id="plugin-history"></a>
+
+## 回顾刚才的对话
+
+群里刚刚约好周六去北坡，后来又讨论了在哪集合。启用 [Catch up 示例](../../sdk/python/examples/catchup/plugin.py)后，发送 `/catchup`。它读取本会话最近最多 12 条可用文字，请[当前人格的模型](#model-service)用两句话区分已定的安排和仍在讨论的建议。如果没有历史或模型，它保持沉默。
+
+从 `alpha.25` 源码根目录开始，用自己的模拟对话和回答试运行。
+
+```sh
+cd sdk/python
+python3 -m aionema_plugin run examples/catchup --history '[{"role":"user","text":"周六去北坡看星星。"},{"role":"assistant","text":"七点在桥边集合怎么样？"}]' --model-response "周六去北坡，集合时间和地点待确认。"
+python3 -m aionema_plugin pack examples/catchup -o catchup.aionema-plugin
+```
+
+导入并启用 `demo.catchup`，打开「调试组件」。在「模拟对话」切换成员或主体角色，增加、修改或移除消息，再填入模拟模型回答。点「运行一次」查看结果。这里仅使用填写的样本，不读取会话。要用真实模型，请到「会话」发送命令，生成时可能产生费用。
+
+| [清单权限](../../sdk/python/examples/catchup/manifest.json) | 命令可用的接口 |
+| --- | --- |
+| `message.get_recent` | `ctx.message.get_recent(limit=20, hours=24, include_replies=True)` 每条命令可读取一次。按原顺序返回只读元组。每条含角色 `role`、正文 `text`、本机记录时间 `at_ms`（Unix 毫秒）。 |
+| `message.build_readable` | `ctx.message.build_readable(rows)` 在本地将上述文字排成对话。须同时声明读取权限。 |
+
+- **范围。** 仅当前来源和话题，截止到触发命令之前。可请求 1 至 100 条，最多返回过去 24 小时内的 32 条、合计 16 KiB。只包含普通消息和确认送达的回复。停收、只收期间的内容、导入存档、命令、保密或撤回内容、被更正的旧文及失去依据的回复都不进入窗口。接口省略账号标识与附件。消息正文可能含人名等个人信息。
+- **来源变更。** 「发言记录」显示插件读到的条数和其中的主体回复数。宿主将这些来源关联到命令结果及插件存储。撤回会使依赖它的待发内容和存储失效。若同时授予生成权限，插件可把取到的文字交给已绑定的模型。[核对撤回与擦除](research.zh-CN.md#plugin-history)
+- **MaiBot v2。** 兼容 [历史消息接口](https://docs.maibot.chat/develop/plugin/api-reference)中的 `await self.ctx.message.get_recent(chat_id, limit=20)` 和 `await self.ctx.message.build_readable(rows)`。使用宿主传给命令的 `chat_id`，仅接受当前会话。可用 `filter_mai=True` 排除主体回复。每条含 `processed_plain_text`、时间戳和调用内临时编号。格式化只处理已读取的列表，使用角色代替真实昵称。全局查询和任意时间范围查询未接入。
+
 <a id="model-service"></a>
 
 ## 用一条命令整理观察笔记
@@ -77,7 +102,7 @@ python3 -m aionema_plugin run examples/fieldnote --text "两只雨燕，河面�
 python3 -m aionema_plugin pack examples/fieldnote -o fieldnote.aionema-plugin
 ```
 
-导入包并启用 `demo.fieldnote`。在「调试组件」里输入观察内容即可看到固定的模拟结果。要得到实际回答，在「模型服务」[绑定规划模型](providers.zh-CN.md#switch-model)，到「会话」发送完整命令。这个示例在没有绑定模型或输入为空时保持沉默。聊天命令可能产生模型费用，调试和 SDK 的 `run` 使用模拟模型。
+导入包并启用 `demo.fieldnote`。在「调试组件」里输入观察内容和模拟模型回答，即可预览命令结果。要得到实际回答，在「模型服务」[绑定规划模型](providers.zh-CN.md#switch-model)，到「会话」发送完整命令。这个示例在没有绑定模型或输入为空时保持沉默。聊天命令可能产生模型费用，调试和 SDK 的 `run` 使用模拟模型。
 
 | [清单权限](../../sdk/python/examples/fieldnote/manifest.json) | 命令中的用法 |
 | --- | --- |
@@ -187,6 +212,7 @@ python3 -m aionema_plugin run examples/starlight --kind event --name observe --t
 
 | 能力 | 用法和限制 |
 | --- | --- |
+| `message.get_recent` · `message.build_readable` | [读取当前会话的近期文字，在本机排成对话](#plugin-history)。 |
 | `llm.get_available_models` · `llm.generate` | [在显式命令里调用已绑定的模型](#model-service)。按用到的方法分别声明权限。 |
 | `planner_tool` | 允许带 `parameters` 的原生工具返回只读结果给外部模型。此结果无需 `reply` 权限。 |
 | `reply` | 命令、手动工具或事件返回文本候选。输入和返回文本分别最多 4096 个 UTF-8 字节。 |

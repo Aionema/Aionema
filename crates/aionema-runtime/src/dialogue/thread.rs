@@ -30,6 +30,16 @@ pub(crate) struct Transcript<'a> {
 
 impl<'a> Transcript<'a> {
     pub(crate) fn new(subject: &'a Subject, scope: &Scope, before: Option<&str>) -> Self {
+        Self::build(subject, scope, before, false)
+    }
+
+    /// The command history window admits native messages received while
+    /// active. Its stricter ancestry checks do not change the operator view.
+    pub(crate) fn for_plugin(subject: &'a Subject, scope: &Scope, before: Option<&str>) -> Self {
+        Self::build(subject, scope, before, true)
+    }
+
+    fn build(subject: &'a Subject, scope: &Scope, before: Option<&str>, plugin: bool) -> Self {
         let withdrawn: BTreeSet<_> = subject
             .events
             .values()
@@ -80,6 +90,12 @@ impl<'a> Transcript<'a> {
                     let mut usable = !subject.social.holds.contains_key(id)
                         && !subject.social.superseded.contains_key(id)
                         && !aionema_memory::knowledge::confidential(&e.text);
+                    if plugin {
+                        usable &= row.stage == Stage::Observed
+                            && !row.receive_only
+                            && matches!(e.kind, EventKind::Message { .. })
+                            && !e.text.trim_start().starts_with('/');
+                    }
                     if let EventKind::Initiative { anchor, .. } = &e.kind {
                         usable &= view.find(anchor, false).is_some();
                         // The timer is not an extra personality observation.
@@ -100,10 +116,14 @@ impl<'a> Transcript<'a> {
                             })
                         {
                             parent = view.positions.get(&(target, answer)).copied();
-                            usable &= !withdrawn.contains(target)
+                            usable &= (!plugin || parent.is_some())
+                                && !withdrawn.contains(target)
                                 && !subject.social.holds.contains_key(target)
                                 && !subject.social.superseded.contains_key(target)
                                 && parent.is_none_or(|i| view.lines[i].usable);
+                        }
+                        if plugin && reply_to.as_ref().is_some_and(|r| r.event.is_none()) {
+                            usable = false;
                         }
                         view.push(e, row.at, None, usable, parent, reply_to.is_some());
                     }
@@ -125,6 +145,10 @@ impl<'a> Transcript<'a> {
                     // unquotable without revoking that separate experience.
                     // Only the state-only suffix can use this exception.
                     let usable = view.sources.contains(id)
+                        && (!plugin
+                            || choice
+                                .message()
+                                .is_none_or(|t| !aionema_memory::knowledge::confidential(t)))
                         && !row.outdated_picture
                         && !shared.contains(id)
                         && row
@@ -235,6 +259,29 @@ impl<'a> Transcript<'a> {
             self.lines[index].inferred_parent = self.find(&anchor.event, anchor.from_subject);
         }
         self.lines[index].topic = Some(topic);
+    }
+
+    pub(crate) fn recent_text(&self) -> impl Iterator<Item = (LineRef, i64, &str)> {
+        self.lines
+            .iter()
+            .rev()
+            .filter(|row| row.usable)
+            .filter_map(|row| {
+                let text = match row.answer {
+                    Some(choice) => choice.message()?,
+                    None => &row.event.text,
+                };
+                (!text.trim().is_empty()).then(|| {
+                    (
+                        LineRef {
+                            event: row.event.id.clone(),
+                            from_subject: row.answer.is_some(),
+                        },
+                        row.at,
+                        text,
+                    )
+                })
+            })
     }
 
     pub(crate) fn contains(&self, anchor: &LineRef) -> bool {
