@@ -63,6 +63,7 @@ impl Settings {
           CREATE TABLE IF NOT EXISTS model_tuning(life TEXT PRIMARY KEY NOT NULL,version INTEGER NOT NULL,record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS visual_grants(life TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS plugin_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1), refreshed INTEGER NOT NULL, snapshot TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS native_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, refreshed INTEGER NOT NULL, snapshot TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS plugin_packages(id TEXT PRIMARY KEY, package TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS plugin_previews(life TEXT NOT NULL,plugin TEXT NOT NULL,
            identity TEXT NOT NULL,commit_sha TEXT NOT NULL,PRIMARY KEY(life,plugin));

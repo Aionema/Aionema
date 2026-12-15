@@ -1,6 +1,7 @@
 # Only release-facing files are eligible for tracking.
 *
 !/.gitignore
+!/.gitattributes
 !/README.md
 !/Cargo.toml
 !/Cargo.lock
@@ -10,6 +11,13 @@
 !/assets/brand/aionema.svg
 !/assets/brand/aionema.png
 
+!/plugins/
+!/plugins/README.md
+!/plugins/README.zh-CN.md
+!/plugins/index.json
+!/plugins/packages/
+!/plugins/packages/*/
+!/plugins/packages/*/*.aionema-plugin
 !/crates/
 !/crates/aionema-life/
 !/crates/aionema-memory/
@@ -97,6 +105,7 @@
 !/crates/aionema-gateway/tests/plugins/filters.rs
 !/crates/aionema-gateway/tests/plugins/generation.rs
 !/crates/aionema-gateway/tests/plugins/history.rs
+!/crates/aionema-gateway/tests/plugins/registry.rs
 !/crates/aionema-gateway/tests/plugins/images.rs
 !/crates/aionema-gateway/tests/plugins/dependencies.rs
 !/assets/screens/plugins.png
@@ -116,6 +125,7 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/preview.yml
+!/.github/workflows/plugin-catalog.yml
 !/docs/guides/deploy.en.md
 !/docs/guides/deploy.zh-CN.md
 !/docs/guides/deploy-prompt.en.md

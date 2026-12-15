@@ -7,7 +7,7 @@ use aionema_gateway::{
 };
 use std::{io::Write, net::SocketAddr};
 
-const HELP: &str = "Usage: aionema serve | launch | health | --version | admin add NAME | admin revoke NAME | erase-event ROOM_ID EVENT_ID LIFE_ID\nAIONEMA_DATA selects the data directory. AIONEMA_LISTEN defaults to 127.0.0.1:8787.";
+const HELP: &str = "Usage: aionema serve | launch | health | --version | verify-catalog DIRECTORY [PREVIOUS_INDEX] | admin add NAME | admin revoke NAME | erase-event ROOM_ID EVENT_ID LIFE_ID\nAIONEMA_DATA selects the data directory. AIONEMA_LISTEN defaults to 127.0.0.1:8787.";
 async fn stopping() {
     #[cfg(unix)]
     {
@@ -35,6 +35,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             env!("AIONEMA_REVISION")
         );
         return Ok(());
+    }
+    if let [op, dir, previous @ ..] = args.as_slice() {
+        if op == "verify-catalog" && previous.len() <= 1 {
+            let count = aionema_gateway::web::verify_plugin_catalog(
+                std::path::Path::new(dir),
+                previous.first().map(std::path::Path::new),
+            )?;
+            println!("Verified {count} native plugin releases");
+            return Ok(());
+        }
     }
     let launcher = matches!(args.as_slice(),[s] if s=="launch");
     let bind: SocketAddr = std::env::var("AIONEMA_LISTEN")

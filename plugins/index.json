@@ -1,0 +1,460 @@
+{
+  "format": "aionema.catalog.v1",
+  "releases": [
+    {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.sparkline",
+        "name": "Sparkline",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "settings": [],
+        "description": "Plot a short sequence of numbers as a PNG in the current chat.",
+        "tags": [
+          "example",
+          "image",
+          "chart"
+        ],
+        "components": [
+          {
+            "kind": "command",
+            "name": "sparkline",
+            "description": "Try /sparkline 4 7 6 12 10 16"
+          }
+        ],
+        "capabilities": [
+          "send.image",
+          "reply"
+        ]
+      },
+      "publisher": "Aionema",
+      "repository": "https://github.com/Aionema/Aionema-SDK",
+      "source_revision": "970bb68411e595463e3883887becd7cfa1a4115ac1a89bdecad5a9a16a424544",
+      "released": "2026-12-15",
+      "notes": {
+        "zh-CN": "把 2 到 32 个数字绘成折线图，图片和说明一起发送。",
+        "en": "Plot 2–32 numbers and send the chart with its caption."
+      },
+      "sha256": "b02b757cde2822a8df471225529b1272c2798aed104d528d1c9bcd9926dcd4c7",
+      "bytes": 34541,
+      "runtime": {
+        "protocol": 1,
+        "version": "0.2.0-alpha.1",
+        "sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c"
+      },
+      "withdrawn": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.units",
+        "name": "Distance converter 距离换算",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Convert kilometres and miles locally with a read-only planner tool.",
+        "tags": [
+          "units",
+          "换算",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "tool",
+            "name": "convert_distance",
+            "description": "Convert kilometres to miles or miles to kilometres.",
+            "argument_example": {
+              "value": 5,
+              "unit": "km"
+            },
+            "parameters": [
+              {
+                "name": "value",
+                "kind": "number",
+                "description": "Distance in the input unit.",
+                "required": true
+              },
+              {
+                "name": "unit",
+                "kind": "text",
+                "description": "Input unit, km or mi.",
+                "required": true
+              },
+              {
+                "name": "precision",
+                "kind": "integer",
+                "description": "Decimal places from 0 to 6. Defaults to 2.",
+                "required": false
+              },
+              {
+                "name": "show_unit",
+                "kind": "boolean",
+                "description": "Include the output unit. Defaults to true.",
+                "required": false
+              }
+            ]
+          }
+        ],
+        "settings": [],
+        "capabilities": [
+          "planner_tool"
+        ]
+      },
+      "publisher": "Aionema",
+      "repository": "https://github.com/Aionema/Aionema-SDK",
+      "source_revision": "970bb68411e595463e3883887becd7cfa1a4115ac1a89bdecad5a9a16a424544",
+      "released": "2026-12-15",
+      "notes": {
+        "zh-CN": "让规划模型在回复前换算英里和千米。",
+        "en": "Let the planner convert distances between miles and kilometres before replying."
+      },
+      "sha256": "55eb170b8caaecbafb50e0b82ebdbfe7a15286ff2b7aa9d99811b885f8b29234",
+      "bytes": 33477,
+      "runtime": {
+        "protocol": 1,
+        "version": "0.2.0-alpha.1",
+        "sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c"
+      },
+      "withdrawn": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.catchup",
+        "name": "Catch up",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "settings": [],
+        "description": "Ask the assigned model to recap the current chat in two sentences.",
+        "tags": [
+          "example",
+          "history",
+          "command"
+        ],
+        "components": [
+          {
+            "kind": "command",
+            "name": "catchup",
+            "description": "Try /catchup to summarize up to twelve recent lines"
+          }
+        ],
+        "capabilities": [
+          "message.get_recent",
+          "message.build_readable",
+          "llm.get_available_models",
+          "llm.generate",
+          "reply"
+        ]
+      },
+      "publisher": "Aionema",
+      "repository": "https://github.com/Aionema/Aionema-SDK",
+      "source_revision": "970bb68411e595463e3883887becd7cfa1a4115ac1a89bdecad5a9a16a424544",
+      "released": "2026-12-15",
+      "notes": {
+        "zh-CN": "读取本会话最近最多 12 条文字，用两句话回顾已定安排和建议。",
+        "en": "Recap up to twelve recent lines and distinguish decisions from suggestions."
+      },
+      "sha256": "dc9fef0e2d881779b75dab2f4b85d568253b40e634ea1d4857a1bcd979720560",
+      "bytes": 33054,
+      "runtime": {
+        "protocol": 1,
+        "version": "0.2.0-alpha.1",
+        "sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c"
+      },
+      "withdrawn": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.fieldnote",
+        "name": "Field note",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Turn the supplied observation into one short field note with the assigned model.",
+        "tags": [
+          "example",
+          "command",
+          "llm"
+        ],
+        "components": [
+          {
+            "kind": "command",
+            "name": "fieldnote",
+            "description": "Try /fieldnote Two swifts above the river"
+          }
+        ],
+        "settings": [],
+        "capabilities": [
+          "llm.get_available_models",
+          "llm.generate",
+          "reply"
+        ]
+      },
+      "publisher": "Aionema",
+      "repository": "https://github.com/Aionema/Aionema-SDK",
+      "source_revision": "970bb68411e595463e3883887becd7cfa1a4115ac1a89bdecad5a9a16a424544",
+      "released": "2026-12-15",
+      "notes": {
+        "zh-CN": "用当前人格的规划模型将一条观察整理成笔记。",
+        "en": "Turn a single observation into a note with this Life’s planner."
+      },
+      "sha256": "f2d4527d0cb8ceadd70f786b879239c99452f3586109346664372aa0ee394eb6",
+      "bytes": 32733,
+      "runtime": {
+        "protocol": 1,
+        "version": "0.2.0-alpha.1",
+        "sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c"
+      },
+      "withdrawn": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.hooks",
+        "name": "Reply editor 回复编辑",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Trim older assistant turns, offer a planning hint, clean reply labels and hold drafts.",
+        "tags": [
+          "hooks",
+          "回复",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "filter_history",
+            "name": "trim_history",
+            "description": "Keep recent assistant turns and every user turn.",
+            "order": -10
+          },
+          {
+            "kind": "before_plan",
+            "name": "plan_hint",
+            "description": "Suggest answering direct questions first."
+          },
+          {
+            "kind": "after_reply",
+            "name": "clean_reply",
+            "description": "Remove a redundant assistant label."
+          },
+          {
+            "kind": "before_send",
+            "name": "guard_send",
+            "description": "Hold drafts and replies to muted groups.",
+            "order": 10
+          }
+        ],
+        "settings": [
+          {
+            "key": "keep_ratio",
+            "label": "Fraction of assistant turns to keep 助手历史保留比例",
+            "kind": "number",
+            "default": 0.5
+          },
+          {
+            "key": "hint",
+            "label": "Question hint 提问提示",
+            "kind": "text",
+            "default": "Answer the question first."
+          },
+          {
+            "key": "blocked_terms",
+            "label": "Draft markers 草稿标记",
+            "kind": "strings",
+            "default": [
+              "[draft]",
+              "[internal]"
+            ]
+          },
+          {
+            "key": "muted_groups",
+            "label": "Muted group IDs 静默群号",
+            "kind": "strings",
+            "default": []
+          }
+        ],
+        "capabilities": [
+          "filter_history",
+          "before_plan",
+          "after_reply",
+          "before_send",
+          "log"
+        ]
+      },
+      "publisher": "Aionema",
+      "repository": "https://github.com/Aionema/Aionema-SDK",
+      "source_revision": "970bb68411e595463e3883887becd7cfa1a4115ac1a89bdecad5a9a16a424544",
+      "released": "2026-12-15",
+      "notes": {
+        "zh-CN": "选择助手历史、追加规划提示、整理回复和拦截草稿。",
+        "en": "Filter assistant history, add a planning hint, tidy replies and hold drafts."
+      },
+      "sha256": "34accce4f9d7394224fafd046ee9b761c00a5dbf2bea3db5fd7ba04b340b9d10",
+      "bytes": 34392,
+      "runtime": {
+        "protocol": 1,
+        "version": "0.2.0-alpha.1",
+        "sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c"
+      },
+      "withdrawn": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.observer",
+        "name": "Event observer 事件观察",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Observe incoming messages and delivery updates. Preview message length and receipt status in the simulator.",
+        "tags": [
+          "events",
+          "回执",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "message_observed",
+            "name": "watch",
+            "description": "Report the audience and message size."
+          },
+          {
+            "kind": "delivery_recorded",
+            "name": "receipt",
+            "description": "Report a change in delivery status."
+          }
+        ],
+        "settings": [],
+        "capabilities": [
+          "message_observed",
+          "delivery_recorded",
+          "log"
+        ]
+      },
+      "publisher": "Aionema",
+      "repository": "https://github.com/Aionema/Aionema-SDK",
+      "source_revision": "970bb68411e595463e3883887becd7cfa1a4115ac1a89bdecad5a9a16a424544",
+      "released": "2026-12-15",
+      "notes": {
+        "zh-CN": "只读订阅收件和投递回执，查看运行次数。",
+        "en": "Observe incoming messages and delivery receipts with read-only subscriptions."
+      },
+      "sha256": "defdfbe057c04121f096f80f535b0a95dd673cf99007f2f0210fefacd33df4e8",
+      "bytes": 32844,
+      "runtime": {
+        "protocol": 1,
+        "version": "0.2.0-alpha.1",
+        "sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c"
+      },
+      "withdrawn": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "manifest": {
+        "format": "aionema.plugin.v1",
+        "id": "demo.filters",
+        "name": "Catalog filters 目录筛选",
+        "version": "0.1.0-alpha.1",
+        "author": "Aionema",
+        "license": "AGPL-3.0-only",
+        "description": "Hide selected labels during recall and skip tentative learning proposals.",
+        "tags": [
+          "catalog",
+          "学习",
+          "记忆",
+          "example"
+        ],
+        "components": [
+          {
+            "kind": "filter_recall",
+            "name": "hide_labels",
+            "description": "Hide matching catalog labels for this turn."
+          },
+          {
+            "kind": "filter_learning",
+            "name": "skip_tentative",
+            "description": "Omit proposals containing tentative language."
+          }
+        ],
+        "settings": [
+          {
+            "key": "hidden_labels",
+            "label": "Hidden labels 隐藏的标签",
+            "kind": "strings",
+            "default": [
+              "试用词",
+              "Sandbox"
+            ]
+          },
+          {
+            "key": "tentative_terms",
+            "label": "Tentative wording 不确定措辞",
+            "kind": "strings",
+            "default": [
+              "猜测",
+              "tentative"
+            ]
+          }
+        ],
+        "capabilities": [
+          "filter_recall",
+          "filter_learning"
+        ]
+      },
+      "publisher": "Aionema",
+      "repository": "https://github.com/Aionema/Aionema-SDK",
+      "source_revision": "970bb68411e595463e3883887becd7cfa1a4115ac1a89bdecad5a9a16a424544",
+      "released": "2026-12-15",
+      "notes": {
+        "zh-CN": "筛选检索结果和学习提案，保留原始记录。",
+        "en": "Filter recalled entries and learning proposals while preserving original records."
+      },
+      "sha256": "732d932ec5864da349a52c4b105148f209d0b6b72a640d75e3aa73bc54dab9d1",
+      "bytes": 33446,
+      "runtime": {
+        "protocol": 1,
+        "version": "0.2.0-alpha.1",
+        "sha256": "5fa3836ee75ec00cff238bd24132a17880e40aa5111c685cbd661a1a0c7af93c"
+      },
+      "withdrawn": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    }
+  ]
+}

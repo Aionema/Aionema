@@ -362,9 +362,12 @@ fn branch_preview_pins_are_per_life_and_never_grant_execution() {
     assert_eq!(pinned["installed"], false);
     assert_eq!(pinned["catalog_commit"], a);
     let install = act(&pinned, "install");
-    let exact = market::requested_release(&c, "first", &install)
+    let market::Fetch::Mai(exact) = market::requested_release(&c, "first", &install)
         .unwrap()
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected a MaiBot request")
+    };
     assert_eq!(exact.commit, a);
     let Some(python) = host.python() else { return };
     let code = r#"from maibot_sdk import Command, MaiBotPlugin
@@ -406,9 +409,12 @@ def create_plugin():
     assert_eq!(proposed["update"], true);
     assert_eq!(proposed["enabled"], true);
     let update = act(&proposed, "update");
-    let next = market::requested_release(&c, "first", &update)
+    let market::Fetch::Mai(next) = market::requested_release(&c, "first", &update)
         .unwrap()
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected a MaiBot request")
+    };
     assert_eq!(next.commit, b);
     let new_package = read(&next, &next.manifest).unwrap();
     market::manage(&c, "first", update, Some(new_package), &host, None).unwrap();

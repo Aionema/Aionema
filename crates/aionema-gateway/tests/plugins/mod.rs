@@ -4,6 +4,7 @@ mod filters;
 mod generation;
 mod history;
 pub(super) mod images;
+mod registry;
 mod tools;
 
 use super::*;

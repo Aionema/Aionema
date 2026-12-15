@@ -112,6 +112,12 @@
     ["本程序未启用所需的 Ethos5M 支持，未发送回复。", "This build lacks the required Ethos5M support. No reply was sent."],
 
     // Plugin catalog and execution
+    ["恒宇目录同步失败，已保留本机版本。", "Aionema catalog sync failed. The local copy is unchanged."],
+    ["恒宇目录的发布记录无效，已保留本机版本。", "The Aionema catalog contains an invalid release record. The local copy is unchanged."],
+    ["同一版本的发布文件或发布者已变化，已保留本机版本。", "The package or publisher changed for an existing version. The local copy is unchanged."],
+    ["无法取得选中的原生插件包，请稍后重试。", "Couldn’t fetch the selected native plugin package. Try again later."],
+    ["原生插件包与发布记录不一致，已取消安装。", "Installation stopped because the native package differs from the release record."],
+    ["此版本已撤下或不支持当前系统。", "This version was withdrawn or does not support this operating system."],
     ["MaiBot 目录格式异常，请保留上次同步结果。", "The MaiBot catalog format is invalid. Keep the last synced copy."],
     ["同步 MaiBot 目录超时，请稍后重试。", "MaiBot catalog sync timed out. Try again shortly."],
     ["无法连接 MaiBot 官方目录，请检查网络。", "Couldn’t connect to the official MaiBot catalog. Check the network."],

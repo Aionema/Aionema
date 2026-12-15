@@ -2,6 +2,11 @@
 !Cargo.toml
 !Cargo.lock
 !LICENSE
+!plugins/
+!plugins/index.json
+!plugins/packages/
+!plugins/packages/*/
+!plugins/packages/*/*.aionema-plugin
 !crates/
 !crates/*/
 !crates/*/Cargo.toml

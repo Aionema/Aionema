@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 const PAGE: usize = 12;
 const NATIVE: &str = "aionema";
 const MAI: &str = "maibot";
+const REGISTRY: &str = "registry";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +35,8 @@ pub(super) struct Manage {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Revision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<registry::Origin>,
     package: Package,
     config: Config,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,12 +67,20 @@ impl Install {
     fn check(&self) -> Result<(), HostError> {
         self.package().validate()?;
         self.package().manifest.validate_config(self.config())?;
+        if (self.source == REGISTRY) != self.current.origin.is_some() {
+            return Err(HostError::Forbidden);
+        }
+        if let Some(origin) = &self.current.origin {
+            origin.check(self.package())?;
+        }
         if self.source == MAI || compat::reserved(self.id()) {
             if self.source != MAI {
                 return Err(HostError::Forbidden);
             }
             compat::verify(self.package())?;
-        } else if self.source != NATIVE || self.package().upstream.is_some() {
+        } else if !matches!(self.source.as_str(), NATIVE | REGISTRY)
+            || self.package().upstream.is_some()
+        {
             return Err(HostError::Forbidden);
         }
         Ok(())
@@ -110,7 +121,7 @@ pub(super) fn hooks(c: &Connection, life: &str) -> Result<Vec<Install>, HostErro
         "SELECT plugin FROM plugin_installs WHERE life=?1 AND json_extract(record,'$.enabled')=1
          AND EXISTS (SELECT 1 FROM json_each(record,'$.current.package.manifest.capabilities')
          WHERE value IN ('filter_history','before_plan','after_reply','before_send')
-         OR (value IN ('planner_tool','filter_recall','filter_learning') AND json_extract(record,'$.source')='aionema'))
+         OR (value IN ('planner_tool','filter_recall','filter_learning') AND json_extract(record,'$.source') IN ('aionema','registry')))
          ORDER BY plugin",
     )?;
     let mut entries = Vec::new();
@@ -244,6 +255,32 @@ pub(super) fn refresh(c: &Connection, new: &catalog::Snapshot) -> Result<(), Hos
     Ok(())
 }
 
+pub(super) fn refresh_registry(c: &Connection, new: &registry::Snapshot) -> Result<(), HostError> {
+    new.store(c)?;
+    let mut q = c.prepare(
+        "SELECT life,record FROM plugin_installs WHERE json_extract(record,'$.source')='registry'",
+    )?;
+    let records = q
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    for (life, row) in records {
+        let mut item: Install = serde_json::from_str(&row)?;
+        if item.enabled
+            && !item
+                .current
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.still_listed(&new.index))
+        {
+            item.enabled = false;
+            item.generation = uuid::Uuid::new_v4().to_string();
+            save(c, &life, &item)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn import(c: &Connection, p: &Package) -> Result<(), HostError> {
     if p.upstream.is_some() {
         return Err(HostError::Forbidden);
@@ -287,6 +324,7 @@ pub(super) fn import(c: &Connection, p: &Package) -> Result<(), HostError> {
 }
 
 struct Listing {
+    offers: Option<registry::Offers>,
     source: &'static str,
     meta: Manifest,
     repository: String,
@@ -301,6 +339,9 @@ struct Listing {
 }
 
 fn category(meta: &Manifest) -> &'static str {
+    if meta.allows("send.image") || meta.allows("send.emoji") {
+        return "media";
+    }
     if meta
         .components
         .iter()
@@ -336,6 +377,7 @@ impl Listing {
         let builtin = package.manifest.id == EXAMPLE;
         Ok(Self {
             source: NATIVE,
+            offers: None,
             meta: package.manifest.clone(),
             repository: if builtin {
                 "https://github.com/Aionema/Aionema".into()
@@ -356,6 +398,41 @@ impl Listing {
             installed: None,
         })
     }
+    fn published(offers: registry::Offers) -> Self {
+        let available = offers.selected();
+        let latest =
+            available.unwrap_or_else(|| offers.releases.first().expect("grouped publication"));
+        let (status, reason) = if available.is_some() {
+            ("compatible", "恒宇目录收录的原生插件。")
+        } else if offers.releases.iter().all(|r| r.withdrawn) {
+            ("withdrawn", "此插件的所有发布版本均已撤下。")
+        } else {
+            ("incompatible", "当前系统没有适用的发布版本。")
+        };
+        Self {
+            source: REGISTRY,
+            meta: latest.manifest.clone(),
+            repository: latest.repository.clone(),
+            aliases: vec![latest.publisher.clone()],
+            status: status.into(),
+            reason: reason.into(),
+            revision: format!("{}/{}", offers.revision, latest.sha256),
+            remote: None,
+            contract: None,
+            package: None,
+            installed: None,
+            offers: Some(offers),
+        }
+    }
+
+    fn channel(&self) -> &'static str {
+        match self.source {
+            NATIVE if self.id() == EXAMPLE => "builtin",
+            NATIVE => "local",
+            _ => self.source,
+        }
+    }
+
     fn upstream(e: catalog::Entry) -> Self {
         let tested = compat::tested(&e);
         let candidate = compat::eligible(&e);
@@ -390,6 +467,7 @@ impl Listing {
         };
         Self {
             source: MAI,
+            offers: None,
             meta,
             repository: e.repository,
             aliases: e.aliases,
@@ -483,7 +561,9 @@ impl Listing {
                 .as_deref()
                 .is_none_or(|s| s == "all" || s == candidate)
         };
-        filter(&q.source, self.source)
+        (filter(&q.source, self.source)
+            || q.source.as_deref() == Some(self.channel())
+            || (self.source == REGISTRY && q.source.as_deref() == Some(NATIVE)))
             && (filter(&q.status, &self.status)
                 || q.status.as_deref() == Some("development")
                     && self.remote.as_ref().is_some_and(|e| e.development))
@@ -495,6 +575,11 @@ impl Listing {
                 _ => false,
             }
             && (query.is_empty()
+                || self.offers.as_ref().is_some_and(|o| {
+                    o.releases
+                        .iter()
+                        .any(|r| r.notes.values().any(|v| v.to_lowercase().contains(query)))
+                })
                 || self.contract.as_ref().is_some_and(|c| c.matches(query))
                 || self
                     .installed
@@ -568,7 +653,25 @@ impl Listing {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let fields = json!({"source":self.source,"key":self.key(),"repository":proof.map_or(&self.repository, |p| &p.repository),
+        if let Some(offers) = &self.offers {
+            let latest = offers.selected().unwrap_or(&offers.releases[0]);
+            let current = i.and_then(|v| v.current.origin.as_ref());
+            let actual = current.and_then(|o| offers.lookup(o)).unwrap_or(latest);
+            row["publication"] = actual.summary();
+            row["releases"] = Value::Array(offers.releases.iter().map(|r| r.summary()).collect());
+            row["publication_revision"] = json!(current.map_or(&offers.revision, |o| &o.revision));
+            row["runtime"] = json!(actual.runtime);
+            if self.upgrade() {
+                row["update_publication"] = latest.summary();
+                row["update_runtime"] = json!(latest.runtime);
+            }
+        }
+        let source = if self.source == REGISTRY {
+            NATIVE
+        } else {
+            self.source
+        };
+        let fields = json!({"source":source,"channel":self.channel(),"key":self.key(),"repository":proof.map_or(&self.repository, |p| &p.repository),
             "status":self.status,"reason":self.reason,"category":self.category(),
             "development":self.remote.as_ref().is_some_and(|e|e.development),
             "installed_development":proof.is_some_and(|p|p.development.is_some()),
@@ -590,6 +693,7 @@ impl Listing {
 }
 
 struct Market {
+    registry: Value,
     items: Vec<Listing>,
     revision: Option<String>,
     refreshed: Option<i64>,
@@ -600,6 +704,14 @@ impl Market {
         let mut native = c.prepare("SELECT package FROM plugin_packages ORDER BY id")?;
         for row in native.query_map([], |r| r.get::<_, String>(0))? {
             items.push(Listing::native(serde_json::from_str(&row?)?)?);
+        }
+        let published = registry::Snapshot::read(c)?;
+        let registry = published.summary();
+        for releases in published.index.grouped().into_values() {
+            items.push(Listing::published(registry::group(
+                &published.revision,
+                releases,
+            )));
         }
         let mut revision = None;
         let mut refreshed = None;
@@ -639,6 +751,24 @@ impl Market {
                 .iter_mut()
                 .find(|e| e.source == install.source && e.id() == install.id());
             if let Some(entry) = entry {
+                if let Some(offers) = &entry.offers {
+                    if !install
+                        .current
+                        .origin
+                        .as_ref()
+                        .and_then(|o| offers.lookup(o))
+                        .is_some_and(|r| r.available())
+                    {
+                        entry.reason = "已安装版本已撤下，请核对可用更新。".into();
+                        entry.status =
+                            if offers.selected().is_some() && entry.next_version(&install) {
+                                "candidate"
+                            } else {
+                                "withdrawn"
+                            }
+                            .into();
+                    }
+                }
                 if let Some(proof) = &install.package().upstream {
                     if entry
                         .remote
@@ -683,7 +813,12 @@ impl Market {
                 entry.installed = Some(install);
             } else {
                 items.push(Listing {
-                    source: MAI,
+                    source: if install.source == REGISTRY {
+                        REGISTRY
+                    } else {
+                        MAI
+                    },
+                    offers: None,
                     meta: install.package().manifest.clone(),
                     repository: String::new(),
                     aliases: vec![],
@@ -699,6 +834,7 @@ impl Market {
         }
         Ok(Self {
             items,
+            registry,
             revision,
             refreshed,
         })
@@ -759,7 +895,7 @@ pub(super) fn search(
         .map(|i| i.view(life, observers, source))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(
-        json!({"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,
+        json!({"registry":list.registry,"items":rows,"page":page,"page_size":PAGE,"total":total,"revision":list.revision,
         "refreshed_at":list.refreshed,"python":python}),
     )
 }
@@ -788,20 +924,42 @@ pub(super) fn pin(c: &Connection, life: &str, m: &Manage, commit: &str) -> Resul
     Ok(())
 }
 
+pub(super) enum Fetch {
+    Mai(Box<catalog::Entry>),
+    Published(Box<registry::Release>, String),
+}
+impl Fetch {
+    pub fn load(self, python: Option<&Path>) -> Result<Package, HostError> {
+        match self {
+            Self::Mai(item) => compat::checked_release(&item, python),
+            Self::Published(p, revision) => p.load(&revision),
+        }
+    }
+}
+
 pub(super) fn requested_release(
     c: &Connection,
     life: &str,
     m: &Manage,
-) -> Result<Option<catalog::Entry>, HostError> {
+) -> Result<Option<Fetch>, HostError> {
     let item = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
-    if item.source == MAI
+    if matches!(item.source, MAI | REGISTRY)
         && ((m.action == "install" && item.installed.is_none())
             || (m.action == "update" && item.upgrade()))
     {
+        if m.action == "install" && installed(c, life, item.id())?.is_some() {
+            return Err(HostError::Bad(
+                "相同 ID 的另一个来源已安装。请先核对来源并卸载旧包。",
+            ));
+        }
+        if let Some(offers) = item.offers {
+            let release = offers.selected().ok_or(HostError::Forbidden)?.clone();
+            return Ok(Some(Fetch::Published(Box::new(release), offers.revision)));
+        }
         return item
             .remote
             .filter(compat::eligible)
-            .map(Some)
+            .map(|e| Some(Fetch::Mai(Box::new(e))))
             .ok_or(HostError::Forbidden);
     }
     Ok(None)
@@ -869,7 +1027,11 @@ pub(super) fn manage(
     }
     let mut row = Market::load(c, life)?.locate(life, &m.key, &m.version_token)?;
     let id = row.id().to_owned();
-    if let Some(p) = &fetched {
+    let origin = match (&row.offers, &fetched) {
+        (Some(offers), Some(p)) => Some(offers.origin(p)?),
+        _ => None,
+    };
+    if let Some(p) = fetched.as_ref().filter(|_| row.offers.is_none()) {
         let expected = row.remote.as_ref().ok_or(HostError::Forbidden)?;
         let proof = p.upstream.as_ref().ok_or(HostError::Forbidden)?;
         if p.manifest.id != id || p.manifest.version != expected.version || !proof.matches(expected)
@@ -899,6 +1061,7 @@ pub(super) fn manage(
             Install {
                 source: row.source.into(),
                 current: Revision {
+                    origin,
                     package: p,
                     config,
                     environment: None,
@@ -938,6 +1101,7 @@ pub(super) fn manage(
                 "update" if upgrade => {
                     let p = row.package.or(fetched).ok_or(HostError::Forbidden)?;
                     let next = Revision {
+                        origin,
                         config: p.manifest.defaults(),
                         environment: None,
                         package: p,

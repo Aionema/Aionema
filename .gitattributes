@@ -1,0 +1,2 @@
+plugins/packages/*/*.aionema-plugin -text
+crates/aionema-gateway/python/starlight.aionema-plugin -text

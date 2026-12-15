@@ -172,7 +172,7 @@ pub(super) fn valid_name(name: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
-fn label(value: &str, limit: usize) -> bool {
+pub(super) fn label(value: &str, limit: usize) -> bool {
     !value.trim().is_empty()
         && value.chars().count() <= limit
         && !value
@@ -257,21 +257,33 @@ impl Package {
                 ));
             }
         }
+        if self.code.trim().is_empty() || self.code.len() > 128 * 1024 || self.code.contains('\0') {
+            return Err(HostError::Bad(
+                "请检查插件清单、组件、权限、配置和源文件。每个注入点都要声明同名权限。",
+            ));
+        }
+        m.validate_declaration(self.upstream.is_some())
+    }
+}
+
+impl Manifest {
+    pub fn validate_declaration(&self, upstream: bool) -> Result<(), HostError> {
+        let m = self;
         if !dependencies::valid(&m.dependencies) {
             return Err(dependencies::BAD_SPEC);
         }
         let mut components = BTreeSet::new();
         let mut keys = BTreeSet::new();
         let mut capabilities = BTreeSet::new();
-        let valid = (m.format == "aionema.plugin.v1" && self.upstream.is_none()
-            || m.format == "maibot.plugin.v2" && self.upstream.is_some())
+        let valid = (m.format == "aionema.plugin.v1" && !upstream
+            || m.format == "maibot.plugin.v2" && upstream)
             && (3..=80).contains(&m.id.len())
-            && (m.id.as_bytes()[0].is_ascii_lowercase() || self.upstream.is_some())
+            && (m.id.as_bytes()[0].is_ascii_lowercase() || upstream)
             && m.id.bytes().all(|c| {
                 c.is_ascii_lowercase()
                     || c.is_ascii_digit()
                     || matches!(c, b'.' | b'-' | b'_')
-                    || self.upstream.is_some() && c.is_ascii_uppercase()
+                    || upstream && c.is_ascii_uppercase()
             })
             && version(&m.version).is_some()
             && label(&m.name, 100)
@@ -282,9 +294,9 @@ impl Package {
             && m.tags.iter().all(|t| label(t, 40))
             && (1..=16).contains(&m.components.len())
             && m.components.iter().all(|c| {
-                (!c.delivered_only || (self.upstream.is_some() && c.kind == "delivery_recorded"))
+                (!c.delivered_only || (upstream && c.kind == "delivery_recorded"))
                     && c.parameters.as_deref().is_none_or(|schema| {
-                        self.upstream.is_none()
+                        !upstream
                             && c.kind == "tool"
                             && m.allows("planner_tool")
                             && ToolParameter::valid_schema(schema)
@@ -294,7 +306,7 @@ impl Package {
                             .as_deref()
                             .is_some_and(|schema| ToolParameter::valid_arguments(schema, example))
                     })
-                    && (!candidate_filter(&c.kind) || self.upstream.is_none())
+                    && (!candidate_filter(&c.kind) || !upstream)
                     && (if hook(&c.kind) {
                         (-100..=100).contains(&c.order.unwrap_or_default()) && m.allows(&c.kind)
                     } else if subscription(&c.kind) {
@@ -330,10 +342,7 @@ impl Package {
                     || ((hook(c) || subscription(c))
                         && m.components.iter().any(|entry| &entry.kind == c)))
                     && capabilities.insert(c)
-            })
-            && !self.code.trim().is_empty()
-            && self.code.len() <= 128 * 1024
-            && !self.code.contains('\0');
+            });
         if !valid {
             return Err(HostError::Bad(
                 "请检查插件清单、组件、权限、配置和源文件。每个注入点都要声明同名权限。",

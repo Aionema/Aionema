@@ -415,7 +415,8 @@
               <h1 id="plugins-title">插件市场</h1>
             </div>
             <div class="rowhead" id="plugins-tools" hidden>
-              <button type="button" id="plugins-sync" title="更新本机的 MaiBot 插件目录">同步 MaiBot 目录</button>
+              <button type="button" id="plugins-registry-sync" title="同步恒宇插件的版本和发布说明" aria-describedby="plugins-registry-snapshot">同步恒宇目录</button>
+              <button type="button" id="plugins-sync" title="更新本机的 MaiBot 插件目录" aria-describedby="plugins-snapshot">同步 MaiBot 目录</button>
               <button type="button" id="plugins-import-open" aria-haspopup="dialog">
                 导入原生包
               </button>
@@ -430,7 +431,10 @@
                 <button type="button" data-plugin-view="installed" aria-pressed="false">已安装</button>
                 <button type="button" data-plugin-view="updates" aria-pressed="false">可更新</button>
               </div>
-              <span id="plugins-snapshot" class="small"></span>
+              <div class="plugin-catalog-status small">
+                <span id="plugins-registry-snapshot"></span>
+                <span id="plugins-snapshot"></span>
+              </div>
             </div>
             <form id="plugins-query" role="search" autocomplete="off">
               <label class="sr" for="plugins-search">搜索插件</label>
@@ -443,6 +447,8 @@
               <select id="plugins-source">
                 <option value="all">全部来源</option>
                 <option value="aionema">Aionema</option>
+                <option value="registry">恒宇已收录</option>
+                <option value="local">本机导入</option>
                 <option value="maibot">MaiBot</option>
               </select>
               <label class="sr" for="plugins-category">插件分类</label>

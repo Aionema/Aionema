@@ -46,6 +46,7 @@ jobs:
       - name: Run shared console, importer and personality checks once
         if: matrix.platform == 'linux-x86_64'
         run: |
+          ./target/${{ matrix.target }}/release/aionema verify-catalog plugins
           python -B -S -m unittest discover -s crates/aionema-gateway/python
           cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --lib --target ${{ matrix.target }} web::plugins
           cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --test console --target ${{ matrix.target }}

@@ -3,6 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -
 WORKDIR /work
 COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
+COPY plugins ./plugins
 COPY assets/brand/aionema.svg ./assets/brand/aionema.svg
 ARG REVISION=unversioned
 ARG SOURCE_URL

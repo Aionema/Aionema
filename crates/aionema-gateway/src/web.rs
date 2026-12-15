@@ -18,6 +18,13 @@ mod participation;
 mod personality;
 mod platforms;
 mod plugins;
+
+pub fn verify_plugin_catalog(
+    path: &std::path::Path,
+    previous: Option<&std::path::Path>,
+) -> Result<usize, crate::HostError> {
+    plugins::registry::verify_tree(path, previous)
+}
 mod reflection;
 mod research;
 mod social;

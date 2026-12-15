@@ -10,6 +10,7 @@ pub(super) use hooks::decide;
 mod market;
 mod package;
 mod profiles;
+pub(super) mod registry;
 mod runner;
 
 use super::*;
@@ -126,6 +127,24 @@ async fn refresh(
     .await
 }
 
+async fn sync_registry(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+) -> Result<StatusCode, HostError> {
+    blocking(move || {
+        owner(&app, &who, |_, _, _| Ok(()))?;
+        let _slot = app
+            .plugins
+            .syncing
+            .try_lock()
+            .map_err(|_| HostError::Bad("目录正在同步。"))?;
+        let snapshot = registry::Snapshot::fetch()?;
+        owner(&app, &who, |c, _, _| market::refresh_registry(c, &snapshot))?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
 async fn import(
     State(app): State<App>,
     Extension(who): Extension<EditorIdentity>,
@@ -158,7 +177,7 @@ async fn manage(
             market::requested_release(c, key, &data)
         })?;
         let fetched = if let Some(release) = download {
-            Some(compat::checked_release(&release, app.plugins.python())?)
+            Some(release.load(app.plugins.python())?)
         } else {
             None
         };
@@ -527,6 +546,7 @@ pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/plugins", get(list))
         .route("/api/plugins/refresh", post(refresh))
+        .route("/api/plugins/registry", post(sync_registry))
         .route("/api/plugins/import", post(import))
         .route("/api/plugins/manage", post(manage))
         .route("/api/plugins/invoke", post(invoke))
