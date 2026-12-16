@@ -200,7 +200,12 @@ impl Settings {
         Ok(true)
     }
     pub fn login(&mut self, token: &str) -> Result<(String, Operator), HostError> {
-        let tx = self.conn.transaction()?;
+        // The adapter may be restoring its cursor on a second connection.
+        // Wait for the writer before reading, so session creation never has
+        // to upgrade a read lock held against that same writer.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let op = tx
             .query_row(
                 "SELECT name,owner FROM operators WHERE digest=?1",
@@ -362,5 +367,57 @@ impl Settings {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use std::{cell::OnceCell, sync::mpsc, time::Duration};
+
+    #[test]
+    fn login_waits_for_a_resuming_telegram_cursor_before_reading_the_operator() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Settings::path(dir.path());
+        let mut login = Settings::open(&path).unwrap();
+        let token = login.bootstrap(None).unwrap().unwrap();
+        let mut platform = Settings::open(&path).unwrap();
+        let writer = platform
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO telegram_cursors VALUES('life','fixture','local',1,0)",
+                [],
+            )
+            .unwrap();
+
+        // The lock holder commits only after SQLite asks the login connection
+        // to wait. A deferred read-to-write upgrade would bypass this handler.
+        let (start, blocked) = mpsc::channel();
+        let client = std::thread::spawn(move || {
+            thread_local! {
+                static WAIT: OnceCell<mpsc::Sender<mpsc::Sender<()>>> = const { OnceCell::new() };
+            }
+            WAIT.with(|slot| slot.set(start).unwrap());
+            login
+                .conn
+                .busy_handler(Some(|count| {
+                    let (done, release) = mpsc::channel();
+                    count == 0
+                        && WAIT.with(|s| s.get().is_some_and(|sender| sender.send(done).is_ok()))
+                        && release.recv_timeout(Duration::from_secs(5)).is_ok()
+                }))
+                .unwrap();
+            let (session, op) = login.login(&token)?;
+            Ok::<_, HostError>(op.owner && login.session(&session)?.name == op.name)
+        });
+        let release = blocked.recv_timeout(Duration::from_secs(5));
+        writer.commit().unwrap();
+        if let Ok(signal) = release {
+            let _ = signal.send(());
+        }
+        assert!(client.join().unwrap().unwrap());
     }
 }
