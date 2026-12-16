@@ -25,6 +25,11 @@
 !/crates/aionema-gateway/
 !/crates/aionema-migration/
 !/crates/aionema-research/
+!/crates/aionema-research/python/
+!/crates/aionema-research/python/ranker4m/
+!/crates/aionema-research/python/ranker4m/*.py
+!/crates/aionema-research/python/ranker4m/requirements.txt
+!/crates/aionema-research/python/ranker4m/README.md
 !/crates/*/Cargo.toml
 !/crates/*/src/
 !/crates/*/src/**/

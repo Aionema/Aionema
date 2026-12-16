@@ -8,6 +8,7 @@ mod exchange;
 mod instance;
 pub mod lifebundle;
 mod portable_zip;
+pub mod ranker_source;
 mod semantic;
 pub mod transfer;
 
