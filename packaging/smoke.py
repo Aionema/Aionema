@@ -157,7 +157,7 @@ class Console:
         path = "/api/rooms/" + room["id"]
         url = "/api/learning-settings"
         route = self.call(url)
-        default = {kind: {"learn": True, "use": True} for kind in ("expression", "jargon", "sticker")}
+        default = {kind: {"learn": True, "use": True} for kind in ("expression", "jargon", "sticker", "person", "memory")}
         if seed:
             assert route["version"] == 0 and route["settings"] == default
             learning_off = {**default, "jargon": {"learn": False, "use": True}}
@@ -272,6 +272,15 @@ class Console:
         assert personality["life"] == state["life"]
         assert not personality["enabled"] and personality["observations"] == 0
         assert personality["model"] is None
+        # A fresh host never requests a model solely to display its settings.
+        compute = self.call("/api/local-compute")
+        identity = self.call("/api/personality/identity")
+        ranking = self.call("/api/memory-ranker")
+        assert compute["life"] == identity["life"] == ranking["life"] == state["life"]
+        assert not compute["enabled"] and compute["last"] is None
+        assert not identity["controlled"] and not any(s["enabled"] for s in identity["sources"])
+        assert ranking["mode"] == ranking["effective"] == "disabled"
+        assert ranking["weights"] == "assets_missing"
         hub = personality["download"]
         assert hub["supported"] and hub["status"] == "not_installed"
         assert hub["bytes"] == 0 and hub["total"] > 470_000_000
