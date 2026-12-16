@@ -127,6 +127,7 @@ fn view(
         let totals = usage.remove(scope).unwrap_or_default().overview()?;
         sources.push(json!({
             "id":room_id(scope), "scope":scope, "mode":access.mode, "version":access.version,
+            "deleted":state.room_deleted(scope),
             "ready":initiative::available(app,scope), "can_send":grant.can_send,
             "editable":editable.contains(scope), "initiative_authorized":state.initiative_authorized(scope),
             "paused_until":status.paused_until, "reason":status.reason, "planner":route,

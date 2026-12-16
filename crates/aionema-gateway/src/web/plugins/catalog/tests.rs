@@ -654,3 +654,197 @@ fn branch_rollback_checks_the_original_pin_and_current_catalog_identity() {
     board.items[0].manifest["name"] = json!("different");
     assert!(!board.permits("Orbit", "1.0.0", &proof));
 }
+
+#[test]
+fn legacy_sdk_plugin_with_optional_host_declarations_is_inspected_before_local_use() {
+    use super::super::{Host, compat, config, market, runner};
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::new(root.path());
+    let Some(python) = host.python() else { return };
+    let path = config::Settings::path(root.path());
+    config::Settings::open(&path).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut entry = release("1.0.0");
+    let manifest = &mut entry["manifest"];
+    manifest["host_application"] = json!({"min_version":"1.0.0","max_version":"1.2.99"});
+    manifest["sdk"] = json!({"min_version":"2.3.0","max_version":"2.5.2"});
+    manifest["capabilities"] = json!(["send.text", "api.call"]);
+    let board = fixture(vec![entry.clone()], json!([]), json!([])).unwrap();
+    let item = &board.items[0];
+    let filtered = |status: &str| {
+        let q =
+            serde_json::from_value(json!({"source":"maibot","q":"Orbit","status":status})).unwrap();
+        market::search(
+            &db,
+            "test",
+            q,
+            true,
+            &host.observers,
+            host.environments.source(),
+            &Default::default(),
+        )
+        .unwrap()["items"][0]
+            .clone()
+    };
+    let list = || filtered("all");
+    let mut old = serde_json::to_value(&board).unwrap();
+    old.as_object_mut().unwrap().remove("sdk_profiles");
+    old["items"][0]["status"] = json!("incompatible");
+    old["items"][0]["commit"] = json!("");
+    market::refresh(&db, &serde_json::from_value(old).unwrap()).unwrap();
+    assert_eq!(list()["status"], "refresh");
+    assert!(list()["catalog_commit"].is_null());
+    assert!(filtered("available").is_null());
+    market::refresh(&db, &board).unwrap();
+    let before = list();
+    assert_eq!(before["key"], filtered("partial")["key"]);
+    assert_eq!(before["key"], filtered("available")["key"]);
+    assert!(filtered("compatible").is_null());
+    assert_eq!(before["status"], "candidate");
+    assert_eq!(before["maibot_compatibility"]["sdk_only"], true);
+    assert_eq!(before["maibot_compatibility"]["level"], "partial");
+    assert_eq!(
+        before["maibot_compatibility"]["unsupported_capabilities"],
+        json!(["api.call"])
+    );
+    assert_eq!(before["maibot"]["sdk"], "2.5.2");
+    let plugin = r#"from maibot_sdk import Command, MaiBotPlugin, __version__
+class Orbit(MaiBotPlugin):
+    @Command("target", "SDK version", "^/target$")
+    async def reveal(self, stream_id):
+        await self.ctx.call_capability("send.text", text=__version__, stream_id=stream_id)
+def create_plugin():
+    return Orbit()
+"#;
+    let inspect = |source: &str, manifest: &Value| {
+        compat::inspect_release(item, python, |file, _| {
+            Ok(match file {
+                "_manifest.json" => serde_json::to_vec(manifest).unwrap(),
+                "plugin.py" => source.as_bytes().to_vec(),
+                _ => panic!("only the synthetic entry is available"),
+            })
+        })
+    };
+    let package = inspect(plugin, &item.manifest).unwrap();
+    assert_eq!(package.manifest.capabilities, ["reply"]);
+    assert!(board.permits(&item.id, &item.version, package.upstream.as_ref().unwrap()));
+    assert!(inspect(&plugin.replace("send.text", "api.call"), &item.manifest).is_err());
+    assert!(inspect(&plugin.replace("send.text", "send.image"), &item.manifest).is_err());
+    assert!(
+        inspect(
+            &plugin.replace("self.ctx.call_capability", "self.ctx.api.call"),
+            &item.manifest
+        )
+        .is_err()
+    );
+    let mut changed = item.manifest.clone();
+    changed["capabilities"] = json!(["send.text"]);
+    assert!(inspect(plugin, &changed).is_err());
+    let action=serde_json::from_value(json!({"key":before["key"],"version_token":before["version_token"],"action":"install","confirm":true})).unwrap();
+    market::manage(
+        &db,
+        "test",
+        action,
+        Some(package.clone()),
+        &host,
+        None,
+        &Default::default(),
+    )
+    .unwrap();
+    let after = list();
+    assert_eq!(after["status"], "inspected");
+    assert_eq!(after["enabled"], false);
+    assert_eq!(after["maibot_compatibility"]["level"], "partial");
+    assert_eq!(after["capabilities"], json!(["reply"]));
+    let debug = |row: &Value| {
+        market::for_debug(
+            &db,
+            "test",
+            row["key"].as_str().unwrap(),
+            row["version_token"].as_str().unwrap(),
+        )
+    };
+    assert!(debug(&after).is_err());
+    let enable = serde_json::from_value(json!({
+        "key":after["key"],"version_token":after["version_token"],"action":"enable","confirm":true
+    }))
+    .unwrap();
+    market::manage(&db, "test", enable, None, &host, None, &Default::default()).unwrap();
+    let enabled = list();
+    let approved = debug(&enabled).unwrap();
+    let outcome = runner::run(
+        python,
+        None,
+        approved.package(),
+        &Default::default(),
+        &Default::default(),
+        runner::Invocation {
+            services: None,
+            candidates: None,
+            kind: "command",
+            name: "target",
+            text: "",
+            arguments: None,
+            roles: &[],
+            group_id: None,
+            event: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.text, "2.5.2");
+    entry["yanked"] = json!(true);
+    market::refresh(&db, &fixture(vec![entry], json!([]), json!([])).unwrap()).unwrap();
+    assert_eq!(list()["maibot_compatibility"]["level"], "unavailable");
+    assert!(debug(&enabled).is_err());
+    assert!(!list()["enabled"].as_bool().unwrap());
+}
+
+#[test]
+fn manual_action_result_has_no_message_grant() {
+    use super::super::{compat, runner};
+    let Some(python) = runner::detect() else {
+        return;
+    };
+    let mut entry = release("1.0.0");
+    entry["manifest"]["capabilities"] = json!([]);
+    let board = fixture(vec![entry], json!([]), json!([])).unwrap();
+    let item = &board.items[0];
+    let code = r#"from maibot_sdk import Action, MaiBotPlugin
+class Orbit(MaiBotPlugin):
+    @Action("format", action_parameters={"word":"A word"})
+    def format_word(self, word):
+        return {"content":word.upper()}
+def create_plugin():
+    return Orbit()
+"#;
+    let package = compat::inspect_release(item, &python, |file, _| {
+        Ok(if file == "plugin.py" {
+            code.as_bytes().to_owned()
+        } else {
+            serde_json::to_vec(&item.manifest).unwrap()
+        })
+    })
+    .unwrap();
+    assert!(package.manifest.capabilities.is_empty());
+    assert!(!package.manifest.component("command", "format"));
+    let outcome = runner::run(
+        &python,
+        None,
+        &package,
+        &Default::default(),
+        &Default::default(),
+        runner::Invocation {
+            services: None,
+            candidates: None,
+            kind: "tool",
+            name: "format",
+            text: "orbit",
+            arguments: None,
+            roles: &[],
+            group_id: None,
+            event: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.text, "ORBIT");
+}

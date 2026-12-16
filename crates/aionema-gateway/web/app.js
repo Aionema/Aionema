@@ -43,65 +43,23 @@ const store = {
 // Consume the handoff immediately, before asking who owns the session.
 let resumeView = history.state?.aionemaLocale;
 if (resumeView) history.replaceState(null, "");
-let pending = null;
-let composerEpoch = 0;
-const submittedChats = new Map();
 let dialogueRead = 0;
 let dialogueCursor = null;
+let dialogueRevision = -1;
 let refreshingChat = false;
-
-function composerInput(text, file, reply) {
-  return JSON.stringify([
-    $("life-id").textContent, $("operator").textContent, store.room, text, file?.name, file?.size,
-    file?.type, file?.lastModified, reply?.event, reply?.from_subject,
-  ]);
-}
-
-function sendScope(room = store.room) {
-  return JSON.stringify([$("life-id").textContent, $("operator").textContent, room]);
-}
-
-function sendIdentity() {
-  return {
-    expected_life: $("life-id").textContent,
-    expected_operator: $("operator").textContent,
-    expected_source_version: store.rooms.find((room) => room.id === store.room)?.version,
-  };
-}
-
-function submittedHandoff() {
-  return store.rooms.flatMap(({ id: room, version }) => {
-    const entries = submittedChats.get(sendScope(room));
-    if (!entries?.size) return [];
-    return [{ room, version, entries: [...entries.values()].map(({ id, text, replyTo, state }) =>
-      ({ id, text, replyTo, state })) }];
-  });
-}
-
-function restoreSubmitted(saved) {
-  for (const { room, version, entries } of saved.submitted ?? []) {
-    if (!store.rooms.some((chat) => chat.id === room && chat.version === version &&
-        chat.scope.platform === "console" && canSend(chat)))
-      continue;
-    submittedChats.set(sendScope(room), new Map(entries.map(({ id, text, replyTo, state }) => [
-      id,
-      { id, text, replyTo, state: state === "sending" ? "unconfirmed" : state },
-    ])));
-  }
-}
+let catalogRead = 0;
 
 window.prepareLocaleChange = () => {
   const draft = $("message").value;
   const file = $("attachment").files[0];
   const quote = window.chatThreads.draft();
-  const current = composerInput(draft.trim(), file, quote?.target);
   history.replaceState({
     aionemaLocale: {
       at: Date.now(), view: store.view, room: store.room,
       version: store.rooms.find((room) => room.id === store.room)?.version,
       source: window.sourceAccess?.selected(),
       life: $("life-id").textContent, operator: $("operator").textContent,
-      draft, file, quote, retry: pending?.input === current ? pending : null,
+      draft, file, quote,
       submitted: submittedHandoff(),
     },
   }, "");
@@ -131,28 +89,19 @@ function restoreComposer(saved) {
     $("attachment").onchange();
   }
   window.chatThreads.restore(saved.quote);
-  const input = composerInput(saved.draft.trim(), $("attachment").files[0], window.chatThreads.draft()?.target);
-  if (saved.retry?.input === input) pending = saved.retry;
-}
-function setComposerBusy(busy) {
-  store.busy = busy;
-  $("send").textContent = busy ? uiText("发送中…", "Sending…") : uiText("发送 ↗", "Send ↗");
-  window.chatThreads.drawComposer();
-  renderSendResults();
 }
 function resetComposer(keepDialogue = false) {
-  composerEpoch++;
   if (!keepDialogue) {
     dialogueCursor = null;
+    dialogueRevision = -1;
     store.dialogueVersion = null;
     store.burstWaitMs = 0;
   }
-  pending = null;
   $("message").value = "";
   clearFile();
   window.chatThreads.close();
   window.chatThreads.clear();
-  setComposerBusy(false);
+  renderSendResults();
 }
 function lifeLabel() {
   return lifeName() + " · LifeId " + $("life-id").textContent.slice(0, 8);
@@ -630,8 +579,9 @@ async function initialize() {
     window.lifeArchivePage.reset();
     roomDrafts.clear();
   }
-  for (const r of changed) {
-    submittedChats.delete(sendScope(r.id));
+  const remainingRooms = new Set(data.rooms.map((r) => r.id));
+  for (const r of [...changed, ...previousRooms.filter((r) => !remainingRooms.has(r.id))]) {
+    forgetSubmitted(r.id);
     roomDrafts.delete(r.id);
   }
   if (previousRoom !== store.room || previousLife !== String(data.life) ||
@@ -724,7 +674,7 @@ $("life-control").onclick = async () => {
 };
 const navigationPages = new Set(["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive","logs","chat-options"]);
 function routeFromLocation() {
-  const view = location.hash.startsWith("#/") ? location.hash.slice(2).split("/")[0] : "";
+  const view = location.hash.startsWith("#/") ? location.hash.slice(2).split(/[/?]/)[0] : "";
   return navigationPages.has(view) ? view : "";
 }
 window.addEventListener("popstate", () => {
@@ -838,8 +788,33 @@ async function reload(savedComposer = null) {
   personality.reset();
   $("life-branches-open").hidden = true;
   const room = store.rooms.find((r) => r.id === store.room);
-  if (!room) return;
   const generation = ++store.request;
+  $("chat").querySelector(".chat-actions").hidden = !room;
+  if (!room) {
+    clearEditorSession();
+    store.messages = [];
+    store.items = [];
+    store.dialogueVersion = null;
+    dialogueCursor = null;
+    dialogueRevision = -1;
+    store.dailyReady = !store.continuity;
+    $("composer").hidden = $("research-bar").hidden = $("readonly-room").hidden = true;
+    $("room-title").textContent = uiText("还没有会话", "No chats yet");
+    $("room-platform").textContent = "";
+    $("library-room").textContent = "";
+    resetComposer();
+    renderCatalog();
+    renderCounts();
+    const empty = el("div", undefined, "empty");
+    empty.append(el("p", uiText("创建一个对话，或在来源与用量中恢复收件。",
+      "Start a chat or reopen a source in Sources & usage.")));
+    if (canManageLife()) empty.append(
+      button(uiText("新建对话", "New chat"), () => $("add-room").click(), "primary"),
+      button(uiText("来源与用量", "Sources & usage"), () => navigate("source-access"), "quiet"));
+    replace("timeline", empty);
+    document.dispatchEvent(new Event("aionema-plugins-context"));
+    return;
+  }
   const base = "/api/rooms/" + encodeURIComponent(room.id);
   if (store.continuity) {
     clearEditorSession();
@@ -865,16 +840,13 @@ async function reload(savedComposer = null) {
     return;
   }
   $("archive-review-open").textContent = uiText("旧档核实", "Verify archived messages");
-  const [dialogue, mode] = await Promise.all([
-    api(base + "/messages?after="),
-    api(base + "/research"),
-  ]);
+  const signal = AbortSignal.timeout(15000);
+  const read = async (path) => (await request(base + path, "GET", undefined, signal)).json();
+  const [dialogue, mode] = await Promise.all([read("/messages?after="), read("/research")]);
   if (generation !== store.request) return;
   clearEditorSession();
   if (mode.session?.mode === "maintenance") store.maintenance = mode.session;
   else store.research = mode.session;
-  const catalog = await api(base + (mode.session ? "/research/catalog" : "/catalog"));
-  if (generation !== store.request) return;
   if (!acceptDialogue(dialogue)) return;
   $("research-bar").hidden = !mode.session;
   $("ethos-open").hidden = !store.research || store.ethosProbe !== "ready";
@@ -900,7 +872,6 @@ async function reload(savedComposer = null) {
         .catch(e=>status(e.message));
     }, Math.max(0, session.expires_at-Date.now())+100);
   }
-  store.items = catalog.items;
   $("room-title").textContent = window.chatRail.label(room);
   $("library-room").textContent = roomLabel(room);
   $("room-platform").textContent =
@@ -912,8 +883,14 @@ async function reload(savedComposer = null) {
   if (!window.chatThreads.canCompose()) resetComposer(true);
   if (window.chatThreads.canCompose()) restoreComposer(savedComposer);
   renderTimeline();
+  // Never leave items from another editor session visible while loading.
+  store.items = [];
   renderCatalog();
   renderCounts();
+  const loadingCatalog = refreshChatCatalog(base, mode.session);
+  if (!store.research && [...(submittedChats.get(sendScope())?.values() ?? [])]
+      .some((entry) => entry.state === "complete" && entry.revision > dialogueRevision))
+    void refreshSubmittedChat(sendScope());
   window.memoryWorkspace?.sync();
   const locked = !canManageLife();
   $("chat-learning-settings").disabled = $("library-learning-settings").disabled = locked;
@@ -924,6 +901,23 @@ async function reload(savedComposer = null) {
     document.dispatchEvent(new Event("aionema-plugins-context"));
   if (store.view === "models") renderModels();
   else personality.load();
+  if (mode.session || store.view !== "chat") await loadingCatalog;
+}
+
+async function refreshChatCatalog(base, session) {
+  const generation = store.request;
+  const read = ++catalogRead;
+  try {
+    const path = base + (session ? "/research/catalog" : "/catalog");
+    const catalog = await (await request(path, "GET", undefined, AbortSignal.timeout(15000))).json();
+    if (generation !== store.request || read !== catalogRead || session !== editorSession()) return;
+    store.items = catalog.items;
+    renderCatalog();
+    renderCounts();
+  } catch (error) {
+    if (generation === store.request && read === catalogRead && store.view === "library")
+      status(error.message);
+  }
 }
 function renderChatAccess(room) {
   const local = room.scope.platform === "console";
@@ -960,6 +954,7 @@ function renderChatAccess(room) {
       notice.append(setup);
     }
   }
+  window.qqInbox.receiveOnly(notice, room);
   notice.hidden = !$("composer").hidden;
 }
 $("visual-library-open").onclick = () => window.visualMemory.open();
@@ -972,6 +967,12 @@ function renderTimeline() {
   window.turnTrace.reset();
   if ($("status").dataset.decision && store.messages.at(-1)?.initiative) status("");
   const decorate = window.chatThreads.timeline(store.messages);
+  const activeRoom = store.rooms.find(room => room.id === store.room);
+  const bySource = new Map();
+  for (const item of store.items) {
+    if (item.kind === "sticker" && item.media)
+      for (const id of item.evidence) bySource.set(id, item);
+  }
   const nodes = store.messages.map((line) => {
     const row = el(
       "article",
@@ -984,6 +985,7 @@ function renderTimeline() {
       "avatar",
     );
     avatar.setAttribute("aria-hidden", "true");
+    window.qqInbox.avatar(avatar, activeRoom, line);
     const bubble = el("div", undefined, "bubble");
     const wake = initiativeKinds[line.initiative];
     bubble.append(el("div", [line.display, wake, date(line.at)].filter(Boolean).join(" · "), "meta"));
@@ -992,6 +994,9 @@ function renderTimeline() {
     const interaction = window.chatThreads.interaction(line);
     if (interaction) bubble.append(interaction);
     if (line.text) bubble.append(el("div", line.text, "bodytext"));
+    const learned = !line.from_subject && bySource.get(line.event);
+    window.stickers.decorate(line, bubble, actions,
+      learned && learned.media.digest === line.media?.digest ? learned : null);
     if (line.media) {
       bubble.append(media(line.media, line.text));
       if (!line.from_subject && !store.continuity) actions.prepend(pictureButton(line.event));
@@ -1012,6 +1017,7 @@ function renderTimeline() {
     row.append(avatar, bubble);
     return row;
   });
+  nodes.push(...chatOutbox.pendingRows());
   if (!nodes.length) {
     const empty = el("div", undefined, "empty");
     empty.append(el("span", "✦", "star"));
@@ -1109,7 +1115,9 @@ function renderCatalog() {
     const title = el("span");
     title.append(el("strong", i.label), el("span", i.detail, "preview"));
     b.append(
-      el("span", types[i.kind] || i.kind, "kind"),
+      i.kind === "sticker" && i.media
+        ? window.stickers.preview(i)
+        : el("span", types[i.kind] || i.kind, "kind"),
       title,
       el(
         "span",
@@ -1155,7 +1163,8 @@ async function inspect(id) {
       return;
     const i = data.current,
       body = el("div");
-    body.append(
+    if (i.kind === "sticker") window.stickers.info(body, i);
+    else body.append(
       el("span", types[i.kind], "kind"),
       el("h2", i.label),
       el("p", i.detail, "detail-text"),
@@ -2101,28 +2110,20 @@ function renderModelRows(room, version) {
         el("small", p.name ? p.provider + " · " + p.model : local.description),
       );
       const active = p.name === selectedModel();
-      const needsReview = p.name !== null && version > 0 && !active;
       const b = button(
         active
           ? p.name
             ? uiText("当前使用", "In use")
             : uiText("当前状态", "Current state")
-          : needsReview
-            ? uiText("比较后切换", "Compare and switch")
-            : p.name
-              ? uiText("使用此服务", "Use this service")
-              : uiText("解绑模型", "Unassign model"),
+          : p.name
+            ? uiText("使用此服务", "Use this service")
+            : uiText("解绑模型", "Unassign model"),
         async () => {
           if (!canManageLife() || store.room !== room) return;
           try {
-            if (needsReview) {
-              await startBindingDialog(room, p);
-              return;
-            }
             await api("/api/profiles/active", "POST", {
-              room,
-              name: p.name,
-              version,
+              room, version, life: $("life-id").textContent,
+              name: p.name, generation: p.generation,
             });
             await refreshBinding();
           } catch (e) {
@@ -2142,9 +2143,9 @@ function renderModelRows(room, version) {
         settings.setAttribute("aria-haspopup", "dialog");
         actions.append(settings);
       }
-      if (p.name && !active && version === 0)
+      if (p.name && !active)
         actions.append(
-          button(uiText("先模拟比较", "Simulate first"), () =>
+          button(uiText("模拟比较", "Compare models"), () =>
             startBindingDialog(room, p).catch((e) => status(e.message)),
           ),
         );
@@ -2215,7 +2216,7 @@ function renderModelComparison() {
           );
         if (!info.can_rollback && previous)
           history.append(
-            el("small", uiText("上一绑定的配置已更改，重新比较后可选用新版本。", "The previous profile changed. Compare the new version before using it.")),
+            el("small", uiText("上一绑定的配置已更改，可直接选择新版本。", "The previous profile changed. You can select the new version directly.")),
           );
         for (const v of info.history) {
           const line = el("div", undefined, "binding-entry");
@@ -2234,6 +2235,7 @@ function renderModelComparison() {
           );
           const ops = {
             initial: uiText("首次绑定", "Initial assignment"),
+            assign: uiText("直接切换", "Direct assignment"),
             switch: uiText("比较后切换", "Switched after comparison"),
             detach: uiText("解绑模型", "Model unassigned"),
             rollback: uiText("回退", "Rolled back"),
@@ -2596,8 +2598,10 @@ $("binding-dialog").addEventListener("close", () => {
 function attachmentData(file) {
   return new Promise((ok, fail) => {
     const reader = new FileReader();
+    const timeout = setTimeout(() => reader.abort(), 15000);
+    reader.onloadend = () => clearTimeout(timeout);
     reader.onload = () => ok(String(reader.result).split(",")[1]);
-    reader.onerror = () => fail(new Error(uiText("无法读取图片。", "Couldn’t read the image.")));
+    reader.onabort = reader.onerror = () => fail(new Error(uiText("无法读取图片。", "Couldn’t read the image.")));
     reader.readAsDataURL(file);
   });
 }
@@ -2749,6 +2753,10 @@ $("logout").onclick = $("setup-logout").onclick = async () => {
 $("rail").addEventListener("click", (e) => {
   const b = e.target.closest("[data-view]");
   if (b) {
+    if (b.dataset.view === "plugins" && store.view === "plugins" && !$("plugin-page").hidden) {
+      $("plugin-back").click();
+      return;
+    }
     navigate(b.dataset.view);
     if (!["preferences","life-archive"].includes(store.view)) $("main").focus();
     window.scrollTo({top:0});
@@ -2775,7 +2783,7 @@ function stashDraft() {
   if (!draft && !file && !quote) return;
   roomDrafts.set(store.room, {
     life: $("life-id").textContent, room:store.room, operator:$("operator").textContent,
-    version:room.version, draft, file, quote, retry:pending,
+    version:room.version, draft, file, quote,
   });
   if (roomDrafts.size>16) roomDrafts.delete(roomDrafts.keys().next().value);
 }
@@ -2783,7 +2791,10 @@ async function switchRoom(id) {
   if (!store.rooms.some((r) => r.id === id)) return;
   status("");
   if (store.room === id) {
-    await reload();
+    const loading = reload(roomDrafts.get(id));
+    const generation = store.request;
+    await loading;
+    if (generation === store.request && store.dailyReady) roomDrafts.delete(id);
     return;
   }
   stashDraft();
@@ -2805,8 +2816,13 @@ async function switchRoom(id) {
   renderCatalog();
   replace("timeline");
   replace("detail-body");
-  await reload(draft);
-  if (store.room === id) roomDrafts.delete(id);
+  const loading = reload(draft);
+  const generation = store.request;
+  try { await loading; }
+  catch (error) {
+    if (generation === store.request) throw error;
+  }
+  if (generation === store.request && store.room === id && store.dailyReady) roomDrafts.delete(id);
 }
 $("search").oninput = renderCatalog;
 $("kind").onchange = renderCatalog;
@@ -2839,20 +2855,8 @@ $("message").addEventListener("keydown", (e) => {
   }
 });
 
-function sendsInProgress() {
-  const entries = submittedChats.get(sendScope());
-  return !!entries && [...entries.values()].some((entry) => entry.state === "sending");
-}
-
-function canSendInBurst(text, file) {
-  return store.burstWaitMs > 0 && !!text && !text.startsWith("/") && !file;
-}
-
 function updateComposerSend() {
-  const text = $("message").value.trim();
-  const file = $("attachment").files[0];
-  $("send").disabled = store.busy || !window.chatThreads.canCompose() ||
-    !window.chatThreads.quoteAvailable() || (sendsInProgress() && !canSendInBurst(text, file));
+  $("send").disabled = !window.chatThreads.canCompose() || !window.chatThreads.quoteAvailable();
 }
 
 function updateBurstWait(value) {
@@ -2866,13 +2870,15 @@ function acceptDialogue(dialogue) {
     return false;
   }
   const room = store.rooms.find((value) => value.id === store.room);
-  if (!room || dialogue.version < room.version) return false;
+  if (!room || dialogue.version < room.version || dialogue.revision < dialogueRevision) return false;
   if (updateRoomAccess(room, dialogue)) renderRoomOptions();
   dialogueRead++;
   if (dialogueCursor !== dialogue.cursor) window.turnTrace.reset();
   dialogueCursor = dialogue.cursor;
+  dialogueRevision = dialogue.revision;
   store.dialogueVersion = dialogue.version;
   store.messages = dialogue.messages;
+  chatOutbox.merge(dialogue);
   updateBurstWait(dialogue.burst_wait_ms);
   return true;
 }
@@ -2884,7 +2890,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
   Object.assign(room, { mode, version, can_send });
   roomDrafts.delete(room.id);
   renderRoomOptions();
-  submittedChats.delete(sendScope(room.id));
+  forgetSubmitted(room.id);
   if (room.id === store.room) {
     window.memoryWorkspace?.sync();
     window.turnTrace.reset();
@@ -2915,7 +2921,9 @@ async function checkChatUpdates() {
   refreshingChat = true;
   try {
     const path = "/api/rooms/" + encodeURIComponent(store.room) + "/messages?after=";
-    const fresh = await api(path + encodeURIComponent(dialogueCursor));
+    const response = await request(path + encodeURIComponent(dialogueCursor), "GET", undefined, AbortSignal.timeout(15000));
+    if (response.status === 204) return;
+    const fresh = await response.json();
     if (!fresh || generation !== store.request || revision !== dialogueRead ||
         scope !== sendScope() || !watchingChat()) return;
     const timeline = $("timeline");
@@ -2924,9 +2932,6 @@ async function checkChatUpdates() {
     const room = store.rooms.find((value) => value.id === store.room);
     const changedAccess = room?.version !== fresh.version || room?.mode !== fresh.mode ||
       room?.can_send !== fresh.can_send || store.dialogueVersion !== fresh.version;
-    // A revocation still takes effect while the previous reply is in flight.
-    if (!changedAccess && (store.busy || sendsInProgress()) &&
-        fresh.life === $("life-id").textContent && fresh.operator === $("operator").textContent) return;
     const changed = changedAccess || JSON.stringify(store.messages) !== JSON.stringify(fresh.messages);
     if (!acceptDialogue(fresh)) return;
     if (changed) {
@@ -2937,8 +2942,14 @@ async function checkChatUpdates() {
     if (store.dialogueVersion !== null && (error.status === 403 || error.status === 404) &&
         generation === store.request &&
         revision === dialogueRead && scope === sendScope()) {
-      store.dialogueVersion = null;
+      forgetSubmitted(store.room);
+      store.messages = [];
+      roomDrafts.delete(store.room);
+      store.dailyReady = false;
+      resetComposer();
+      $("composer").hidden = true;
       renderTimeline();
+      if (error.status === 404) initialize().catch(() => {});
     }
   } finally {
     refreshingChat = false;
@@ -2952,62 +2963,6 @@ function applyBurstSetting(value) {
   updateBurstWait(value);
   updateComposerSend();
   renderSendResults();
-}
-
-function renderSendResults() {
-  const list = $("chat-send-results");
-  const scope = sendScope();
-  const entries = window.chatThreads.canCompose() ? submittedChats.get(scope) : null;
-  list.hidden = !entries?.size;
-  const rows = [...(entries?.values() ?? [])].map((entry) => {
-    const row = el("li");
-    const details = el("div");
-    const hint = {
-      sending: uiText("等待发送结果", "Waiting for send result"),
-      unconfirmed: uiText("发送结果未确认", "Send not confirmed"),
-      waiting: lifeName() + uiText(" 仍在等待后续消息", " is waiting for follow-up messages"),
-      failed: entry.error || uiText("发送未完成", "Send did not complete"),
-    }[entry.state];
-    const description = entry.replyTo
-      ? uiText("含引用", "Quoted reply") + " · " + hint
-      : hint;
-    details.append(el("p", entry.text), el("p", description, "meta"));
-    row.append(details);
-    if (entry.state !== "sending") {
-      const actions = el("div", undefined, "chat-send-result-actions");
-      const label = entry.state === "waiting"
-        ? uiText("查看结果", "Check result")
-        : uiText("重试", "Retry");
-      const retry = button(label, () => {
-        $("message").focus();
-        submitText(entry, scope);
-      }, "quiet");
-      retry.disabled = store.busy || (store.burstWaitMs === 0 && sendsInProgress());
-      actions.append(retry);
-      if (entry.state === "failed" || entry.state === "unconfirmed") {
-        actions.append(button(uiText("移除提醒", "Dismiss"), () => {
-          if (scope !== sendScope() || submittedChats.get(scope)?.get(entry.id) !== entry ||
-              (entry.state !== "failed" && entry.state !== "unconfirmed")) return;
-          entries.delete(entry.id);
-          if (!entries.size) submittedChats.delete(scope);
-          $("message").focus();
-          renderSendResults();
-        }, "quiet"));
-      }
-      row.append(actions);
-    }
-    return row;
-  });
-  list.replaceChildren(...rows);
-}
-
-function sendErrorMessage(error) {
-  return error.status === 502
-    ? uiText(
-      "本次规划未完成。请检查模型连接和分工设置。",
-      "Planning failed. Check the model connection and task assignments.",
-    )
-    : error.message;
 }
 
 function showSendDecision(decision) {
@@ -3024,141 +2979,35 @@ function showSendDecision(decision) {
   $("status").dataset.decision = decision;
 }
 
-async function refreshSubmittedChat(scope, base) {
+async function refreshSubmittedChat(scope) {
   const generation = store.request;
-  const revision = ++dialogueRead;
-  const settled = !sendsInProgress() &&
-    ![...(submittedChats.get(scope)?.values() ?? [])].some((entry) => entry.state === "waiting");
-  try {
-    const [dialogue, catalog] = await Promise.all([
-      api(base + "/messages?after="),
-      settled ? api(base + "/catalog").catch(() => null) : null,
-    ]);
-    if (revision !== dialogueRead || generation !== store.request ||
-        scope !== sendScope() || !window.chatThreads.canCompose()) return;
-    if (!acceptDialogue(dialogue)) return;
-    renderTimeline();
-    if (catalog) {
-      store.items = catalog.items;
-      renderCatalog();
-      renderCounts();
-    }
-  } catch {
-    // The send has its own outcome. A failed read must not mark it for retry.
-  }
-}
-
-async function submitText(entry, scope) {
-  const entries = submittedChats.get(scope);
-  if (scope !== sendScope() || !window.chatThreads.canCompose() || store.busy ||
-      entries?.get(entry.id) !== entry || entry.state === "sending" ||
-      (store.burstWaitMs === 0 && sendsInProgress())) return;
   const base = "/api/rooms/" + encodeURIComponent(store.room);
-  const identity = sendIdentity();
-  dialogueRead++;
-  entry.state = "sending";
-  renderSendResults();
-  updateComposerSend();
-  let settled = false;
+  const current = () => generation === store.request && scope === sendScope() &&
+    store.dailyReady && !store.continuity && !store.research;
+  if (!current()) return;
   try {
-    const result = await api(base + "/messages", "POST", {
-      id: entry.id, text: entry.text, attachment: null,
-      ...identity,
-      ...(entry.replyTo ? { reply_to: entry.replyTo } : {}),
-    });
-    if (entries !== submittedChats.get(scope)) return;
-    settled = true;
-    if (result.waiting === true) entry.state = "waiting";
-    else {
-      entries.delete(entry.id);
-      if (!entries.size) submittedChats.delete(scope);
-      if (scope === sendScope() && window.chatThreads.canCompose())
-        showSendDecision(result.decision);
-    }
-  } catch (error) {
-    if (entries !== submittedChats.get(scope)) return;
-    settled = true;
-    entry.state = "failed";
-    entry.error = sendErrorMessage(error);
-  } finally {
-    if (settled && scope === sendScope() && window.chatThreads.canCompose()) {
-      renderSendResults();
-      updateComposerSend();
-      void refreshSubmittedChat(scope, base);
-    }
+    const response = await request(base + "/messages?after=", "GET", undefined, AbortSignal.timeout(15000));
+    const dialogue = await response.json();
+    if (!current() || !acceptDialogue(dialogue)) return;
+    const timeline = $("timeline");
+    const top = timeline.scrollTop;
+    const reading = timeline.scrollHeight - timeline.clientHeight - top > 40;
+    renderTimeline();
+    if (reading) timeline.scrollTop = top;
+    if (!sendsInProgress()) void refreshChatCatalog(base, editorSession());
+  } catch {
+    // The cursor poll can recover independently. Never resubmit a message
+    // because a transcript or catalog read was interrupted.
   }
 }
 
-$("composer").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (store.busy || !window.chatThreads.canCompose() || !window.chatThreads.quoteAvailable()) return;
-  const text = $("message").value.trim(),
-    file = $("attachment").files[0];
-  const parallel = canSendInBurst(text, file);
-  if (!parallel && sendsInProgress()) return;
-  if (!text && !file) {
-    $("message").focus();
-    return;
-  }
-  const room = store.room;
-  const epoch = composerEpoch;
-  const identity = sendIdentity();
-  const replyTo = window.chatThreads.draft()?.target;
-  const input = composerInput(text, file, replyTo);
-  if (!pending || pending.input !== input)
-    pending = { input, id: crypto.randomUUID() };
-  const id = pending.id;
-  if (parallel) {
-    const scope = sendScope();
-    const entries = submittedChats.get(scope) ?? new Map();
-    const entry = { id, text, replyTo, state: "unconfirmed" };
-    entries.set(id, entry);
-    submittedChats.set(scope, entries);
-    pending = null;
-    $("message").value = "";
-    window.chatThreads.clear();
-    status("");
-    await submitText(entry, scope);
-    return;
-  }
-  setComposerBusy(true);
-  status("");
-  try {
-    const attachment = file ? await attachmentData(file) : null;
-    if (epoch !== composerEpoch || !window.chatThreads.canCompose()) return;
-    const result = await api(
-      "/api/rooms/" + encodeURIComponent(room) + "/messages",
-      "POST",
-      {
-        id, text, attachment,
-        ...identity,
-        ...(replyTo ? { reply_to: replyTo } : {}),
-      },
-    );
-    if (epoch !== composerEpoch) return;
-    if (result.waiting === true) {
-      status(lifeName() + uiText(" 仍在等待后续消息。", " is waiting for follow-up messages."));
-      return;
-    }
-    const currentText = $("message").value.trim();
-    const currentFile = $("attachment").files[0];
-    if (composerInput(currentText, currentFile, window.chatThreads.draft()?.target) === input) {
-      $("message").value = "";
-      clearFile();
-      window.chatThreads.clear();
-    }
-    pending = null;
-    await reload();
-    if (epoch === composerEpoch) showSendDecision(result.decision);
-  } catch (err) {
-    if (epoch === composerEpoch) {
-      if (err.status === 400 && err.message === window.chatThreads.unavailableError)
-        window.chatThreads.invalidate(replyTo);
-      status(sendErrorMessage(err));
-    }
-  } finally {
-    if (epoch === composerEpoch) setComposerBusy(false);
-  }
+$("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!window.chatThreads.canCompose() || !window.chatThreads.quoteAvailable()) return;
+  const text = $("message").value.trim();
+  const file = $("attachment").files[0];
+  if (!text && !file) return $("message").focus();
+  chatOutbox.submit(text, file, window.chatThreads.draft()?.target);
 });
 let registering = null;
 function openRegistration(platform = "console") {
@@ -3639,10 +3488,11 @@ function addEditForm(body, item, edits) {
   const room = store.room;
   body.append(el("h3", live ? uiText("检修记忆", "Edit memory") : uiText("编辑实验分支", "Edit research branch"), "detail-title"));
   const form = el("form", undefined, "fields");
-  const label = inputField(form, "label", uiText("名称", "Name"), item.label);
+  const sticker = item.kind === "sticker";
+  const label = inputField(form, "label", sticker ? window.stickers.mood : uiText("名称", "Name"), item.label);
   label.maxLength = 128;
   if (item.id.startsWith("fact:")) label.readOnly = true;
-  const detail = inputField(form, "detail", uiText("内容", "Content"), item.detail, true);
+  const detail = inputField(form, "detail", sticker ? window.stickers.meaning : uiText("内容", "Content"), item.detail, true);
   detail.maxLength = 512;
   const why = inputField(form, "reason", uiText("修订原因", "Reason for edit"), "");
   why.maxLength = 512;
@@ -4563,6 +4413,7 @@ function roomLabel(room) {
     s.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
     s.platform + " / " + s.account,
     room.alias,
+    room.platform_name,
     s.conversation,
     s.topic,
   ]

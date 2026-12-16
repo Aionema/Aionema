@@ -93,8 +93,8 @@ window.visualMemory = (() => {
       list.append(el("dt", name), description);
     };
     add(uiText("视觉理解", "Vision"), data.vision, uiText(
-      "接收原图，描述画面并识别图中文字。",
-      "Receives the original image to describe it and read visible text.",
+      "接收静图，描述画面并识别图中文字。",
+      "Receives a still image to describe it and read visible text.",
     ));
     add(uiText("规划与回答", "Planning and replies"), data.planner, uiText(
       "用本会话的图片描述、图中文字、分类、标签、不确定内容、配文和来源信息生成回复，可包含相似候选的记录。",
@@ -105,7 +105,7 @@ window.visualMemory = (() => {
       "Receives descriptions, visible text, categories, tags and captions. Message text from the same chat is sent as a search query.",
     ));
     if (imageSemantic) add(uiText("图片向量", "Image embeddings"), data.image_embedding, uiText(
-      "接收授权后新收到且已识别的原图，返回的向量保存在本机。",
+      "接收授权后新收到且已识别的静图，返回的向量保存在本机。",
       "Receives new images after authorization and successful description. Aionema stores the returned vectors locally.",
     ));
     return list;
@@ -116,6 +116,7 @@ window.visualMemory = (() => {
     form.autocomplete = "off";
     const enabled = check("enabled", uiText("启用图文记忆", "Enable visual memory"), data.enabled);
     const direct = check("allow-direct", uiText("包含私聊", "Include direct messages"), data.enabled && data.allow_direct);
+    const frame = check("first-frame", uiText("识别动图首帧", "Analyze first frame"), !data.enabled || data.first_frame);
     const semantic = check("semantic", uiText("文字语义检索", "Text semantic search"), data.enabled && data.semantic);
     const imageSemantic = check("image-semantic", uiText("图片相似检索", "Similar image search"), data.enabled && data.image_semantic);
     const options = el("div", undefined, "visual-options");
@@ -130,14 +131,14 @@ window.visualMemory = (() => {
     limit.inputMode = "numeric";
     limit.value = data.daily_limit ?? 100;
     limitLabel.append(limit, el("span", "1–10,000", "small"));
-    controls.append(direct.label, semantic.label, imageSemantic.label, limitLabel);
+    controls.append(direct.label, frame.label, semantic.label, imageSemantic.label, limitLabel);
     const recipients = el("div");
     const missing = el("p", undefined, "feedback");
     options.append(
       controls,
       el("p", uiText(
-        "此上限仅统计图文记忆的视觉与向量调用。",
-        "This limit counts only vision and embedding calls for visual memory.",
+        "开启首帧识别后，新收到的 GIF 和动图仅发送首帧 PNG 给已授权的视觉和图片向量服务，原图保存在本机。调用上限只统计图文记忆。",
+        "When enabled, only the first frame of new GIFs and animations goes to authorized vision and image embedding services as a PNG. Originals stay local. The limit covers visual memory calls.",
       ), "small"),
       recipients,
       el("p", uiText(
@@ -171,6 +172,7 @@ window.visualMemory = (() => {
       const useTextVectors = on && semantic.input.checked;
       const useImageVectors = on && imageSemantic.input.checked;
       const privateChats = on && direct.input.checked;
+      const firstFrame = on && frame.input.checked;
       limit.disabled = !on;
       options.hidden = !on;
       const daily = on ? limit.valueAsNumber : data.daily_limit;
@@ -178,7 +180,7 @@ window.visualMemory = (() => {
       const imageChanged = useImageVectors !== data.image_semantic;
       const directChanged = privateChats !== data.allow_direct;
       const dirty = on !== data.enabled || (on && (
-        textChanged || imageChanged || directChanged || daily !== data.daily_limit
+        textChanged || imageChanged || directChanged || firstFrame !== data.first_frame || daily !== data.daily_limit
       ));
       const ready = !on || (data.vision && data.planner &&
         (!useTextVectors || data.embedding) && (!useImageVectors || data.image_embedding));
@@ -188,10 +190,10 @@ window.visualMemory = (() => {
       );
       approval.hidden = !dirty;
       consequences.textContent = "";
-      if (data.enabled && (!on || directChanged || textChanged)) {
+      if (data.enabled && (!on || directChanged || textChanged || (data.first_frame && !firstFrame))) {
         consequences.textContent = uiText(
-          "保存后将清除该主体的图文索引，聊天原图保留。",
-          "Saving clears this Life’s visual index. Original chat images remain.",
+          "保存后会清除图文索引和依赖图文识别的表情包条目及其修订。聊天原图保留。",
+          "Saving clears the visual index and dependent sticker entries, including edits. Original chat images remain.",
         );
       } else if (data.enabled && imageChanged) {
         consequences.textContent = useImageVectors
@@ -211,7 +213,7 @@ window.visualMemory = (() => {
       return {
         life: data.life, version: data.version, token: data.token,
         enabled: on, semantic: useTextVectors, image_semantic: useImageVectors,
-        allow_direct: privateChats,
+        allow_direct: privateChats, first_frame: firstFrame,
         daily_limit: daily, confirm: confirm.input.checked,
       };
     }

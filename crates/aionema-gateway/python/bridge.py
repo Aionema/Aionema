@@ -28,9 +28,15 @@ FRAME_LIMIT = 65536
 NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 RESERVED_MODULE = re.compile(r"plugin|bridge|aionema_(?:plugin|msgpack|rpc)|con|prn|aux|nul|(?:com|lpt)[0-9]", re.I)
-KINDS = {"Command": "command", "Tool": "tool"}
+KINDS = {"Command": "command", "Tool": "tool", "Action": "tool"}
+POSITIONAL = {
+    "Command": ("description", "pattern", "aliases"),
+    "Tool": ("description", "brief_description", "detailed_description", "parameters"),
+    "Action": ("description",),
+    "EventHandler": ("description", "event_type", "intercept_message", "weight"),
+}
 HANDLERS = KINDS.keys() | {"EventHandler", "HookHandler"}
-SKIP = {"HomeCard", "API", "Action", "LLMProvider", "MessageGateway"}
+SKIP = {"HomeCard", "API", "LLMProvider", "MessageGateway", "ReplyExtension", "WorkflowStep"}
 HOOKS = {
     "maisaka.planner.before_request": "filter_history",
     "maisaka.replyer.before_request": "before_plan",
@@ -73,7 +79,7 @@ ENUMS = {
     "HookMode": "BLOCKING ASYNC NON_BLOCKING OBSERVE",
     "ErrorPolicy": "SKIP LOG ABORT RAISE CONTINUE BLOCK",
     "ActivationType": "ALWAYS KEYWORD RANDOM NEVER",
-    "ChatMode": "NORMAL FOCUS ALL",
+    "ChatMode": "NORMAL FOCUS PRIORITY ALL",
 }
 SDK_NAMES = set(ENUMS) | HANDLERS | SKIP | {
     "MaiBotPlugin", "PluginConfigBase", "Field", "ToolParameterInfo",
@@ -81,6 +87,10 @@ SDK_NAMES = set(ENUMS) | HANDLERS | SKIP | {
 }
 if HOOK_RESULT:
     SDK_NAMES.add("HookResult")
+if tuple(map(int, SDK_VERSION.split("."))) >= (2, 24, 0):
+    SDK_NAMES.add("SendResult")
+if tuple(map(int, SDK_VERSION.split("."))) < (2, 3, 0):
+    SDK_NAMES -= {"Field", "PluginConfigBase", "CONFIG_RELOAD_SCOPE_SELF"}
 # Reject known dependencies on external services, local files or host internals.
 # Passing this check establishes a supported syntax subset, not code safety.
 LIBRARIES = set("""
@@ -102,9 +112,13 @@ write_bytes write_text read_bytes read_text unlink touch mkdir rmdir rename open
 """.split())
 CONTEXT = {"config": {"get", "get_all"}, "send": {"text", "image", "emoji"},
            "llm": {"generate", "get_available_models"},
-           "message": {"get_recent", "build_readable"},
+           "message": {"get_recent", "build_readable", "get_by_id", "get_by_time_in_chat", "count_new"},
            "logger": {"debug", "info", "warning", "warn", "error", "exception", "critical"},
            "storage": {"get", "items", "keys", "values", "pop", "clear", "setdefault", "update"}}
+# Literal SDK dispatch is limited to the exact same named, bounded methods.
+CALLS = {service + "." + method for service in ("send", "llm", "message", "config")
+         for method in CONTEXT[service]}
+HISTORY_VIEWS = {"message.get_by_id", "message.get_by_time_in_chat", "message.count_new"}
 # Only declared third-party imports use the per-version wheel directory.
 # A package named after an unsupported standard library module cannot opt it in.
 DISTRIBUTIONS = set(filter(None, os.environ.pop("AIONEMA_PYTHON_DISTRIBUTIONS", "").split(",")))
@@ -249,6 +263,7 @@ class Plan:
         self.missing = set()
         self.loading = set()
         self.components = {}
+        self.direct_calls = set()
         self.fields = {}
         self.bounds = {}
         self.sections = 0
@@ -280,6 +295,11 @@ class Plan:
             for decorator in method.decorator_list:
                 if isinstance(decorator, ast.Call):
                     tag = self.sdk(decorator.func)
+                    if tag in POSITIONAL and len(decorator.args) > 1:
+                        require(len(decorator.args) - 1 <= len(POSITIONAL[tag]))
+                        named = [ast.keyword(arg=k, value=v) for k, v in zip(POSITIONAL[tag], decorator.args[1:])]
+                        decorator = ast.Call(func=decorator.func, args=decorator.args[:1],
+                                             keywords=named + decorator.keywords)
                     if tag in SKIP:
                         self.notes.add(tag + " declarations are inactive.")
                     elif tag == "HookHandler":
@@ -287,13 +307,18 @@ class Plan:
                     elif tag == "EventHandler":
                         self.register_event(method, decorator)
                     elif tag in KINDS:
+                        if tag == "Action":
+                            self.notes.add("Action maps to a manual tool. No automatic activation or message routing.")
                         self.register(method, decorator, KINDS[tag])
         require(1 <= len(self.components) <= 16)
         require(len(self.fields) <= 16)
         self.settings({})
-        if any(cap.startswith(("llm.", "message.", "send.")) for cap in self.capabilities):
+        if self.direct_calls or any(cap.startswith(("llm.", "message.", "send.")) for cap in self.capabilities):
             require(any(kind == "command" for kind, _ in self.components))
             self.check_command_services()
+        if HISTORY_VIEWS & self.capabilities:
+            require("message.get_recent" in self.capabilities)
+            self.notes.add("History lookups filter a single authorized local snapshot. No platform IDs or attachments.")
         if "message.build_readable" in self.capabilities:
             require("message.get_recent" in self.capabilities)
         if "message.get_recent" in self.capabilities:
@@ -408,6 +433,9 @@ class Plan:
                 if chain[:2] == ["self", "ctx"]:
                     chain = chain[1:]
                 if chain[:1] == ["ctx"] and len(chain) > 1:
+                    if chain[1] in {"call_capability", "plugin_id"}:
+                        require(len(chain) == 2)
+                        continue
                     require(chain[1] in CONTEXT)
                     if len(chain) >= 3:
                         require(chain[2] in CONTEXT[chain[1]])
@@ -421,11 +449,38 @@ class Plan:
                     self.capabilities.add("log")
             if isinstance(node, ast.Call):
                 operation = attributes(node.func)[-2:]
+                if operation == ["ctx", "call_capability"]:
+                    require(len(node.args) <= 1 and all(k.arg is not None for k in node.keywords))
+                    require(not node.args or keyword(node, "capability") is None)
+                    target = node.args[0] if node.args else keyword(node, "capability")
+                    require(isinstance(target, ast.Constant) and target.value in CALLS)
+                    self.direct_calls.add(target.value)
+                    operation = target.value.split(".")
+                    timeout = keyword(node, "timeout_ms")
+                    require(timeout is None or self.literal(timeout) is None)
+                    fields = []
+                    for arg in node.keywords:
+                        if arg.arg in ("capability", "timeout_ms"):
+                            continue
+                        field = {"image_base64":"image_data", "emoji_base64":"emoji_data"}.get(arg.arg, arg.arg)
+                        fields.append(ast.keyword(arg=field, value=arg.value))
+                    require(len({k.arg for k in fields}) == len(fields))
+                    node = ast.Call(func=node.func, args=[], keywords=fields)
                 if len(operation) == 2 and operation[0] in ("llm", "message") and operation[1] in CONTEXT[operation[0]]:
                     self.capabilities.add(".".join(operation))
                 if operation == ["message", "get_recent"]:
                     require(len(node.args) <= 2 and {a.arg for a in node.keywords}
                             <= {"chat_id", "limit", "hours", "limit_mode", "filter_mai"})
+                if operation == ["message", "get_by_id"]:
+                    require(len(node.args) <= 1 and {a.arg for a in node.keywords}
+                            <= {"message_id", "chat_id", "stream_id", "include_binary_data"})
+                    binary = keyword(node, "include_binary_data")
+                    require(binary is None or self.literal(binary) is False)
+                if operation == ["message", "get_by_time_in_chat"]:
+                    require(len(node.args) <= 3 and {a.arg for a in node.keywords}
+                            <= {"chat_id", "start_time", "end_time", "limit", "filter_mai"})
+                if operation == ["message", "count_new"]:
+                    require(len(node.args) <= 2 and {a.arg for a in node.keywords} <= {"chat_id", "since"})
                 if operation == ["message", "build_readable"]:
                     require(len(node.args) <= 1 and {a.arg for a in node.keywords}
                             <= {"messages", "timestamp_mode", "truncate", "replace_bot_name"})
@@ -612,11 +667,18 @@ class Plan:
         if desc is MISSING:
             desc = self.literal(keyword(decorator, "brief_description"))
         # A scoped declaration cannot be reproduced without the original host's identities.
-        if kind == "command" or hook or kind in EVENT_ARGS:
+        if kind in {"command", "tool"} or hook or kind in EVENT_ARGS:
             options = {"name", "description", "brief_description", "platforms",
                        "allowed_session", "chat_scope", "operator_only"}
             if hook:
                 options.update({"hook", "mode", "order", "error_policy", "timeout_ms"})
+            elif kind == "tool":
+                if self.sdk(decorator.func) == "Action":
+                    options.update({"activation_type", "activation_keywords", "activation_probability",
+                                    "chat_mode", "action_parameters", "action_require", "associated_types",
+                                    "parallel_action", "action_prompt"})
+                else:
+                    options.update({"parameters", "detailed_description"})
             elif kind in EVENT_ARGS:
                 options.update({"event_type", "intercept_message", "weight"})
             else:
@@ -666,9 +728,16 @@ class Plan:
             if kind == "delivery_recorded":
                 component["delivered_only"] = True
             self.capabilities.add(kind)
-        elif kind == "command" and any(isinstance(n, ast.Call) and
-                attributes(n.func)[-2:] in (["send", "image"], ["send", "emoji"]) for n in body):
+        elif kind == "command" and any(isinstance(n, ast.Call) and (
+                attributes(n.func)[-2:] in (["send", "image"], ["send", "emoji"])
+                or (attributes(n.func)[-2:] == ["ctx", "call_capability"] and
+                    self.literal(n.args[0] if n.args else keyword(n, "capability")) in ("send.image", "send.emoji")))
+                for n in body):
             # Text returned after an image is a local handler result, not a second reply.
+            pass
+        elif kind == "tool":
+            # A returned tool result is only visible to the local operator.
+            # Actual ctx.send.text calls already require the reply capability.
             pass
         elif kind != "event" or any(isinstance(n, ast.Return) and n.value is not None
                                     and self.literal(n.value) is not None for n in body):
@@ -689,7 +758,7 @@ class Plan:
             seen.add(fn)
             for node in (n for line in fn.body for n in ast.walk(line)):
                 if isinstance(node, ast.Attribute):
-                    require(attributes(node)[-2:] not in (["ctx", "llm"], ["ctx", "message"],
+                    require(attributes(node)[-2:] not in (["ctx", "llm"], ["ctx", "message"], ["ctx", "call_capability"],
                                                           ["send", "image"], ["send", "emoji"]))
                 elif isinstance(node, ast.Call):
                     chain = attributes(node.func)
@@ -786,6 +855,21 @@ class MaiBotPlugin:
     def __init__(self):
         if self.config_model is not None:
             self.config = self.config_model()
+
+    @classmethod
+    def get_config_model(cls):
+        return cls.config_model
+
+    @classmethod
+    def has_config_model(cls):
+        return cls.config_model is not None
+
+    @classmethod
+    def build_default_config(cls):
+        return cls.config_model().model_dump() if cls.config_model is not None else {}
+
+    def get_default_config(self):
+        return type(self).build_default_config()
 
     def get_plugin_config_data(self):
         return self.config.model_dump() if self.config_model is not None else {}
@@ -944,7 +1028,15 @@ class Loader:
 
 
 def decorator(kind):
-    def register(name, *, pattern="", **options):
+    def register(name, *args, pattern="", **options):
+        fields = POSITIONAL["Command" if kind == "command" else "Tool"]
+        require(len(args) <= len(fields))
+        for field, value in zip(fields, args):
+            if field == "pattern":
+                pattern = value
+            else:
+                require(field not in options)
+                options[field] = value
         def attach(fn):
             tags = list(getattr(fn, "_aionema_tags", ()))
             tags.append((kind, name, pattern, options))
@@ -958,7 +1050,14 @@ def ignore(*args, **kwargs):
     return lambda fn: fn
 
 
-def event_handler(name, *, event_type=MISSING, intercept_message=False, **options):
+def action_handler(name, description="", *, action_parameters=None, **options):
+    require(action_parameters is None or type(action_parameters) is dict)
+    params = [{"name":key(k), "param_type":"string", "required":False}
+              for k in (action_parameters or {})]
+    return decorator("tool")(name, description=description, parameters=params, **options)
+
+
+def event_handler(name, description="", event_type=MISSING, intercept_message=False, weight=0, **options):
     if intercept_message is not False:
         return ignore()
     if event_type is MISSING:
@@ -997,6 +1096,9 @@ def facade(logger):
     sdk.get_logger = lambda *a, **k: logger
     for name, kind in KINDS.items():
         setattr(sdk, name, decorator(kind))
+    sdk.Action = action_handler
+    if "SendResult" in SDK_NAMES:
+        sdk.SendResult = dict
     sdk.EventHandler = event_handler
     for name in SKIP:
         setattr(sdk, name, ignore)
@@ -1047,7 +1149,17 @@ def command_args(name, pattern, options, body):
 
 def tool_args(options, body):
     params = options.get("parameters") or []
-    require(type(params) in (list, tuple))
+    if type(params) is dict:
+        require(params.get("type", "object") == "object" and type(params.get("properties")) is dict)
+        required = params.get("required", [])
+        require(type(required) is list and set(required) <= params["properties"].keys())
+        out = []
+        for field, info in params["properties"].items():
+            require(type(info) is dict and info.keys() <= {"type", "description", "enum", "default"})
+            out.append({"name":field, "param_type": info.get("type","string"),
+                        "required": field in required, "enum":info.get("enum")})
+        params = out
+    require(type(params) in (list, tuple) and len(params) <= 64)
     schema = {}
     for arg in params:
         entry = vars(arg) if isinstance(arg, SimpleNamespace) else arg
@@ -1076,8 +1188,9 @@ def tool_args(options, body):
         kind = meta.get("param_type")
         if kind is not None:
             require(type(values[name]) in allowed[getattr(kind, "value", kind).lower()])
-        if meta.get("enum"):
-            require(values[name] in meta["enum"])
+        choices = meta.get("enum_values") or meta.get("enum")
+        if choices:
+            require(type(choices) in (tuple, list) and values[name] in choices)
     return values
 
 
@@ -1383,7 +1496,7 @@ def check_prompt(prompt):
     require(prompt[-1]["role"] == "user")
 
 
-def command_services(request, session):
+def command_services(request, session, permissions):
     """Expose the command's grants. Reading and generating each spend one host call."""
     config = request["services"]
     models = config.get("models")
@@ -1414,8 +1527,10 @@ def command_services(request, session):
                     and text(result["response"], 16384).strip())
             return result
 
+    issued = None
+
     async def get_recent(chat_id, limit=10, *, hours=24, limit_mode="latest", filter_mai=False):
-        nonlocal can_read
+        nonlocal can_read, issued
         require(can_read and chat_id == STREAM and limit_mode == "latest" and type(filter_mai) is bool)
         require(type(limit) is int and 1 <= limit <= 100 and type(hours) in (int, float) and 0 <= hours <= 24)
         can_read = False
@@ -1435,7 +1550,38 @@ def command_services(request, session):
                                      timestamp=str(row["at_ms"] / 1000), processed_plain_text=row["text"],
                                      role=row["role"], message_info={},
                                      raw_message=[{"type": "text", "data": row["text"]}]))
+            issued = json.loads(encode(messages))
             return messages
+
+    def snapshot(chat_id):
+        require(chat_id == STREAM and issued is not None)
+        return json.loads(encode(issued))
+
+    def seconds(timestamp):
+        require(type(timestamp) in (str, int, float))
+        try:
+            value = float(timestamp)
+        except ValueError:
+            from datetime import datetime
+            value = datetime.fromisoformat(timestamp).timestamp()
+        require(math.isfinite(value))
+        return value
+
+    async def get_by_id(message_id, *, chat_id="", stream_id="", include_binary_data=False):
+        require(chat_id in ("", STREAM) and stream_id in ("", STREAM) and include_binary_data is False)
+        require(type(message_id) is str and re.fullmatch(r"local-[0-9]{1,2}", message_id))
+        return next((row for row in snapshot(STREAM) if row["message_id"] == message_id), None)
+
+    async def get_by_time_in_chat(chat_id, start_time, end_time, *, limit=32, filter_mai=False):
+        require(type(limit) is int and 1 <= limit <= 32 and type(filter_mai) is bool)
+        start, end = seconds(start_time), seconds(end_time)
+        require(start <= end)
+        return [row for row in snapshot(chat_id) if start <= float(row["timestamp"]) <= end
+                and (not filter_mai or row["role"] != "assistant")][-limit:]
+
+    async def count_new(chat_id, since):
+        start = seconds(since)
+        return sum(float(row["timestamp"]) > start for row in snapshot(chat_id))
 
     async def build_readable(messages, *, replace_bot_name=True, timestamp_mode="relative", truncate=False):
         require(config.get("readable") and type(messages) is list and len(messages) <= 32
@@ -1461,13 +1607,15 @@ def command_services(request, session):
     if models is not None or can_generate:
         services["llm"] = SimpleNamespace(get_available_models=get_available_models, generate=generate)
     if can_read:
-        services["message"] = SimpleNamespace(get_recent=get_recent, build_readable=build_readable)
+        views = {"get_by_id":get_by_id, "get_by_time_in_chat":get_by_time_in_chat, "count_new":count_new}
+        services["message"] = SimpleNamespace(get_recent=get_recent, build_readable=build_readable,
+            **{name: fn for name, fn in views.items() if "message." + name in permissions})
     return services
 
 
 async def invoke(plan, request, session):
     kind, name = request["kind"], request["name"]
-    services = command_services(request, session) if "services" in request else {}
+    services = command_services(request, session, plan.capabilities) if "services" in request else {}
     logger = Logger(hook=kind in HOOK_ARGS)
     facade(logger)
     loader = Loader(plan.sources)
@@ -1487,7 +1635,17 @@ async def invoke(plan, request, session):
             setattr(target, path[-1], section[path[-1]])
         plugin.config = instance
     send = Candidate(kind)
-    ctx = SimpleNamespace(logger=logger, config=ConfigView(config))
+    ctx = SimpleNamespace(logger=logger, config=ConfigView(config), plugin_id=session.plugin)
+    if kind == "command" and plan.direct_calls:
+        async def call_capability(capability, timeout_ms=None, **kwargs):
+            require(session.active == request["request_id"] and timeout_ms is None)
+            require(type(capability) is str and capability in plan.direct_calls and capability in CALLS)
+            namespace, method = capability.split(".")
+            if capability in ("send.image", "send.emoji") and method + "_base64" in kwargs:
+                require(method + "_data" not in kwargs)
+                kwargs[method + "_data"] = kwargs.pop(method + "_base64")
+            return await getattr(getattr(ctx, namespace), method)(**kwargs)
+        ctx.call_capability = call_capability
     if kind not in EVENT_ARGS:
         ctx.send = send
     if kind not in HOOK_ARGS and kind not in EVENT_ARGS and "storage" in plan.capabilities:
@@ -1540,7 +1698,7 @@ async def invoke(plan, request, session):
         answer = text("本机模拟 · 未发送，未收到平台回执。候选文本\n" + send.message, 4096)
     else:
         answer = result_text(kind, value, send.message)
-    require(not answer or "reply" in plan.capabilities)
+    require(not answer or "reply" in plan.capabilities or (kind == "tool" and send.message is None))
     if send.picture is not None:
         require("send." + send.picture["kind"] in plan.capabilities and kind == "command")
         outcome["image"] = send.picture

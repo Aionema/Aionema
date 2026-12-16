@@ -232,7 +232,7 @@ impl Ledger {
         self.select_model(scope, expected, target, Operator::Host(operator), clock)
     }
 
-    /// Provision the life once, or detach its active model from all conversations.
+    /// Assign or detach the planner for all conversations of this life.
     pub fn select_room_model_as(
         &mut self,
         scope: &Scope,
@@ -264,16 +264,11 @@ impl Ledger {
             if target.is_some() {
                 s.active()?;
                 editor::writable(tx, scope, at)?;
-                if old.version != 0 {
-                    return Err(StoreError::Research(
-                        "请先用所选会话的资料比较模型，再为整个主体切换绑定。",
-                    ));
-                }
             }
-            let op = if target.is_some() {
-                "initial"
-            } else {
-                "detach"
+            let op = match (&target, old.version) {
+                (None, _) => "detach",
+                (Some(_), 0) => "initial",
+                (Some(_), _) => "assign",
             };
             write(
                 tx,

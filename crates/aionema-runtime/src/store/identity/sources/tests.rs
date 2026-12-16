@@ -348,6 +348,8 @@ fn same_text_and_media_have_scope_independent_origins_but_distinct_proofs() {
         };
         e.text = format!("caption {}", e.id);
         *media = Some(crate::MediaRef {
+            presentation: None,
+            animated: false,
             digest: "a".repeat(64),
             mime: "image/png".into(),
             bytes: 100,

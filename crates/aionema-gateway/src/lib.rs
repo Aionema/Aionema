@@ -215,6 +215,8 @@ impl Sender for ConsoleSender {
 
 #[derive(Serialize)]
 pub struct Room {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_name: Option<String>,
     pub alias: String,
     pub pinned: bool,
     pub id: String,
@@ -226,6 +228,7 @@ pub struct Room {
 impl Room {
     fn new(scope: Scope, access: Access) -> Self {
         Self {
+            platform_name: None,
             alias: String::new(),
             pinned: false,
             id: room_id(&scope),
@@ -243,6 +246,7 @@ fn rooms_in(state: &Snapshot) -> Result<Vec<Room>, HostError> {
     state
         .grants()
         .iter()
+        .filter(|g| !state.room_deleted(&g.scope))
         .map(|g| {
             let mut room = Room::new(g.scope.clone(), state.source_access(&g.scope)?);
             let (alias, pinned) = state.room_label(&g.scope);

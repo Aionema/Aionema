@@ -36,6 +36,8 @@ pub(super) struct Entry {
     scope: Scope,
     version: i64,
     disabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
 }
 
 /// Text permissions include only the target and actual shared sources.
@@ -102,12 +104,44 @@ impl Snapshot {
         })
     }
 
+    /// A deleted conversation stays in the source permissions list. Only a
+    /// versioned edit that explicitly reopens it can clear this tombstone.
+    pub fn room_deleted(&self, scope: &Scope) -> bool {
+        self.access
+            .iter()
+            .any(|entry| entry.scope == *scope && entry.deleted)
+    }
+
+    pub(super) fn reset_room_access(&mut self, scope: &Scope, delete: bool) -> Result<i64> {
+        let prior = self.source_access(scope)?;
+        let version = prior.version.checked_add(1).ok_or(StoreError::Stale)?;
+        if delete {
+            let mut grants = self.grants().to_vec();
+            grants
+                .iter_mut()
+                .find(|g| g.scope == *scope)
+                .ok_or(Error::Scope)?
+                .can_send = false;
+            self.subject.grants = Some(grants);
+            self.forget_room_options(scope);
+        }
+        self.access.retain(|row| row.scope != *scope);
+        self.access.push(Entry {
+            scope: scope.clone(),
+            version,
+            disabled: delete || prior.mode == Mode::Disabled,
+            deleted: delete,
+        });
+        Ok(version)
+    }
+
     pub(super) fn validate_access(&self) -> Result<()> {
         let mut scopes = HashSet::new();
         for row in &self.access {
             if self.shadow
                 || !(1..self.revision).contains(&row.version)
                 || !scopes.insert(&row.scope)
+                || (row.deleted && !row.disabled)
                 || !self
                     .subject
                     .grant(&row.scope)
@@ -122,8 +156,15 @@ impl Snapshot {
     pub(super) fn verify_access(&self, db: &Connection, head: &Snapshot) -> Result<()> {
         self.validate_access()?;
         let mut changes: i64 = db.query_row(
-            "SELECT count(*) FROM journal WHERE operation IN (?1,?2) AND revision<=?3",
-            params![JOURNAL, REVOKE, self.revision],
+            "SELECT count(*) FROM journal WHERE operation IN (?1,?2,?3,?4,?5) AND revision<=?6",
+            params![
+                JOURNAL,
+                REVOKE,
+                room_cleanup::CLEAR,
+                room_cleanup::DELETE,
+                room_cleanup::REVOKE,
+                self.revision
+            ],
             |r| r.get(0),
         )?;
         for entry in &self.access {
@@ -131,7 +172,8 @@ impl Snapshot {
             if entry.version > changes
                 || entry.version > current.version
                 || (entry.version == current.version
-                    && entry.disabled != (current.mode == Mode::Disabled))
+                    && (entry.disabled != (current.mode == Mode::Disabled)
+                        || entry.deleted != head.room_deleted(&entry.scope)))
             {
                 return Err(StoreError::Format);
             }
@@ -188,6 +230,7 @@ impl Snapshot {
             scope: scope.clone(),
             version,
             disabled: mode == Mode::Disabled,
+            deleted: false,
         });
         Ok((Access { mode, version }, true))
     }
@@ -226,6 +269,33 @@ impl Ledger {
             }
         }
         Ok(editable)
+    }
+
+    /// Admit the first message from an authenticated OneBot conversation.
+    /// The host cannot use discovery to change an existing operator decision.
+    pub fn register_qq_inbox(
+        &mut self,
+        life: LifeId,
+        scope: &Scope,
+        clock: &impl Clock,
+    ) -> Result<Access> {
+        self.change_in_room(clock, OPERATION, scope, |tx, state, at| {
+            state.check_access_edit(life, scope)?;
+            if scope.platform != "onebot"
+                || scope.topic.is_some()
+                || [&scope.account, &scope.conversation].iter().any(|id| {
+                    !id.parse::<i64>()
+                        .is_ok_and(|n| n > 0 && n.to_string() == **id)
+                })
+            {
+                return Err(Error::Scope.into());
+            }
+            if state.subject.grant(scope).is_some() {
+                return Ok((state.source_access(scope)?, false));
+            }
+            editor::writable(tx, scope, at)?;
+            state.change_access(tx, scope, Mode::ReceiveOnly, at)
+        })
     }
 
     /// Register exactly once. Repeating registration cannot edit an existing source.

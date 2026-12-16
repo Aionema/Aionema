@@ -13,6 +13,14 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
+## New on main
+
+- **Conversations**　New QQ chats appear automatically in receive-only mode. Enable replies and learning, then set review probability, batch size and maximum wait for each group. Queue messages while the console prepares a reply, or switch the Planner or Replyer directly.
+- **Recall and stickers**　The Planner can consult a participant’s permitted experiences across chats and decide how to respond. Photos and stickers are handled separately. Edit a sticker’s mood and meaning, or preview which records will be erased when clearing or deleting a chat.
+- **Plugin marketplace**　Filter plugins by MaiBot SDK 2.x support. Each detail page shows documentation, versions, permissions and supported interfaces.
+
+## Digital life research
+
 Aionema is a Rust platform for digital life research. Branch from one checkpoint, vary a memory or disposition, and trace each decision back to its evidence.
 
 [MemoryRanker4M](docs/guides/research.en.md#memory-ranker4m) can preview which memories fit the current turn. Inspect why it stopped or let it choose supporting material alongside required evidence. Conversations share one personality while source permissions govern access to the original text.

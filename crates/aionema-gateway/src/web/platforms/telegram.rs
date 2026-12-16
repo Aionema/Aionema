@@ -266,7 +266,10 @@ impl Driver for Telegram {
         }
         Ok(Some(ImageData {
             content: bytes(res, MAX_MEDIA)?,
-            handle: Some((kind.clone(), file_id.clone())),
+            handle: Some(PlatformMedia::Telegram {
+                kind: kind.clone(),
+                handle: file_id.clone(),
+            }),
         }))
     }
 

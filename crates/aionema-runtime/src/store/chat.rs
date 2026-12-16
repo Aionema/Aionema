@@ -10,11 +10,18 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 
 pub const MAX_MEDIA: usize = 2 * 1024 * 1024;
+/// OneBot supplies an event-local classification, never a reusable URL
+/// or remote path. Telegram can also supply a scoped resend handle.
+pub enum PlatformMedia {
+    Onebot(crate::MediaPresentation),
+    Telegram { kind: String, handle: String },
+}
+
 pub struct ChatInput {
     pub interaction: Option<crate::Interaction>,
     pub platform_fingerprint: Option<String>,
     pub reply_to: Option<crate::ReplyRef>,
-    pub platform_media: Option<(String, String)>,
+    pub platform_media: Option<PlatformMedia>,
     pub id: String,
     pub scope: Scope,
     pub speaker: String,
@@ -43,9 +50,34 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<MediaRef> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits);
+    reader.limits(limits.clone());
     reader.decode().map_err(|_| Error::InvalidEvent)?;
+    let animated = match format {
+        ImageFormat::Gif => {
+            use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder};
+            let mut decoder =
+                GifDecoder::new(Cursor::new(bytes)).map_err(|_| Error::InvalidEvent)?;
+            decoder
+                .set_limits(limits)
+                .map_err(|_| Error::InvalidEvent)?;
+            decoder
+                .into_frames()
+                .nth(1)
+                .transpose()
+                .map_err(|_| Error::InvalidEvent)?
+                .is_some()
+        }
+        ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+            .and_then(|d| d.is_apng())
+            .map_err(|_| Error::InvalidEvent)?,
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+            .map_err(|_| Error::InvalidEvent)?
+            .has_animation(),
+        _ => false,
+    };
     Ok(MediaRef {
+        presentation: None,
+        animated,
         digest: format!("{:x}", Sha256::digest(bytes)),
         mime: mime.into(),
         bytes: bytes.len() as u64,
@@ -294,7 +326,23 @@ impl Ledger {
         {
             return Err(Error::InvalidEvent.into());
         }
-        let media = input.attachment.as_deref().map(inspect).transpose()?;
+        let mut media = input.attachment.as_deref().map(inspect).transpose()?;
+        if let Some(source) = &input.platform_media {
+            let item = media.as_mut().ok_or(Error::InvalidEvent)?;
+            match source {
+                PlatformMedia::Onebot(kind) if input.scope.platform == "onebot" => {
+                    item.presentation = Some(*kind);
+                }
+                PlatformMedia::Telegram { kind, .. } if input.scope.platform == "telegram" => {
+                    item.presentation = Some(if kind == "sticker" {
+                        crate::MediaPresentation::Sticker
+                    } else {
+                        crate::MediaPresentation::Image
+                    });
+                }
+                _ => return Err(Error::Scope.into()),
+            }
+        }
         self.change_in_room(clock, "chat_observe", &input.scope.clone(), |tx, s, at| {
             s.active()?;
             let access = s.source_access(&input.scope)?;
@@ -323,7 +371,7 @@ impl Ledger {
                     return Err(Error::InvalidEvent.into());
                 }
             }
-            if let (Some((kind,handle)),Some(m))=(&input.platform_media,&media){
+            if let (Some(PlatformMedia::Telegram {kind,handle}),Some(m))=(&input.platform_media,&media){
                 if handle.is_empty() || handle.len()>1024 || !matches!(kind.as_str(),"photo"|"sticker"){return Err(Error::InvalidEvent.into());}
                 tx.execute("INSERT INTO platform_media VALUES(?1,?2,?3,?4) ON CONFLICT(scope,digest) DO UPDATE SET kind=excluded.kind,handle=excluded.handle",
                     params![serde_json::to_string(&input.scope)?,m.digest,kind,handle])?;

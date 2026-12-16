@@ -30,6 +30,10 @@ const TIMEOUT: &str = "同步 MaiBot 目录超时，请稍后重试。";
 pub(super) struct Snapshot {
     pub revision: String,
     pub items: Vec<Entry>,
+    // Older snapshots discarded the commit whenever host version selection
+    // failed. A fresh catalog lookup can now select an SDK-only profile.
+    #[serde(default)]
+    pub sdk_profiles: bool,
     // Eligible older releases only. Keep the lookup and manifest digests,
     // never a second listing or an installable copy of a historical release.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -296,7 +300,7 @@ fn identifier(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn repository(raw: &str) -> Result<String, String> {
+pub(super) fn repository(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim_end_matches('/');
     let url = trimmed.strip_suffix(".git").unwrap_or(trimmed);
     let (owner, project) = url
@@ -679,6 +683,7 @@ fn assemble(
     Ok(Snapshot {
         revision: revision.to_owned(),
         items,
+        sdk_profiles: true,
         earlier,
     })
 }

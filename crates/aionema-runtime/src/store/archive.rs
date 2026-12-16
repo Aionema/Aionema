@@ -111,9 +111,13 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS archive_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1),lineage TEXT NOT NULL);")?;
     Ok(())
 }
-pub(super) fn forget(tx: &Transaction<'_>, event: &str) -> Result<()> {
-    tx.execute("DELETE FROM archive_reviews WHERE event=?1", [event])?;
-    tx.execute("UPDATE archive_objects SET scope='',digest='',status='erased',event=NULL,record=NULL,namespace=NULL,files=NULL WHERE event=?1",[event])?;
+pub(super) fn forget(tx: &Transaction<'_>, events_json: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM archive_reviews WHERE event IN (SELECT value FROM json_each(?1))",
+        [events_json],
+    )?;
+    tx.execute("UPDATE archive_objects SET scope='',digest='',status='erased',event=NULL,record=NULL,namespace=NULL,files=NULL
+                WHERE event IN (SELECT value FROM json_each(?1))",[events_json])?;
     Ok(())
 }
 fn seen(db: &Connection, schema: bool, ns: &str, id: &str) -> Result<Option<Seen>> {
@@ -175,7 +179,7 @@ fn check_batch(s: &Snapshot, b: &Batch) -> Result<()> {
     for row in &b.items {
         let v = &row.item;
         review::validate_message(v)?;
-        if s.subject.grant(&row.scope).is_none() {
+        if s.subject.grant(&row.scope).is_none() || s.room_deleted(&row.scope) {
             return Err(Error::Scope.into());
         }
         if v.key.is_empty()

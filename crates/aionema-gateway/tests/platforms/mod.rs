@@ -3,6 +3,7 @@
 mod connections;
 mod events;
 mod replies;
+mod stickers;
 use super::bindings::{Endpoint, activate_initial};
 use super::*;
 use axum::{
@@ -106,6 +107,11 @@ async fn handler(
         return axum::Json(
             json!({"ok":true,"result":{"id":123456,"is_bot":true,"username":"VegaBot"}}),
         )
+        .into_response();
+    }
+    if path.ends_with("/get_group_info") && auth {
+        return axum::Json(json!({"status":"ok","retcode":0,
+            "data":{"group_id":77,"group_name":"Adapter garden"}}))
         .into_response();
     }
     if path.ends_with("/getWebhookInfo") {
@@ -373,11 +379,12 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
     assert_eq!(server.count("/get_image"), 1);
     let mut unregistered = img;
     unregistered["group_id"] = json!(88);
-    assert_eq!(
-        signed_qq(&h, unregistered).json::<Value>().unwrap()["accepted"],
-        false
-    );
-    assert_eq!(server.count("/get_image"), 1);
+    let discovered = signed_qq(&h, unregistered).json::<Value>().unwrap();
+    assert_eq!(discovered["accepted"], true);
+    assert_eq!(discovered["media"], "stored");
+    assert!(discovered["status"].is_null());
+    assert_eq!(server.count("/get_image"), 2);
+    assert_eq!(model.count(), 3);
     assert!(
         signed_qq(&h, qq(4, json!("[CQ:at,qq=42]发个晚安表情")))
             .json::<Value>()

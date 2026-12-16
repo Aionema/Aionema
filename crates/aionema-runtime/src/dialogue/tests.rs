@@ -575,6 +575,7 @@ fn personality_dependencies_do_not_grant_access_to_a_shared_answer_or_hide_a_loc
     assert!(s.context("shared", now(&s).0).knowledge.is_empty());
     answer(&mut s, "shared");
     s.social.uses.push(crate::social::Use {
+        member_anchor: None,
         request: "shared".into(),
         source: "elsewhere".into(),
         version: 1,
@@ -745,6 +746,8 @@ fn source_review_keeps_picture_receipts_separate_from_personality_dependencies()
     let mut image = message("picture", "a", "Sam", "Earlier image", None);
     if let EventKind::Message { media, .. } = &mut image.kind {
         *media = Some(MediaRef {
+            presentation: None,
+            animated: false,
             digest: "a".repeat(64),
             mime: "image/png".into(),
             bytes: 10,

@@ -764,7 +764,7 @@ impl Ledger {
             let rev=revisions(tx,&b,id)?.pop().ok_or(StoreError::Stale)?;
             let before=s.item_history(scope,id).pop().ok_or(StoreError::Stale)?;
             if s.birth().life_id!=confirm_life || version!=rev.item.version || before.version!=rev.base_version {return Err(StoreError::Stale);}
-            if let Some(MediaRef{digest,mime,bytes})=&rev.item.media {
+            if let Some(MediaRef{digest,mime,bytes,..})=&rev.item.media {
                 let inserted=tx.execute("INSERT OR IGNORE INTO chat_media SELECT ?1,digest,mime,data FROM research_media WHERE branch=?2 AND digest=?3 AND mime=?4",
                     params![scoped,b.0,digest,mime])?;
                 if inserted>0 {if let Some(a)=&mut s.attention{a.charge_bytes(scope,*bytes)?;}}
@@ -785,7 +785,6 @@ fn publish_catalog(
 ) -> Result<Learned> {
     let scope = &rev.item.scope;
     let id = rev.item.id.as_str();
-    let scoped = serde_json::to_string(scope)?;
     let eid = format!("research/{}", Uuid::new_v4());
     let record = crate::Event {
         version: crate::EVENT_VERSION,
@@ -840,6 +839,17 @@ fn publish_catalog(
     let mut evidence = vec![eid.clone()];
     evidence.extend(rev.item.evidence.iter().cloned());
     s.subject.log(at, &eid, Stage::Observed, evidence);
+    invalidate_catalog_item(tx, s, scope, id)?;
+    s.item_history(scope, id).pop().ok_or(StoreError::Stale)
+}
+
+pub(super) fn invalidate_catalog_item(
+    tx: &Transaction<'_>,
+    s: &mut Snapshot,
+    scope: &Scope,
+    id: &str,
+) -> Result<()> {
+    let scoped = serde_json::to_string(scope)?;
     s.subject
         .extracts
         .retain(|entry| entry.scope != *scope || !entry.sources.iter().any(|v| v.item == id));
@@ -865,5 +875,5 @@ fn publish_catalog(
     }
     tx.execute("DELETE FROM research_sessions WHERE json_extract(spec,'$.scope')=json(?1) AND EXISTS
         (SELECT 1 FROM json_each(research_sessions.spec,'$.objects') x WHERE json_extract(x.value,'$.catalog')=?2)",params![scoped,id])?;
-    s.item_history(scope, id).pop().ok_or(StoreError::Stale)
+    Ok(())
 }

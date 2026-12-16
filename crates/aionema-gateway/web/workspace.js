@@ -94,7 +94,7 @@ window.chatRail = (() => {
     console:t("管理台","Console")})[k]||k;
   function label(r) {
     const s = r.scope;
-    return r.alias || (s.conversation + (s.topic ? " / "+s.topic : ""));
+    return r.alias || r.platform_name || (s.conversation + (s.topic ? " / "+s.topic : ""));
   }
   function select(id,options = false) {
     dismiss();
@@ -134,6 +134,8 @@ window.chatRail = (() => {
       main.append(heading,el("small",facts.join(" · ")));
       const mark=el("span",undefined,"rail-avatar");
       mark.append(icon(scope.audience==="group"?"group":"direct"));
+      window.qqInbox.avatar(mark, room);
+      window.qqInbox.resolveName(room);
       choose.title=title+" · "+roomLabel(room);
       choose.setAttribute("aria-label",title+" · "+facts.join(" · "));
       if (current) choose.setAttribute("aria-current","true");

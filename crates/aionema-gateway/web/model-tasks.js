@@ -196,9 +196,6 @@ window.modelTasks = (() => {
       (select.disabled ? $("model-task-" + task + "-library") : select).focus();
     });
     footer.append(edit);
-    if (task === "planner" && info.version > 0)
-      footer.append(control(s, task, "compare", uiText("比较后切换", "Compare and switch"),
-        () => window.modelWorkspace.compare(), "quiet"));
     box.append(footer);
     return box;
   }
@@ -224,9 +221,8 @@ window.modelTasks = (() => {
   }
 
   function editor(s, info) {
-    const { task, version, profiles, binding, last, target } = info;
+    const { task, profiles, binding, last, target } = info;
     const chat = chatRole(task), replyer = task === "replyer", planner = task === "planner";
-    const compare = planner && version > 0;
     const key = tuningKey(task);
     const id = "model-task-" + task;
     const row = el("section", undefined, "model-task-editor");
@@ -276,19 +272,14 @@ window.modelTasks = (() => {
     note.id = id + "-effect";
     if (replyer) {
       note.textContent = uiText(
-        "独立回复服务会收到本轮获准的文字、人格信息、规划草稿或工具结果。即使选用同一模型，每轮最多生成两次，分别计入用量。",
-        "A separate Replyer receives authorized text, personality context and the planner’s draft or tool result. Even with the same model, a turn can use up to two separately metered generations.",
+        "独立回复服务根据获准的上下文和规划草稿撰写最终消息。每次规划和撰写分别计入用量。",
+        "A separate Replyer writes the final message from authorized context and the Planner’s draft. Each planning and writing call is metered separately.",
       );
       if (!s.chat.planner.valid)
         note.append(el("strong", uiText("先设置规划模型，再应用独立回复。", "Set up the Planner before applying a separate Replyer.")));
-    } else if (compare) {
-      note.textContent = uiText(
-        "切换规划模型需用所选会话的资料做受控比较。此处试测只检查连接和回复格式。",
-        "Switching planners requires a comparison using the selected chat. This test checks connectivity and response format.",
-      );
     } else if (planner) {
-      note.textContent = uiText("首次应用后，所有获准会话共用此规划模型。",
-        "The first assignment applies to all authorized chats for this Life.");
+      note.textContent = uiText("应用后，所有获准会话共用此规划模型。切换会取消旧模型尚未发出的回复。",
+        "This Planner applies to all authorized chats. Switching cancels unsent replies from the previous model.");
     } else {
       note.textContent = uiText("图文记忆的访问权限由部署者另行授权。",
         "The deployer authorizes access to visual memory separately.");
@@ -305,23 +296,25 @@ window.modelTasks = (() => {
     const bind = (probe_id) => submit(s, info, "bind", { probe_id });
     const canApply = () => {
       const p = profile();
-      if (!p || compare) return false;
+      if (!p) return false;
       if (!chat) return matches(p, last) && !!last.id && !last.error &&
         last.probe?.task === task && !applied(p, binding, last.probe);
-      const ticket = s.tickets.get(task);
-      return !!ticket && matches(p, ticket.profile) && ticket.result.version === version &&
-        ticket.expires > Date.now() && (!replyer || s.chat.planner.valid) &&
+      return (!replyer || s.chat.planner.valid) &&
         !(info.valid && !info.follows && matches(p, target));
     };
     const apply = control(s, task, "apply", replyer
       ? uiText("应用独立回复", "Apply separate Replyer") : uiText("应用", "Apply"),
-      () => canApply() && bind(chat ? s.tickets.get(task).result.probe_id : last.id));
+      () => {
+        if (!canApply()) return;
+        if (!chat) return bind(last.id);
+        const { name, generation } = profile();
+        return submit(s, info, "bind", {
+          name, generation, planner_version: s.chat.planner.version, tuning_version: s.chat.tuning_version,
+        });
+      });
     apply.setAttribute("aria-describedby", note.id);
     const actions = el("div", undefined, "model-task-controls model-task-actions");
-    actions.append(probe);
-    if (compare) actions.append(control(s, task, "compare", uiText("比较后切换", "Compare and switch"),
-      () => window.modelWorkspace.compare(), "primary"));
-    else actions.append(apply);
+    actions.append(probe, apply);
     if (replyer && !info.follows)
       actions.append(control(s, task, "inherit", uiText("恢复跟随规划", "Follow Planner"), () => bind(null)));
     if (!chat && binding)
@@ -349,8 +342,8 @@ window.modelTasks = (() => {
       const detach = el("details", undefined, "model-task-detach");
       detach.append(el("summary", uiText("解绑规划模型", "Unassign Planner")),
         el("p", uiText(
-          "解绑后，所有会话的外部规划和回复会暂停。重新绑定规划模型需要比较。",
-          "Unassigning pauses external planning and replies in all chats. Reassigning a planner requires a comparison.",
+          "解绑后，所有会话的外部规划和回复会暂停。",
+          "Unassigning pauses external planning and replies in all chats.",
         ), "small"),
         control(s, task, "disable", uiText("确认解绑", "Confirm unassignment"), () => bind(null)));
       row.append(detach);
@@ -387,13 +380,7 @@ window.modelTasks = (() => {
       if (!active(s) || s.tickets.get(info.task) !== ticket) return;
       forget(s, info.task);
       if (s.editing !== info.task || s.busy) return;
-      const apply = $("model-task-" + info.task + "-apply");
-      if (apply && !apply.disabled) {
-        apply.disabled = true;
-        apply.classList.remove("primary");
-        $("model-task-" + info.task + "-feedback").textContent =
-          uiText("试测已过期，请重新试测。", "The test expired. Run a new test.");
-      }
+      display(s);
     }, Math.max(0, expires - Date.now()));
   }
   function busy(s, flag) {
@@ -463,7 +450,7 @@ window.modelTasks = (() => {
         s.choices.delete(task);
         s.editing = null;
         display(s);
-        const message = fields.probe_id ? uiText("已应用", "Applied")
+        const message = fields.probe_id || fields.name ? uiText("已应用", "Applied")
           : task === "replyer" ? uiText("已恢复跟随规划", "Following Planner")
           : uiText("已停用", "Disabled");
         notice = labels[task] + " · " + message;

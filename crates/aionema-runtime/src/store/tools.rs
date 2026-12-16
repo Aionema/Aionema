@@ -5,6 +5,7 @@ use crate::{Choice, Context, DecisionPlan, ModelCall, Stage, ToolEvidence, ToolS
 use attention::Booking;
 
 pub(crate) mod memory;
+pub(crate) mod people;
 pub(crate) mod shared;
 
 #[cfg(test)]
@@ -276,7 +277,16 @@ impl Ledger {
         let plugin = selected.map(|t| t.plugin.clone());
         let name = selected
             .map(|t| t.name.clone())
-            .or_else(|| memory.as_ref().map(|q| q.operation.tool().into()))
+            .or_else(|| {
+                memory.as_ref().map(|q| {
+                    if q.across_chats {
+                        people::NAME
+                    } else {
+                        q.operation.tool()
+                    }
+                    .into()
+                })
+            })
             .or_else(|| shared.map(|_| shared::NAME.to_owned()));
         let valid = if memory.is_some() || shared.is_some() {
             model.memory_tools_enabled()
@@ -382,6 +392,11 @@ impl Ledger {
                     self.read_shared(ctx, purpose, revision, deadline, clock, model)?;
                 answer = Some(result);
                 Some(Evidence::Shared(read))
+            } else if let Some(query) = memory.as_ref().filter(|query| query.across_chats) {
+                let (result, read) =
+                    self.read_member(ctx, query, revision, deadline, clock, model)?;
+                answer = Some(result);
+                Some(Evidence::Shared(read))
             } else if let Some(query) = &memory {
                 let result = self.read_memory(ctx, query, revision, deadline, clock, model)?;
                 if !self.tool_current(ctx, revision, false, model, deadline, clock)
@@ -412,7 +427,13 @@ impl Ledger {
             if let (Some(request), Some(context), Some(name)) = (request, &answer, name.as_deref())
             {
                 let chat = context.chat.as_ref().ok_or(ToolStatus::Invalid)?;
-                let status = chat.tool_result.as_ref().map(|r| r.text.as_str());
+                let status = chat.tool_result.as_ref().map(|r| {
+                    if people::is_member_read(r) {
+                        "read"
+                    } else {
+                        r.text.as_str()
+                    }
+                });
                 let payload = serde_json::json!({"status":status,"items":chat.recall.iter()
                     .flat_map(|r|r.results.iter().map(|v|&v.item)).collect::<Vec<_>>(),
                     "propositions":context.knowledge.iter().map(|s|&s.view).collect::<Vec<_>>()});

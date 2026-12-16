@@ -287,3 +287,260 @@ fn a_second_connection_can_revoke_and_restore_during_planning() {
     assert_eq!(snap.source_access(&room("a")).unwrap().version, 2);
     assert!(!snap.needs_plan("question") && !snap.queued_reply("question"));
 }
+
+#[test]
+fn room_cleanup_fences_old_sources_and_keeps_other_topics_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life");
+    let (mut db, life) = start(&path);
+    let (who, scope, other) = (owner(), room("a"), room("b"));
+    db.register_source(&who, life, &other, ReceiveOnly, &NOW)
+        .unwrap();
+    db.set_room_options(
+        &who,
+        &scope,
+        options::Update {
+            life,
+            source_version: 0,
+            version: 0,
+            options: options::Options {
+                alias: "Retained label".into(),
+                pinned: true,
+                prompt: "Retained prompt".into(),
+                ..Default::default()
+            },
+        },
+        &NOW,
+    )
+    .unwrap();
+    db.authorize_initiative(&who, life, 0, &scope, true, &NOW)
+        .unwrap();
+    db.receive_chat(input(&scope, "first", "erased-violet-orbit"), &NOW)
+        .unwrap();
+    fixture::learn(&mut db, "first", &NOW, crate::LearnedKind::Jargon, "violet");
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(1, 1)
+        .write_to(&mut image, image::ImageFormat::Png)
+        .unwrap();
+    let mut picture = input(&scope, "second", "erased-attachment");
+    picture.attachment = Some(image.into_inner());
+    picture.platform_fingerprint = Some("a".repeat(64));
+    let event = picture.id.clone();
+    db.receive_chat(picture, &NOW).unwrap();
+    db.receive_chat(input(&scope, "recalled", "erased-recall"), &NOW)
+        .unwrap();
+    db.recall_chat(
+        Event {
+            id: "recall".into(),
+            version: 1,
+            scope: scope.clone(),
+            speaker: "visitor".into(),
+            platform_time: None,
+            text: "Synthetic recall".into(),
+            kind: EventKind::Withdraw {
+                question: "recalled".into(),
+            },
+        },
+        &NOW,
+    )
+    .unwrap();
+    let cp = db.checkpoint().unwrap();
+    let preview = db.preview_room_cleanup(&who, &scope, &NOW).unwrap();
+    assert_eq!(
+        (
+            preview.messages,
+            preview.observations,
+            preview.learned,
+            preview.media
+        ),
+        (2, 4, 1, 1)
+    );
+    assert!(!serde_json::to_string(&preview).unwrap().contains("erased-"));
+    let mut mismatch = preview.clone();
+    mismatch.scope = other.clone();
+    assert!(db.clean_room(&who, &mismatch, false, &NOW).is_err());
+    let mut changed_login = owner();
+    changed_login.login = "another-session".into();
+    assert!(
+        db.clean_room(&changed_login, &preview, false, &NOW)
+            .is_err()
+    );
+    db.receive_chat(input(&scope, "later", "erased-after-preview"), &NOW)
+        .unwrap();
+    assert!(matches!(
+        db.clean_room(&who, &preview, false, &NOW),
+        Err(StoreError::Stale)
+    ));
+    let preview = db.preview_room_cleanup(&who, &scope, &NOW).unwrap();
+    db.receive_chat(input(&other, "retained", "unrelated item"), &NOW)
+        .unwrap();
+    let head = db.head_revision().unwrap();
+    let report = db.clean_room(&who, &preview, false, &NOW).unwrap();
+    assert_eq!(report.source_version, 1);
+    assert_eq!(report.erasure.removed_media, 1);
+    assert_eq!(report.erasure.removed_observations, 5);
+    assert_eq!(report.erasure.removed_checkpoints, 1);
+    assert!(!report.deleted);
+    assert_eq!(db.head_revision().unwrap(), head + 1);
+    assert!(
+        db.seen_platform_message(&scope, &event, &"a".repeat(64))
+            .unwrap()
+    );
+    assert!(db.load_checkpoint(cp.revision()).unwrap().is_none());
+    assert!(
+        db.receive_chat_at_version(input(&scope, "old", "stale"), 0, &NOW)
+            .is_err()
+    );
+    assert!(
+        db.receive_chat(input(&scope, "first", "redelivery"), &NOW)
+            .is_err()
+    );
+    let state = db.snapshot().unwrap();
+    assert!(state.initiative_authorized(&scope));
+    assert_eq!(state.room_label(&scope), ("Retained label", true));
+    assert_eq!(state.source_access(&scope).unwrap().mode, Active);
+    assert!(state.catalog(&scope).is_empty() && state.dialogue(&scope).is_empty());
+    assert_eq!(state.dialogue(&other)[0].text, "unrelated item");
+    assert!(!serde_json::to_string(&state).unwrap().contains("erased-"));
+    assert!(
+        !db.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM lm_records WHERE document LIKE '%erased-%')",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+    db.receive_chat_at_version(input(&scope, "replacement", "fresh"), 1, &NOW)
+        .unwrap();
+    let delete = db.preview_room_cleanup(&who, &scope, &NOW).unwrap();
+    assert!(db.clean_room(&who, &delete, true, &NOW).unwrap().deleted);
+    drop(db);
+    let db = Ledger::open(&path).unwrap();
+    let state = db.snapshot().unwrap();
+    assert!(state.room_deleted(&scope));
+    assert_eq!(
+        state.source_access(&scope).unwrap(),
+        Access {
+            mode: Disabled,
+            version: 2
+        }
+    );
+    assert_eq!(state.room_label(&scope), ("", false));
+    assert!(!state.initiative_authorized(&scope));
+    assert!(state.dialogue(&scope).is_empty());
+    assert_eq!(state.dialogue(&other).len(), 1);
+    let restored = dir.path().join("restored");
+    Ledger::restore_life_archive(&restored, &db.export_life_archive().unwrap()).unwrap();
+    let mut copy = Ledger::open(&restored).unwrap();
+    assert!(copy.snapshot().unwrap().room_deleted(&scope));
+    assert!(
+        copy.register_source(&who, life, &scope, Active, &NOW)
+            .is_err()
+    );
+    assert!(
+        copy.set_source_access(&who, life, 1, &scope, Active, &NOW)
+            .is_err()
+    );
+    copy.set_source_access(&who, life, 2, &scope, ReceiveOnly, &NOW)
+        .unwrap();
+    assert!(!copy.snapshot().unwrap().room_deleted(&scope));
+    assert!(!copy.snapshot().unwrap().initiative_authorized(&scope));
+    assert!(
+        copy.receive_chat(input(&scope, "first", "redelivery"), &NOW)
+            .is_err()
+    );
+}
+
+#[test]
+fn room_cleanup_works_when_disabled_and_never_rediscovered_by_qq() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, life) = start(&dir.path().join("life"));
+    let who = owner();
+    let scope = Scope {
+        platform: "onebot".into(),
+        account: "42".into(),
+        conversation: "77".into(),
+        audience: Audience::Group,
+        topic: None,
+    };
+    let grant = db.register_qq_inbox(life, &scope, &NOW).unwrap();
+    db.receive_chat_at_version(input(&scope, "quiet", "local only"), grant.version, &NOW)
+        .unwrap();
+    let view = db.preview_room_cleanup(&who, &scope, &NOW).unwrap();
+    let first = db.clean_room(&who, &view, false, &NOW).unwrap();
+    assert_eq!(first.source_version, 2);
+    assert_eq!(
+        db.snapshot().unwrap().source_access(&scope).unwrap().mode,
+        ReceiveOnly
+    );
+    db.receive_chat(input(&scope, "later", "second"), &NOW)
+        .unwrap();
+    db.set_source_access(&who, life, 2, &scope, Disabled, &NOW)
+        .unwrap();
+    let view = db.preview_room_cleanup(&who, &scope, &NOW).unwrap();
+    db.clean_room(&who, &view, true, &NOW).unwrap();
+    assert_eq!(
+        db.register_qq_inbox(life, &scope, &NOW).unwrap().mode,
+        Disabled
+    );
+    let state = db.snapshot().unwrap();
+    assert!(state.room_deleted(&scope));
+    assert_eq!(state.source_access(&scope).unwrap().version, 4);
+    assert!(state.dialogue(&scope).is_empty());
+}
+
+#[test]
+fn room_cleanup_rolls_back_whole_batch_and_keeps_same_key_in_another_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, life) = start(&dir.path().join("life"));
+    let who = owner();
+    let first = room("a");
+    let other = room("b");
+    db.register_source(&who, life, &other, Active, &NOW)
+        .unwrap();
+    for (scope, id, replaces) in [
+        (&first, "first", None),
+        (&other, "independent", None),
+        (&first, "corrected", Some("first")),
+    ] {
+        db.observe(
+            Event {
+                id: id.into(),
+                version: 1,
+                scope: scope.clone(),
+                speaker: "member".into(),
+                platform_time: Some(50),
+                text: id.into(),
+                kind: EventKind::Statement {
+                    key: "color".into(),
+                    replaces: replaces.map(String::from),
+                    source: crate::SourceKind::SelfReport,
+                },
+            },
+            &NOW,
+        )
+        .unwrap();
+    }
+    let before = db.checkpoint().unwrap();
+    let preview = db.preview_room_cleanup(&who, &first, &NOW).unwrap();
+    db.connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER interrupt AFTER DELETE ON ledger_rows WHEN OLD.kind='fact'
+       BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END;",
+        )
+        .unwrap();
+    assert!(db.clean_room(&who, &preview, true, &NOW).is_err());
+    assert_eq!(db.snapshot().unwrap(), before);
+    assert_eq!(db.load_checkpoint(before.revision).unwrap(), Some(before));
+    db.connection
+        .execute_batch("DROP TRIGGER interrupt")
+        .unwrap();
+    db.clean_room(&who, &preview, true, &NOW).unwrap();
+    let state = db.snapshot().unwrap();
+    assert!(state.memory().current(&first, "color").is_none());
+    assert_eq!(
+        state.memory().current(&other, "color").unwrap().event,
+        "independent"
+    );
+}

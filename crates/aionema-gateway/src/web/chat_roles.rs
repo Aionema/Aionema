@@ -1,5 +1,5 @@
-//! Life-wide chat roles. The planner uses the original versioned selection and
-//! comparison workflow. A successful synthetic test never grants source access.
+//! Life-wide chat roles. Assignments pin the selected provider generation.
+//! Optional synthetic tests and comparisons never grant source access.
 use super::*;
 use crate::config::Settings;
 use aionema_life::LifeId;
@@ -202,13 +202,28 @@ async fn probe(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Bind {
     life: LifeId,
     role: Role,
     version: i64,
-    #[serde(deserialize_with = "Option::deserialize")]
-    probe_id: Option<Uuid>,
+    #[serde(flatten)]
+    selection: Selection,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Selection {
+    Direct {
+        name: String,
+        generation: String,
+        planner_version: i64,
+        tuning_version: i64,
+    },
+    // Preserve tested selections and explicit null (detach / inherit).
+    Tested {
+        #[serde(deserialize_with = "Option::deserialize")]
+        probe_id: Option<Uuid>,
+    },
 }
 
 async fn bind(
@@ -223,15 +238,40 @@ async fn bind(
             Some((x.life, x.role, x.version)),
             |c, registry, db, state| {
                 let planner = state.global_model_binding();
-                let target = if let Some(id) = x.probe_id {
-                    let t = ticket(c, x.life, x.role, x.version)?;
-                    t.verify(id, &who, registry, c, state)?;
-                    if !t.ready {
-                        return Err(StoreError::Stale.into());
+                let target = match x.selection {
+                    Selection::Direct {
+                        name,
+                        generation,
+                        planner_version,
+                        tuning_version,
+                    } => {
+                        let pin = registry
+                            .get(&name)
+                            .filter(|m| m.provider != "local" && m.generation == generation)
+                            .ok_or(StoreError::Stale)?;
+                        if planner.version != planner_version
+                            || Settings::tuning_version(c, x.life)? != tuning_version
+                        {
+                            return Err(StoreError::Stale.into());
+                        }
+                        // Validate the effective configuration locally without a provider call.
+                        match x.role {
+                            Role::Planner => {
+                                Settings::connect_scopes(c, x.life, pin, vec![], None, None)?
+                            }
+                            Role::Replyer => Settings::connect_writer(c, x.life, pin, vec![])?,
+                        };
+                        Some(pin.clone())
                     }
-                    Some(t.target)
-                } else {
-                    None
+                    Selection::Tested { probe_id: Some(id) } => {
+                        let t = ticket(c, x.life, x.role, x.version)?;
+                        t.verify(id, &who, registry, c, state)?;
+                        if !t.ready {
+                            return Err(StoreError::Stale.into());
+                        }
+                        Some(t.target)
+                    }
+                    Selection::Tested { probe_id: None } => None,
                 };
                 match x.role {
                     Role::Planner => {

@@ -140,7 +140,7 @@ fn stamp(
             }
             proofs.push(archive::digest(&(s.event(id)?, row)).ok()?);
         }
-        let limit = usize::from(s.subject.library.settings().group_planning.recent_messages)
+        let limit = usize::from(s.room_policy(scope).group_planning.recent_messages)
             .min(s.subject.history_limit(scope));
         if limit > 0 {
             let recent = Transcript::new(&s.subject, scope, Some(&ids[0]))

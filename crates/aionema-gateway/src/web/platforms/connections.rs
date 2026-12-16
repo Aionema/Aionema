@@ -350,6 +350,12 @@ impl Platforms {
             }
         })
     }
+    pub(super) fn qq(&self) -> Option<Arc<onebot::Onebot>> {
+        self.slot(Kind::Onebot, |s| match &s.route {
+            Some(Link::Qq(d)) if d.ready() => Some(d.clone()),
+            _ => None,
+        })
+    }
     pub(super) fn driver(&self, scope: &Scope) -> Option<Arc<dyn Driver>> {
         let kind = Kind::named(&scope.platform)?;
         self.slot(kind, |s| {

@@ -16,7 +16,8 @@
     compatible = $("plugins-compatible"),
     list = $("plugins-list"),
     count = $("plugins-count"),
-    dialog = $("plugin-dialog"),
+    catalog = $("plugins-catalog"),
+    page = $("plugin-page"),
     feedback = $("plugin-notice"),
     importer = $("plugins-import-dialog"),
     file = $("plugins-file"),
@@ -82,6 +83,7 @@
     ],
     ["上游已封禁此版本。", "The upstream project blocked this version."],
     ["上游没有可用的稳定发布包。", "No stable upstream release is available."],
+    ["同步 MaiBot 目录，获取适用于当前 SDK 的发布版本。", "Sync the MaiBot catalog to find releases for the current SDK."],
     ["上游已归档此插件。", "The upstream project archived this plugin."],
     [
       "规划时隐藏助手之前的回复，保留用户消息和原始记录。",
@@ -114,6 +116,7 @@
     preview: uiText("待固定提交", "Select a commit"),
     candidate: uiText("可检查", "Ready to inspect"),
     inspected: uiText("可试运行", "Ready to test"),
+    refresh: uiText("需同步目录", "Sync required"),
     unverified: uiText("未验证", "Unverified"),
     incompatible: uiText("不兼容", "Incompatible"),
     withdrawn: uiText("已撤下", "Withdrawn"),
@@ -225,11 +228,15 @@
     log: uiText("返回运行日志", "Return runtime logs"),
     storage: uiText("按来源读写插件数据", "Read and write plugin data by source"),
     "config.get": uiText("读取插件配置", "Read plugin settings"),
+    "config.get_all": uiText("读取本插件的全部配置", "Read all settings for this plugin"),
     "send.text": uiText("发送文本", "Send text"),
     "send.image": uiText("在触发命令的会话回复一张图片", "Reply with one image in the triggering chat"),
     "send.emoji": uiText("以图片形式回复一个表情", "Reply with one emoji image"),
     "llm.get_available_models": uiText("读取已绑定的模型名称", "Read the assigned model ID"),
     "message.get_recent": uiText("读取触发命令的会话近期文字", "Read recent text in the triggering chat"),
+    "message.get_by_id": uiText("按编号查阅本会话中的消息", "Look up a message by ID in this chat"),
+    "message.get_by_time_in_chat": uiText("按时间查阅本会话中的消息", "Look up messages by time in this chat"),
+    "message.count_new": uiText("统计本会话的新消息", "Count new messages in this chat"),
     "message.build_readable": uiText("将已读取的文字排成对话", "Format the retrieved text as a dialogue"),
     "llm.generate": uiText("用已绑定的模型生成文本", "Generate text with the assigned model"),
   };
@@ -292,11 +299,11 @@
   }
   function clearDetail() {
     detail?.invocation?.abort();
+    detail?.docs?.abort();
     detail?.stopHistory?.();
     discardReview(detail);
     detail = null;
     replace("plugin-body");
-    replace("plugin-name");
     replace("plugin-context");
     replace("plugin-notice");
   }
@@ -313,7 +320,7 @@
     stopSearch(session);
     session?.write?.abort();
     session = null;
-    dialog.close();
+    showPage(false);
     importer.close();
     clearDetail();
     clearFile();
@@ -336,8 +343,76 @@
     market.inert = tools.inert = $("plugin-body").inert = false;
     file.disabled = false;
   }
+  function showPage(open) {
+    catalog.hidden = open;
+    page.hidden = !open;
+    $("plugins").setAttribute("aria-labelledby", open ? "plugin-name" : "plugins-title");
+  }
+  function requestedKey() {
+    if (!location.hash.startsWith("#/plugins?")) return null;
+    return new URLSearchParams(location.hash.slice("#/plugins?".length)).get("pluginId") || null;
+  }
+  function entryUrl(item) {
+    return "#/plugins?" + new URLSearchParams({ pluginId: item.key });
+  }
+  function openPlugin(s, item) {
+    if (!active(s) || s.busy || list.inert) return;
+    const pluginList = {
+      life:s.life, operator:$("operator").textContent, query:search.value, source:source.value,
+      category:category.value, status:status.value, sort:sort.value, view:s.view, page:s.page,
+      top:window.scrollY, focus:item.key,
+    };
+    history.replaceState({pluginList}, "", "#/plugins");
+    history.pushState({pluginList, fromCatalog:true}, "", entryUrl(item));
+    stopSearch(s);
+    s.key = item.key;
+    show(s, item);
+  }
+  function restoreList(s) {
+    const saved = history.state?.pluginList;
+    if (!saved || saved.life !== s.life || saved.operator !== $("operator").textContent) return;
+    search.value = saved.query;
+    source.value = saved.source;
+    category.value = saved.category;
+    status.value = saved.status;
+    sort.value = saved.sort;
+    s.page = saved.page;
+    s.view = saved.view;
+    s.restore = saved;
+  }
+  function pageNotice(text, error = false) {
+    clearDetail();
+    const title = el("h1", uiText("插件详情", "Plugin details"));
+    title.id = "plugin-name";
+    title.tabIndex = -1;
+    $("plugin-body").append(title);
+    $("plugin-context").textContent = lifeScope();
+    showPage(true);
+    message(feedback, text, error);
+    if (error)
+      $("plugin-body").append(button(uiText("重新读取", "Retry"), () => load(session)));
+  }
+  function route(s) {
+    const key = requestedKey();
+    if (s.key === key) return;
+    stopSearch(s);
+    s.key = key;
+    clearDetail();
+    showPage(!!key);
+    if (key) pageNotice(uiText("正在读取插件详情…", "Loading plugin details…"));
+    else restoreList(s);
+    load(s);
+  }
+  $("plugin-back").textContent = uiText("← 返回插件市场", "← Back to marketplace");
+  $("plugin-back").onclick = () => {
+    if (!active(session)) return;
+    if (history.state?.fromCatalog) return history.back();
+    history.replaceState(null, "", "#/plugins");
+    route(session);
+  };
+
   function enter() {
-    if (active(session)) return;
+    if (active(session)) return route(session);
     const life = $("life-id").textContent;
     if (store.view !== "plugins" || !store.owner || store.continuity || $("workspace").hidden)
       return reset();
@@ -375,20 +450,11 @@
       busy: false,
     };
     tools.hidden = market.hidden = false;
-    load(session);
+    route(session);
   }
   document.addEventListener("aionema-plugins-context", enter);
   document.addEventListener("aionema-session-ended", reset);
   window.addEventListener("pagehide", reset);
-  dialog.addEventListener("close", () => {
-    if (dialog.open) return;
-    const key = detail?.item.key;
-    clearDetail();
-    if (key && active(session)) {
-      const card = Array.from(list.children).find((row) => row.dataset.key === key);
-      card?.querySelector(".plugin-details")?.focus({ preventScroll: true });
-    }
-  });
   importer.addEventListener("close", () => {
     if (!importer.open) clearFile();
   });
@@ -436,6 +502,7 @@
       else if (item.components.some((c) => c.kind === "command"))
         text = uiText("命令兼容", "Command support");
     }
+    if (item.maibot_compatibility?.level === "partial") text = uiText("部分支持", "Partial support");
     if (item.installed && item.publication?.withdrawn) text = statuses.withdrawn;
     const node = el("span", text, "plugin-badge");
     node.classList.toggle("compatible", item.status === "compatible");
@@ -532,61 +599,44 @@
       : uiText("已知 ", "") + tokens.toLocaleString(uiLocale()) + uiText(" tokens", " known tokens");
     return count + " · " + usage;
   }
+  function mark(item) {
+    const node = el("span", Array.from(item.name.trim())[0] || "✦", "plugin-mark");
+    node.setAttribute("aria-hidden", "true");
+    node.dataset.category = item.category;
+    return node;
+  }
+  function description(item) {
+    return item.publication?.notes?.[uiLocale()] || item.description || uiText("暂无说明", "No description");
+  }
   function card(s, item) {
-    const row = el("article", undefined, "plugin-card"),
-      top = el("div", undefined, "rowhead"),
-      actions = el("div", undefined, "rowhead");
+    const row = el("article", undefined, "plugin-card");
     row.dataset.key = item.key;
-    top.append(origin(item, true), badge(item));
-    const verified = item.source === "maibot" && item.status === "compatible";
-    const summary = el(
-      "p",
-      (verified && catalogNotice(item.reason)) ||
-        item.publication?.notes?.[uiLocale()] ||
-        item.description ||
-        uiText("暂无说明", "No description"),
-      "plugin-summary",
-    );
-    row.append(
-      top,
-      el("h3", item.name),
-      el("code", item.id),
-      el("p", [item.author, item.version].filter(Boolean).join(" · "), "small"),
-      summary,
-    );
-    if (item.maibot)
-      row.append(el("p", "MaiBot " + item.maibot.host + " · SDK " + item.maibot.sdk, "small"));
+    const heading = el("h3");
+    const link = el("a", item.name, "plugin-details");
+    link.href = entryUrl(item);
+    link.onclick = (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.button) return;
+      event.preventDefault();
+      openPlugin(s, item);
+    };
+    heading.append(link);
+    const title = el("div", undefined, "plugin-title");
+    title.append(heading, el("span", [item.author, item.version].filter(Boolean).join(" · "), "small"));
+    const head = el("div", undefined, "plugin-heading");
+    head.append(mark(item), title, badge(item));
+    const actions = el("div", undefined, "rowhead");
+    actions.append(origin(item, true));
+    row.append(head, el("p", description(item), "plugin-summary"));
     if (item.installed) {
-      row.append(el("strong", installation(item), "plugin-state"));
+      actions.append(el("strong", installation(item), "plugin-state"));
       if (item.health) {
         const line = el("p", undefined, "plugin-health-line small");
         cardHealth(line, item.health);
         row.append(line);
       }
+    } else if (item.status === "compatible" && (s.python || item.source === "aionema")) {
+      actions.append(button(installLabel(item), () => manage(s, item, "install"), "primary plugin-install"));
     }
-    else if (item.status !== "compatible" && item.reason)
-      row.append(el("p", catalogNotice(item.reason), "plugin-reason"));
-    else if (!verified && item.capabilities.length)
-      row.append(el("p", permissionText(item.capabilities), "small"));
-    const inspect = button(
-      uiText("查看详情", "View details"),
-      () => show(s, item),
-      "plugin-details",
-    );
-    inspect.setAttribute("aria-label", uiText("查看详情 · ", "View details · ") + item.name);
-    actions.append(inspect);
-    if (
-      !item.installed &&
-      item.status === "compatible" &&
-      (s.python || item.source === "aionema")
-    )
-      actions.append(
-        button(
-          installLabel(item),
-          () => manage(s, item, "install"),
-          "primary plugin-install",
-        ),
-      );
     row.append(actions);
     return row;
   }
@@ -595,7 +645,7 @@
     const state = catalog?.bundled || catalog?.refreshed_at == null ? fallback : date(catalog.refreshed_at);
     node.textContent = label + " · " + state;
     node.removeAttribute("title");
-    if (catalog?.revision) {
+    if (catalog?.revision && catalog.revision !== "unversioned") {
       const version = uiText("目录版本 ", "Catalog revision ") + catalog.revision;
       node.title = version;
       const short = el("code", " · " + catalog.revision.slice(0, 8));
@@ -695,7 +745,7 @@
           if (!active(s) || s.busy || !retained.open || retained.inert || !rows.contains(row)) return;
           await write(s, "data/clear", { token: archive.token, confirm: true },
             uiText("已清空这份保留数据。", "Retained data cleared."));
-          if (active(s) && !dialog.open && !importer.open && !notice.classList.contains("feedback"))
+          if (active(s) && page.hidden && !importer.open && !notice.classList.contains("feedback"))
             $(retained.hidden ? "plugins-count" : "plugins-retained-summary").focus();
         }, id);
         const info = archiveInfo(archive);
@@ -785,7 +835,7 @@
   function selectView(s) {
     for (const b of $("plugins-views").querySelectorAll("button"))
       b.setAttribute("aria-pressed", String(b.dataset.pluginView === s.view));
-    compatible.setAttribute("aria-pressed", String(status.value === "compatible"));
+    compatible.setAttribute("aria-pressed", String(status.value === "available"));
   }
   async function load(s, success = "", focus = false, refresh = null) {
     if (!active(s)) return;
@@ -793,7 +843,8 @@
     const controller = new AbortController();
     s.query = controller;
     const valid = () => active(s) && !controller.signal.aborted;
-    const params = new URLSearchParams({
+    const key = s.key;
+    const params = new URLSearchParams(key ? {key} : {
       q: search.value.trim(),
       source: source.value,
       status: status.value,
@@ -812,36 +863,45 @@
       message(notice, "");
     }
     try {
-      if (Array.from(search.value.trim()).length > 120)
+      if (key && !/^[0-9a-f]{64}$/.test(key))
+        return pageNotice(uiText("插件地址无效。", "Invalid plugin link."), true);
+      if (!key && Array.from(search.value.trim()).length > 120)
         throw new Error(uiText("搜索词最多 120 个字符。", "Enter up to 120 characters."));
       const result = await request(s.base + "?" + params, "GET", undefined, controller.signal);
       const data = await result.json();
       if (!valid()) return;
+      if (key) {
+        const updated = data.items.find((v) => v.key === key);
+        if (!updated) return pageNotice(uiText("当前目录没有这个插件。", "This plugin is unavailable in the current catalog."), true);
+        s.python = data.python === true;
+        if (refresh && detail === refresh && updated.version_token === detail.item.version_token) {
+          detail.renderObservers?.(updated);
+          detail.renderHealth?.(updated.health);
+        } else show(s, updated, success);
+        return;
+      }
       if (!data.items.length && data.total && s.page > 1) {
         s.page = 1;
         return load(s, success, focus, refresh);
       }
       display(s, data);
-      if (dialog.open && detail) {
-        const updated = data.items.find((v) => v.key === detail.item.key);
-        if (!updated) dialog.close();
-        else if (refresh === detail && updated.version_token === detail.item.version_token) {
-          detail.renderObservers(updated);
-          detail.renderHealth?.(updated.health);
-        }
-        else show(s, updated, success);
-      }
-      if (!dialog.open) {
-        message(notice, success);
-        if (focus) count.focus();
-      }
+      message(notice, success);
+      if (focus) count.focus();
+      const saved = s.restore;
+      s.restore = null;
+      if (saved) requestAnimationFrame(() => {
+        if (!valid() || s.key) return;
+        const row = Array.from(list.children).find((row) => row.dataset.key === saved.focus);
+        (row?.querySelector(".plugin-details") || count).focus({preventScroll:true});
+        window.scrollTo({top:saved.top});
+      });
     } catch (error) {
       if (!valid() || stale(error)) return;
-      if (refresh && detail === refresh && dialog.open) {
+      if (refresh && detail === refresh && !page.hidden) {
         message(feedback, uiError(error.message), true);
         return;
       }
-      dialog.close();
+      if (key) return pageNotice(uiError(error.message), true);
       clearDetail();
       clearRetained();
       list.replaceChildren();
@@ -882,7 +942,7 @@
   search.oncompositionend = () => filter(true);
   source.onchange = category.onchange = sort.onchange = status.onchange = () => filter();
   compatible.onclick = () => {
-    status.value = status.value === "compatible" ? "all" : "compatible";
+    status.value = status.value === "available" ? "all" : "available";
     filter();
   };
   $("plugins-reset").onclick = () => {
@@ -940,18 +1000,13 @@
       pairs.push([item.development ? uiText("已固定提交", "Pinned commit")
         : uiText("目录提交", "Catalog commit"), item.catalog_commit]);
     if (item.maibot) {
-      const pair = (p) => "MaiBot " + p.host + " · SDK " + p.sdk;
-      const range = (r) => r.min_version + " – " + r.max_version;
+      const pair = (p) => p.host === "sdk-only" ? "SDK " + p.sdk : "MaiBot " + p.host + " · SDK " + p.sdk;
       pairs.push([uiText("适配版本", "Adapter target"), pair(item.maibot)]);
       pairs.push([uiText("兼容层通信", "Adapter protocol"), "MessagePack RPC · 1.0.0"]);
-      pairs.push([uiText("声明的宿主范围", "Declared host range"), range(item.maibot.host_range)]);
-      pairs.push([uiText("声明的 SDK 范围", "Declared SDK range"), range(item.maibot.sdk_range)]);
       if (item.update_maibot)
         pairs.push([uiText("新版适配版本", "Update target"), pair(item.update_maibot)]);
     }
     if (item.runtime) {
-      pairs.push([uiText("随包 SDK", "Bundled SDK"),
-        item.runtime.version + " · " + uiText("协议 ", "Protocol ") + item.runtime.protocol]);
       pairs.push([uiText("运行模块 SHA-256", "Runtime SHA-256"), item.runtime.sha256]);
     }
     if (item.update_runtime)
@@ -1253,11 +1308,11 @@
       refresh.disabled = filter.disabled = false;
     }
     async function read() {
-      if (detail !== d || !dialog.open || !box.open || d.review || d.historyQuery || !active(s) || s.busy) return;
+      if (detail !== d || page.hidden || !box.open || d.review || d.historyQuery || !active(s) || s.busy) return;
       clear();
       const controller = new AbortController();
       d.historyQuery = controller;
-      const valid = () => active(s) && detail === d && dialog.open && box.open &&
+      const valid = () => active(s) && detail === d && !page.hidden && box.open &&
         d.historyQuery === controller && !controller.signal.aborted;
       refresh.disabled = filter.disabled = true;
       rows.setAttribute("aria-busy", "true");
@@ -1609,7 +1664,7 @@
     };
   }
   function confirmedAction(d, action, fields, success) {
-    if (detail !== d || !dialog.open || d.review || d.session.busy || !active(d.session)) return;
+    if (detail !== d || page.hidden || d.review || d.session.busy || !active(d.session)) return;
     const { key, version_token } = d.item;
     return write(d.session, "manage", { key, version_token, action, confirm: true, ...fields }, success);
   }
@@ -1739,7 +1794,6 @@
     }
     if (version.maibot) {
       const { host, sdk, host_range, sdk_range } = version.maibot;
-      const range = (r) => r.min_version + " – " + r.max_version;
       rows.push([uiText("适配版本", "Adapter target"), "MaiBot " + host + " · SDK " + sdk],
         [uiText("宿主范围", "Host range"), range(host_range)],
         [uiText("SDK 范围", "SDK range"), range(sdk_range)]);
@@ -1841,7 +1895,7 @@
   }
   async function reviewVersion(d, operation) {
     const { session: s, item } = d;
-    if (!active(s) || s.busy || detail !== d || !dialog.open || !item.installed ||
+    if (!active(s) || s.busy || detail !== d || page.hidden || !item.installed ||
         !versionAction(operation) || !d[operation]) return;
     const rollback = operation === "rollback";
     const expected = rollback ? item.rollback_version : item.update_version;
@@ -1855,7 +1909,7 @@
     const controller = new AbortController();
     const review = { panel, controller };
     d.review = review;
-    const current = () => active(s) && detail === d && dialog.open && d.review === review &&
+    const current = () => active(s) && detail === d && !page.hidden && d.review === review &&
       !controller.signal.aborted && d.item.key === target.key && d.item.version_token === target.version_token;
     const heading = el("div", undefined, "rowhead");
     const title = el("h3", rollback ? uiText("回退预览", "Rollback review") : uiText("更新预览", "Update review"));
@@ -1878,7 +1932,7 @@
     panel.append(heading, progress, content);
     d.body.hidden = true;
     $("plugin-body").append(panel);
-    dialog.scrollTop = 0;
+    window.scrollTo({top:0});
     title.focus({ preventScroll: true });
 
     function retry(problem) {
@@ -2174,7 +2228,7 @@
       image.alt = data.text || uiText("插件图片预览", "Plugin image preview");
       image.onload = image.onerror = () => {
         URL.revokeObjectURL(source);
-        if (image.isConnected && dialog.open) output.scrollIntoView({ block: "nearest" });
+        if (image.isConnected && !page.hidden) output.scrollIntoView({ block: "nearest" });
       };
       image.src = source;
       output.append(image);
@@ -2329,7 +2383,7 @@
         run.disabled = true;
         output.textContent = uiText("正在本机运行…", "Running locally…");
         const valid = () =>
-          active(s) && dialog.open && detail === d && d.invocation === controller && box.open;
+          active(s) && !page.hidden && detail === d && d.invocation === controller && box.open;
         try {
           const result = await request(
             s.base + "/invoke",
@@ -2517,28 +2571,278 @@
     }
     return panel;
   }
+
+  // Documentation is untrusted. Build only text and a small set of native
+  // elements. Images, raw HTML and links outside the allowlist stay inert.
+  function externalLink(text, href) {
+    if (typeof href !== "string" || !href.startsWith("https://")) return null;
+    let url;
+    try { url = new URL(href); } catch { return null; }
+    if (url.protocol !== "https:" || url.username || url.password || url.port ||
+        !["github.com", "docs.github.com", "aionema.chat", "docs.aionema.chat"].includes(url.hostname))
+      return null;
+    const link = el("a", text);
+    link.href = url.href;
+    link.rel = "noopener noreferrer";
+    link.target = "_blank";
+    return link;
+  }
+  function inlineMarkdown(node, text) {
+    let end = 0;
+    const spans = /(!?)\[([^\]\n]{0,256})\]\(([^)\s]{1,2048})\)|\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*/g;
+    for (const match of text.matchAll(spans)) {
+      node.append(text.slice(end, match.index));
+      const [full, image, label, href, code, bold] = match;
+      if (href) node.append(image ? label : externalLink(label || href, href) || label);
+      else if (code) node.append(el("code", code));
+      else node.append(el("strong", bold));
+      end = match.index + full.length;
+    }
+    node.append(text.slice(end));
+  }
+  function markdown(text) {
+    const body = el("div", undefined, "plugin-markdown");
+    let fence = null, code = [], items = null;
+    const flush = () => {
+      const pre = el("pre");
+      pre.append(el("code", code.join("\n")));
+      body.append(pre);
+      code = [];
+      fence = null;
+    };
+    for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+      const delimiter = line.match(/^\s*(\x60{3}|~{3})/);
+      if (fence) {
+        if (delimiter?.[1] === fence) flush();
+        else code.push(line);
+        continue;
+      }
+      const entry = line.match(/^\s*([-*+]|\d+\.)\s+(.+)/);
+      if (entry) {
+        const type = entry[1].endsWith(".") ? "ol" : "ul";
+        if (items?.localName !== type) {
+          items = el(type);
+          body.append(items);
+        }
+        const li = el("li");
+        inlineMarkdown(li, entry[2]);
+        items.append(li);
+        continue;
+      }
+      items = null;
+      if (delimiter) { fence = delimiter[1]; continue; }
+      if (!line.trim()) continue;
+      const title = line.match(/^(#{1,6})\s+(.+)/);
+      const quote = line.match(/^>\s?(.*)/);
+      const node = el(title ? (title[1].length <= 2 ? "h3" : "h4") : quote ? "blockquote" : "p");
+      inlineMarkdown(node, title?.[2] ?? quote?.[1] ?? line);
+      body.append(node);
+    }
+    if (fence) flush();
+    return body;
+  }
+  function docsPanel(d) {
+    const {item, session:s} = d;
+    const container = el("div", undefined, "plugin-documentation");
+    const tabs = el("div", undefined, "plugin-tabs");
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", uiText("插件资料", "Plugin documentation"));
+    container.append(tabs);
+    d.docs = new AbortController();
+    const parts = ["readme", "changelog"];
+    const panels = [];
+    async function read(section, panel) {
+      const fallback = el("div");
+      if (section === "readme") {
+        fallback.append(el("p", item.description || description(item), "detail-text"));
+        if (item.source !== "maibot" || !item.upstream_commit) componentList(fallback, item);
+      } else if (item.publication || item.update_publication || item.releases?.length) {
+        fallback.append(publications(item));
+      } else {
+        fallback.append(el("p", uiText("目录未提供更新日志。", "No changelog is available in this catalog."), "small"));
+        if (item.upstream_commit) fallback.append(releaseSource({
+          repository:item.repository, source_revision:item.upstream_commit,
+        }));
+      }
+      panel.append(fallback);
+      if (item.source !== "maibot" || !item.upstream_commit) return;
+      const hint = el("p", uiText("正在读取该提交的文档…", "Loading documentation for this commit…"), "small");
+      hint.setAttribute("role", "status");
+      panel.prepend(hint);
+      const current = () => active(s) && detail === d && !d.docs.signal.aborted;
+      const params = new URLSearchParams({key:item.key, version_token:item.version_token, section});
+      try {
+        const response = await request(s.base + "/docs?" + params, "GET", undefined, d.docs.signal);
+        const data = await response.json();
+        if (!current()) return;
+        if (data.key !== item.key || data.version_token !== item.version_token || data.section !== section)
+          return hint.remove();
+        if (typeof data.content === "string" && data.content.trim()) {
+          panel.replaceChildren(markdown(data.content));
+          const link = externalLink(uiText("查看原文 ↗", "View source ↗"), data.source_url);
+          if (link) panel.append(link);
+        } else hint.remove();
+      } catch (error) {
+        if (!current() || (!s.busy && [401, 403, 409].includes(error.status) && stale(error))) return;
+        hint.textContent = uiText("暂时无法读取仓库文档，以下为目录资料。", "Repository documentation is unavailable. Showing catalog information.");
+      }
+    }
+    function select(index, focus) {
+      panels.forEach(({tab,panel}, i) => {
+        tab.setAttribute("aria-selected", String(index === i));
+        tab.tabIndex = index === i ? 0 : -1;
+        panel.hidden = index !== i;
+      });
+      const {tab,panel} = panels[index];
+      if (focus) tab.focus();
+      if (!panel.hasChildNodes()) void read(parts[index], panel);
+    }
+    parts.forEach((section, i) => {
+      const tab = button(i ? uiText("更新日志", "Changelog") : uiText("插件说明", "README"), () => select(i, true));
+      const panel = el("div", undefined, "plugin-doc-panel");
+      panel.id = "plugin-" + section;
+      tab.id = panel.id + "-tab";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", panel.id);
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tab.id);
+      panel.tabIndex = 0;
+      tab.onkeydown = (event) => {
+        const next = {Home:0, End:parts.length - 1, ArrowRight:(i + 1) % parts.length,
+          ArrowLeft:(i + parts.length - 1) % parts.length}[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault();
+        select(next, true);
+      };
+      panels.push({tab,panel});
+      tabs.append(tab);
+      container.append(panel);
+    });
+    select(0, false);
+    return container;
+  }
+  function summary(item) {
+    const box = el("div", undefined, "plugin-overview");
+    const title = el("h1", item.name);
+    title.id = "plugin-name";
+    title.tabIndex = -1;
+    const heading = el("div", undefined, "plugin-heading");
+    heading.append(mark(item), title);
+    const tags = el("div", undefined, "plugin-tags");
+    tags.append(badge(item), origin(item, true));
+    if (item.installed) tags.append(el("strong", installation(item), "plugin-state"));
+    else if (item.version) tags.append(el("span", item.version, "plugin-badge"));
+    const facts = [
+      item.author, item.license, item.publication?.released,
+    ].filter(Boolean);
+    box.append(heading, tags, el("p", description(item)), el("p", facts.join(" · "), "small"));
+    if (item.reason) box.append(el("p", catalogNotice(item.reason), "small"));
+    return box;
+  }
+  function compatibility(item) {
+    const info = item.maibot_compatibility;
+    const levels = {
+      unverified:uiText("尚未验证", "Unverified"),
+      candidate:uiText("候选，待检查", "Candidate, inspection required"),
+      partial:uiText("仅部分支持", "Partial support"),
+      inspected:uiText("已静态检查", "Statically inspected"),
+      verified:uiText("已验证", "Verified"),
+      refresh:statuses.refresh,
+      unavailable:uiText("当前不可用", "Unavailable"),
+    };
+    const limits = el("div", undefined, "plugin-limits");
+    limits.append(el("h3", uiText("MaiBot 兼容性", "MaiBot compatibility")));
+    limits.append(el("strong", levels[info.level] || levels.unverified));
+    if (info.sdk_only)
+      limits.append(el("p", uiText("仅按 SDK 2.x 选择兼容接口。声明的宿主版本尚未接入。",
+        "Only SDK 2.x interfaces are matched. The declared host version is outside the supported range.")));
+    if (info.unsupported_capabilities?.length)
+      limits.append(el("p", uiText("未接入的能力", "Unsupported capabilities")),
+        el("code", info.unsupported_capabilities.join(", ")));
+    if (info.limitations?.length) {
+      const notes = el("ul");
+      for (const note of info.limitations) notes.append(el("li", note));
+      limits.append(notes);
+    }
+    return limits;
+  }
+  function versionPanel(d, controls, actions) {
+    const {item} = d;
+    const label = el("label", uiText("版本", "Version"));
+    const select = el("select");
+    select.id = label.htmlFor = "plugin-version";
+    const version = item.installed_version || item.version || item.catalog_version;
+    select.append(new Option([version, item.installed ? uiText("已安装", "Installed") :
+      uiText("目录版本", "Catalog")].filter(Boolean).join(" · "), "current"));
+    if (d.update) select.append(new Option(item.update_version + uiText(" · 可更新", " · Update"), "update"));
+    if (d.rollback) select.append(new Option(item.rollback_version + uiText(" · 可回退", " · Rollback"), "rollback"));
+    const history = (item.releases || []).filter((r) =>
+      r.version !== version && r.version !== item.update_version && r.version !== item.rollback_version);
+    history.forEach((release, index) => {
+      select.append(new Option(release.version + uiText(" · 仅查看", " · View only"), String(index)));
+    });
+    select.disabled = select.length < 2;
+    const preview = el("div", undefined, "plugin-version-notes small");
+    preview.setAttribute("role", "status");
+    controls.prepend(label, select, preview);
+    const options = [...controls.children].slice(3);
+    const choose = () => {
+      const selected = select.value;
+      if (d.consent) {
+        d.consent.checked = false;
+        d.enable.disabled = true;
+      }
+      for (const node of options) node.hidden = selected !== "current";
+      actions.hidden = !["current", "update", "rollback"].includes(selected);
+      for (const control of actions.children) control.hidden = selected !== "current" && d[selected] !== control;
+      const publication = selected === "update" ? item.update_publication : history[Number(selected)];
+      preview.textContent = "";
+      if (publication) {
+        preview.textContent = [publication.released, publication.notes?.[uiLocale()] || publication.notes?.en]
+          .filter(Boolean).join(" · ");
+      } else if (selected === "rollback") {
+        preview.textContent = uiText("确认前会预览版本与权限变化。", "Review version and permission changes before confirming.");
+      }
+      preview.hidden = !preview.textContent;
+    };
+    select.onchange = choose;
+    choose();
+    const repo = externalLink(uiText("查看代码仓库 ↗", "View repository ↗"), item.repository || item.publication?.repository);
+    if (repo) controls.append(repo);
+    const range = (v) => [v.min_version, v.max_version].join(" – ");
+    if (item.maibot) controls.append(metadataRows([
+      [uiText("宿主范围", "Host range"), range(item.maibot.host_range)],
+      [uiText("SDK 范围", "SDK range"), range(item.maibot.sdk_range)],
+    ]));
+    else if (item.runtime) controls.append(metadataRows([
+      [uiText("随包 SDK", "Bundled SDK"), item.runtime.version],
+      [uiText("协议", "Protocol"), item.runtime.protocol],
+    ]));
+  }
   function show(s, item, success = "") {
-    if (!active(s)) return;
+    if (!active(s) || s.key !== item.key) return;
     clearDetail();
-    const body = el("div");
-    const d = { session: s, item, body };
+    showPage(true);
+    const layout = el("div", undefined, "plugin-layout");
+    const controls = el("div", undefined, "plugin-controls");
+    const body = el("div", undefined, "plugin-content");
+    const sidebar = el("div", undefined, "plugin-sidebar");
+    const d = { session: s, item, body: layout };
     detail = d;
-    $("plugin-body").append(body);
+    const left = el("div"), right = el("div");
+    left.append(summary(item), body);
+    right.append(controls, sidebar);
+    layout.append(left, right);
+    $("plugin-body").append(layout);
     const allowed = item.status === "compatible" || item.status === "inspected";
     const candidate = item.status === "candidate";
-    $("plugin-name").textContent = item.name;
     $("plugin-context").textContent = lifeScope();
     message(feedback, success);
-    const heading = el("div", undefined, "rowhead");
-    heading.append(badge(item), el("span", catalogNotice(item.reason), "small"));
-    body.append(
-      heading,
-      el("p", item.publication?.notes?.[uiLocale()] || item.description || uiText("暂无说明", "No description")),
-    );
-    if (item.installed || item.has_history) body.append(activityPanel(d, allowed));
-    body.append(metadata(item));
-    if (item.source === "aionema" && (item.publication || item.update_publication || item.releases?.length))
-      body.append(publications(item));
+    body.append(docsPanel(d));
+    if (item.source === "maibot" && item.upstream_commit) componentList(body, item);
+    if (item.maibot_compatibility) sidebar.append(compatibility(item));
+    if (item.installed || item.has_history) sidebar.append(activityPanel(d, allowed));
+    sidebar.append(el("h3", uiText("基本信息", "Basic information")), metadata(item));
     if (item.development) {
       const pin = el("section", undefined, "plugin-pin");
       const heading = el("div", undefined, "rowhead");
@@ -2649,7 +2953,7 @@
           ),
         );
         label.append(consent, grant);
-        body.append(label);
+        controls.append(el("p", permissionText(item.capabilities), "small"), label);
         d.enable = action(
           d,
           "enable",
@@ -2676,7 +2980,7 @@
         actions.append(d.rollback);
       }
     }
-    if (actions.childElementCount) body.append(actions);
+    controls.append(actions);
     if (!item.installed && actions.childElementCount && item.restorable?.length)
       body.append(restorePanel(d));
     if (d.update) {
@@ -2686,7 +2990,7 @@
       ), "small");
       hint.id = "plugin-update-hint";
       d.update.setAttribute("aria-describedby", hint.id);
-      body.append(hint);
+      controls.append(hint);
     }
     if (d.rollback) {
       const current = item.upstream_commit || item.publication?.source_revision;
@@ -2694,17 +2998,16 @@
       if (item.rollback_commit) hint.append(" · ", el("code", commitLabel(item.rollback_commit, current)));
       hint.id = "plugin-rollback-hint";
       d.rollback.setAttribute("aria-describedby", hint.id);
-      body.append(hint);
+      controls.append(hint);
     } else if (item.installed && item.rollback_blocked)
       body.append(el("p", uiText("上个版本仍保存在本机，当前不符合回退条件。",
         "The previous version is stored locally and is currently ineligible for rollback."), "small"));
-    componentList(body, item);
     if (allowed && item.installed && item.enabled && s.python && item.components.length)
       body.append(debug(d));
     if (item.installed && item.storage?.rooms > 0) body.append(pluginStorage(d));
-    if (item.installed) body.append(removal(d));
-    if (!dialog.open) dialog.showModal();
-    dialog.scrollTop = 0;
+    if (item.installed) controls.append(removal(d));
+    versionPanel(d, controls, actions);
+    window.scrollTo({top:0});
     $("plugin-name").focus({ preventScroll: true });
   }
 
@@ -2728,7 +3031,7 @@
     if (!active(s) || s.busy || versionAction(action) || detail?.review) return;
     const data = { key: item.key, version_token: item.version_token, action };
     if (action === "enable" || action === "configure") {
-      if (detail?.item !== item || !dialog.open) return;
+      if (detail?.item !== item || page.hidden) return;
       if (action === "enable") {
         if (!detail.consent?.checked || !s.python) return;
         data.confirm = true;
@@ -2739,13 +3042,13 @@
       }
     }
     if (action === "prepare") {
-      if (detail?.item !== item || !dialog.open || item.enabled || !needsPackages(item)) return;
+      if (detail?.item !== item || page.hidden || item.enabled || !needsPackages(item)) return;
       if (item.dependency_source !== "local" && !detail.allowIndex?.checked) return;
       data.dependency_source = item.dependency_source;
       data.confirm = true;
     }
     if (action === "pin") {
-      if (detail?.item !== item || !dialog.open || !item.development) return;
+      if (detail?.item !== item || page.hidden || !item.development) return;
       data.confirm = true;
     }
     const success = action === "disable" && item.storage?.rooms
@@ -2780,7 +3083,7 @@
     busy(s, true);
     const controller = new AbortController();
     s.write = controller;
-    const target = () => (importer.open ? fileNote : dialog.open ? feedback : notice);
+    const target = () => (importer.open ? fileNote : !page.hidden ? feedback : notice);
     message(
       target(),
       operation === "registry" ? uiText("正在同步恒宇目录…", "Syncing the Aionema catalog…")
@@ -2801,7 +3104,13 @@
         s.view = "market";
         s.page = 1;
       }
-      if (operation === "manage" && body.action === "remove") dialog.close();
+      if (operation === "manage" && body.action === "remove" && s.key === body.key) {
+        history.replaceState({pluginList:history.state?.pluginList}, "", "#/plugins");
+        clearDetail();
+        showPage(false);
+        s.key = null;
+        restoreList(s);
+      }
       await load(s, success);
     } catch (error) {
       if (!active(s)) return;

@@ -169,6 +169,7 @@ fn websocket_clients_register_the_authenticated_account_and_snowluma_verifies_th
             );
             let mut unknown = qq(1, json!("unregistered private text"));
             unknown["group_id"] = json!(123);
+            unknown["group_name"] = json!("Quiet garden");
             socket
                 .send(Message::Text(unknown.to_string().into()))
                 .unwrap();
@@ -226,7 +227,19 @@ fn websocket_clients_register_the_authenticated_account_and_snowluma_verifies_th
         );
         let state = load(&host, "onebot");
         assert_eq!(state["implementation"], detected);
-        assert_eq!(state["pending"][0]["conversation"], "123");
+        assert_eq!(state["pending"], json!([]));
+        let rooms = host.info();
+        let inbox = rooms["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["scope"]["conversation"] == "123")
+            .unwrap();
+        assert_eq!(inbox["mode"], "receive_only");
+        assert_eq!(inbox["platform_name"], "Quiet garden");
+        let path = format!("/api/rooms/{}/messages", inbox["id"].as_str().unwrap());
+        let chat = host.get(&path).json::<Value>().unwrap();
+        assert_eq!(chat["messages"][0]["text"], "unregistered private text");
         assert!(!state.to_string().contains("unregistered private text"));
         assert_eq!(host.info()["platforms"]["onebot"], "42");
         assert_eq!(
@@ -262,4 +275,129 @@ fn only_the_deployer_can_edit_platform_credentials() {
         .status(),
         403
     );
+}
+
+#[test]
+fn signed_qq_inbox_retains_first_messages_and_respects_source_access() {
+    use crate::sources::{accepted, set_mode, source};
+    let dir = tempfile::tempdir().unwrap();
+    let (host, server) = onebot_host(dir.path());
+    let initial = accepted(host.get("/api/qq/rooms"));
+    assert_eq!(initial["rooms"], json!([]));
+    let after = format!(
+        "/api/qq/rooms?after={}",
+        initial["cursor"].as_str().unwrap()
+    );
+    assert_eq!(host.get(&after).status(), 204);
+    let mut invalid = qq(1, json!("Wrong account"));
+    invalid["self_id"] = json!(423);
+    assert_eq!(signed_qq(&host, invalid).status(), 403);
+    let mut echo = qq(2, json!("Echo"));
+    echo["user_id"] = json!(42);
+    assert_eq!(accepted(signed_qq(&host, echo))["reason"], "self_echo");
+    assert_eq!(
+        accepted(signed_qq(&host, qq(3, json!([]))))["accepted"],
+        false
+    );
+    assert_eq!(accepted(host.get("/api/qq/rooms"))["rooms"], json!([]));
+
+    let mut first = qq(4, json!("[CQ:at,qq=42]Group hello"));
+    first["sender"]["card"] = json!("Group card");
+    first["group_name"] = json!(" Synthetic group ");
+    first["sender"]["avatar"] = json!("https://example.invalid/no");
+    let stored = accepted(signed_qq(&host, first.clone()));
+    assert_eq!(stored["accepted"], true);
+    assert!(stored["status"].is_null());
+    assert_eq!(
+        accepted(signed_qq(&host, first.clone()))["media"],
+        "redelivery"
+    );
+    let mut private = qq(4, json!("Direct hello"));
+    private["message_type"] = json!("private");
+    private["user_id"] = json!(77);
+    private["sender"]["card"] = json!("Not a group card");
+    assert_eq!(accepted(signed_qq(&host, private))["accepted"], true);
+    let inbox = accepted(host.get(&after));
+    assert_eq!(inbox["rooms"].as_array().unwrap().len(), 2);
+    assert!(!inbox.to_string().contains("hello"));
+    assert!(!inbox.to_string().contains("example.invalid"));
+    let group = &inbox["rooms"][0];
+    let direct = &inbox["rooms"][1];
+    let room = group["id"].as_str().unwrap();
+    let other = direct["id"].as_str().unwrap();
+    assert_ne!(room, other);
+    for entry in [group, direct] {
+        assert_eq!(entry["mode"], "receive_only");
+        assert_eq!(entry["can_send"], false);
+        assert_eq!(entry["version"], 1);
+    }
+    assert_eq!(group["platform_name"], "Synthetic group");
+    assert_eq!(direct["platform_name"], "Mira");
+    let history =
+        |room| accepted(host.get(&format!("/api/rooms/{room}/messages")))["messages"].clone();
+    let messages = history(room);
+    assert_eq!(messages.as_array().unwrap().len(), 1);
+    assert_eq!(messages[0]["text"], "Group hello");
+    assert_eq!(messages[0]["display"], "Group card");
+    assert_eq!(messages[0]["speaker"], "9");
+    assert_eq!(history(other)[0]["text"], "Direct hello");
+    assert_eq!(history(other)[0]["display"], "Mira");
+    let life = inbox["life"].as_str().unwrap();
+    // Reject another room's speaker before any CDN request.
+    assert_eq!(
+        host.get(&format!(
+            "/api/rooms/{other}/qq-avatar?version=1&life={life}&user=9"
+        ))
+        .status(),
+        404
+    );
+    assert_eq!(
+        host.get(&format!(
+            "/api/rooms/{room}/qq-avatar?version=1&life={life}&user=bad"
+        ))
+        .status(),
+        404
+    );
+    assert_eq!(
+        accepted(host.get(&format!("/api/rooms/{room}/qq-group?version=1&life={life}")))["name"],
+        "Synthetic group"
+    );
+    assert_eq!(server.count("/send_group_msg"), 0);
+    assert_eq!(server.count("/send_private_msg"), 0);
+    assert_eq!(server.count("/get_group_info"), 0);
+    assert!(host.catalog(room).is_empty());
+
+    let disabled = set_mode(&host, &accepted(host.get("/api/sources")), room, "disabled");
+    assert_eq!(source(&disabled, room)["version"], 2);
+    assert_eq!(
+        accepted(signed_qq(&host, qq(5, json!("Denied"))))["reason"],
+        "source_disabled"
+    );
+    assert_eq!(
+        host.get(&format!(
+            "/api/rooms/{room}/qq-avatar?version=2&life={life}"
+        ))
+        .status(),
+        404
+    );
+    assert_eq!(history(room), messages);
+    let active = set_mode(&host, &disabled, room, "active");
+    assert_eq!(source(&active, room)["version"], 3);
+    let title = format!("/api/rooms/{room}/qq-group?version=3&life={life}");
+    assert_eq!(accepted(host.get(&title))["name"], "Adapter garden");
+    assert_eq!(accepted(host.get(&title))["name"], "Adapter garden");
+    assert_eq!(server.count("/get_group_info"), 1);
+    assert_eq!(accepted(signed_qq(&host, first))["media"], "redelivery");
+    assert_eq!(server.count("/send_group_msg"), 0);
+    assert_eq!(
+        accepted(signed_qq(&host, qq(6, json!("/source"))))["accepted"],
+        true
+    );
+    assert_eq!(server.count("/send_group_msg"), 1);
+    assert_eq!(server.count("/send_private_msg"), 0);
+    let recall = json!({"post_type":"notice","notice_type":"friend_recall","self_id":42,
+        "user_id":77,"message_id":4,"time":102});
+    assert_eq!(accepted(signed_qq(&host, recall))["recalled"], true);
+    assert_eq!(history(other), json!([]));
+    assert!(accepted(host.get("/api/qq/rooms"))["rooms"][1]["platform_name"].is_null());
 }

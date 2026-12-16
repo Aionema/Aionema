@@ -31,6 +31,8 @@ struct Policy {
     image: Option<ImageGrant>,
     semantic: bool,
     allow_direct: bool,
+    #[serde(default)]
+    first_frame: bool,
     daily_limit: u32,
 }
 
@@ -43,6 +45,7 @@ impl Default for Policy {
             image: None,
             semantic: false,
             allow_direct: false,
+            first_frame: false,
             daily_limit: 100,
         }
     }
@@ -83,6 +86,7 @@ impl Policy {
         self.image = None;
         self.semantic = false;
         self.allow_direct = false;
+        self.first_frame = false;
     }
 }
 
@@ -167,7 +171,7 @@ impl Services {
         let stats = db.visual_stats(policy.generation.as_deref().unwrap_or(""), &WallClock)?;
         Ok(Json(
             json!({"life":self.life,"version":policy.version,"token":self.token(true,true)?,
-            "enabled":policy.generation.is_some(),"semantic":policy.semantic,"allow_direct":policy.allow_direct,
+            "enabled":policy.generation.is_some(),"semantic":policy.semantic,"allow_direct":policy.allow_direct,"first_frame":policy.first_frame,
             "daily_limit":policy.daily_limit,"vision":self.vision.as_ref().map(|t|&t.0.name),
             "embedding":self.embedding.as_ref().map(|t|&t.0.name),
             "image_embedding":self.image_embedding.as_ref().map(|t|&t.0.name),
@@ -260,6 +264,7 @@ struct Update {
     semantic: bool,
     #[serde(default)]
     image_semantic: bool,
+    first_frame: Option<bool>,
     allow_direct: bool,
     daily_limit: u32,
     confirm: bool,
@@ -298,11 +303,18 @@ fn policy_view(
                 return Err(HostError::Bad("每日调用上限应为 1 至 10000。"));
             }
             let enabled = policy.generation.is_some();
+            let first_frame = x.enabled && x.first_frame.unwrap_or(policy.first_frame);
             let reset = enabled != x.enabled
+                || (policy.first_frame && !first_frame)
                 || (enabled
                     && (x.semantic != policy.semantic || x.allow_direct != policy.allow_direct));
             let image_changed = x.image_semantic != policy.image.is_some();
-            if !reset && (!enabled || (!image_changed && policy.daily_limit == x.daily_limit)) {
+            if !reset
+                && (!enabled
+                    || (!image_changed
+                        && policy.daily_limit == x.daily_limit
+                        && first_frame == policy.first_frame))
+            {
                 return services.view(&db, &policy);
             }
             if x.enabled && x.image_semantic && services.image_embedding.is_none() {
@@ -310,6 +322,7 @@ fn policy_view(
             }
             policy.semantic = x.enabled && x.semantic;
             policy.allow_direct = x.enabled && x.allow_direct;
+            policy.first_frame = first_frame;
             policy.daily_limit = x.daily_limit;
             policy.services = services.token(policy.semantic, false)?;
             if x.enabled && !services.current(&policy)? {

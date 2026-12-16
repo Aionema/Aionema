@@ -409,6 +409,9 @@ pub(super) fn run(
         || result.logs.iter().any(|s| s.len() > 512)
         || (!hook(call.kind)
             && !planner_tool
+            // MaiBot tools are available only in the local simulator. A
+            // returned value does not confer any chat delivery capability.
+            && !(package.upstream.is_some() && call.kind == "tool")
             && !result.text.is_empty()
             && !manifest.allows("reply"))
         || (planner_tool && (!result.storage.is_empty() || !result.logs.is_empty()))

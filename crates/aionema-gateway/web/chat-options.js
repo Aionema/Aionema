@@ -5,6 +5,7 @@ window.chatOptions = (() => {
   const page = document.getElementById("chat-options");
   const names = {
     overview: t("概览", "Overview"),
+    planning: t("送审与合批", "Group review"),
     replies: t("回复节奏", "Replies"),
     learning: t("自动学习", "Learning"),
   };
@@ -170,6 +171,61 @@ window.chatOptions = (() => {
       "Leave blank to follow the Life. Zero omits recent messages and quoted threads during planning. Existing records stay intact.",
     ), "small"));
   }
+  const planningFields = [
+    ["min_probability", t("送审概率下限（%）", "Minimum probability (%)"), 0, 100],
+    ["max_probability", t("送审概率上限（%）", "Maximum probability (%)"), 0, 100],
+    ["min_messages", t("每批最少目标条数", "Minimum batch target"), 1, 16],
+    ["max_messages", t("每批最多目标条数", "Maximum batch target"), 1, 16],
+    ["wait_ms", t("最长等待（毫秒）", "Maximum wait (ms)"), 0, 5000],
+    ["recent_messages", t("短读近期消息（条）", "Recent messages for review"), 0, 128],
+    ["preview_chars", t("每条预览字符数", "Preview characters per message"), 0, 4096],
+  ];
+  function planning(s, section) {
+    section.append(el("p", t(
+      "留空跟随主体。概率或条数只填一端时，使用该固定值。两端都填时使用区间。",
+      "Leave blank to inherit. Enter one endpoint for a fixed value or both for a range.",
+    ), "small"));
+    const grid = el("div", undefined, "chat-option-pair");
+    for (const [key, title, min, max] of planningFields) {
+      const hint = key === "preview_chars"
+        ? t("填 0 保留全文，或填 64–4096。", "Enter 0 for full text or 64–4096.")
+        : min + " – " + max;
+      const input = field(s, grid, key, title, "number", hint);
+      Object.assign(input, { min, max, step: 1, inputMode: "numeric",
+        placeholder: t("跟随主体 · ", "Inherit · ") + s.data.defaults.group_planning[key] });
+    }
+    const actions = el("div", undefined, "chat-options-actions");
+    const fill = (values) => {
+      s.cleanupReset?.();
+      for (const [key] of planningFields) s.fields[key].value = values[key] ?? "";
+      update(s);
+    };
+    actions.append(action(s, "plan-inherit", t("全部跟随主体", "Inherit all"), () => fill({})),
+      action(s, "plan-now", t("逐条即时", "Review every message"), () =>
+        fill({ min_probability: 100, max_probability: 100, min_messages: 1, max_messages: 1, wait_ms: 0 })));
+    section.append(grid, actions, el("p", t(
+      "平台 @、直接引用主体和已开启的互动事件优先处理。开启提及必回时，Planner 会检查每批中的名字或别名。",
+      "Platform mentions, direct quotes and enabled events take priority. With mandatory replies, the planner checks each batch for name or alias mentions.",
+    ), "small"));
+  }
+  function planningPreview(s, options, add) {
+    const defaults = s.data.defaults.group_planning;
+    const o = options.group_planning;
+    const range = (low, high, label, unit) => {
+      const a = o[low] ?? o[high] ?? defaults[low];
+      const b = o[high] ?? o[low] ?? defaults[high];
+      const invalid = a > b;
+      s.fields[high].setCustomValidity(invalid ? t("上限不能低于下限。", "Maximum must be at least the minimum.") : "");
+      const text = invalid ? t("检查范围", "Check range") : (a === b ? a : a + "–" + b) + unit;
+      add(label, text, o[low] == null && o[high] == null);
+    };
+    range("min_probability", "max_probability", t("送审概率", "Review probability"), "%");
+    range("min_messages", "max_messages", t("每批目标", "Batch target"), t(" 条", ""));
+    add(t("合批等待", "Batch wait"), milliseconds(o.wait_ms ?? defaults.wait_ms), o.wait_ms == null);
+    const preview = o.preview_chars ?? defaults.preview_chars;
+    s.fields.preview_chars.setCustomValidity(preview > 0 && preview < 64
+      ? t("填 0 或 64–4096。", "Enter 0 or 64–4096.") : "");
+  }
   function replies(s, section) {
     const mode = field(s, section, "mode", t("参与方式", "Participation"), "select",
       s.group ? $("participation-mentions-note").textContent : "");
@@ -278,6 +334,7 @@ window.chatOptions = (() => {
     const f = s.fields;
     for (const key of ["alias", "prompt", "history_limit", "mode", "interval_seconds", "burst_wait_ms", "group_daily_limit"])
       if (f[key]) f[key].value = options[key] ?? "";
+    if (s.group) for (const [key] of planningFields) f[key].value = options.group_planning?.[key] ?? "";
     f.pinned.checked = options.pinned;
     f.pause_learning.checked = options.pause_learning;
     f.quiet_mode.value = options.quiet_mode;
@@ -301,6 +358,7 @@ window.chatOptions = (() => {
       history_limit: numeric("history_limit"), mode: f.mode.value || null,
       interval_seconds: numeric("interval_seconds"), burst_wait_ms: numeric("burst_wait_ms"),
       group_daily_limit: s.group ? numeric("group_daily_limit") : null,
+      ...(s.group && { group_planning: Object.fromEntries(planningFields.map(([key]) => [key, numeric(key)])) }),
       quiet_mode: f.quiet_mode.value,
       quiet: f.quiet_mode.value === "custom" ? {
         start_minute: minutes(f.start), end_minute: minutes(f.end), offset_minutes: Number(f.offset.value),
@@ -312,6 +370,7 @@ window.chatOptions = (() => {
   }
   function differs(candidate, saved, key) {
     const a = candidate[key], b = saved[key];
+    if (key === "group_planning") return planningFields.some(([k]) => (a?.[k] ?? null) !== (b?.[k] ?? null));
     return key === "quiet" && a && b ? Object.keys(a).some((k) => a[k] !== b[k]) : a !== b;
   }
   function preview(s, options, changed) {
@@ -331,7 +390,8 @@ window.chatOptions = (() => {
     if (options.history_limit != null)
       add(t("全局默认上下文", "Default context"), historySize(defaults.history_limit), true);
     add(t("参与方式", "Participation"), modes[current.mode], !options.mode);
-    add(t("等待", "Wait"), milliseconds(current.burst_wait_ms), options.burst_wait_ms == null);
+    if (s.group) planningPreview(s, options, add);
+    add(t("回复前等待", "Reply wait"), milliseconds(current.burst_wait_ms), options.burst_wait_ms == null);
     add(t("间隔", "Interval"), seconds(current.interval_seconds), options.interval_seconds == null);
     if (s.group) add(t("每日上限", "Daily cap"), quota(current.group_daily_limit), options.group_daily_limit == null);
     add(t("安静时段", "Quiet hours"), quietText(quiet), options.quiet_mode === "inherit");
@@ -387,7 +447,7 @@ window.chatOptions = (() => {
     s.sections = {};
     s.tabs = {};
     s.fields = {};
-    for (const [key, build] of Object.entries({ overview, replies, learning })) {
+    for (const [key, build] of Object.entries({ overview, ...(s.group && { planning }), replies, learning })) {
       const section = s.sections[key] = el("section", undefined, "chat-options-section");
       section.id = "chat-options-" + key;
       section.dataset.section = key;
@@ -407,6 +467,7 @@ window.chatOptions = (() => {
     ), "small");
     const actions = el("div", undefined, "chat-options-actions");
     s.reset = action(s, "defaults", t("恢复默认", "Restore defaults"), () => {
+      s.cleanupReset?.();
       populate(s, blank());
       note(s, t("已选默认值。保存将清除本会话标题、置顶、专属提示词和其他覆盖设置。",
         "Defaults selected. Saving removes this chat’s custom title, pin, instructions and overrides."));
@@ -425,6 +486,7 @@ window.chatOptions = (() => {
     form.oninput = form.onchange = () => {
       if (!active(s) || s.saving || s.stale) return;
       note(s);
+      s.cleanupReset?.();
       update(s);
     };
     form.onsubmit = (event) => {
@@ -530,6 +592,121 @@ window.chatOptions = (() => {
       if (active(s)) page.removeAttribute("aria-busy");
     }
   }
+  function management(s) {
+    const box = el("section", undefined, "chat-cleanup");
+    const path = "/api/rooms/" + encodeURIComponent(s.room.id) + "/cleanup";
+    const tasks = el("div", undefined, "chat-options-actions");
+    const detail = el("div", undefined, "chat-cleanup-review");
+    detail.hidden = true;
+    detail.setAttribute("role", "status");
+    detail.tabIndex = -1;
+    let pending = null;
+    function reset() {
+      detail.replaceChildren();
+      detail.hidden = true;
+      tasks.hidden = false;
+      pending = null;
+    }
+    function warn(error) {
+      if (!active(s)) return;
+      reset();
+      note(s, error.status === 409
+        ? t("会话已变化，请刷新后重新确认。", "This chat has changed. Refresh and review it again.")
+        : uiError(error.message), true);
+      s.refresh.hidden = false;
+    }
+    async function perform(intent, preview) {
+      if (s.saving || s.dirty || !active(s)) return;
+      s.saving = true;
+      s.back.disabled = true;
+      if (s.access) s.access.disabled = true;
+      if (s.controls) update(s);
+      detail.replaceChildren(el("p", t("正在清理本机资料…", "Clearing local records…")));
+      try {
+        const result = await api(path, "POST", { action: intent, preview });
+        if (s.life !== $("life-id").textContent || s.operator !== $("operator").textContent) return;
+        forgetSubmitted(s.room.id);
+        roomDrafts.delete(s.room.id);
+        if (!active(s)) {
+          if (store.room === s.room.id && !store.research) await initialize();
+          return;
+        }
+        const deleted = result.deleted;
+        if (deleted) sessionStorage.removeItem("aionema.room");
+        resetComposer();
+        store.items = [];
+        store.messages = [];
+        replace("timeline");
+        replace("detail-body");
+        window.turnTrace.reset();
+        navigate("chat");
+        await initialize();
+        status(deleted
+          ? t("会话已删除，来源已停收。", "Chat deleted. Its source is paused.")
+          : t("已清空本会话的消息和记忆。", "Messages and memories cleared for this chat."));
+      } catch (error) {
+        if (active(s)) {
+          s.saving = false;
+          s.back.disabled = false;
+          if (s.access) s.access.disabled = false;
+          if (s.controls) update(s);
+          warn(error);
+        } else status(uiError(error.message));
+      }
+    }
+    async function review(intent) {
+      if (s.dirty) {
+        note(s, t("请先保存或撤销正在编辑的设置。", "Save or undo your pending edits first."), true);
+        return;
+      }
+      if (pending) return;
+      const requestId = pending = Symbol();
+      tasks.hidden = true;
+      detail.hidden = false;
+      detail.replaceChildren(el("p", t("正在核对本会话资料…", "Checking this chat’s records…")));
+      try {
+        const r = await request(path, "GET", undefined, s.controller.signal);
+        const preview = await r.json();
+        if (!active(s) || pending !== requestId || s.dirty) return;
+        if (preview.life !== s.life || preview.source_version !== s.room.version) return warn({status:409});
+        const deleting = intent === "delete";
+        const title = deleting ? t("删除会话", "Delete chat") : t("清空消息和记忆", "Clear messages and memories");
+        const counts = [
+          [preview.messages, t("条消息", " messages")],
+          [preview.learned, t("条学习记录", " learned items")],
+          [preview.archived, t("条存档", " archived items")],
+          [preview.media, t("份媒体", " media files")],
+        ].map(([value, name]) => value.toLocaleString(uiLocale()) + name).join(" · ");
+        const buttons = el("div", undefined, "chat-options-actions");
+        const accept = action(s, "confirm-" + intent, t("确认", "Confirm ") + title,
+          () => perform(intent, preview), "chat-cleanup-confirm");
+        const cancel = action(s, "cleanup-cancel", t("取消", "Cancel"), () => {
+          reset();
+          (deleting ? remove : clear).focus();
+        });
+        buttons.append(cancel, accept);
+        detail.replaceChildren(
+          el("strong", title + " · " + window.chatRail.label(s.room)),
+          el("p", counts),
+          el("p", t("同时清除依赖这些资料的记忆、索引和回复。此操作无法撤销，外部备份保留。",
+            "Dependent memories, indexes and replies will also be cleared. This cannot be undone. External backups remain."), "small"),
+          el("p", deleting ? t("本会话将从侧栏移除，设置一并删除。恢复收件请前往「来源与用量」。",
+            "The chat and its settings will leave the sidebar. Resume it in Sources & usage.")
+            : t("保留会话设置和当前收发权限。", "Keep this chat’s settings and access mode."), "small"),
+          buttons,
+        );
+        detail.focus();
+      } catch (error) {
+        if (pending === requestId) warn(error);
+      }
+    }
+    const clear = action(s, "clear", t("清空消息和记忆", "Clear messages and memories"), () => review("clear"));
+    const remove = action(s, "delete", t("删除会话", "Delete chat"), () => review("delete"), "chat-cleanup-delete");
+    tasks.append(clear, remove);
+    box.append(el("h2", t("会话数据", "Chat data")),tasks,detail);
+    s.cleanupReset = reset;
+    page.append(box);
+  }
   function render() {
     if (store.view !== "chat-options" || page.hidden || $("workspace").hidden) return close();
     const room = store.rooms.find((value) => value.id === store.room);
@@ -568,6 +745,7 @@ window.chatOptions = (() => {
     s.refresh.hidden = true;
     s.readOnly = !editable(s);
     page.append(heading(s), s.notice, s.refresh, s.body);
+    if (store.owner && canManageLife() && !store.maintenance) management(s);
     s.title.focus();
     if (store.continuity || room.mode === "disabled" || store.lifecycle !== "active" || !store.dailyReady) {
       note(s, store.continuity ? t("离线影子仅供查阅。", "Offline shadows are read-only.")

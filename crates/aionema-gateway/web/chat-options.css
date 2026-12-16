@@ -269,3 +269,28 @@
     padding-inline: 5px;
   }
 }
+
+.chat-cleanup {
+  margin-block: 28px 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 14px;
+}
+.chat-cleanup h2 { font-size: 17px; }
+.chat-cleanup .chat-cleanup-delete { color: var(--danger); }
+.chat-cleanup .chat-cleanup-confirm {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+.chat-cleanup-review:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.chat-cleanup-review strong { color: var(--danger); }
+.chat-cleanup-review .chat-options-actions { margin-top: 4px; }

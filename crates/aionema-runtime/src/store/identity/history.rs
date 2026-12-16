@@ -199,6 +199,15 @@ impl Snapshot {
         Ok(())
     }
 
+    pub(in crate::store) fn revoke_room_identity(&mut self, scope: &Scope) {
+        if self.identity.empty() {
+            return;
+        }
+        self.identity.sources.retain(|p| p.scope != *scope);
+        self.identity.invalidate(|p| p.permit.scope == *scope);
+        self.identity.version = self.revision + 1;
+    }
+
     pub(in crate::store) fn reconcile_identity(
         &mut self,
         tx: &Transaction<'_>,
@@ -224,9 +233,7 @@ impl Snapshot {
                     .source_access(scope)
                     .is_ok_and(|a| a.mode == access::Mode::Active)
             }) {
-                self.identity.sources.retain(|p| p.scope != *scope);
-                self.identity.invalidate(|p| p.permit.scope == *scope);
-                self.identity.version = self.revision + 1;
+                self.revoke_room_identity(scope);
             }
         }
         if matches!(

@@ -493,6 +493,10 @@ window.turnTrace = (() => {
       } else {
         state.textContent = queries.length + t(" 次查询", queries.length === 1 ? " query" : " queries");
       }
+      if (data.cross_chat) s.panel.append(el("p", t(
+        "本轮查阅了其他会话。这里显示调用步骤和用量，原文与相关思考仅限本轮规划。",
+        "This turn consulted other chats. Steps and usage are visible here. Source excerpts and related reasoning stay private.",
+      ), "small"));
       if (queries.length) appendRecall(s, queries);
     } catch (error) {
       if (!valid()) return;

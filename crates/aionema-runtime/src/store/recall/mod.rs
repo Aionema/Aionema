@@ -124,6 +124,21 @@ fn partition(state: &Snapshot, scope: &Scope) -> Partition {
     }
 }
 
+/// Retire the exact room's indexes before projecting its empty new version.
+/// Revoking the dense grant fences in-flight work against the old generation.
+pub(super) fn forget_partition(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    scope: &Scope,
+) -> Result<()> {
+    let partition = serde_json::to_string(&partition(state, scope))?;
+    sparse::retire(tx, &partition)?;
+    tx.execute("DELETE FROM lm_dense_grants WHERE part=?1", [&partition])?;
+    tx.execute("DELETE FROM lm_views WHERE partition=?1", [&partition])?;
+    capacity::release(tx, &partition)?;
+    Ok(())
+}
+
 fn eligible(db: &Connection, state: &Snapshot, scope: &Scope) -> Result<Vec<MemoryRecord>> {
     state.active()?;
     if state.is_shadow() || state.source_access(scope)?.mode != access::Mode::Active {

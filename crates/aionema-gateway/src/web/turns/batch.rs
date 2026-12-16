@@ -23,7 +23,7 @@ pub(super) struct Batch {
 impl Target {
     fn verify(&self, app: &App, scope: &Scope) -> Result<(), HostError> {
         match self {
-            Self::Console(who) => app.settings()?.with_login(who, |_| Ok(())),
+            Self::Console { who, .. } => app.settings()?.with_login(who, |_| Ok(())),
             Self::Platform {
                 connection, permit, ..
             } if !platforms::current(app, scope, *connection)
@@ -49,7 +49,7 @@ impl Target {
             plugins::Batch::default()
         };
         let inserted = match self {
-            Self::Console(who) => app.settings()?.with_branch_operator(who, |identity| {
+            Self::Console { who, .. } => app.settings()?.with_branch_operator(who, |identity| {
                 Ok(db.receive_owned_chat_at_version(identity, input, access.version, &WallClock)?)
             })?,
             _ => {
@@ -112,7 +112,7 @@ impl Batch {
             Ok(listeners) => listeners,
             Err(error) => {
                 self.flush(app, &mut db);
-                let result = if !matches!(target, Target::Console(_))
+                let result = if !matches!(target, Target::Console { .. })
                     && matches!(error, HostError::Store(StoreError::Stale))
                 {
                     Ok(Step::Complete(sources::ignored("source_changed")))

@@ -293,6 +293,38 @@ pub(super) fn eligible(item: &catalog::Entry) -> bool {
 pub(super) fn can_pin(item: &catalog::Entry) -> bool {
     item.development && supported(item)
 }
+/// These are declarations the isolated bridge can expose. A manifest is a
+/// request, never a grant. Installation checks every actual capability use.
+pub(super) fn bridged(name: &str) -> bool {
+    matches!(
+        name,
+        "send.text"
+            | "send.image"
+            | "send.emoji"
+            | "config.get"
+            | "config.get_all"
+            | "llm.generate"
+            | "llm.get_available_models"
+            | "message.get_recent"
+            | "message.build_readable"
+            | "message.get_by_id"
+            | "message.get_by_time_in_chat"
+            | "message.count_new"
+    )
+}
+
+fn declaration(value: &Value) -> bool {
+    value.as_str().is_some_and(|name| {
+        (1..=128).contains(&name.len())
+            && name.split('.').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            })
+    })
+}
+
 fn supported(item: &catalog::Entry) -> bool {
     let m = &item.manifest;
     item.status == "unverified"
@@ -305,24 +337,11 @@ fn supported(item: &catalog::Entry) -> bool {
         && m["manifest_version"] == 2
         && profiles::Contract::select(m).is_ok()
         && dependencies::upstream(m).is_ok()
+        // A plugin can declare host APIs used only by optional components.
+        // Permit static inspection of those declarations. Unmapped calls
+        // remain fatal to inspection and are never added to the runner.
         && m.get("capabilities").is_none_or(|v| {
-            v.as_array().is_some_and(|a| {
-                a.iter().all(|v| {
-                    matches!(
-                        v.as_str(),
-                        Some(
-                            "send.text"
-                                | "send.image"
-                                | "send.emoji"
-                                | "config.get"
-                                | "llm.generate"
-                                | "llm.get_available_models"
-                                | "message.get_recent"
-                                | "message.build_readable"
-                        )
-                    )
-                })
-            })
+            v.as_array().is_some_and(|a| a.len() <= 128 && a.iter().all(declaration))
         })
         && !matches!(
             m["plugin_type"].as_str(),
@@ -430,7 +449,7 @@ pub(super) fn inspect_release(
     }
     let contract = profiles::Contract::select(&original).map_err(HostError::Bad)?;
     let dependencies = dependencies::upstream(&original)?;
-    let (analysis, modules) = resolve(python, &code, &dependencies, &contract, |module| {
+    let (mut analysis, modules) = resolve(python, &code, &dependencies, &contract, |module| {
         let bytes = get(&format!("{module}.py"), 128 * 1024)?;
         String::from_utf8(bytes).map_err(|_| CHANGED)
     })?;
@@ -450,6 +469,23 @@ pub(super) fn inspect_release(
             .is_some_and(|a| a.iter().any(|x| x == "send.text"))
     {
         return Err(HostError::Bad("插件未声明发送文本的权限，未安装。"));
+    }
+    if contract.sdk_only() {
+        analysis
+            .limitations
+            .push("SDK-only bridge. Original MaiBot host services are unavailable.".into());
+    }
+    let omitted: Vec<_> = original["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !bridged(name))
+        .collect();
+    if !omitted.is_empty() {
+        analysis
+            .limitations
+            .push(format!("Unavailable declarations: {}", omitted.join(", ")));
     }
     let manifest = Manifest {
         format: "maibot.plugin.v2".into(),

@@ -117,7 +117,18 @@ impl Source {
                     let (_, bytes) = db
                         .chat_media(&self.scope, &media.digest)?
                         .ok_or(StoreError::Stale)?;
-                    Sample::Image(bytes)
+                    if media.animated || media.mime == "image/gif" {
+                        if !policy.first_frame {
+                            return Ok(None);
+                        }
+                        let Ok(png) = aionema_runtime::provider::tasks::first_frame_png(&bytes)
+                        else {
+                            return Ok(None);
+                        };
+                        Sample::Image(png)
+                    } else {
+                        Sample::Image(bytes)
+                    }
                 }
                 "embed" => {
                     let Some(item) =
@@ -349,6 +360,73 @@ impl VisualPlanner {
     }
 }
 
+fn sticker_candidate(ctx: &Context, plan: &DecisionPlan) -> Option<aionema_runtime::Hint> {
+    use aionema_runtime::{Hint, LearnedKind, MediaPresentation};
+    let chat = ctx.chat.as_ref()?;
+    if plan.model.is_none()
+        || plan.tool.is_some()
+        || chat.recall_target.is_some()
+        || chat.tool_result.is_some()
+        || chat.required_retry
+        || !ctx.knowledge.is_empty()
+        || plan.meaning.as_ref().is_some_and(|m| m.privacy.private())
+    {
+        return None;
+    }
+    let EventKind::Message {
+        media: Some(media), ..
+    } = &ctx.question.kind
+    else {
+        return None;
+    };
+    let source = chat.pictures.iter().find(|item| {
+        item.event == ctx.question.id
+            && item.scope == ctx.question.scope
+            && item.digest == media.digest
+            && item.match_kind.is_none()
+    })?;
+    let picture = &source.picture;
+    let declared = media.presentation == Some(MediaPresentation::Sticker);
+    if picture.category != "sticker"
+        && !(declared
+            && matches!(
+                picture.category.as_str(),
+                "illustration" | "other" | "unknown"
+            ))
+    {
+        return None;
+    }
+    // Never use another picture's description as a label for this one.
+    if chat.pictures.len() == 1 {
+        if let Some(hint) = plan.learning.iter().find(|h| {
+            h.kind == LearnedKind::Sticker
+                && h.claim.is_none()
+                && h.quote == media.digest
+                && !h.label.trim().is_empty()
+                && h.label.chars().count() <= 128
+                && !h.detail.trim().is_empty()
+                && h.detail.chars().count() <= 512
+        }) {
+            return Some(hint.clone());
+        }
+    }
+    // The verified vision model can independently supply an interpretation
+    // even on a silent planner turn. Do not copy OCR or uncertain fragments.
+    Some(Hint {
+        kind: LearnedKind::Sticker,
+        label: picture
+            .tags
+            .first()
+            .unwrap_or(&picture.description)
+            .chars()
+            .take(64)
+            .collect(),
+        detail: picture.description.chars().take(512).collect(),
+        quote: media.digest.clone(),
+        claim: None,
+    })
+}
+
 impl Model for VisualPlanner {
     fn take_turn_notes(&mut self) -> Option<aionema_runtime::provider::turn_notes::Notes> {
         self.model.take_turn_notes()
@@ -379,11 +457,13 @@ impl Model for VisualPlanner {
     fn plan(&mut self, ctx: &Context) -> Result<DecisionPlan, String> {
         let request = self.request(ctx)?;
         let mut plan = self.model.plan(&request)?;
-        // Visual material is not a learning source, including for automatic
-        // cross-conversation knowledge proposals.
-        plan.learning.clear();
+        // Preserve the ban on general learning from visual context. A sticker
+        // belongs only to its own current source and its separate Life policy.
+        let sticker = sticker_candidate(&request, &plan);
+        plan.learning = sticker.into_iter().collect();
         plan.knowledge = None;
         if self.request(ctx).is_err() {
+            plan.learning.clear();
             plan.tool = None;
             plan.choice = Choice::Silence
         }

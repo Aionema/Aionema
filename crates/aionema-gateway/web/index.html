@@ -40,11 +40,14 @@
     <script defer src="/model-tuning.js"></script>
     <script defer src="/visual-edits.js"></script>
     <script defer src="/visual-memory.js"></script>
+    <script defer src="/stickers.js"></script>
     <script defer src="/dense-memory.js"></script>
     <script defer src="/model-tasks.js"></script>
     <script defer src="/threads.js"></script>
     <script defer src="/connections.js"></script>
+    <script defer src="/qq.js"></script>
     <script defer src="/workspace.js"></script>
+    <script defer src="/chat-outbox.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/turn-trace.js"></script>
     <script defer src="/local-reranker.js"></script>
@@ -470,94 +473,107 @@
           </div>
         </section>
         <section id="plugins" class="screen" aria-labelledby="plugins-title" hidden>
-          <div class="section-head">
-            <div>
-              <span class="sub" id="plugins-room"></span>
-              <h1 id="plugins-title">插件市场</h1>
+          <div id="plugins-catalog">
+            <div class="section-head">
+              <div>
+                <span class="sub" id="plugins-room"></span>
+                <h1 id="plugins-title">插件市场</h1>
+              </div>
+              <div class="rowhead" id="plugins-tools" hidden>
+                <button type="button" id="plugins-registry-sync" title="同步恒宇插件的版本和发布说明" aria-describedby="plugins-registry-snapshot">同步恒宇目录</button>
+                <button type="button" id="plugins-sync" title="更新本机的 MaiBot 插件目录" aria-describedby="plugins-snapshot">同步 MaiBot 目录</button>
+                <button type="button" id="plugins-import-open" aria-haspopup="dialog">
+                  导入原生包
+                </button>
+              </div>
             </div>
-            <div class="rowhead" id="plugins-tools" hidden>
-              <button type="button" id="plugins-registry-sync" title="同步恒宇插件的版本和发布说明" aria-describedby="plugins-registry-snapshot">同步恒宇目录</button>
-              <button type="button" id="plugins-sync" title="更新本机的 MaiBot 插件目录" aria-describedby="plugins-snapshot">同步 MaiBot 目录</button>
-              <button type="button" id="plugins-import-open" aria-haspopup="dialog">
-                导入原生包
-              </button>
+            <p id="plugins-notice" role="status" tabindex="-1"></p>
+            <button type="button" id="plugins-retry" hidden>重新读取</button>
+            <div id="plugins-market" hidden>
+              <details id="plugins-retained" hidden>
+                <summary id="plugins-retained-summary"></summary>
+                <div id="plugins-retained-list"></div>
+              </details>
+              <div class="rowhead" id="plugins-list-head">
+                <div id="plugins-views" role="group" aria-label="插件列表">
+                  <button type="button" data-plugin-view="market" aria-pressed="true">市场</button>
+                  <button type="button" data-plugin-view="installed" aria-pressed="false">已安装</button>
+                  <button type="button" data-plugin-view="updates" aria-pressed="false">可更新</button>
+                </div>
+                <div class="plugin-catalog-status small">
+                  <span id="plugins-registry-snapshot"></span>
+                  <span id="plugins-snapshot"></span>
+                </div>
+              </div>
+              <form id="plugins-query" role="search" autocomplete="off">
+                <label class="sr" for="plugins-search">搜索插件</label>
+                <div class="plugin-searchbox">
+                  <input id="plugins-search" type="search" placeholder="名称、ID、作者、描述或标签" />
+                  <button type="submit" class="primary">搜索</button>
+                  <button type="button" id="plugins-compatible" class="type-filter" aria-pressed="false">可用或可检查</button>
+                </div>
+                <label class="sr" for="plugins-source">插件来源</label>
+                <select id="plugins-source">
+                  <option value="all">全部来源</option>
+                  <option value="aionema">Aionema</option>
+                  <option value="registry">恒宇已收录</option>
+                  <option value="local">本机导入</option>
+                  <option value="maibot">MaiBot</option>
+                </select>
+                <label class="sr" for="plugins-category">插件分类</label>
+                <select id="plugins-category">
+                  <option value="all">全部分类</option>
+                  <option value="chat">聊天</option>
+                  <option value="tool">工具</option>
+                  <option value="media">多媒体</option>
+                  <option value="management">管理</option>
+                  <option value="integration">集成</option>
+                  <option value="other">其他</option>
+                </select>
+                <label class="sr" for="plugins-status">兼容性</label>
+                <select id="plugins-status">
+                  <option value="all">全部兼容状态</option>
+                  <option value="available">可用或可检查</option>
+                  <option value="compatible">兼容</option>
+                  <option value="partial">部分支持</option>
+                  <option value="refresh">需同步目录</option>
+                  <option value="development">开发分支</option>
+                  <option value="candidate">可检查</option>
+                  <option value="inspected">可试运行</option>
+                  <option value="unverified">未验证</option>
+                  <option value="incompatible">不兼容</option>
+                  <option value="withdrawn">已撤下</option>
+                </select>
+                <label class="sr" for="plugins-sort">排序方式</label>
+                <select id="plugins-sort">
+                  <option value="default">默认排序</option>
+                  <option value="name">按名称排序</option>
+                  <option value="installed">已安装优先</option>
+                </select>
+              </form>
+              <p class="feedback" id="plugins-python" hidden>
+                安装 MaiBot 插件或运行插件需要 Python 3.10 及以上版本。
+              </p>
+              <div class="rowhead" id="plugins-result-head">
+                <h2 tabindex="-1" id="plugins-count" aria-live="polite"></h2>
+                <button type="button" class="quiet" id="plugins-reset">重置筛选</button>
+              </div>
+              <div id="plugins-list" aria-labelledby="plugins-count"></div>
+              <nav id="plugins-pages" aria-label="插件翻页" hidden>
+                <button type="button" id="plugins-prev">上一页</button>
+                <span id="plugins-page"></span>
+                <button type="button" id="plugins-next">下一页</button>
+              </nav>
             </div>
           </div>
-          <p id="plugins-notice" role="status" tabindex="-1"></p>
-          <button type="button" id="plugins-retry" hidden>重新读取</button>
-          <div id="plugins-market" hidden>
-            <details id="plugins-retained" hidden>
-              <summary id="plugins-retained-summary"></summary>
-              <div id="plugins-retained-list"></div>
-            </details>
-            <div class="rowhead" id="plugins-list-head">
-              <div id="plugins-views" role="group" aria-label="插件列表">
-                <button type="button" data-plugin-view="market" aria-pressed="true">市场</button>
-                <button type="button" data-plugin-view="installed" aria-pressed="false">已安装</button>
-                <button type="button" data-plugin-view="updates" aria-pressed="false">可更新</button>
-              </div>
-              <div class="plugin-catalog-status small">
-                <span id="plugins-registry-snapshot"></span>
-                <span id="plugins-snapshot"></span>
-              </div>
-            </div>
-            <form id="plugins-query" role="search" autocomplete="off">
-              <label class="sr" for="plugins-search">搜索插件</label>
-              <div class="plugin-searchbox">
-                <input id="plugins-search" type="search" placeholder="名称、ID、作者、描述或标签" />
-                <button type="submit" class="primary">搜索</button>
-                <button type="button" id="plugins-compatible" class="type-filter" aria-pressed="false">仅兼容</button>
-              </div>
-              <label class="sr" for="plugins-source">插件来源</label>
-              <select id="plugins-source">
-                <option value="all">全部来源</option>
-                <option value="aionema">Aionema</option>
-                <option value="registry">恒宇已收录</option>
-                <option value="local">本机导入</option>
-                <option value="maibot">MaiBot</option>
-              </select>
-              <label class="sr" for="plugins-category">插件分类</label>
-              <select id="plugins-category">
-                <option value="all">全部分类</option>
-                <option value="chat">聊天</option>
-                <option value="tool">工具</option>
-                <option value="media">多媒体</option>
-                <option value="management">管理</option>
-                <option value="integration">集成</option>
-                <option value="other">其他</option>
-              </select>
-              <label class="sr" for="plugins-status">兼容性</label>
-              <select id="plugins-status">
-                <option value="all">全部兼容状态</option>
-                <option value="compatible">兼容</option>
-                <option value="development">开发分支</option>
-                <option value="candidate">可检查</option>
-                <option value="inspected">可试运行</option>
-                <option value="unverified">未验证</option>
-                <option value="incompatible">不兼容</option>
-                <option value="withdrawn">已撤下</option>
-              </select>
-              <label class="sr" for="plugins-sort">排序方式</label>
-              <select id="plugins-sort">
-                <option value="default">默认排序</option>
-                <option value="name">按名称排序</option>
-                <option value="installed">已安装优先</option>
-              </select>
-            </form>
-            <p class="feedback" id="plugins-python" hidden>
-              安装 MaiBot 插件或运行插件需要 Python 3.10 及以上版本。
-            </p>
-            <div class="rowhead" id="plugins-result-head">
-              <h2 tabindex="-1" id="plugins-count" aria-live="polite"></h2>
-              <button type="button" class="quiet" id="plugins-reset">重置筛选</button>
-            </div>
-            <div id="plugins-list" aria-labelledby="plugins-count"></div>
-            <nav id="plugins-pages" aria-label="插件翻页" hidden>
-              <button type="button" id="plugins-prev">上一页</button>
-              <span id="plugins-page"></span>
-              <button type="button" id="plugins-next">下一页</button>
-            </nav>
-          </div>
+          <article id="plugin-page" aria-labelledby="plugin-name" hidden>
+            <header class="rowhead plugin-backline">
+              <button type="button" class="quiet" id="plugin-back"></button>
+              <span id="plugin-context" class="small"></span>
+            </header>
+            <p id="plugin-notice" role="status" tabindex="-1"></p>
+            <div id="plugin-body"></div>
+          </article>
         </section>
         <section
           id="models"
@@ -844,17 +860,6 @@
         <p id="plugins-import-note" class="feedback" role="status"></p>
         <button type="submit" class="primary" id="plugins-import" disabled>导入本机目录</button>
       </form>
-    </dialog>
-    <dialog id="plugin-dialog" aria-labelledby="plugin-name">
-      <header class="life-archive-heading">
-        <h2 id="plugin-name" tabindex="-1"></h2>
-        <form method="dialog" class="dialog-close">
-          <button aria-label="关闭插件详情">×</button>
-        </form>
-      </header>
-      <p id="plugin-context" class="small"></p>
-      <p id="plugin-notice" role="status" tabindex="-1"></p>
-      <div id="plugin-body"></div>
     </dialog>
     <dialog id="life-branches-dialog" aria-labelledby="life-branches-title">
       <header class="life-archive-heading">

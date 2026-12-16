@@ -517,6 +517,17 @@ fn social(s: &Snapshot) -> Result<()> {
         require(
             s.event(&u.request).is_some_and(|e| e.scope == u.target)
                 && s.event(&u.source).is_some_and(|e| e.scope != u.target)
+                && u.member_anchor.as_ref().is_none_or(|id| {
+                    u.evidence.contains(id)
+                        && s.event(id).is_some_and(|anchor| {
+                            anchor.scope == u.target
+                                && s.event(&u.source).is_some_and(|source| {
+                                    source.scope.platform == anchor.scope.platform
+                                        && source.scope.account == anchor.scope.account
+                                        && source.speaker == anchor.speaker
+                                })
+                        })
+                })
                 && u.evidence.iter().all(|id| s.event(id).is_some()),
         )?;
     }

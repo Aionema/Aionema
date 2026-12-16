@@ -607,3 +607,60 @@ fn concurrent_verification_commits_one_version_after_a_read_only_inspection() {
 }
 
 mod continuity;
+
+#[test]
+fn room_cleanup_erases_pending_and_verified_imports_and_fences_reimport() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(&dir.path().join("life"));
+    let operator = who("owner");
+    let scope = scope("first");
+    let at = Timestamp(10);
+    let mut items = batch();
+    let mut pending = items.items[0].clone();
+    pending.item.key = "message/49".into();
+    pending.item.metadata["row_id"] = json!(49);
+    items.items.push(pending);
+    let plan = apply(&mut db, &items);
+    let raw = plan.results[0].event.as_ref().unwrap();
+    let first = db.preview_room_cleanup(&operator, &scope, &at).unwrap();
+    assert_eq!((first.observations, first.archived), (0, 2));
+    db.review_archive_entry(
+        &operator,
+        &scope,
+        raw,
+        ReviewChange {
+            version: 0,
+            action: ReviewAction::Verify,
+            reason: "synthetic check",
+        },
+        &at,
+    )
+    .unwrap();
+    assert!(db.clean_room(&operator, &first, false, &at).is_err());
+    let next = db.preview_room_cleanup(&operator, &scope, &at).unwrap();
+    db.clean_room(&operator, &next, false, &at).unwrap();
+    assert!(db.archive_reviews(&scope).unwrap().is_empty());
+    assert!(db.snapshot().unwrap().catalog(&scope).is_empty());
+    assert!(
+        db.connection
+            .query_row(
+                "SELECT count(*) FROM archive_objects WHERE record IS NOT NULL",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap()
+            == 0
+    );
+    assert!(
+        db.preview_import(&items)
+            .unwrap()
+            .results
+            .iter()
+            .all(|r| !r.decision.adds())
+    );
+    Ledger::restore_life_archive(
+        dir.path().join("restored"),
+        &db.export_life_archive().unwrap(),
+    )
+    .unwrap();
+}

@@ -5,6 +5,7 @@ mod archive_review;
 mod binding;
 mod branches;
 mod chat_roles;
+mod console_outbox;
 mod dense_memory;
 #[cfg(feature = "ethos5m")]
 mod ethos;
@@ -29,6 +30,7 @@ mod persona;
 mod personality;
 mod platforms;
 mod plugins;
+mod room_cleanup;
 
 pub fn verify_plugin_catalog(
     path: &std::path::Path,
@@ -71,6 +73,7 @@ pub struct App {
     serial: Arc<tokio::sync::Mutex<()>>,
     waiters: turns::Waiters,
     inbox: turns::Inbox,
+    submissions: console_outbox::Submissions,
     bridge: Option<[u8; 32]>,
     local_simulation: bool,
     compute: Arc<local_compute::Monitor>,
@@ -130,6 +133,7 @@ impl App {
             serial: Default::default(),
             waiters: Default::default(),
             inbox: Default::default(),
+            submissions: Default::default(),
             platforms: Arc::new(if shadow {
                 platforms::Platforms::default()
             } else {
@@ -392,7 +396,7 @@ async fn state(
         let (probe, text_probe) = ("unconfigured", "unconfigured");
         Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"operator":op,"life":snapshot.birth().life_id,"name":snapshot.birth().profile.name,
             "system_prompts_custom":snapshot.custom_system_prompts(),
-            "lifecycle":snapshot.lifecycle(),"rooms":rooms_in(&snapshot)?,"profiles":profiles,
+            "lifecycle":snapshot.lifecycle(),"rooms":platforms::console_rooms(&app, &snapshot)?,"profiles":profiles,
             "platforms":app.platforms.accounts(),"continuity":continuity,"ethos_probe":probe,
             "ethos_text_probe":text_probe, "local_simulation":app.local_simulation})))
     }).await
@@ -582,6 +586,9 @@ async fn conversation(
         }
         let state = ledger.snapshot()?;
         let scope = resolve_state(&state, &id)?;
+        if state.room_deleted(&scope) {
+            return Err(HostError::NotFound);
+        }
         let mut dialogue = json!({
             "messages":state.dialogue(&scope),
             "burst_wait_ms":state.room_policy(&scope).burst_wait_ms
@@ -594,6 +601,7 @@ async fn conversation(
             dialogue["version"] = json!(access.version);
             dialogue["can_send"] = json!(access.mode == Mode::Active);
             dialogue["cursor"] = json!(cursor(state.revision())?);
+            dialogue["revision"] = json!(state.revision());
             dialogue["life"] = json!(state.birth().life_id);
             dialogue["operator"] = json!(operator.name);
             dialogue["room"] = json!(id);
@@ -851,6 +859,17 @@ async fn send(
     Route(room): Route<String>,
     Json(x): Json<SendMessage>,
 ) -> Result<Json<Value>, HostError> {
+    enqueue(app, op, who, room, x, false).await
+}
+
+fn enqueue(
+    app: App,
+    op: config::Operator,
+    who: EditorIdentity,
+    room: String,
+    x: SendMessage,
+    receipt_only: bool,
+) -> impl Future<Output = Result<Json<Value>, HostError>> + Send + 'static {
     let origin = turns::Origin::Console(who.operator.clone(), who.login.clone());
     turns::run(app, Some(room.clone()), origin, move |app, prior| {
         let mut ledger = app.ledger()?;
@@ -907,10 +926,9 @@ async fn send(
             ledger,
             input,
             access,
-            turns::Target::Console(who),
+            turns::Target::Console { who, receipt_only },
         ))
     })
-    .await
 }
 #[derive(Deserialize)]
 struct SaveProfile {
@@ -935,6 +953,8 @@ async fn save_profile(
 }
 #[derive(Deserialize)]
 struct SelectProfile {
+    life: Option<aionema_life::LifeId>,
+    generation: Option<String>,
     version: Option<i64>,
     room: Option<String>,
     name: Option<String>,
@@ -944,7 +964,6 @@ async fn select_profile(
     Extension(who): Extension<EditorIdentity>,
     Json(x): Json<SelectProfile>,
 ) -> Result<Json<Value>, HostError> {
-    let _turn = app.serial.clone().lock_owned().await;
     blocking(move || {
         let settings = app.settings()?;
         let mut ledger = app.ledger()?;
@@ -960,15 +979,27 @@ async fn select_profile(
                 .clone()
         };
         settings.with_registry(&mut ledger, Some(&who), |c, registry, ledger| {
-            let old = ledger.snapshot()?.model_binding(&scope)?;
+            let state = ledger.snapshot()?;
+            let old = state.model_binding(&scope)?;
+            let life = state.birth().life_id;
+            if x.life.is_some_and(|id| id != life) || (old.version > 0 && x.version.is_none()) {
+                return Err(StoreError::Stale.into());
+            }
             let target = x
                 .name
                 .as_ref()
                 .map(|n| {
-                    registry
-                        .get(n)
-                        .cloned()
-                        .ok_or(HostError::Bad("unknown profile"))
+                    let pin = registry.get(n).ok_or(HostError::Bad("unknown profile"))?;
+                    if pin.provider == "local"
+                        || x.generation
+                            .as_ref()
+                            .is_some_and(|generation| generation != &pin.generation)
+                        || (old.version > 0 && (x.life.is_none() || x.generation.is_none()))
+                    {
+                        return Err(HostError::Store(StoreError::Stale));
+                    }
+                    config::Settings::connect_scopes(c, life, pin, vec![], None, None)?;
+                    Ok(pin.clone())
                 })
                 .transpose()?;
             ledger.select_room_model_as(
@@ -1166,6 +1197,7 @@ pub fn router(app: App) -> Router {
             .route("/api/profiles", post(save_profile))
             .route("/api/profiles/active", post(select_profile))
             .merge(platforms::controls())
+            .merge(platforms::qq_controls())
             .merge(binding::routes())
             .merge(branches::routes())
             .merge(intake::routes())
@@ -1175,6 +1207,8 @@ pub fn router(app: App) -> Router {
             .merge(model_library::routes())
             .merge(model_tasks::routes())
             .merge(chat_roles::routes())
+            .merge(console_outbox::routes())
+            .merge(room_cleanup::routes())
             .merge(model_tuning::routes())
             .merge(local_reranker::routes())
             .merge(participation::routes())
@@ -1410,6 +1444,15 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/stickers.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/stickers.js"),
+                )
+            }),
+        )
+        .route(
             "/visual-memory.js",
             get(|| async {
                 (
@@ -1509,6 +1552,15 @@ pub fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/chat-outbox.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/chat-outbox.js"),
+                )
+            }),
+        )
+        .route(
             "/app.js",
             get(|| async {
                 (
@@ -1541,6 +1593,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/chat-options.js"),
+                )
+            }),
+        )
+        .route(
+            "/qq.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/qq.js"),
                 )
             }),
         )

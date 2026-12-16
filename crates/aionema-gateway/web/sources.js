@@ -100,8 +100,8 @@ window.sourceAccess = (() => {
         uiText(" · 自动学习 ", " · Learn automatically · ") + enabled("learn") +
         uiText(" · 回复推荐 ", " · Suggest for replies · ") + enabled("use")),
       el("p", uiText(
-        "模型、学习、插件和聊天节奏由整个人格共用。原文访问和收发权限按来源核对。临时暂停只限制发言，外部规划仍可能产生费用。",
-        "This Life shares its models, learning settings, plugins and chat pacing across chats. Each source controls message access and delivery. A temporary pause limits replies. External planning can still incur charges.",
+        "模型、学习和插件由整个人格共用，聊天节奏可按会话调整。原文访问和收发权限按来源核对。临时暂停只限制发言，外部规划仍可能产生费用。",
+        "This Life shares models, learning settings and plugins. You can adjust pacing per chat. Each source controls message access and delivery. A temporary pause limits replies. External planning can still incur charges.",
       )),
       el("p", uiText(
         "按 UTC 日统计。外部规划包括未成功发出的请求，已知 tokens 只统计服务报告的用量。总数包含已撤回的调用，擦除后可能与账单不同。图文记忆调用包括看图、向量和历史重建。",
@@ -132,6 +132,9 @@ window.sourceAccess = (() => {
 
   function drawState(source) {
     const lines = [flag(source.mode), el("span", planners[source.planner])];
+    if (source.deleted) lines.push(el("span", uiText(
+      "此会话已删除。恢复收件后将从空记录开始。", "Deleted chat. Reopening starts a new history.",
+    )));
     if (source.scope.platform !== "console") lines.push(el("span", source.ready
       ? uiText("适配器已配置", "Adapter configured")
       : uiText("适配器未就绪", "Adapter unavailable")));
@@ -180,6 +183,7 @@ window.sourceAccess = (() => {
     current.source = source;
     field("detail").hidden = !source;
     if (!source) return;
+    field("chat").disabled = source.deleted;
     field("name").textContent = title(source);
     field("scope").textContent = subtitle(source);
     drawState(source);
@@ -256,6 +260,15 @@ window.sourceAccess = (() => {
     let refreshChat = false;
     for (const source of data.sources) {
       const room = rooms.get(source.id);
+      if (source.deleted) {
+        if (room) {
+          store.rooms.splice(store.rooms.indexOf(room), 1);
+          forgetSubmitted(room.id);
+          roomDrafts.delete(room.id);
+          if (room.id === store.room) { initialize().catch(() => {}); return; }
+        }
+        continue;
+      }
       if (room) {
         if (updateRoomAccess(room, source) && room.id === store.room) refreshChat = true;
       } else {
@@ -265,6 +278,10 @@ window.sourceAccess = (() => {
     }
     renderRoomOptions();
     if (refreshChat) renderTimeline();
+    if (!store.room && store.rooms.length) {
+      initialize().catch((error) => notice(uiError(error.message), true));
+      return;
+    }
     session.data = data;
     session.busy = false;
     field("content").hidden = false;
@@ -278,7 +295,8 @@ window.sourceAccess = (() => {
   }
 
   async function save(session, change) {
-    const room = store.rooms.find((row) => row.id === change.id);
+    const room = store.rooms.find((row) => row.id === change.id)
+      ?? session.data.sources.find((row) => row.id === change.id && row.deleted);
     if (!room || room.version !== change.version || room.updatingAccess)
       throw new Error(uiText("来源权限已变化，请刷新后核对。", "Source access changed. Refresh to review it."));
     const redraw = () => {
@@ -429,5 +447,11 @@ window.sourceAccess = (() => {
   });
   document.addEventListener("aionema-participation-context", sync);
   sync();
-  return { sync, selected: () => current?.source?.id };
+  async function enable(room) {
+    if (!canManageLife() || !canRead() || room.id !== store.room ||
+        room.scope.platform !== "onebot" || room.mode !== "receive_only") return;
+    await save({ life: $("life-id").textContent, operator: $("operator").textContent },
+      { id: room.id, version: room.version, mode: "active" });
+  }
+  return { sync, enable, selected: () => current?.source?.id };
 })();

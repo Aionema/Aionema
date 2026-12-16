@@ -1,6 +1,5 @@
-//! Fixed MaiBot contracts. Select a released host and a released SDK
-//! allowed by both ranges. This selects an adapter surface, never a package
-//! to install. The native Aionema SDK has its own independent protocol.
+//! Prefer a concrete released MaiBot host/SDK pair. Older v2 plugins may
+//! use a strictly SDK-only profile. The native SDK remains independent.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,6 +26,20 @@ const SERIES: &[(u32, u32, u32, Version)] = &[
     (3, 0, 1, [2, 8, 2]),
 ];
 const SDKS: &[Version] = &[
+    [2, 0, 0],
+    [2, 1, 0],
+    [2, 2, 0],
+    [2, 3, 0],
+    [2, 4, 0],
+    [2, 5, 0],
+    [2, 5, 1],
+    [2, 5, 2],
+    [2, 5, 3],
+    [2, 6, 0],
+    [2, 7, 0],
+    [2, 7, 1],
+    [2, 8, 0],
+    [2, 8, 1],
     [2, 8, 2],
     [2, 9, 0],
     [2, 10, 0],
@@ -120,7 +133,27 @@ impl Contract {
                 sdk_range,
             });
         }
+        // The archive also contains v2 plugins targeting the pre-1.3
+        // host. Do not invent a compatible MaiBot version or override any
+        // 1.3/1.4 host floor. Only the independent SDK facade is available.
+        if *hosts.start() >= [1, 0, 0] && *hosts.end() < [1, 3, 0] {
+            let sdk = SDKS
+                .iter()
+                .rev()
+                .find(|sdk| sdks.contains(sdk))
+                .ok_or(SDK_UNAVAILABLE)?;
+            return Ok(Self {
+                host: "sdk-only".into(),
+                sdk: label(*sdk),
+                host_range,
+                sdk_range,
+            });
+        }
         Err(reason)
+    }
+
+    pub fn sdk_only(&self) -> bool {
+        self.host == "sdk-only"
     }
 
     pub fn valid(&self) -> bool {

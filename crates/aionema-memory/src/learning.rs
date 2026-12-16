@@ -177,11 +177,24 @@ pub struct LifeLearningSettings {
     pub updated_at: Option<i64>,
 }
 
+/// Message presentation reported by the authenticated adapter. This is
+/// independent of both the file format and any visual interpretation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaPresentation {
+    Image,
+    Sticker,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MediaRef {
     pub digest: String,
     pub mime: String,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<MediaPresentation>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,23 +302,55 @@ impl Library {
         scope: &Scope,
         ids: &std::collections::BTreeSet<String>,
     ) -> Vec<String> {
-        let items: std::collections::BTreeSet<_> = self
-            .versions
-            .iter()
-            .filter(|v| v.scope == *scope && v.evidence.iter().any(|id| ids.contains(id)))
-            .map(|v| v.id.clone())
-            .collect();
+        self.remove_lineages(Some(scope), ids).into_iter().collect()
+    }
+    /// Remove affected catalog lineages across scopes without treating
+    /// equal item ids in unrelated conversations as a shared lineage.
+    pub fn erase_sources(
+        &mut self,
+        ids: &std::collections::BTreeSet<String>,
+    ) -> std::collections::BTreeSet<String> {
+        self.remove_lineages(None, ids)
+    }
+
+    fn remove_lineages(
+        &mut self,
+        scope: Option<&Scope>,
+        ids: &std::collections::BTreeSet<String>,
+    ) -> std::collections::BTreeSet<String> {
+        let mut affected =
+            std::collections::HashMap::<Scope, std::collections::HashSet<String>>::new();
+        for row in &self.versions {
+            if scope.is_none_or(|s| *s == row.scope)
+                && row.evidence.iter().any(|id| ids.contains(id))
+            {
+                affected
+                    .entry(row.scope.clone())
+                    .or_default()
+                    .insert(row.id.clone());
+            }
+        }
         let mut sources = std::collections::BTreeSet::new();
-        self.versions.retain(|v| {
-            if v.scope == *scope && items.contains(&v.id) {
-                sources.extend(v.evidence.iter().cloned());
+        self.versions.retain(|row| {
+            if affected
+                .get(&row.scope)
+                .is_some_and(|items| items.contains(&row.id))
+            {
+                sources.extend(row.evidence.iter().cloned());
                 false
             } else {
                 true
             }
         });
-        sources.into_iter().collect()
+        sources
     }
+    /// Retire the entire sticker lineage, including revisions dependent on
+    /// visual observations whose grant or classification has changed.
+    pub fn retire_sticker(&mut self, scope: &Scope, item: &str) {
+        self.versions
+            .retain(|v| v.scope != *scope || v.kind != Kind::Sticker || v.id != item);
+    }
+
     pub fn withdraw(&mut self, scope: &Scope, id: &str) {
         // A superseded assertion must not silently become current again.
         // Retire only affected personal lineages. Other attributes are independent.
@@ -539,9 +584,15 @@ impl Library {
         else {
             return;
         };
-        let existing = self
-            .existing(obs, hint, label, detail, corrected)
-            .filter(|item| !item.evidence.iter().any(|id| id == obs.event));
+        let existing = self.existing(obs, hint, label, detail, corrected);
+        if hint.kind == Kind::Sticker
+            && existing.is_some_and(|v| {
+                v.basis == Basis::ResearchEdit || v.evidence.iter().any(|id| id == obs.event)
+            })
+        {
+            return;
+        }
+        let existing = existing.filter(|item| !item.evidence.iter().any(|id| id == obs.event));
         // Preserve the host-verified quotation only. Neither a paraphrase
         // nor a lineage containing an inference can become a raw extract.
         let verbatim = matches!(hint.kind, Kind::Expression | Kind::Jargon)
@@ -660,11 +711,25 @@ impl Library {
             })
             .filter_map(|v| {
                 let score = v.overlap(text);
-                (score > 0).then_some((score, v))
+                // Keep up to two recent reaction options when there is no
+                // lexical match. The planner, never this shortlist, decides.
+                (score > 0 || v.kind == Kind::Sticker).then_some((score, v))
             })
             .collect();
         known.sort_by_key(|(score, v)| (std::cmp::Reverse(*score), std::cmp::Reverse(v.at), &v.id));
-        known.into_iter().take(6).map(|(_, v)| v.clone()).collect()
+        let mut extra = 0;
+        known
+            .into_iter()
+            .filter(|(score, _)| {
+                if *score != 0 {
+                    return true;
+                }
+                extra += 1;
+                extra <= 2
+            })
+            .take(6)
+            .map(|(_, v)| v.clone())
+            .collect()
     }
 }
 

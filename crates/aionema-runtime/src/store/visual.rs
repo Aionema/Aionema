@@ -193,6 +193,7 @@ fn invalidate_picture_outputs(
     scope: &Scope,
     event: &str,
 ) -> Result<()> {
+    retire_stickers(tx, state, Some(event))?;
     let mut stale = BTreeSet::new();
     for row in &mut state.subject.trace {
         if matches!(row.stage, Stage::Decision { .. })
@@ -533,34 +534,77 @@ fn check_basis(
     Ok(true)
 }
 
+/// A visual proposal is traceable to a decision on its own picture. Never
+/// retire a legacy caption-only proposal merely because the same bytes occur.
+fn retire_stickers(
+    tx: &Transaction<'_>,
+    state: &mut Snapshot,
+    event: Option<&str>,
+) -> Result<bool> {
+    let visual: BTreeSet<_> = state
+        .trace()
+        .iter()
+        .filter(|row| {
+            event.is_none_or(|id| id == row.event)
+                && row
+                    .picture_evidence
+                    .iter()
+                    .any(|picture| picture.event == row.event)
+        })
+        .map(|row| &row.event)
+        .collect();
+    let items: std::collections::BTreeMap<_, _> = state
+        .subject
+        .library
+        .versions()
+        .filter(|v| {
+            v.kind == crate::LearnedKind::Sticker && v.evidence.iter().any(|id| visual.contains(id))
+        })
+        .map(|v| (v.id.clone(), v.scope.clone()))
+        .collect();
+    if items.is_empty() {
+        return Ok(false);
+    }
+    let mut rooms = std::collections::HashSet::new();
+    for (id, scope) in items {
+        state.subject.library.retire_sticker(&scope, &id);
+        editor::invalidate_catalog_item(tx, state, &scope, &id)?;
+        rooms.insert(scope);
+    }
+    for scope in rooms {
+        governance::purge_unreferenced_media(tx, state, &scope, &serde_json::to_string(&scope)?)?;
+    }
+    Ok(true)
+}
+
 impl Ledger {
     /// A generation is unique to one host grant and its verified task bindings.
     /// Rotation retires all prior claims and observations, including in-flight work.
     pub fn reset_visual(&mut self, generation: Option<&str>, clock: &impl Clock) -> Result<()> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(key) = generation {
-            if key.trim().is_empty() || key.len() > 128 {
-                return Err(Error::Scope.into());
+        self.transact(clock, "catalog_repair", generation.is_none(), |tx, s, _| {
+            if let Some(key) = generation {
+                if key.trim().is_empty() || key.len() > 128 {
+                    return Err(Error::Scope.into());
+                }
+                s.active()?;
+                if current(tx, s, key)? {
+                    return Ok(((), false));
+                }
             }
-            let s = Self::read(&tx)?;
-            s.active()?;
-            s.check_time(clock.now())?;
-            if !current(&tx, &s, key)? {
-                diagnostics::invalidate(&tx)?;
-                tx.execute("DELETE FROM visual_access", [])?;
+            let removed = tx.execute("DELETE FROM visual_access", [])? > 0;
+            let changed = removed && retire_stickers(tx, s, None)?;
+            if removed || generation.is_some() {
+                diagnostics::invalidate(tx)?;
+            }
+            if let Some(key) = generation {
                 tx.execute(
                     "INSERT INTO visual_access(singleton,life,generation,start_revision)
                      VALUES(1,?1,?2,?3)",
                     params![s.birth().life_id.to_string(), key, s.revision],
                 )?;
             }
-        } else if tx.execute("DELETE FROM visual_access", [])? > 0 {
-            diagnostics::invalidate(&tx)?;
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(((), changed))
+        })
     }
 
     pub fn visual_stats(&self, generation: &str, clock: &impl Clock) -> Result<VisualStats> {

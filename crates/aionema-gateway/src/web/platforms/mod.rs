@@ -3,10 +3,14 @@
 mod events;
 pub(super) use events::{Permit, Pin};
 mod onebot;
+mod qq_ui;
+pub(super) use qq_ui::{console_rooms, qq_controls};
 mod reply_target;
 mod telegram;
 use super::*;
-use aionema_runtime::{Interaction, InteractionKind, Reaction, ReplyRef};
+use aionema_runtime::{
+    Interaction, InteractionKind, MediaPresentation, Reaction, ReplyRef, store::chat::PlatformMedia,
+};
 use axum::body::Bytes;
 use reqwest::{
     Url,
@@ -75,11 +79,14 @@ fn bytes(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>,
     Ok(out)
 }
 fn api(req: RequestBuilder) -> Result<Value, HostError> {
+    bounded_api(req, 256 * 1024)
+}
+fn bounded_api(req: RequestBuilder, limit: usize) -> Result<Value, HostError> {
     let r = req.send().map_err(|_| HostError::Platform)?;
     if !r.status().is_success() {
         return Err(HostError::Platform);
     }
-    serde_json::from_slice(&bytes(r, 256 * 1024)?).map_err(|_| HostError::Platform)
+    serde_json::from_slice(&bytes(r, limit)?).map_err(|_| HostError::Platform)
 }
 fn stamp(scope: &Scope, id: &str) -> String {
     format!("{}/{}/{}", scope.platform, room_id(scope), id)
@@ -98,12 +105,19 @@ struct Incoming {
     image: Option<InboundImage>,
 }
 enum InboundImage {
-    Onebot { file: String, url: Option<String> },
-    Telegram { kind: String, file_id: String },
+    Onebot {
+        file: String,
+        url: Option<String>,
+        presentation: Option<MediaPresentation>,
+    },
+    Telegram {
+        kind: String,
+        file_id: String,
+    },
 }
 struct ImageData {
     content: Vec<u8>,
-    handle: Option<(String, String)>,
+    handle: Option<PlatformMedia>,
 }
 struct OutboundImage {
     mime: String,
@@ -156,25 +170,52 @@ fn process(
     if !app.platforms.current(&msg.scope, driver.id()) {
         return Err(StoreError::Stale.into());
     }
-    let ledger = app.ledger()?;
+    let mut ledger = app.ledger()?;
     let state = ledger.snapshot()?;
-    if !state.grants().iter().any(|g| g.scope == msg.scope) {
-        app.platforms.discover(&msg.scope, driver.id());
-        return Ok(turns::Step::Complete(Json(
-            json!({"accepted":false,"reason":"unregistered_scope"}),
-        )));
-    }
     if state.lifecycle() != Lifecycle::Active {
-        return Ok(turns::Step::Complete(Json(
-            json!({"accepted":false,"reason":"inactive"}),
-        )));
-    }
-    let access = state.source_access(&msg.scope)?;
-    if let Some(result) = sources::skip(access, prior) {
-        return Ok(result);
+        return Ok(turns::Step::Complete(sources::ignored("inactive")));
     }
     let id = event_id(&msg.scope, &msg.id)?;
     let notice = msg.interaction.as_ref().is_some_and(Interaction::notice);
+    let known = state.grants().iter().any(|g| g.scope == msg.scope);
+    let inbox = msg.scope.platform == "onebot" && !notice;
+    let access = if known {
+        state.source_access(&msg.scope)?
+    } else if inbox && !matches!(prior, sources::Arrival::Registered(_)) {
+        // Never create a room for an empty/filtered event or for an invalid
+        // source. Authentication and echo suppression precede this step.
+        let face = msg
+            .interaction
+            .as_ref()
+            .is_some_and(|i| policy.permit(i.kind).is_some());
+        if (msg.text.trim().is_empty() && msg.image.is_none() && !face)
+            || msg.text.len() > 16 * 1024
+        {
+            return Ok(turns::Step::Complete(sources::ignored(
+                "unsupported_content",
+            )));
+        }
+        ledger.register_qq_inbox(state.birth().life_id, &msg.scope, &WallClock)?
+    } else {
+        app.platforms.discover(&msg.scope, driver.id());
+        return Ok(turns::Step::Complete(sources::ignored(
+            "unregistered_scope",
+        )));
+    };
+    // Two first messages can both arrive before their FIFO slot opens.
+    // Pin both to the initial receive-only grant. Never borrow a later
+    // activation or a disabled-then-reopened source on an in-flight request.
+    let prior = if inbox && (!known || matches!(prior, sources::Arrival::Unknown)) {
+        sources::Arrival::Registered(Access {
+            mode: Mode::ReceiveOnly,
+            version: 1,
+        })
+    } else {
+        prior
+    };
+    if let Some(result) = sources::skip(access, prior) {
+        return Ok(result);
+    }
     let permit = msg
         .interaction
         .as_ref()
@@ -184,7 +225,7 @@ fn process(
         return Ok(turns::Step::Complete(sources::ignored("event_disabled")));
     }
     let attachment_identity = msg.image.as_ref().map(|m| match m {
-        InboundImage::Onebot { file, url } => (
+        InboundImage::Onebot { file, url, .. } => (
             "onebot",
             if file.is_empty() {
                 url.as_deref().unwrap_or("")

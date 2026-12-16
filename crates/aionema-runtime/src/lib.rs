@@ -5,7 +5,7 @@ mod event;
 pub mod meaning;
 pub mod social;
 pub use aionema_memory::learning::{
-    Basis as LearningBasis, Hint, Kind as LearnedKind, Learned, MediaRef,
+    Basis as LearningBasis, Hint, Kind as LearnedKind, Learned, MediaPresentation, MediaRef,
 };
 #[cfg(feature = "ethos5m")]
 pub mod ethos;
@@ -934,6 +934,9 @@ impl Subject {
             || queued.expected_topic.as_ref()
                 != context.chat.as_ref().and_then(|c| c.topic.as_ref())
             || queued.knowledge.first().is_some_and(|first| {
+                if first.member_anchor.is_some() {
+                    return !self.member_read_current(&context.question, &queued.knowledge, at);
+                }
                 self.consider_knowledge(&context.question, at, first.purpose)
                     .iter()
                     .filter(|s| s.permit.decision.permits())

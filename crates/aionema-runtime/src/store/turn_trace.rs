@@ -92,11 +92,38 @@ fn visible_in(s: &Snapshot, scope: &Scope, row: &Trace, view: &Transcript<'_>) -
             _ => None,
         }
     });
-    row.evidence.iter().all(|id| {
+    // A decision stores the actual prompt sources first and the continuous
+    // personality trajectory afterwards. The latter is a dependency for
+    // erasure and replay, not text supplied by another room.
+    let prefix = row.context_evidence_count.unwrap_or(row.evidence.len());
+    if prefix == 0 || prefix > row.evidence.len() || row.evidence[0] != row.event {
+        return false;
+    }
+    let local = |id: &str| {
         s.event(id).is_some_and(|e| e.scope == *scope)
             && (view.has_source(id)
                 || plugin.is_some_and(|p| plugins::tool_source(&s.subject, scope, id, p)))
-    }) && row.reply_evidence.iter().all(|id| {
+    };
+    if !row.evidence[..prefix].iter().all(|id| local(id))
+        || !row.picture_evidence.iter().all(|p| local(&p.event))
+        || !s.subject.preference_dependencies_current(row)
+    {
+        return false;
+    }
+    if prefix < row.evidence.len() {
+        let Some(event) = s.event(&row.event) else {
+            return false;
+        };
+        let trajectory: std::collections::HashSet<_> =
+            s.subject.personality_sources(event).into_iter().collect();
+        if !row.evidence[prefix..]
+            .iter()
+            .all(|id| trajectory.contains(id) || local(id))
+        {
+            return false;
+        }
+    }
+    row.reply_evidence.iter().all(|id| {
         view.contains(&LineRef {
             event: id.clone(),
             from_subject: true,
@@ -332,7 +359,28 @@ impl Ledger {
             )
             .optional()?;
         let steps = projection::steps(&state, event, &extras, plugin.as_deref());
-        let mut data = report(if allowed { "available" } else { "revoked" }, steps);
+        // The authorized destination may inspect the fact of a cross-chat
+        // read and its metering. Never project the underlying excerpts or
+        // reasoning about a member into that room's operator panel.
+        let personal = state
+            .subject
+            .social
+            .uses
+            .iter()
+            .any(|u| u.target == *scope && u.request == id && u.member_anchor.is_some());
+        let mut data = report(
+            if allowed || personal {
+                "available"
+            } else {
+                "revoked"
+            },
+            steps,
+        );
+        if personal {
+            if let Some(view) = &mut data {
+                view["cross_chat"] = json!(true);
+            }
+        }
         if let Some(view) = data.as_mut().filter(|_| allowed) {
             view["recall"] = recall::report(&tx, &state, scope, id)?;
         }

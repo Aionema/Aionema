@@ -273,6 +273,11 @@
     $("learning-settings-rows").append(row);
   }
 
+  $("learning-settings-rows").after(el("p", t(
+    "表情包可单独学习和推荐。启用图文记忆后可识别画面，在学习目录查看心情和释义。私聊和动图首帧需在图文记忆中授权。",
+    "Control sticker learning and suggestions separately. Enable visual memory to interpret images. Review moods and meanings in Learning. Direct chats and animation previews need visual permission.",
+  ), "small"));
+
   function isCurrent(session) {
     return (
       current === session &&

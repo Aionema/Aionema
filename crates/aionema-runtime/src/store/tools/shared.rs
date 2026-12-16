@@ -58,13 +58,23 @@ pub(crate) fn valid_answer(ctx: &Context, result: &ToolResult) -> bool {
 }
 
 pub(in crate::store) struct Read {
-    purpose: Purpose,
-    observations: Vec<Use>,
-    sources: access::Outbound,
+    pub(super) purpose: Purpose,
+    pub(super) observations: Vec<Use>,
+    pub(super) sources: access::Outbound,
 }
 
 impl Read {
     pub(super) fn current(&self, state: &Snapshot, ctx: &Context, at: i64) -> bool {
+        if self
+            .observations
+            .first()
+            .is_some_and(|p| p.member_anchor.is_some())
+        {
+            return self.sources.current(state)
+                && state
+                    .subject
+                    .member_read_current(&ctx.question, &self.observations, at);
+        }
         self.sources.current(state)
             && state
                 .subject

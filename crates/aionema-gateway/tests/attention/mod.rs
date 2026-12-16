@@ -1,6 +1,7 @@
 //! End-to-end evidence for group admission and an explicitly requested reply.
 //! Every model disposition comes from a script in call order.
 use super::*;
+mod across;
 
 fn get(r: Response) -> Value {
     let code = r.status();
@@ -220,4 +221,59 @@ fn a_partial_batch_starts_one_full_plan_when_its_deadline_passes() {
     assert_eq!(log["sampling"]["size"], 1);
     assert_eq!(log["sampling"]["probability"], 100);
     assert!(log["review"].is_null());
+}
+
+#[test]
+fn a_room_can_fix_or_inherit_each_group_planning_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let first = add(&h, "focused", false);
+    let other = add(&h, "others", false);
+    let direct = add(&h, "private", true);
+    let planner = bind(
+        &h,
+        &first,
+        vec![json!({"choice":"silence"}), json!({"choice":"silence"})],
+    );
+    sample(&h, 1, 1, 100, 100, 0);
+    let save = |room: &str, values: Value| {
+        let path = format!("/api/rooms/{room}/options");
+        let row = get(h.get(&path));
+        h.post(
+            &path,
+            json!({"life":row["life"],"version":row["version"],
+            "source_version":row["source_version"],"options":{"group_planning":values}}),
+        )
+    };
+    let params = json!({"max_probability":0,"min_messages":2,"max_messages":4,
+        "wait_ms":0,"recent_messages":0,"preview_chars":64});
+    assert!(!save(&direct, params.clone()).status().is_success());
+    for wrong in [
+        json!({"min_probability":100,"max_probability":20}),
+        json!({"wait_ms":5001}),
+        json!({"min_messages":0}),
+        json!({"preview_chars":31}),
+    ] {
+        assert!(!save(&first, wrong).status().is_success());
+    }
+    let edited = get(save(&first, params));
+    assert_eq!(edited["effective"]["group_planning"]["min_probability"], 0);
+    assert_eq!(edited["defaults"]["group_planning"]["min_probability"], 100);
+    let ignored = event(&h, &first, "a", "Same text", false);
+    assert_eq!(
+        record(&h, &first, &ignored["event"])["sampling"]["probability"],
+        0
+    );
+    assert_eq!(planner.count(), 0);
+    event(&h, &other, "b", "Same text", false);
+    assert_eq!(planner.count(), 1);
+    sample(&h, 2, 2, 100, 100, 0);
+    let now = get(h.get(&format!("/api/rooms/{first}/options")));
+    assert_eq!(now["effective"]["group_planning"]["min_probability"], 0);
+    assert_eq!(now["defaults"]["group_planning"]["max_messages"], 2);
+    assert_eq!(now["effective"]["group_planning"]["max_messages"], 4);
+    let cleared = get(save(&first, json!({})));
+    assert_eq!(cleared["effective"], cleared["defaults"]);
+    event(&h, &first, "c", "Same text", false);
+    assert_eq!(planner.count(), 2);
 }

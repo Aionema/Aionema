@@ -32,17 +32,15 @@ pub struct Erasure {
     pub external_backups: &'static str,
 }
 
-fn dependencies(subject: &mut Subject, id: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let scopes: Vec<_> = subject.grants().iter().map(|g| g.scope.clone()).collect();
-    let mut roots = BTreeSet::from([id.to_owned()]);
+fn dependencies(
+    subject: &mut Subject,
+    mut roots: BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut tainted = roots.clone();
     loop {
         let before = (roots.len(), tainted.len());
-        for key in roots.clone() {
-            if let Some(scope) = subject.event(&key).map(|e| e.scope.clone()) {
-                roots.extend(subject.memory.erase_lineage(&scope, &key));
-            }
-        }
+        roots.extend(subject.memory.erase_sources(&roots));
+        subject.social.extend_control_roots(&mut roots);
         tainted.extend(roots.iter().cloned());
         for row in subject.trace() {
             if row.stage == Stage::Observed
@@ -86,18 +84,16 @@ fn dependencies(subject: &mut Subject, id: &str) -> (BTreeSet<String>, BTreeSet<
                 | EventKind::Withdraw { question } => roots.contains(question),
                 _ => false,
             };
-            if refers || subject.social.dependent_control(&event.id, &roots) {
+            if refers {
                 roots.insert(event.id.clone());
             }
         }
-        for scope in &scopes {
-            for source in subject.library.erase_derived(scope, &tainted) {
-                if subject
-                    .event(&source)
-                    .is_some_and(|e| matches!(e.kind, EventKind::ResearchRevision { .. }))
-                {
-                    roots.insert(source);
-                }
+        for source in subject.library.erase_sources(&tainted) {
+            if subject
+                .event(&source)
+                .is_some_and(|e| matches!(e.kind, EventKind::ResearchRevision { .. }))
+            {
+                roots.insert(source);
             }
         }
         if before == (roots.len(), tainted.len()) {
@@ -145,13 +141,23 @@ pub(super) fn purge_unreferenced_media(
 }
 
 pub(super) fn purge_checkpoints(tx: &Transaction<'_>, roots: &BTreeSet<String>) -> Result<usize> {
+    purge_snapshots(tx, roots, None)
+}
+
+fn purge_snapshots(
+    tx: &Transaction<'_>,
+    roots: &BTreeSet<String>,
+    deleted: Option<&Scope>,
+) -> Result<usize> {
     let mut query = tx.prepare("SELECT revision,snapshot FROM checkpoints")?;
     let records = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
     let mut affected = Vec::new();
     for row in records {
         let (revision, json) = row?;
         let snapshot = Ledger::decode(&json)?;
-        if roots.iter().any(|id| snapshot.event(id).is_some()) {
+        if roots.iter().any(|id| snapshot.event(id).is_some())
+            || deleted.is_some_and(|scope| snapshot.room_settings(scope).is_some())
+        {
             affected.push(revision);
         }
     }
@@ -200,8 +206,28 @@ pub(super) fn erase_native(
     if s.birth().life_id != expected {
         return Err(Error::Scope.into());
     }
-    let mut r = Erasure {
-        already_erased: false,
+    if erased(tx, scope, id)? {
+        return Ok((empty_report(true), false));
+    }
+    if !archive_root && !s.event(id).is_some_and(|e| e.scope == *scope) {
+        return Err(StoreError::Research("unknown evidence in this scope"));
+    }
+    let raw = archive_root.then(|| id.to_owned()).into_iter().collect();
+    let report = erase_set(
+        tx,
+        s,
+        scope,
+        BTreeSet::from([id.to_owned()]),
+        &raw,
+        at,
+        Erase::Evidence,
+    )?;
+    Ok((report, true))
+}
+
+fn empty_report(already_erased: bool) -> Erasure {
+    Erasure {
+        already_erased,
         removed_observations: 0,
         removed_checkpoints: 0,
         removed_reflections: 0,
@@ -209,20 +235,34 @@ pub(super) fn erase_native(
         removed_media: 0,
         wal_truncated: false,
         external_backups: "unverified",
-    };
-    if erased(tx, scope, id)? {
-        r.already_erased = true;
-        return Ok((r, false));
     }
-    if !archive_root && !s.event(id).is_some_and(|e| e.scope == *scope) {
-        return Err(StoreError::Research("unknown evidence in this scope"));
-    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Erase {
+    Evidence,
+    Clear,
+    Delete,
+}
+
+/// Expand a set of verified roots once. Only archive-only rows may lack
+/// native events. The caller collects those ids from the exact scope.
+pub(super) fn erase_set(
+    tx: &Transaction<'_>,
+    s: &mut Snapshot,
+    scope: &Scope,
+    seeds: BTreeSet<String>,
+    archive_only: &BTreeSet<String>,
+    at: i64,
+    cleanup: Erase,
+) -> Result<Erasure> {
+    let mut r = empty_report(false);
     let sessions_before = tx.query_row(
         "SELECT count(*) FROM research_sessions",
         [],
         attention::unsigned_count,
     )?;
-    let (roots, tainted) = dependencies(&mut s.subject, id);
+    let (roots, tainted) = dependencies(&mut s.subject, seeds);
     s.forget_commitments(&tainted);
     let mut affected_scopes = vec![scope.clone()];
     for event in tainted.iter().filter_map(|id| s.event(id)) {
@@ -230,9 +270,12 @@ pub(super) fn erase_native(
             affected_scopes.push(event.scope.clone());
         }
     }
-    s.subject
-        .extracts
-        .retain(|v| !tainted.iter().any(|id| v.depends_on(id)));
+    s.subject.extracts.retain(|v| {
+        !v.sources
+            .iter()
+            .flat_map(|source| &source.evidence)
+            .any(|id| tainted.contains(id))
+    });
     // A surviving inbound message can lose its derived decision and all
     // semantic labels without regaining permission to be read. In particular,
     // a confidentiality request is a restriction on retained text.
@@ -276,38 +319,58 @@ pub(super) fn erase_native(
                 || (!tainted.contains(&row.event)
                     && !row.evidence.iter().any(|id| tainted.contains(id))))
     });
+    let mut fence = tx.prepare("INSERT OR IGNORE INTO erased_sources VALUES(?1,?2)")?;
+    let mut forget_owner = tx.prepare("DELETE FROM console_source_owners WHERE fingerprint=?1")?;
     for key in &roots {
-        let event_scope = if archive_root && key == id {
+        let event_scope = if archive_only.contains(key) {
             scope
         } else {
             &s.event(key).ok_or(Error::InvalidEvent)?.scope
         };
-        tx.execute(
-            "INSERT OR IGNORE INTO erased_sources VALUES(?1,?2)",
-            params![fingerprint(event_scope, key)?, at],
-        )?;
-        tx.execute(
-            "DELETE FROM console_source_owners WHERE fingerprint=?1",
-            [fingerprint(event_scope, key)?],
-        )?;
-        tx.execute("DELETE FROM platform_ingress WHERE event=?1", [key])?;
-        super::archive::forget(tx, key)?;
+        let hash = fingerprint(event_scope, key)?;
+        fence.execute(params![hash, at])?;
+        forget_owner.execute([hash])?;
         r.removed_observations += usize::from(s.subject.events.remove(key).is_some());
     }
+    let encoded = serde_json::to_string(&roots)?;
+    tx.execute(
+        "DELETE FROM platform_ingress WHERE event IN (SELECT value FROM json_each(?1))",
+        [&encoded],
+    )?;
+    super::archive::forget(tx, &encoded)?;
     for sc in &affected_scopes {
         r.removed_media += purge_unreferenced_media(tx, s, sc, &serde_json::to_string(sc)?)?;
     }
-    for key in &tainted {
-        tx.execute("DELETE FROM deliveries WHERE question=?1", [key])?;
-        tx.execute("DELETE FROM plugin_command_calls WHERE event=?1", [key])?;
-        tx.execute("DELETE FROM operator_turns WHERE event=?1", [key])?;
-        study::invalidate(tx, key)?;
-        r.removed_reflections += tx.execute(
-            "DELETE FROM reflections WHERE EXISTS(SELECT 1 FROM json_each(reflections.basis) WHERE value=?1)",
-            [key],
-        )?;
-    }
-    r.removed_checkpoints = purge_checkpoints(tx, &roots)?;
+    let affected = serde_json::to_string(&tainted)?;
+    tx.execute(
+        "DELETE FROM deliveries WHERE question IN (SELECT value FROM json_each(?1))",
+        [&affected],
+    )?;
+    tx.execute(
+        "DELETE FROM plugin_command_calls WHERE event IN (SELECT value FROM json_each(?1))",
+        [&affected],
+    )?;
+    tx.execute(
+        "DELETE FROM operator_turns WHERE event IN (SELECT value FROM json_each(?1))",
+        [&affected],
+    )?;
+    // Scan each materialized dependency list once even when the scope has
+    // thousands of inputs. Room-scoped jobs can also have an empty basis.
+    let room = (cleanup != Erase::Evidence)
+        .then(|| serde_json::to_string(scope))
+        .transpose()?;
+    tx.execute(
+        "DELETE FROM research_sessions WHERE json_extract(spec,'$.scope')=?2 OR EXISTS
+         (SELECT 1 FROM json_each(research_sessions.basis) WHERE value IN (SELECT value FROM json_each(?1)))",
+        params![affected, room],
+    )?;
+    r.removed_reflections = tx.execute(
+        "DELETE FROM reflections WHERE scope=?2 OR EXISTS
+         (SELECT 1 FROM json_each(reflections.basis) WHERE value IN (SELECT value FROM json_each(?1)))",
+        params![affected, room],
+    )?;
+    r.removed_checkpoints =
+        purge_snapshots(tx, &roots, (cleanup == Erase::Delete).then_some(scope))?;
     let sessions_after = tx.query_row(
         "SELECT count(*) FROM research_sessions",
         [],
@@ -318,7 +381,7 @@ pub(super) fn erase_native(
         a.forget_hot(&tainted);
         a.remeasure(&s.subject, tx)?;
     }
-    Ok((r, true))
+    Ok(r)
 }
 
 impl Ledger {

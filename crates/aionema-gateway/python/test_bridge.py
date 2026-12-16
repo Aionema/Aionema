@@ -386,6 +386,68 @@ class BridgeTests(unittest.TestCase):
         larger = source('await self.ctx.send.image("AAAA"*20000, kwargs["stream_id"])')
         self.call(larger, image={"kind": "image", "data": "AAAA"*20000})
 
+    def test_v2_history_views_are_local_to_a_single_authorized_command(self):
+        code = source("""
+stream = kwargs["chat_id"]
+rows = await self.ctx.call_capability("message.get_recent", chat_id=stream, limit=8)
+identifier = rows[0]["message_id"]
+rows[0]["processed_plain_text"] = "changed"
+result = await self.ctx.message.get_by_id(identifier, stream_id=stream)
+matches = await self.ctx.message.get_by_time_in_chat(stream, "1230", "1240")
+count = await self.ctx.message.count_new(stream, "1229")
+assert matches == [result] and count == 1
+return result["processed_plain_text"]""")
+        permissions = self.call(code, probe=True)["capabilities"]
+        self.assertEqual(permissions, ["message.count_new", "message.get_by_id",
+                                       "message.get_by_time_in_chat", "message.get_recent", "reply"])
+        options = dict(services=dict(recent=True, readable=False, generate=False),
+                       history_call=dict(limit=8, hours=24, include_replies=True))
+        self.assertEqual(self.call(code, **options)["text"], "Two swifts")
+        for bad in [code.replace("stream_id=stream", 'stream_id="other"'),
+                    code.replace("get_by_id(identifier", 'get_by_id("remote"'),
+                    code.replace("count_new(stream", 'count_new("other"'),
+                    code.replace("get_by_time_in_chat(stream", 'get_by_time_in_chat("other"')]:
+            self.call(bad, **options, ok=False)
+        self.call(code.replace("stream_id=stream", "include_binary_data=True"), probe=True, ok=False)
+        self.call(code.replace('"message.get_recent"', '"message.get_by_id"'), probe=True, ok=False)
+        self.call(code.replace('"message.get_recent"', 'kwargs["text"]'), probe=True, ok=False)
+        self.call(code.replace('"message.get_recent"', '"database.query"'), probe=True, ok=False)
+        self.call(code.replace('"message.get_recent"', '"api.call"'), probe=True, ok=False)
+
+    def test_v2_component_signatures_keep_permissions_and_argument_validation(self):
+        code = '''
+from maibot_sdk import Command, Action, Tool, MaiBotPlugin, SendResult
+class Demo(MaiBotPlugin):
+    @Command("test", "Greet", r"^/hello (\\w+)$", ["/hello"])
+    async def greet(self, stream_id, match):
+        await self.ctx.call_capability("send.text", text=match.group(1), stream_id=stream_id)
+
+    @Action("legacy", "Preview", action_parameters={"word":"A word"})
+    def old_tool(self, word):
+        return {"content":word.upper()}
+
+    @Tool("calc", "Increment", "", "",
+          {"type":"object", "properties":{"number":{"type":"integer"}}, "required":["number"]})
+    def add(self, number):
+        return str(number+1)
+
+def create_plugin():
+    return Demo()
+'''
+        report = self.call(code, probe=True)
+        self.assertEqual([entry["kind"] for entry in report["components"]], ["command","tool","tool"])
+        self.assertEqual(self.call(code, text="word")["text"], "word")
+        self.assertEqual(self.call(code, kind="tool", name="legacy", text="word")["text"], "WORD")
+        self.assertEqual(self.call(code, kind="tool", name="calc", text='{"number":3}')["text"], "4")
+        self.call(code, kind="tool", name="calc", text='{"number":"3"}', ok=False)
+        self.call(code, kind="tool", name="calc", text='{"stream_id":"foreign"}', ok=False)
+        self.call(code.replace("stream_id=stream_id", 'stream_id="foreign"'), text="word", ok=False)
+        self.call(code.replace('"Preview", action_parameters', '"Preview", operator_only=True, action_parameters'),
+                  probe=True, ok=False)
+        self.call(code.replace('"send.text"', '"api.call"'), probe=True, ok=False)
+        self.call(code.replace('"Preview", action_parameters', '"Preview", permission="owner", action_parameters'),
+                  probe=True, ok=False)
+
     def test_command_history_can_only_read_the_current_stream(self):
         code = source("""
 rows = await self.ctx.message.get_recent(chat_id, limit=8, filter_mai=True)

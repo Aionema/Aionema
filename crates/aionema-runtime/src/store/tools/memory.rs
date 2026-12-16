@@ -40,6 +40,8 @@ pub struct MemoryQuery {
     pub query: Option<String>,
     pub history: Vec<usize>,
     pub person: Option<PersonSelector>,
+    pub across_chats: bool,
+    pub origin: Option<aionema_life::Audience>,
     pub known_at_ms: Option<i64>,
     pub from_ms: Option<i64>,
     pub until_ms: Option<i64>,
@@ -61,6 +63,9 @@ struct Arguments {
     query: Option<String>,
     history: Option<Vec<usize>>,
     person: Option<PersonSelector>,
+    #[serde(default)]
+    across_chats: bool,
+    origin: Option<aionema_life::Audience>,
     known_at_ms: Option<i64>,
     from_ms: Option<i64>,
     until_ms: Option<i64>,
@@ -158,6 +163,16 @@ impl MemoryQuery {
                 text.trim().is_empty() || text.len() > 1024 || text.chars().any(char::is_control)
             })
             || (operation == Operation::Person && args.person.is_none())
+            || (!args.across_chats && args.origin.is_some())
+            || (args.across_chats
+                && (!matches!(
+                    operation,
+                    Operation::Search | Operation::Person | Operation::Timeline
+                ) || args.person.is_none()
+                    || args.kind.is_some()
+                    || args.ticket.is_some()
+                    || args.history.is_some()
+                    || !ctx.allows_planner_tools()))
             || args
                 .history
                 .as_ref()
@@ -183,6 +198,8 @@ impl MemoryQuery {
             query: args.query,
             history: args.history.unwrap_or_default(),
             person: args.person,
+            across_chats: args.across_chats,
+            origin: args.origin,
             known_at_ms: args.known_at_ms,
             kind: args.kind,
             ticket: args.ticket,

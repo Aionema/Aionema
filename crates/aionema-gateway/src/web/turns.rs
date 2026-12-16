@@ -4,6 +4,7 @@ use super::*;
 mod batch;
 mod queue;
 use aionema_life::LifeId;
+use aionema_runtime::Stage;
 pub(super) use queue::{Inbox, Origin, run};
 use std::{collections::HashSet, sync::Mutex, time::Duration};
 
@@ -27,7 +28,10 @@ impl Drop for Reservation {
 }
 
 pub(super) enum Target {
-    Console(EditorIdentity),
+    Console {
+        who: EditorIdentity,
+        receipt_only: bool,
+    },
     Bridge,
     Platform {
         remote: String,
@@ -68,7 +72,7 @@ async fn finish(app: App, step: Step) -> Result<Json<Value>, HostError> {
         {
             return Err(StoreError::Stale.into());
         }
-        if let Target::Console(who) = &pending.target {
+        if let Target::Console { who, .. } = &pending.target {
             app.settings()?.with_login(who, |_| Ok(()))?;
         }
         // Never re-run planning, even after a policy change or a failed model.
@@ -173,7 +177,7 @@ impl Target {
         waiting: bool,
     ) -> Result<Json<Value>, HostError> {
         match self {
-            Self::Console(_) => {
+            Self::Console { receipt_only, .. } => {
                 let delivery = if action.is_some() {
                     handoff(app, ledger, id, &mut ConsoleSender)?
                 } else {
@@ -192,6 +196,24 @@ impl Target {
                     }
                     _ => None,
                 });
+                if receipt_only {
+                    // A fresh dialogue read controls visibility. A queued send
+                    // never needs to project or retain an entire transcript.
+                    let unavailable = decision.is_none()
+                        && !waiting
+                        && snap.trace().iter().rev().any(|t| {
+                            t.event == id
+                                && matches!(
+                                    t.stage,
+                                    Stage::DecisionUnavailable
+                                        | Stage::ReplyStopped(_)
+                                        | Stage::ToolStopped(_)
+                                )
+                        });
+                    return Ok(Json(
+                        json!({"decision":decision, "waiting":waiting, "unavailable":unavailable, "revision":snap.revision()}),
+                    ));
+                }
                 Ok(Json(
                     json!({"decision":decision, "delivery":delivery, "waiting":waiting,
                                "messages":snap.dialogue(scope)}),

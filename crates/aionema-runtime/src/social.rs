@@ -43,6 +43,10 @@ impl Decision {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Use {
+    /// An actual incoming line in the destination binds a personal read to
+    /// one platform member. This is never sent as a name or search key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) member_anchor: Option<String>,
     pub request: String,
     pub source: String,
     pub version: u64,
@@ -338,6 +342,7 @@ impl Subject {
     ) -> Use {
         let mode = self.knowledge_mode(&e.scope);
         let mut u = Use {
+            member_anchor: None,
             request: q.id.clone(),
             source: e.id.clone(),
             version: k.version,
@@ -593,12 +598,21 @@ impl Social {
         self.relations.erase(ids);
         self.predictions.erase(ids);
     }
-    pub(crate) fn dependent_control(&self, event: &str, roots: &BTreeSet<String>) -> bool {
-        self.controls
-            .iter()
-            .any(|v| v.event == event && v.source.as_ref().is_some_and(|s| roots.contains(s)))
-            || self.superseded.iter().any(|(a, b)| {
-                (event == a && roots.contains(b)) || (event == b && roots.contains(a))
-            })
+    pub(crate) fn extend_control_roots(&self, roots: &mut BTreeSet<String>) {
+        for control in &self.controls {
+            if control
+                .source
+                .as_ref()
+                .is_some_and(|source| roots.contains(source))
+            {
+                roots.insert(control.event.clone());
+            }
+        }
+        for (old, new) in &self.superseded {
+            if roots.contains(old) || roots.contains(new) {
+                roots.insert(old.clone());
+                roots.insert(new.clone());
+            }
+        }
     }
 }

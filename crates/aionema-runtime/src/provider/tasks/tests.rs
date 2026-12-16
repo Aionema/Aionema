@@ -114,6 +114,10 @@ fn static_images_preserve_originals_or_normalize_webp_without_sending_animation_
         .unwrap();
     assert!(crate::store::archive::validate_image(&apng).is_ok());
     assert!(image_part(Provider::Openai, &apng).is_err());
+    let first = first_frame_png(&apng).unwrap();
+    let preview = image::load_from_memory(&first).unwrap().to_rgba8();
+    assert_eq!(preview.get_pixel(0, 0).0, [0, 0, 255, 255]);
+    assert!(image_part(Provider::Openai, &first).is_ok());
 }
 
 #[test]

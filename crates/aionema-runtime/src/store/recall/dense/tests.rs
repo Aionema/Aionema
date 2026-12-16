@@ -352,3 +352,89 @@ fn losing_a_staged_source_cancels_the_batch_and_rejects_a_late_response() {
     let after = status(&db);
     assert_eq!((after.indexed, after.historical, after.used), (0, 0, 2));
 }
+
+#[test]
+fn room_cleanup_removes_indexes_and_rejects_late_vectors_for_only_that_audience() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life.db"));
+    let scope = room(false);
+    let other = room(true);
+    let who = editor::EditorIdentity {
+        operator: "synthetic".into(),
+        login: "daily".into(),
+        expected_branch: None,
+    };
+    change(&mut db, Action::Enable { daily_limit: 10 });
+    planned(&mut db, "group", "A synthetic bluebell", false);
+    let claim = db
+        .claim_dense(&scope, &binding(), Work::Recent, &NOW)
+        .unwrap()
+        .unwrap();
+    db.finish_dense(claim, &binding(), Some(vec![0., 1.]), &NOW)
+        .unwrap();
+    assert_eq!(status(&db).indexed, 1);
+    planned(&mut db, "pending", "Another synthetic bluebell", false);
+    let pending = db
+        .claim_dense(&scope, &binding(), Work::Recent, &NOW)
+        .unwrap()
+        .unwrap();
+    planned(&mut db, "direct", "A synthetic reed", true);
+    for sc in [&scope, &other] {
+        let q = crate::store::recall::Browse {
+            q: "synthetic".into(),
+            ..Default::default()
+        };
+        db.browse_memory(sc, &q, false, &NOW).unwrap();
+    }
+    let count = |db: &Ledger, scope: &Scope, table: &str| {
+        let part = serde_json::to_string(&partition(&db.snapshot().unwrap(), scope)).unwrap();
+        db.connection
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE partition=?1"),
+                [part],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert!(count(&db, &scope, "lm_fts_records") > 0);
+    assert!(count(&db, &other, "lm_fts_records") > 0);
+    let preview = db.preview_room_cleanup(&who, &scope, &NOW).unwrap();
+    db.clean_room(&who, &preview, false, &NOW).unwrap();
+    assert!(!status(&db).enabled);
+    assert!(
+        db.finish_dense(pending, &binding(), Some(vec![1., 0.]), &NOW)
+            .is_err()
+    );
+    for table in [
+        "lm_records",
+        "lm_edges",
+        "lm_fts_records",
+        "lm_index_jobs",
+        "lm_reads",
+        "lm_lifecycle",
+    ] {
+        assert_eq!(count(&db, &scope, table), 0, "leaked records in {table}");
+    }
+    // Erasing an earlier observation changes the remaining trace ordinals.
+    // The operator query drains any reindex jobs for its own partition.
+    let other_view = db
+        .browse_memory(
+            &other,
+            &crate::store::recall::Browse {
+                q: "synthetic".into(),
+                ..Default::default()
+            },
+            false,
+            &NOW,
+        )
+        .unwrap();
+    let rendered = other_view.to_string();
+    assert!(rendered.contains("reed"), "{rendered}");
+    assert!(!rendered.contains("bluebell"));
+    assert!(count(&db, &other, "lm_fts_records") > 0);
+    assert!(count(&db, &other, "lm_records") > 0);
+    assert_eq!(
+        db.snapshot().unwrap().dialogue(&other)[0].text,
+        "A synthetic reed"
+    );
+}

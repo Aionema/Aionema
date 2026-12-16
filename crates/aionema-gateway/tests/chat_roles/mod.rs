@@ -264,7 +264,7 @@ fn the_planner_can_decline_after_a_tool_before_any_writer_is_called() {
 }
 
 #[test]
-fn probes_stay_with_their_login_role_and_generation_without_bypassing_planner_review() {
+fn probes_stay_with_their_login_role_and_generation_after_a_direct_switch() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Host::start(dir.path());
     let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
@@ -274,7 +274,12 @@ fn probes_stay_with_their_login_role_and_generation_without_bypassing_planner_re
     other.install(&h, "other");
     bindings::activate_initial(&h, &room, "plan");
     let switch = ticket(&h, "planner", "other");
-    assert_eq!(h.post(BIND, switch).status(), 409);
+    assert_eq!(
+        read(h.post(BIND, switch))["planner"]["target"]["name"],
+        "other"
+    );
+    let back = assignment(&h, "planner", "plan");
+    read(h.post(BIND, back));
     let original = ticket(&h, "replyer", "other");
     let mut forged = original.clone();
     forged["role"] = json!("planner");
@@ -319,4 +324,190 @@ fn withdrawing_writer_permission_during_planning_prevents_the_second_disclosure(
     let log = read(h.get(&format!("/api/rooms/{room}/participation")));
     assert_eq!(log["today"]["planning"], 1);
     assert_eq!(log["today"]["known_tokens"], 16);
+}
+
+fn assignment(h: &Host, role: &str, name: &str) -> Value {
+    let chat = read(h.get(CHAT));
+    let target = chat["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap();
+    json!({"life":chat["life"],"role":role,"version":chat[role]["version"],
+        "name":name,"generation":target["generation"],"planner_version":chat["planner"]["version"],
+        "tuning_version":chat["tuning_version"]})
+}
+
+#[test]
+fn assignments_need_current_pins_and_no_remote_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let room = h.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let a = Endpoint::scripted("first", vec![], vec![reply("old")]);
+    let b = Endpoint::scripted("second", vec![], vec![reply("new draft")]);
+    a.install(&h, "first");
+    b.install(&h, "second");
+    let assign = assignment(&h, "planner", "first");
+    let mut invalid = assign.clone();
+    invalid["generation"] = json!("unknown");
+    assert_eq!(h.post(BIND, invalid).status(), 409);
+    let mut mixed = assign.clone();
+    mixed["probe_id"] = Value::Null;
+    assert_eq!(h.post(BIND, mixed).status(), 422);
+    read(h.post(BIND, assign));
+    let old_writer = assignment(&h, "replyer", "first");
+    let switch = assignment(&h, "planner", "second");
+    assert_eq!(read(h.post(BIND, switch.clone()))["planner"]["version"], 2);
+    assert_eq!(h.post(BIND, switch).status(), 409);
+    assert_eq!(h.post(BIND, old_writer).status(), 409);
+    assert_eq!(
+        read(h.post(BIND, assignment(&h, "replyer", "first")))["replyer"]["mode"],
+        "explicit"
+    );
+    read(h.post(BIND, assignment(&h, "replyer", "second")));
+    inherit(&h);
+    assert_eq!((a.count(), b.count()), (0, 0));
+    let detail = read(h.get(&format!("/api/rooms/{room}/binding")));
+    assert_eq!(detail["history"][0]["operation"], "assign");
+    assert!(detail["history"][0]["review"].is_null());
+    assert_eq!(
+        h.send(&room, "first", "hello", None)["decision"]["reply"],
+        "new draft"
+    );
+    let target = assignment(&h, "planner", "first");
+    read(h.post(
+        "/api/profiles/active",
+        json!({"room":room,"name":"first","life":target["life"],
+        "version":target["version"],"generation":target["generation"]}),
+    ));
+    assert_eq!(
+        h.send(&room, "second", "hello again", None)["decision"]["reply"],
+        "old"
+    );
+}
+
+fn enqueue(h: &Host, initial: &Value, id: &str, text: &str, attachment: Option<&str>) -> String {
+    let room = &initial["rooms"][0];
+    let path = format!("/api/rooms/{}/submissions", room["id"].as_str().unwrap());
+    let response = h.post(
+        &path,
+        json!({"id":id,"text":text,"attachment":attachment,
+        "expected_life":initial["life"],"expected_operator":initial["operator"]["name"],
+        "expected_source_version":room["version"]}),
+    );
+    assert_eq!(response.status(), 202);
+    let response = read(response);
+    format!("{path}/{}", response["ticket"].as_str().unwrap())
+}
+
+fn complete(h: &Host, ticket: &str) -> Value {
+    let mut result = Value::Null;
+    initiative::until(|| {
+        result = read(h.get(ticket));
+        result["pending"] == false
+    });
+    result
+}
+
+#[test]
+fn queued_turns_continue_without_waiters_and_merge_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Host::start(dir.path());
+    h.fixed_group_planning(1);
+    let initial = h.info();
+    let room = initial["rooms"][0]["id"].as_str().unwrap();
+    let path = format!("/api/rooms/{room}/messages?after=");
+    let model = console_planner(
+        &h,
+        room,
+        vec![reply("One"), json!({"choice":"silence"}), reply("Three")],
+    );
+    model.set_hold(true);
+    let first = enqueue(&h, &initial, "1", "one", None);
+    initiative::until(|| model.count() == 1);
+    let second = enqueue(&h, &initial, "2", "two", Some(PNG));
+    let retry = enqueue(&h, &initial, "2", "two", Some(PNG));
+    let third = enqueue(&h, &initial, "3", "three", None);
+    assert_eq!(read(h.get(&first))["pending"], true);
+    assert_eq!(read(h.get(&third))["pending"], true);
+    assert_eq!(read(h.get(&path))["messages"][0]["text"], "one");
+    let new_cookie = h.login(ADMIN);
+    let prior = std::mem::replace(&mut h.cookie, new_cookie);
+    assert_eq!(h.get(&first).status(), 404);
+    h.cookie = prior;
+    model.set_hold(false);
+    assert_eq!(complete(&h, &third)["unavailable"], false);
+    assert_eq!(complete(&h, &second)["decision"], "silence");
+    assert_eq!(complete(&h, &retry)["decision"], "silence");
+    assert!(!complete(&h, &first).to_string().contains("One"));
+    let dialogue = read(h.get(&path));
+    let lines = dialogue["messages"].as_array().unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["one", "One", "two", "three", "Three"]
+    );
+    assert_eq!(lines[2]["media"]["digest"], png_digest());
+    assert_eq!(model.count(), 3);
+    let conflict = enqueue(&h, &initial, "2", "different", None);
+    assert_eq!(complete(&h, &conflict)["failed"], 409);
+    assert_eq!(model.count(), 3);
+}
+
+#[test]
+fn switching_a_busy_planner_cancels_the_old_draft_and_releases_the_fifo() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    h.fixed_group_planning(1);
+    let initial = h.info();
+    let room = initial["rooms"][0]["id"].as_str().unwrap();
+    let old = Endpoint::scripted("old", vec![], vec![reply("undeliverable")]);
+    let new = Endpoint::scripted("new", vec![], vec![reply("active")]);
+    old.install(&h, "old");
+    new.install(&h, "new");
+    bindings::activate_initial(&h, room, "old");
+    let switch = assignment(&h, "planner", "new");
+    old.set_hold(true);
+    let first = enqueue(&h, &initial, "old", "first", None);
+    initiative::until(|| old.count() == 1);
+    read(h.post(BIND, switch));
+    old.set_hold(false);
+    let _ = complete(&h, &first);
+    let next = enqueue(&h, &initial, "new", "second", None);
+    assert_eq!(complete(&h, &next)["unavailable"], false);
+    let dialogue = read(h.get(&format!("/api/rooms/{room}/messages?after=")));
+    assert!(!dialogue.to_string().contains("undeliverable"));
+    assert_eq!(
+        dialogue["messages"].as_array().unwrap().last().unwrap()["text"],
+        "active"
+    );
+    assert_eq!((old.count(), new.count()), (1, 1));
+}
+
+#[test]
+fn queued_failures_do_not_repeat_model_calls_or_block_followups() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    h.fixed_group_planning(1);
+    let initial = h.info();
+    let room = initial["rooms"][0]["id"].as_str().unwrap();
+    let model = console_planner(
+        &h,
+        room,
+        vec![json!("not valid JSON"), reply("back online")],
+    );
+    let invalid = enqueue(&h, &initial, "invalid", "", Some("invalid base64"));
+    assert_eq!(complete(&h, &invalid)["failed"], 400);
+    let broken = enqueue(&h, &initial, "broken", "hello", None);
+    assert_eq!(complete(&h, &broken)["failed"], 502);
+    let duplicate = enqueue(&h, &initial, "broken", "hello", None);
+    assert_eq!(complete(&h, &duplicate)["unavailable"], true);
+    let next = enqueue(&h, &initial, "live", "continue", None);
+    assert_eq!(complete(&h, &next)["unavailable"], false);
+    let dialogue = read(h.get(&format!("/api/rooms/{room}/messages?after=")));
+    assert_eq!(dialogue["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(model.count(), 2);
 }

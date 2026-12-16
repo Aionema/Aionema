@@ -636,3 +636,35 @@ fn reloading_a_plugin_preserves_data_and_starts_a_new_health_window() {
     assert_eq!(absent["has_history"], true);
     assert_eq!(diagnostics(&host, &absent)["entries"][0]["kind"], "remove");
 }
+
+#[test]
+fn plugin_detail_uses_the_exact_catalog_key_and_current_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let item = &listing(&host)["items"][0];
+    let path = format!("/api/plugins?key={}", item["key"].as_str().unwrap());
+    assert_eq!(
+        host.client
+            .get(format!("{}{path}", host.url))
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    let read = |path: &str| {
+        host.get(path)
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
+    };
+    let view = read(&path);
+    assert_eq!(view["total"], 1);
+    assert_eq!(view["items"][0], *item);
+    assert_eq!(read("/api/plugins?key=unknown")["total"], 0);
+    assert_eq!(read(&format!("{path}&view=installed"))["total"], 0);
+    assert_eq!(host.post(MANAGE, action(item, "install")).status(), 204);
+    let current = read(&path);
+    assert_eq!(current["items"][0]["installed"], true);
+    assert_ne!(current["items"][0]["version_token"], item["version_token"]);
+}

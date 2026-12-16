@@ -900,6 +900,42 @@ mod tests {
     }
 
     #[test]
+    fn room_cleanup_retires_commands_and_scoped_plugin_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = sample_scope();
+        let mut other = first.clone();
+        other.conversation = "independent".into();
+        let mut db = active(&dir.path().join("life"), &[first.clone(), other.clone()]);
+        let who = editor::EditorIdentity {
+            operator: "synthetic".into(),
+            login: "daily".into(),
+            expected_branch: None,
+        };
+        for (scope, id) in [(&first, "first"), (&other, "other")] {
+            let claim = reserve(&mut db, scope, id, "generation", Some(OWNER));
+            db.commit_plugin_command(
+                claim,
+                String::new(),
+                Storage::from([("key".into(), id.into())]),
+                &AT,
+            )
+            .unwrap();
+        }
+        let pending = reserve(&mut db, &first, "pending", "generation", Some(OWNER));
+        let preview = db.preview_room_cleanup(&who, &first, &AT).unwrap();
+        db.clean_room(&who, &preview, false, &AT).unwrap();
+        assert!(db.plugin_storage(&first, PLUGIN, OWNER).unwrap().is_empty());
+        assert_eq!(
+            db.plugin_storage(&other, PLUGIN, OWNER).unwrap()["key"],
+            "other"
+        );
+        assert!(
+            db.commit_plugin_command(pending, "stale".into(), Storage::default(), &AT)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn erasing_original_evidence_retires_only_the_dependent_publisher() {
         let scope = sample_scope();
         let tmp = tempfile::tempdir().unwrap();

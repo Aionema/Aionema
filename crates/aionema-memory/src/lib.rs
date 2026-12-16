@@ -72,6 +72,31 @@ impl Memory {
         });
         removed
     }
+    /// Event ids are unique within a Life. Erase every version of each
+    /// affected assertion in one pass, without touching another scope's key.
+    pub fn erase_sources(&mut self, roots: &std::collections::BTreeSet<String>) -> Vec<String> {
+        let mut keys = std::collections::HashMap::<Scope, std::collections::HashSet<String>>::new();
+        for row in &self.versions {
+            if roots.contains(&row.event) {
+                keys.entry(row.scope.clone())
+                    .or_default()
+                    .insert(row.key.clone());
+            }
+        }
+        let mut removed = Vec::new();
+        self.versions.retain(|fact| {
+            if keys
+                .get(&fact.scope)
+                .is_some_and(|set| set.contains(&fact.key))
+            {
+                removed.push(fact.event.clone());
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
     pub fn current(&self, scope: &Scope, key: &str) -> Option<&Fact> {
         self.versions
             .iter()

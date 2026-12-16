@@ -436,6 +436,9 @@ impl ApiModel {
                 }
                 if !c.tools.is_empty() || c.tool_result.is_some() {
                     let allowed = match c.tool_result.as_ref() {
+                        Some(r) if crate::store::tools::people::is_member_read(r) => {
+                            crate::store::tools::people::valid_answer(context, r)
+                        }
                         Some(r) if crate::store::tools::shared::is_shared(r) => {
                             crate::store::tools::shared::valid_answer(context, r)
                         }
@@ -766,6 +769,18 @@ impl ApiModel {
             commitments.clear();
             if tool.take().is_some() {
                 choice = Choice::Silence;
+            }
+        }
+        // A declared ordinary QQ image needs independent visual recognition.
+        // Untyped legacy uploads can still carry an explicit, grounded hint.
+        if context.question.scope.platform == "onebot" {
+            let valid = matches!(&context.question.kind, EventKind::Message { media: Some(m), .. }
+                if m.presentation == Some(crate::MediaPresentation::Sticker)
+                    || (m.presentation.is_none() && !context.question.text.trim().is_empty())
+                    || context.chat.as_ref().is_some_and(|chat| chat.pictures.iter().any(|picture|
+                        picture.event == context.question.id && picture.digest == m.digest && picture.picture.category == "sticker")));
+            if !valid {
+                learning.retain(|hint| hint.kind != crate::LearnedKind::Sticker);
             }
         }
         let reply_to = crate::ReplyTarget::resolve(context, target)

@@ -32,6 +32,7 @@ pub mod prompts;
 pub mod recall;
 pub mod reflection;
 pub mod reflection_rules;
+pub mod room_cleanup;
 pub mod social;
 pub mod study;
 pub(crate) mod tools;
@@ -610,6 +611,18 @@ impl Ledger {
             // One transaction can revoke both delivery and the timer grant.
             // Keep the normal retirement hooks and count both versions on restore.
             let journal_operation = match room {
+                Some(scope) if operation == room_cleanup::CLEAR => {
+                    snapshot.revoke_room_identity(scope);
+                    room_cleanup::CLEAR
+                }
+                Some(scope) if operation == room_cleanup::DELETE => {
+                    snapshot.revoke_room_identity(scope);
+                    if snapshot.revoke_source_initiative(scope)? {
+                        room_cleanup::REVOKE
+                    } else {
+                        room_cleanup::DELETE
+                    }
+                }
                 Some(scope) if operation == access::OPERATION => {
                     if snapshot.revoke_source_initiative(scope)? {
                         access::REVOKE
@@ -626,29 +639,34 @@ impl Ledger {
                 || prior_boundaries.1 != snapshot.subject.social.superseded;
             // Keep the journal's real operation. Run every affected derivative
             // through the same retirement path as an explicit revocation.
-            let (operation, room) = if changed_boundary {
-                for id in snapshot
-                    .subject
-                    .social
-                    .holds
-                    .keys()
-                    .filter(|id| !prior_boundaries.0.contains_key(*id))
-                    .chain(
-                        snapshot
-                            .subject
-                            .social
-                            .superseded
-                            .keys()
-                            .filter(|id| !prior_boundaries.1.contains_key(*id)),
-                    )
-                {
-                    reflection::invalidate(&tx, id)?;
-                    study::invalidate(&tx, id)?;
-                }
-                ("knowledge_revocation", None)
-            } else {
-                (operation, room)
-            };
+            let (operation, room) =
+                if matches!(operation, room_cleanup::DELETE | room_cleanup::CLEAR) {
+                    // A shared decision can depend on the source in another room.
+                    // Keep the access audit above and revalidate all derivatives.
+                    ("erase_evidence", None)
+                } else if changed_boundary {
+                    for id in snapshot
+                        .subject
+                        .social
+                        .holds
+                        .keys()
+                        .filter(|id| !prior_boundaries.0.contains_key(*id))
+                        .chain(
+                            snapshot
+                                .subject
+                                .social
+                                .superseded
+                                .keys()
+                                .filter(|id| !prior_boundaries.1.contains_key(*id)),
+                        )
+                    {
+                        reflection::invalidate(&tx, id)?;
+                        study::invalidate(&tx, id)?;
+                    }
+                    ("knowledge_revocation", None)
+                } else {
+                    (operation, room)
+                };
             snapshot.reconcile_identity(&tx, operation, room, identity_count, at)?;
             personality_cache::retire(&tx, &snapshot, operation, room)?;
             #[cfg(feature = "ethos5m")]

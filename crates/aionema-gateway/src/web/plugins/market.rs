@@ -1,5 +1,6 @@
 //! One local search over the native package library and the last catalog snapshot.
 use super::{package::*, *};
+pub(super) mod docs;
 pub(super) mod storage;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -13,6 +14,7 @@ const REGISTRY: &str = "registry";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Search {
+    key: Option<String>,
     #[serde(default)]
     q: String,
     source: Option<String>,
@@ -517,7 +519,7 @@ impl Listing {
         let candidate = compat::eligible(&e);
         let contract = profiles::Contract::select(&e.manifest)
             .ok()
-            .filter(|_| e.status == "unverified");
+            .filter(|_| matches!(e.status.as_str(), "unverified" | "refresh"));
         let branch = compat::can_pin(&e);
         let remote = (candidate || branch).then(|| e.clone());
         // The same version or commit may be re-listed with different declarations.
@@ -554,6 +556,8 @@ impl Listing {
                 "固定默认分支的提交后，可检查并安装。".into()
             } else if candidate {
                 "安装时检查依赖和接口。".into()
+            } else if e.status == "refresh" {
+                "同步 MaiBot 目录，获取适用于当前 SDK 的发布版本。".into()
             } else if e.status == "unverified" && dependencies::upstream(&e.manifest).is_err() {
                 "此版本需要其他插件或尚不支持的依赖格式。".into()
             } else {
@@ -645,7 +649,34 @@ impl Listing {
         }
         category(&self.meta)
     }
+    fn partial_support(&self) -> bool {
+        if self.source != MAI
+            || !matches!(self.status.as_str(), "candidate" | "preview" | "inspected")
+        {
+            return false;
+        }
+        let package = self.installed.as_ref().map(Install::package);
+        let contract = package
+            .and_then(|p| p.upstream.as_ref())
+            .map(|p| &p.contract)
+            .or(self.contract.as_ref());
+        contract.is_some_and(profiles::Contract::sdk_only)
+            || self
+                .meta
+                .capabilities
+                .iter()
+                .any(|cap| !compat::bridged(cap))
+            || package.is_some_and(|p| {
+                p.manifest
+                    .components
+                    .iter()
+                    .any(|c| matches!(c.kind.as_str(), "tool" | "event"))
+            })
+    }
     fn matches(&self, q: &Search, query: &str) -> bool {
+        if q.key.as_ref().is_some_and(|key| *key != self.key()) {
+            return false;
+        }
         let filter = |value: &Option<String>, candidate: &str| {
             value
                 .as_deref()
@@ -655,6 +686,12 @@ impl Listing {
             || q.source.as_deref() == Some(self.channel())
             || (self.source == REGISTRY && q.source.as_deref() == Some(NATIVE)))
             && (filter(&q.status, &self.status)
+                || q.status.as_deref() == Some("partial") && self.partial_support()
+                || q.status.as_deref() == Some("available")
+                    && matches!(
+                        self.status.as_str(),
+                        "compatible" | "candidate" | "inspected" | "preview"
+                    )
                 || q.status.as_deref() == Some("development")
                     && self.remote.as_ref().is_some_and(|e| e.development))
             && filter(&q.category, self.category())
@@ -734,7 +771,31 @@ impl Listing {
             .filter(|e| proof.is_none_or(|p| p.matches(e)))
             .and_then(compat::tested);
         if self.source == MAI {
-            row["maibot"] = json!(proof.map(|p| &p.contract).or(self.contract.as_ref()));
+            let contract = proof.map(|p| &p.contract).or(self.contract.as_ref());
+            row["maibot"] = json!(contract);
+            let unsupported: Vec<_> = self
+                .meta
+                .capabilities
+                .iter()
+                .filter(|cap| !compat::bridged(cap))
+                .collect();
+            let sdk_only = contract.is_some_and(profiles::Contract::sdk_only);
+            let limitations = proof.map(|p| p.limitations.as_slice()).unwrap_or_default();
+            let level = match self.status.as_str() {
+                "compatible" => "verified",
+                "refresh" => "refresh",
+                "withdrawn" | "incompatible" => "unavailable",
+                "unverified" if self.remote.is_none() && contract.is_some() => "unavailable",
+                "unverified" => "unverified",
+                _ if self.partial_support() => "partial",
+                "inspected" => "inspected",
+                "candidate" | "preview" => "candidate",
+                _ => "unverified",
+            };
+            row["maibot_compatibility"] = json!({
+                "level":level, "unsupported_capabilities":unsupported,
+                "limitations":limitations, "sdk_only":sdk_only,
+            });
             if self.upgrade() {
                 row["update_maibot"] = json!(self.contract);
             }
@@ -767,6 +828,12 @@ impl Listing {
         };
         let previous = i.and_then(|v| v.previous.as_ref());
         let rollback = previous.filter(|_| self.rollback);
+        let manual_only = self.source == MAI
+            && proof.is_some()
+            && !m.components.is_empty()
+            && m.components
+                .iter()
+                .all(|c| matches!(c.kind.as_str(), "tool" | "event"));
         let fields = json!({"source":source,"channel":self.channel(),"key":self.key(),"repository":proof.map_or(&self.repository, |p| &p.repository),
             "status":self.status,"reason":self.reason,"category":self.category(),
             "development":self.remote.as_ref().is_some_and(|e|e.development),
@@ -775,7 +842,7 @@ impl Listing {
             "installed_version":i.map(|v|&v.package().manifest.version),
             "catalog_version":self.meta.version,"catalog_commit":self.remote.as_ref().map(|e|&e.commit),
             "upstream_commit":proof.map(|p| &p.commit).or_else(||self.remote.as_ref().map(|e|&e.commit)),
-            "simulation_only":tested.is_some_and(|pin| pin.hook.is_none()),
+            "simulation_only":manual_only || tested.is_some_and(|pin| pin.hook.is_none()),
             "extra_files":files,"hook_kind":tested.and_then(|pin|pin.hook).or_else(||m.components.iter().find(|c|hook(&c.kind)).map(|c|c.kind.as_str())),
             "package_sha256":i.map(Install::package).or(self.package.as_ref()).map(|p|sha(&p.code)),"update":self.upgrade(),
             "update_version":self.upgrade().then_some(&self.meta.version),"update_capabilities":self.meta.capabilities,
@@ -827,6 +894,15 @@ impl Market {
                 })?
                 .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
             for mut e in snapshot.items.iter().cloned() {
+                if !snapshot.sdk_profiles
+                    && e.status == "incompatible"
+                    && e.commit.is_empty()
+                    && e.manifest["manifest_version"] == 2
+                    && profiles::Contract::select(&e.manifest).is_ok()
+                {
+                    // Only a new catalog can supply missing pins and withdrawal data.
+                    e.status = "refresh".into();
+                }
                 if e.development {
                     // The shared catalog may never supply an installable branch tip.
                     e.commit.clear();

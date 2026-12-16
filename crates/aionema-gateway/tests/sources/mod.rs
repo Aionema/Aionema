@@ -493,3 +493,91 @@ fn an_unbound_bridge_never_learns_or_retries_an_old_observation_after_binding() 
     );
     assert!(!db.snapshot().unwrap().needs_plan(event));
 }
+
+#[test]
+fn cleanup_is_versioned_scoped_and_deleted_chats_only_return_on_explicit_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let info = host.info();
+    let room = info["rooms"][0]["id"].as_str().unwrap();
+    let other = accepted(host.post(
+        "/api/rooms",
+        room_scope("other", "receive_only", &info["life"]),
+    ));
+    let other = other["id"].as_str().unwrap();
+    let path = format!("/api/rooms/{room}/cleanup");
+    let other_path = format!("/api/rooms/{other}/cleanup");
+    let get = |url: &str| accepted(host.get(url));
+    let before = get(&path);
+    assert_eq!(before["messages"], 0);
+    host.send(room, "old", "Synthetic previous turn", Some(PNG));
+    host.bridge(
+        "/gateway/messages",
+        input(other, "surviving", "Other original", false),
+    );
+    let clear = |v: &Value| json!({"action":"clear","preview":v});
+    assert_eq!(host.post(&path, clear(&before)).status(), 409);
+    let preview = get(&path);
+    assert_eq!(preview["messages"], 1);
+    assert_eq!(preview["media"], 1);
+    assert!(!preview.to_string().contains("Synthetic previous turn"));
+    assert_eq!(host.post(&other_path, clear(&preview)).status(), 409);
+    let mut forged = preview.clone();
+    forged["learned"] = json!(48);
+    assert_eq!(host.post(&path, clear(&forged)).status(), 409);
+    let cleared = accepted(host.post(&path, clear(&preview)));
+    assert_eq!(cleared["deleted"], false);
+    assert_eq!(cleared["erasure"]["removed_media"], 1);
+    assert_eq!(transcript(&host, room), json!([]));
+    assert_eq!(transcript(&host, other)[0]["text"], "Other original");
+    assert_eq!(host.post(&path, clear(&preview)).status(), 409);
+    host.send(room, "new", "Fresh turn", None);
+    let again = get(&path);
+    assert_eq!(again["messages"], 1);
+    let deleted = accepted(host.post(&path, json!({"action":"delete","preview":again})));
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(
+        host.get(&format!("/api/rooms/{room}/messages")).status(),
+        404
+    );
+    assert!(
+        host.info()["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["id"] != room)
+    );
+    let sources = get(SOURCES);
+    assert_eq!(source(&sources, room)["deleted"], true);
+    assert_eq!(source(&sources, room)["mode"], "disabled");
+    let restored = set_mode(&host, &sources, room, "active");
+    assert_eq!(source(&restored, room)["deleted"], false);
+    assert_eq!(transcript(&host, room), json!([]));
+    assert_eq!(transcript(&host, other)[0]["text"], "Other original");
+}
+
+#[test]
+fn the_only_chat_can_be_deleted_without_losing_the_life_or_the_source_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let info = host.info();
+    let id = info["rooms"][0]["id"].as_str().unwrap();
+    let url = format!("/api/rooms/{id}/cleanup");
+    let preview = accepted(host.get(&url));
+    assert_eq!(
+        host.client
+            .get(format!("{}{url}", host.url))
+            .bearer_auth(BRIDGE)
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    accepted(host.post(&url, json!({"action":"delete","preview":preview})));
+    assert_eq!(host.info()["rooms"], json!([]));
+    assert_eq!(host.info()["life"], info["life"]);
+    let sources = accepted(host.get(SOURCES));
+    let fresh = accepted(host.post("/api/rooms", json!({"conversation":"New"})));
+    assert_eq!(host.info()["rooms"][0]["id"], fresh["id"]);
+    assert_eq!(source(&sources, id)["deleted"], true);
+}

@@ -626,6 +626,100 @@ mod enabled {
     }
 
     #[test]
+    fn operator_can_inspect_a_local_model_call_after_a_different_room_changed_the_personality() {
+        use crate::provider::turn_notes::{Detail, Notes, Recorded};
+        struct Metered(Planner, Notes);
+        impl Model for Metered {
+            fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+                unreachable!()
+            }
+            fn personality_basis(&self) -> Option<&PersonalityBasis> {
+                self.0.personality_basis()
+            }
+            fn token_quote(&self, c: &Context) -> std::result::Result<TokenQuote, String> {
+                self.0.token_quote(c)
+            }
+            fn decide_with_metadata(
+                &mut self,
+                ctx: &Context,
+            ) -> std::result::Result<(Choice, Option<ModelCall>), String> {
+                assert!(!ctx.evidence().iter().any(|id| id == "elsewhere"));
+                let result = self.0.decide_with_metadata(ctx)?;
+                self.1.0.push(Recorded {
+                    event: ctx.question.id.clone(),
+                    scope: ctx.question.scope.clone(),
+                    call: result.1.clone().unwrap(),
+                    detail: Detail {
+                        text: Some("Approved local summary".into()),
+                        summary: true,
+                        truncated: false,
+                        withheld: false,
+                        tool: None,
+                    },
+                    cited: vec![],
+                });
+                Ok(result)
+            }
+            fn take_turn_notes(&mut self) -> Option<Notes> {
+                Some(std::mem::take(&mut self.1))
+            }
+        }
+        for scheduled in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("life");
+            let mut db = start(&path, scheduled);
+            configure(&mut db, 0, Some(HASH)).unwrap();
+            db.observe(
+                message(&other(), "elsewhere", "Synthetic other-room experience"),
+                &NOW,
+            )
+            .unwrap();
+            reviewed(&mut db, "elsewhere");
+            observe(&mut db, "local", "Local message");
+            let mut model = Metered(planner(&db, "local"), Notes::default());
+            db.decide_with_binding("local", Some(1), &NOW, &mut model)
+                .unwrap();
+            let snapshot = db.snapshot().unwrap();
+            let row = snapshot
+                .trace()
+                .iter()
+                .find(|r| r.event == "local" && r.metered_review())
+                .unwrap();
+            assert!(
+                row.evidence[row.context_evidence_count.unwrap()..]
+                    .iter()
+                    .any(|id| id == "elsewhere")
+            );
+            drop(db);
+            let mut db = Ledger::open(&path).unwrap();
+            let report = db
+                .turn_trace(&operator(), &room(), "local", None, &NOW)
+                .unwrap()
+                .unwrap();
+            assert_eq!(report["state"], "available");
+            assert_eq!(
+                report["steps"][0]["reasoning"]["text"],
+                "Approved local summary"
+            );
+            assert!(!report.to_string().contains("other-room"));
+            assert!(
+                db.turn_trace(&operator(), &other(), "local", None, &NOW)
+                    .unwrap()
+                    .is_none()
+            );
+            db.erase_evidence(snapshot.birth().life_id, &other(), "elsewhere", &NOW)
+                .unwrap();
+            assert!(
+                !db.turn_trace(&operator(), &room(), "local", None, &NOW)
+                    .unwrap()
+                    .unwrap()
+                    .to_string()
+                    .contains("Approved local summary")
+            );
+        }
+    }
+
+    #[test]
     fn initiative_uses_the_latest_life_prefix_but_never_becomes_an_observation() {
         struct Wait(Planner);
 

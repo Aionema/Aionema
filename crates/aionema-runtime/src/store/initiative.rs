@@ -221,8 +221,14 @@ impl Snapshot {
         self.validate_initiative()?;
         let c = &self.initiative;
         let version: i64 = db.query_row(
-            "SELECT count(*) FROM journal WHERE operation IN (?1,?2,?3) AND revision<=?4",
-            params![SETTINGS, AUTHORIZE, access::REVOKE, self.revision],
+            "SELECT count(*) FROM journal WHERE operation IN (?1,?2,?3,?4) AND revision<=?5",
+            params![
+                SETTINGS,
+                AUTHORIZE,
+                access::REVOKE,
+                room_cleanup::REVOKE,
+                self.revision
+            ],
             |r| r.get(0),
         )?;
         let last: Option<i64> = db.query_row(

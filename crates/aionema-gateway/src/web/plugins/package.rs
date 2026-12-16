@@ -337,6 +337,14 @@ impl Manifest {
                             | "send.emoji"
                     ) && m.components.iter().any(|entry| entry.kind == "command"))
                     || (c == "message.build_readable" && m.allows("message.get_recent"))
+                    || (upstream
+                        && matches!(
+                            c.as_str(),
+                            "message.get_by_id"
+                                | "message.get_by_time_in_chat"
+                                | "message.count_new"
+                        )
+                        && m.allows("message.get_recent"))
                     || (c == "planner_tool"
                         && m.components.iter().any(|entry| entry.parameters.is_some()))
                     || ((hook(c) || subscription(c))

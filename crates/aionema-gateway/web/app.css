@@ -728,6 +728,12 @@ dialog h2 {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+.sticker-thumb {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  border-radius: 6px;
+}
 .preview {
   display: block;
   white-space: nowrap;
@@ -1174,25 +1180,20 @@ dialog::backdrop {
   cursor: pointer;
 }
 #plugins,
-#plugin-dialog,
 #plugins-import-dialog {
   overflow-wrap: anywhere;
 }
 #plugins button,
 #plugins select,
-#plugin-dialog button,
-#plugin-dialog select,
 #plugins-import-dialog button {
   min-height: 44px;
 }
 #plugins button:disabled,
-#plugin-dialog button:disabled,
 #plugins-import-dialog button:disabled {
   cursor: default;
 }
 #plugins .section-head,
-#plugins .rowhead,
-#plugin-dialog .rowhead {
+#plugins .rowhead {
   flex-wrap: wrap;
   justify-content: space-between;
 }
@@ -1263,9 +1264,9 @@ dialog::backdrop {
 #plugins-search,
 #plugins-query select,
 #plugins-file,
-#plugin-dialog input:not([type="checkbox"]),
-#plugin-dialog select,
-#plugin-dialog textarea {
+#plugin-page input:not([type="checkbox"]),
+#plugin-page select,
+#plugin-page textarea {
   width: 100%;
   min-width: 0;
 }
@@ -1278,44 +1279,90 @@ dialog::backdrop {
 }
 #plugins-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(312px, 100%), 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
 }
 .plugin-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 18px;
+  position: relative;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.plugin-card:has(a:hover),
+.plugin-card:focus-within {
+  border-color: var(--action);
+}
+.plugin-heading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.plugin-title {
+  flex: 1;
+  min-width: 0;
 }
 .plugin-card h3 {
-  margin: 12px 0 2px;
-  font-size: 19px;
-  line-height: 1.35;
+  margin: 0;
+  line-height: 1.3;
+  font-size: 17px;
 }
-.plugin-card code {
-  color: var(--muted);
-  font-size: 13px;
+.plugin-details {
+  color: inherit;
+  text-decoration: none;
+}
+.plugin-details::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+}
+.plugin-details:focus-visible {
+  outline: none;
+}
+.plugin-details:focus-visible::after {
+  outline: 3px solid var(--action);
+  outline-offset: 3px;
+}
+.plugin-card button {
+  position: relative;
+}
+.plugin-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  font-size: 20px;
+  font-weight: 680;
+  color: var(--action);
+  background: var(--pale);
+}
+.plugin-mark:is([data-category="media"], [data-category="chat"]) {
+  background: var(--notice);
+  color: var(--notice-ink);
+}
+.plugin-mark:is([data-category="management"], [data-category="integration"]) {
+  color: var(--rail-ink);
+  background: var(--sky);
 }
 .plugin-card p {
-  margin: 6px 0;
+  margin: 0;
 }
-.plugin-summary,
-.plugin-reason {
+.plugin-summary {
   font-size: 14px;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   overflow: hidden;
 }
-.plugin-reason {
-  color: var(--danger);
-  -webkit-line-clamp: 2;
-}
 .plugin-card .rowhead:last-child {
-  padding-top: 16px;
+  min-height: 44px;
   margin-top: auto;
 }
 .plugin-source,
@@ -1365,7 +1412,6 @@ dialog::backdrop {
   gap: 16px;
   font-variant-numeric: tabular-nums;
 }
-#plugin-dialog,
 #plugins-import-dialog {
   width: min(660px, calc(100vw - 24px));
   max-height: 92svh;
@@ -1373,18 +1419,182 @@ dialog::backdrop {
   scroll-padding-top: 84px;
   overscroll-behavior: contain;
 }
-#plugin-dialog .dialog-close button,
 #plugins-import-dialog .dialog-close button {
   min-width: 44px;
 }
-#plugin-name {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+.plugin-backline {
+  margin-block-end: 20px;
+}
+#plugins #plugin-back {
+  flex: 0 0 auto;
+  color: var(--action);
+  padding-inline-start: 0;
 }
 #plugin-context {
-  margin: 12px 0;
+  font-size: 13px;
+}
+.plugin-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(270px, 24vw, 350px);
+  align-items: start;
+  gap: clamp(16px, 2.8vw, 48px);
+}
+.plugin-layout > div {
+  min-width: 0;
+}
+#plugin-name {
+  font-size: clamp(25px, 2.6vw, 36px);
+  line-height: 1.2;
+  letter-spacing: -.025em;
+  margin: 0;
+}
+.plugin-overview .plugin-mark {
+  width: 54px;
+  height: 54px;
+  font-size: 26px;
+  border-radius: 15px;
+}
+.plugin-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 16px 0;
+}
+.plugin-overview p {
+  margin: 8px 0;
+}
+.plugin-controls,
+.plugin-sidebar,
+.plugin-content {
+  font-size: 14px;
+}
+.plugin-controls {
+  background: var(--surface);
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+.plugin-controls > a {
+  display: inline-block;
+  margin-top: 16px;
+}
+.plugin-controls > label {
+  font-weight: 600;
+}
+.plugin-controls #plugin-version {
+  margin-top: 8px;
+  text-overflow: ellipsis;
+}
+.plugin-controls .plugin-actions button {
+  flex: 1 1 100%;
+}
+.plugin-controls .plugin-actions:empty {
+  display: none;
+}
+.plugin-version-notes {
+  margin: 8px 0;
+}
+.plugin-sidebar,
+.plugin-content {
+  margin-top: 24px;
+}
+.plugin-sidebar .plugin-meta,
+.plugin-controls .plugin-meta {
+  grid-template-columns: minmax(65px, 30%) minmax(0, 1fr);
+  font-size: 13px;
+  margin-bottom: 0;
+}
+.plugin-sidebar .plugin-activity {
+  margin-bottom: 18px;
+}
+.plugin-limits {
+  margin-bottom: 20px;
+}
+.plugin-limits > strong {
+  display: inline-block;
+  color: var(--action);
+  margin-top: 6px;
+}
+.plugin-limits ul {
+  padding-inline-start: 18px;
+}
+.plugin-tabs {
+  display: flex;
+  gap: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.plugin-tabs button {
+  padding: 8px 3px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  color: var(--muted);
+}
+.plugin-tabs button[aria-selected="true"] {
+  border-color: var(--action);
+  color: var(--action);
+  font-weight: 650;
+}
+.plugin-doc-panel {
+  margin-top: 16px;
+  line-height: 1.75;
+  font-size: 15px;
+}
+.plugin-markdown pre {
+  padding: 12px;
+  background: var(--well);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.plugin-markdown blockquote {
+  border-inline-start: 3px solid var(--action);
+  color: var(--muted);
+  padding-inline-start: 12px;
+  margin-inline: 0;
+}
+.plugin-markdown :is(ul,ol) {
+  padding-inline-start: 22px;
+}
+.plugin-markdown :is(p,h4) {
+  margin-block: 8px;
+}
+.plugin-markdown code {
+  background: var(--well);
+}
+@media (max-width: 1020px) {
+  .plugin-layout,
+  #plugins-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plugin-layout > div {
+    display: contents;
+  }
+  .plugin-content {
+    order: 2;
+    margin-top: 4px;
+  }
+  .plugin-sidebar {
+    order: 3;
+    margin-top: 4px;
+  }
+}
+@media (max-width: 480px) {
+  .plugin-heading {
+    flex-wrap: wrap;
+  }
+  .plugin-title {
+    flex: 1 1 130px;
+  }
+  .plugin-overview #plugin-name {
+    flex: 1;
+    min-width: 0;
+  }
+  .plugin-card,
+  .plugin-controls {
+    padding: 14px;
+  }
 }
 #plugin-body h3 {
   font-size: 17px;
@@ -1503,7 +1713,7 @@ dialog::backdrop {
   cursor: pointer;
   font-size: 14px;
 }
-#plugin-dialog .plugin-data-options input {
+#plugin-page .plugin-data-options input {
   flex: none;
   margin: 2px 0 0;
   width: 18px;
@@ -1554,7 +1764,7 @@ dialog::backdrop {
   border-top: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
 }
-#plugin-dialog #plugin-history-list .rowhead {
+#plugin-page #plugin-history-list .rowhead {
   gap: 4px 10px;
 }
 #plugin-history-list strong {
@@ -1714,7 +1924,7 @@ dialog::backdrop {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
-#plugin-dialog .plugin-requirements {
+#plugin-page .plugin-requirements {
   list-style: none;
   padding: 0;
   margin: 10px 0;
@@ -1854,7 +2064,7 @@ dialog::backdrop {
   }
   #plugins-tools button,
   #plugins-views button,
-  #plugin-dialog .rowhead button {
+  #plugin-page .rowhead button {
     flex: 1;
     padding-inline: 8px;
     font-size: 14px;
@@ -1873,8 +2083,8 @@ dialog::backdrop {
     grid-template-columns: 72px minmax(0, 1fr);
     gap: 6px;
   }
-  #plugin-dialog .fields input:not([type="checkbox"]),
-  #plugin-dialog .fields textarea,
+  #plugin-page .fields input:not([type="checkbox"]),
+  #plugin-page .fields textarea,
   #plugins-search {
     font-size: 16px;
   }

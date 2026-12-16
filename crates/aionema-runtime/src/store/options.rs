@@ -5,7 +5,7 @@ use aionema_life::{Audience, Scope};
 use participation::{GroupMode, Policy, Quiet};
 
 pub(super) const OPERATION: &str = "room_options";
-use learning::MemoryPreferences;
+use learning::{GroupPlanning, MemoryPreferences};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,6 +16,50 @@ pub enum QuietMode {
     Custom,
 }
 
+/// A single specified endpoint fixes that range. Fully omitted ranges
+/// track the Life, including subsequent changes to its limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlanningOverrides {
+    pub min_messages: Option<u8>,
+    pub max_messages: Option<u8>,
+    pub min_probability: Option<u8>,
+    pub max_probability: Option<u8>,
+    pub wait_ms: Option<u16>,
+    pub recent_messages: Option<u8>,
+    pub preview_chars: Option<u16>,
+}
+
+impl PlanningOverrides {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn apply(self, base: GroupPlanning) -> GroupPlanning {
+        GroupPlanning {
+            min_messages: self
+                .min_messages
+                .or(self.max_messages)
+                .unwrap_or(base.min_messages),
+            max_messages: self
+                .max_messages
+                .or(self.min_messages)
+                .unwrap_or(base.max_messages),
+            min_probability: self
+                .min_probability
+                .or(self.max_probability)
+                .unwrap_or(base.min_probability),
+            max_probability: self
+                .max_probability
+                .or(self.min_probability)
+                .unwrap_or(base.max_probability),
+            wait_ms: self.wait_ms.unwrap_or(base.wait_ms),
+            recent_messages: self.recent_messages.unwrap_or(base.recent_messages),
+            preview_chars: self.preview_chars.unwrap_or(base.preview_chars),
+        }
+    }
+}
+
 /// An unset override tracks the current Life-wide policy.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -24,6 +68,8 @@ pub struct Options {
     pub pinned: bool,
     pub prompt: String,
     pub history_limit: Option<u8>,
+    #[serde(skip_serializing_if = "PlanningOverrides::is_empty")]
+    pub group_planning: PlanningOverrides,
     pub mode: Option<GroupMode>,
     pub interval_seconds: Option<u32>,
     pub burst_wait_ms: Option<u32>,
@@ -47,6 +93,8 @@ impl Options {
             && self
                 .history_limit
                 .is_none_or(|n| n <= MemoryPreferences::MAX_HISTORY)
+            && self.group_planning.apply(GroupPlanning::default()).valid()
+            && (scope.audience == Audience::Group || self.group_planning.is_empty())
             && (self.quiet_mode == QuietMode::Custom) == self.quiet.is_some()
             && (scope.audience == Audience::Group
                 || (!self
@@ -67,6 +115,7 @@ impl Options {
     fn same_behavior(&self, other: &Self) -> bool {
         self.prompt == other.prompt
             && self.history_limit == other.history_limit
+            && self.group_planning == other.group_planning
             && self.mode == other.mode
             && self.interval_seconds == other.interval_seconds
             && self.burst_wait_ms == other.burst_wait_ms
@@ -100,6 +149,7 @@ pub struct Update {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct Effective {
     pub history_limit: usize,
+    pub group_planning: GroupPlanning,
     pub mode: GroupMode,
     pub interval_seconds: u32,
     pub burst_wait_ms: u32,
@@ -108,10 +158,11 @@ pub struct Effective {
 }
 
 impl Effective {
-    fn defaults(policy: Policy, scope: &Scope, preferences: MemoryPreferences) -> Self {
+    fn defaults(policy: Policy, scope: &Scope, settings: learning::LearningSettings) -> Self {
         let group = scope.audience == Audience::Group;
         Self {
-            history_limit: usize::from(preferences.history_limit),
+            history_limit: usize::from(settings.preferences.history_limit),
+            group_planning: settings.group_planning,
             mode: if group {
                 policy.group_mode
             } else {
@@ -133,6 +184,7 @@ impl Effective {
             history_limit: options
                 .history_limit
                 .map_or(self.history_limit, usize::from),
+            group_planning: options.group_planning.apply(self.group_planning),
             mode: options.mode.unwrap_or(self.mode),
             interval_seconds: options.interval_seconds.unwrap_or(self.interval_seconds),
             burst_wait_ms: options.burst_wait_ms.unwrap_or(self.burst_wait_ms),
@@ -189,6 +241,9 @@ impl Subject {
 }
 
 impl Snapshot {
+    pub(super) fn room_settings(&self, scope: &Scope) -> Option<&Entry> {
+        self.subject.room_entry(scope)
+    }
     pub fn room_label(&self, scope: &Scope) -> (&str, bool) {
         self.subject
             .room_entry(scope)
@@ -198,7 +253,7 @@ impl Snapshot {
         let defaults = Effective::defaults(
             self.participation.policy(),
             scope,
-            self.subject.library.settings().preferences,
+            self.subject.library.settings(),
         );
         self.subject
             .room_entry(scope)
@@ -240,7 +295,7 @@ impl Snapshot {
         let defaults = Effective::defaults(
             self.participation.policy(),
             scope,
-            self.subject.library.settings().preferences,
+            self.subject.library.settings(),
         );
         Ok(View {
             life: self.birth().life_id,

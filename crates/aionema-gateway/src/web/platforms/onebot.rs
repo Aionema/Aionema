@@ -1,9 +1,11 @@
 use super::*;
+mod media;
 mod notices;
 use hmac::{Hmac, Mac};
 
 pub(super) struct Onebot {
     id: Uuid,
+    pub(super) groups: qq_ui::GroupNames,
     peer: Option<socket::Peer>,
     snowluma: bool,
     base: Option<Url>,
@@ -34,6 +36,7 @@ impl Onebot {
             .transpose()?;
         Ok(Some(Self {
             id: Uuid::new_v4(),
+            groups: Default::default(),
             peer: None,
             snowluma: false,
             base: Some(base),
@@ -52,6 +55,7 @@ impl Onebot {
     ) -> Self {
         Self {
             id: Uuid::new_v4(),
+            groups: Default::default(),
             peer: Some(peer),
             account,
             snowluma,
@@ -59,7 +63,8 @@ impl Onebot {
             base: None,
             secret: String::new(),
             token: None,
-            media_dir: None,
+            media_dir: var("AIONEMA_ONEBOT_MEDIA_DIR")
+                .and_then(|path| std::fs::canonicalize(path).ok()),
         }
     }
     pub(super) fn close(&self) {
@@ -93,7 +98,12 @@ impl Onebot {
             .verify_slice(&mac)
             .map_err(|_| HostError::Unauthorized)
     }
-    fn call(&self, http: &Client, method: &str, body: Value) -> Result<Value, HostError> {
+    pub(super) fn call(
+        &self,
+        http: &Client,
+        method: &str,
+        body: Value,
+    ) -> Result<Value, HostError> {
         if let Some(peer) = &self.peer {
             return peer.call(method, body);
         }
@@ -106,7 +116,11 @@ impl Onebot {
         if let Some(k) = &self.token {
             req = req.bearer_auth(k);
         }
-        api(req)
+        if method == "get_image" {
+            bounded_api(req, 4 * MAX_MEDIA.div_ceil(3) + 32 * 1024)
+        } else {
+            api(req)
+        }
     }
     pub(super) fn scope(&self, e: &Value, group: bool) -> Result<Scope, HostError> {
         Ok(Scope {
@@ -202,11 +216,8 @@ impl Onebot {
                     addressed = true
                 }
                 Some("reply") => reply = Some((number(&data["id"])?, false)),
-                Some("image") if image.is_none() => {
-                    image = Some(InboundImage::Onebot {
-                        file: data["file"].as_str().unwrap_or("").into(),
-                        url: data["url"].as_str().map(str::to_owned),
-                    })
+                Some(kind @ ("image" | "sticker" | "mface")) if image.is_none() => {
+                    image = Some(media::segment(kind, data))
                 }
                 _ => {}
             }
@@ -214,22 +225,23 @@ impl Onebot {
         if addressed && text.trim().is_empty() && image.is_none() && faces.is_empty() {
             text = format!("@{}", self.account);
         }
-        let display = e["sender"]["card"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                e["sender"]["nickname"]
-                    .as_str()
-                    .filter(|v| !v.trim().is_empty())
-            })
-            .unwrap_or(&speaker)
-            .to_owned();
-        process(
+        let group = e["message_type"] == "group";
+        let scope = self.scope(&e, group)?;
+        if !connections::valid_account(&speaker) || !connections::valid_account(&scope.conversation)
+        {
+            return Err(HostError::Bad("invalid OneBot account or chat"));
+        }
+        let display = group
+            .then(|| qq_ui::name(&e["sender"]["card"]))
+            .flatten()
+            .or_else(|| qq_ui::name(&e["sender"]["nickname"]))
+            .unwrap_or_else(|| speaker.clone());
+        let step = process(
             app,
             self,
             prior,
             Incoming {
-                scope: self.scope(&e, e["message_type"] == "group")?,
+                scope,
                 id: number(&e["message_id"])?,
                 speaker,
                 display,
@@ -247,7 +259,16 @@ impl Onebot {
                 }),
             },
             policy,
-        )
+        )?;
+        if let turns::Step::Receive(incoming) = &step {
+            if group && incoming.input.is_some() {
+                if let Some(name) = qq_ui::name(&e["group_name"]) {
+                    self.groups
+                        .record(&incoming.scope, incoming.access.version, name);
+                }
+            }
+        }
+        Ok(step)
     }
 }
 fn unescape(s: &str) -> String {
@@ -285,99 +306,20 @@ impl Driver for Onebot {
         self.id
     }
     fn image(&self, http: &Client, source: &InboundImage) -> Result<Option<ImageData>, HostError> {
-        let InboundImage::Onebot { file, url } = source else {
+        let InboundImage::Onebot {
+            file,
+            url,
+            presentation,
+        } = source
+        else {
             return Err(HostError::Bad("invalid OneBot media"));
         };
-        let content = if let Some(encoded) = file.strip_prefix("base64://") {
-            decode(Some(encoded.into()))?.unwrap_or_default()
-        } else if let Some(url) = url
-            .as_deref()
-            .and_then(|s| {
-                super::base(s).ok().or_else(|| {
-                    let u = Url::parse(s).ok()?;
-                    (matches!(u.scheme(), "http" | "https")
-                        && u.username().is_empty()
-                        && u.password().is_none())
-                    .then_some(u)
-                })
-            })
-            .filter(|u| self.origins.contains(&u.origin().ascii_serialization()))
-        {
-            let r = http.get(url).send().map_err(|_| HostError::Platform)?;
-            if !r.status().is_success() {
-                return Err(HostError::Platform);
-            }
-            bytes(r, MAX_MEDIA)?
-        } else if let Some(peer) = &self.peer {
-            // The adapter and Aionema may run on different machines. Accept
-            // inline bytes or an explicitly allowed URL, never a remote path.
-            if file.is_empty()
-                || file.len() > 512
-                || file.contains(['/', '\\', ':'])
-                || matches!(file.as_str(), "." | "..")
-            {
-                return Ok(None);
-            }
-            let info = peer.call("get_image", json!({"file":file}))?;
-            if info["status"] != "ok" || info["retcode"] != 0 {
-                return Ok(None);
-            }
-            let data = &info["data"];
-            if let Some(encoded) = data["base64"]
-                .as_str()
-                .or_else(|| data["file"].as_str()?.strip_prefix("base64://"))
-            {
-                decode(Some(encoded.into()))?.unwrap_or_default()
-            } else if let Some(url) = data["url"]
-                .as_str()
-                .and_then(|s| Url::parse(s).ok())
-                .filter(|u| {
-                    matches!(u.scheme(), "http" | "https")
-                        && u.username().is_empty()
-                        && u.password().is_none()
-                        && self.origins.contains(&u.origin().ascii_serialization())
-                })
-            {
-                let r = http.get(url).send().map_err(|_| HostError::Platform)?;
-                if !r.status().is_success() {
-                    return Ok(None);
-                }
-                bytes(r, MAX_MEDIA)?
-            } else {
-                return Ok(None);
-            }
-        } else if let Some(root) = &self.media_dir {
-            if file.is_empty()
-                || file.len() > 256
-                || file.contains(['/', '\\', ':'])
-                || matches!(file.as_str(), "." | "..")
-            {
-                return Ok(None);
-            }
-            let info = self.call(http, "get_image", json!({"file":file}))?;
-            let Some(f) = info["data"]["file"].as_str() else {
-                return Ok(None);
-            };
-            let path = std::fs::canonicalize(root.join(f)).map_err(|_| HostError::Platform)?;
-            if !path.starts_with(root) {
-                return Err(HostError::Forbidden);
-            }
-            let meta = std::fs::metadata(&path)?;
-            if !meta.is_file() || meta.len() > MAX_MEDIA as u64 {
-                return Err(HostError::Bad("unsupported adapter image"));
-            }
-            let mut out = vec![];
-            std::fs::File::open(path)?
-                .take(MAX_MEDIA as u64 + 1)
-                .read_to_end(&mut out)?;
-            out
-        } else {
-            return Ok(None);
-        };
-        Ok(Some(ImageData {
-            content,
-            handle: None,
-        }))
+        Ok(self
+            .image_bytes(http, file, url.as_deref())
+            .map(|content| ImageData {
+                content,
+                handle: presentation.map(PlatformMedia::Onebot),
+            }))
     }
     fn deliver(
         &self,
@@ -395,7 +337,14 @@ impl Driver for Onebot {
             segments.push(json!({"type":"text","data":{"text":a.text}}));
         }
         if let Some(img) = image {
-            segments.push(json!({"type":"image","data":{"file":format!("base64://{}",STANDARD.encode(&img.content))}}));
+            let mut data = json!({"file":format!("base64://{}",STANDARD.encode(&img.content))});
+            if a.media
+                .as_ref()
+                .is_some_and(|m| m.presentation == Some(MediaPresentation::Sticker))
+            {
+                data["sub_type"] = json!(1);
+            }
+            segments.push(json!({"type":"image","data":data}));
         }
         let Ok(dest) = a.scope.conversation.parse::<i64>() else {
             return Receipt::Rejected("invalid conversation".into());

@@ -14,7 +14,7 @@ pub(super) fn window(msg: &turns::Incoming) -> Result<(usize, u16), HostError> {
     if state.group_capacity(&msg.scope)? < 2 {
         return Ok((1, 0));
     }
-    let p = state.learning_settings(&msg.scope)?.settings.group_planning;
+    let p = state.room_policy(&msg.scope).group_planning;
     let target = aionema_runtime::store::group_planning::draw(p.min_messages, p.max_messages);
     let immediate = input.addressed || input.reply_to.as_ref().is_some_and(|v| v.to_subject);
     Ok((usize::from(target), if immediate { 0 } else { p.wait_ms }))

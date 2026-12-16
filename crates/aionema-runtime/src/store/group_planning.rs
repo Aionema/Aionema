@@ -185,11 +185,7 @@ impl Snapshot {
         {
             return Ok(0);
         }
-        let max = self
-            .learning_settings(scope)?
-            .settings
-            .group_planning
-            .max_messages;
+        let max = self.room_policy(scope).group_planning.max_messages;
         Ok(if max > 1 { usize::from(max) } else { 0 })
     }
 
@@ -241,7 +237,7 @@ impl Snapshot {
         {
             return Err(StoreError::Stale);
         }
-        let profile = s.library.settings().group_planning;
+        let profile = self.room_policy(scope).group_planning;
         let count = usize::from(profile.recent_messages).min(s.history_limit(scope));
         let limit = usize::from(profile.preview_chars);
         let mut aliases = Aliases::default();
@@ -572,7 +568,7 @@ impl Ledger {
                 return Err(Error::Scope.into());
             }
             editor::writable(tx, scope, at)?;
-            let settings = state.learning_settings(scope)?.settings.group_planning;
+            let settings = state.room_policy(scope).group_planning;
             if ids.len() > usize::from(settings.max_messages)
                 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
             {

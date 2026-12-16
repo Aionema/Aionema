@@ -43,6 +43,7 @@ pub(super) struct Host {
     environments: dependencies::Manager,
     observers: events::Observers,
     reviews: review::Reviews,
+    docs: market::docs::Cache,
     python: OnceLock<Option<PathBuf>>,
     syncing: Mutex<()>,
     executing: Mutex<()>,
@@ -56,6 +57,7 @@ impl Host {
             environments: dependencies::Manager::new(data),
             observers: Default::default(),
             reviews: Default::default(),
+            docs: Default::default(),
             python: OnceLock::new(),
             syncing: Mutex::new(()),
             executing: Mutex::new(()),
@@ -680,6 +682,7 @@ pub(super) fn suppressed(c: &Connection, db: &mut Ledger, id: &str) -> Result<bo
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/plugins", get(list))
+        .route("/api/plugins/docs", get(market::docs::read))
         .route("/api/plugins/refresh", post(refresh))
         .route("/api/plugins/registry", post(sync_registry))
         .route("/api/plugins/import", post(import))

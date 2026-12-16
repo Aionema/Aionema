@@ -11,6 +11,7 @@ use std::thread;
 
 mod corrections;
 mod rebuild;
+mod stickers;
 
 const POLICY: &str = "/api/visual-memory";
 const REBUILD: &str = "/api/visual-memory/rebuild";
@@ -24,6 +25,7 @@ const UNRELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEEl
 struct Calls {
     contexts: Vec<Value>,
     next_choice: Option<Value>,
+    next_picture: Option<Value>,
     next_vector: Option<[i32; 2]>,
     images: Vec<String>,
     texts: Vec<String>,
@@ -99,8 +101,10 @@ async fn respond(
             } else {
                 "sample"
             };
-            json!({"description":"A timetable","ocr":ocr,"category":"screenshot",
+            calls.next_picture.take().unwrap_or_else(|| {
+                json!({"description":"A timetable","ocr":ocr,"category":"screenshot",
                    "tags":["sign"],"uncertain":["small print"]})
+            })
         }
         "planner" => {
             let request = body.to_string();

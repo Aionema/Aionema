@@ -269,6 +269,15 @@ mod tests {
     }
     #[test]
     fn changing_knowledge_fences_a_queued_action_and_erases_quoted_descendants_across_rooms() {
+        sharing_cascade(false);
+    }
+
+    #[test]
+    fn room_cleanup_erases_shared_answers_and_quotes_but_keeps_independent_questions() {
+        sharing_cascade(true);
+    }
+
+    fn sharing_cascade(room_cleanup: bool) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("life.db");
         let mut db = start(&path);
@@ -367,7 +376,17 @@ mod tests {
         assert!(db.snapshot().unwrap().queued_action("offer").is_none());
         let cp = db.checkpoint().unwrap();
         let eid = cp.birth().life_id;
-        db.erase_evidence(eid, &a, "source", &at).unwrap();
+        if room_cleanup {
+            let who = editor::EditorIdentity {
+                operator: "synthetic".into(),
+                login: "daily".into(),
+                expected_branch: None,
+            };
+            let preview = db.preview_room_cleanup(&who, &a, &at).unwrap();
+            db.clean_room(&who, &preview, true, &at).unwrap();
+        } else {
+            db.erase_evidence(eid, &a, "source", &at).unwrap();
+        }
         drop(db);
         let mut db = Ledger::open(&path).unwrap();
         let s = db.snapshot().unwrap();
@@ -378,6 +397,14 @@ mod tests {
         assert!(s.event("offer").is_some());
         assert!(!serde_json::to_string(&s).unwrap().contains("invented-"));
         assert!(s.social_view(&c).unwrap().uses.is_empty());
+        if room_cleanup {
+            let copy = dir.path().join("restored");
+            Ledger::restore_life_archive(&copy, &db.export_life_archive().unwrap()).unwrap();
+            let restored = Ledger::open(&copy).unwrap().snapshot().unwrap();
+            assert!(restored.room_deleted(&a));
+            assert!(restored.event("approved").is_some());
+            assert!(restored.event("echo").is_none());
+        }
         assert!(db.load_checkpoint(cp.revision()).unwrap().is_none());
         assert!(
             db.observe(

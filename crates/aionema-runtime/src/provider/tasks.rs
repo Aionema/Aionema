@@ -70,8 +70,8 @@ impl TaskProbe {
     }
 }
 
-/// Images are inline bytes. PNG and JPEG pass through. Static WebP is decoded
-/// to PNG. GIF and animated images are excluded, including their first frame.
+/// The v3 protocol accepts static PNG, JPEG and WebP. A host may separately
+/// authorize first-frame extraction and submit its static PNG result.
 pub enum TaskInput<'a> {
     Vision(&'a [u8]),
     TextEmbedding(&'a str),
@@ -370,6 +370,53 @@ impl Profile {
             }
         }
     }
+}
+
+/// Convert just the first frame of an admitted animation to a bounded PNG.
+/// The original digest and file remain the source of display and delivery.
+/// This preprocessing requires a separate host grant from static vision.
+pub fn first_frame_png(bytes: &[u8]) -> Result<Vec<u8>, ProviderError> {
+    use image::{
+        AnimationDecoder, ImageDecoder, ImageFormat,
+        codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
+    };
+    let invalid = || ProviderError::Config("unsupported animation frame");
+    if bytes.len() > crate::store::chat::MAX_MEDIA {
+        return Err(invalid());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    let stream = Cursor::new(bytes);
+    let mut frames = match image::guess_format(bytes).map_err(|_| invalid())? {
+        ImageFormat::Gif => {
+            let mut reader = GifDecoder::new(stream).map_err(|_| invalid())?;
+            reader.set_limits(limits).map_err(|_| invalid())?;
+            reader.into_frames()
+        }
+        ImageFormat::Png => {
+            let mut reader = PngDecoder::new(stream).map_err(|_| invalid())?;
+            reader.set_limits(limits).map_err(|_| invalid())?;
+            reader.apng().map_err(|_| invalid())?.into_frames()
+        }
+        ImageFormat::WebP => {
+            let mut reader = WebPDecoder::new(stream).map_err(|_| invalid())?;
+            reader.set_limits(limits).map_err(|_| invalid())?;
+            reader.into_frames()
+        }
+        _ => return Err(invalid()),
+    };
+    let frame = frames.next().ok_or_else(invalid)?.map_err(|_| invalid())?;
+    let mut data = vec![0; crate::store::chat::MAX_MEDIA];
+    let mut output = Cursor::new(data.as_mut_slice());
+    frame
+        .into_buffer()
+        .write_to(&mut output, ImageFormat::Png)
+        .map_err(|_| invalid())?;
+    let size = output.position() as usize;
+    data.truncate(size);
+    Ok(data)
 }
 
 /// Check a media blob already admitted by the native image decoder, without

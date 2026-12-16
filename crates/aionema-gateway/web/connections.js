@@ -348,8 +348,8 @@ window.platformConnections = (() => {
       field(d, advanced, "media", t("允许读取媒体的来源地址", "Allowed media origins"),
         (config.media_origins || []).join("\n"), {
           lines: 3, placeholder: "https://media.example.org",
-          hint: t("最多 16 个来源，每行一个。只填协议、主机和可选端口。",
-            "Up to 16 origins, one per line. Include the protocol, host and optional port."),
+          hint: t("默认通过 OneBot 和 QQ 图片地址读取，单张上限 2 MiB。额外可信来源每行一个，最多 16 个，只填协议、主机和可选端口。",
+            "OneBot and QQ image servers work by default, up to 2 MiB per image. Add up to 16 trusted origins, one per line, with protocol, host and optional port."),
         });
       group.append(advanced);
     }
@@ -442,7 +442,10 @@ window.platformConnections = (() => {
     if (item.account && editable) banner.append(control(t("手动添加", "Add manually"), "add-room",
       () => addRoom(s, d, item.account), "quiet"));
     d.rooms.replaceChildren(banner);
-    d.rooms.append(el("p", t(
+    d.rooms.append(el("p", item.platform === "onebot" ? t(
+      "首次收到消息后，群聊和私聊会自动出现在侧栏，默认仅接收。在对应会话中启用回复与学习，或在“来源与用量”调整权限。",
+      "Groups and direct chats appear in the sidebar with their first message. They start in receive-only mode. Enable replies and learning in the chat or adjust permissions in Sources & usage.",
+    ) : t(
       "未登记的会话不会写入记忆。添加时选择接收模式，之后可在“来源与用量”调整。",
       "Unregistered chats stay out of memory. Choose a receiving mode when adding a chat. Adjust it later in Sources & usage.",
     ), "small"));
