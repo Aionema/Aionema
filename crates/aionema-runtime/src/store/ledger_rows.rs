@@ -15,6 +15,9 @@ mod tests;
 
 pub(super) const LEGACY: i64 = 25;
 pub(super) const SPLIT: i64 = 26;
+// Fail closed even for an older process which opened the database before
+// identity enrollment. Its Snapshot decoder cannot retain the new journal.
+const IDENTITY: i64 = 33;
 
 // An already-open older writer must reject a compact header instead of
 // mistaking it for a valid actor with no retained history.
@@ -286,7 +289,11 @@ impl Rows {
         };
         self.sync(&mut writer, &before, &after)?;
         let header = serde_json::to_string(&Stored {
-            layout: SPLIT,
+            layout: if snapshot.identity.empty() {
+                SPLIT
+            } else {
+                IDENTITY
+            },
             snapshot: &snapshot,
         })?;
         let mut hash = Sha256::new();

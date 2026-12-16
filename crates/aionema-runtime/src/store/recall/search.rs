@@ -46,6 +46,7 @@ pub(super) fn recipient(db: &Connection, s: &Snapshot, scope: &Scope) -> Result<
         s.subject.learning_version(),
         s.subject.room_generation(scope),
         s.subject.personality_version(scope),
+        s.identity.serial(),
         rerank::fingerprint(db, s.birth().life_id),
     ))
 }

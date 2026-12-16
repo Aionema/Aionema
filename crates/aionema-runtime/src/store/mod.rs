@@ -12,6 +12,7 @@ pub mod continuity;
 mod delivery;
 pub mod editor;
 pub mod governance;
+pub mod identity;
 pub mod initiative;
 pub mod learning;
 mod ledger_rows;
@@ -47,7 +48,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -115,6 +116,8 @@ pub struct Snapshot {
     participation: participation::Control,
     #[serde(default, skip_serializing_if = "initiative::Control::empty")]
     initiative: initiative::Control,
+    #[serde(default, skip_serializing_if = "identity::Journal::empty")]
+    identity: identity::Journal,
 }
 
 impl Snapshot {
@@ -302,6 +305,7 @@ impl Ledger {
             attention: None,
             participation: participation::Control::default(),
             initiative: initiative::Control::default(),
+            identity: identity::Journal::default(),
         };
         ledger_rows::install(&tx, &snapshot, at)?;
         let operation = if let Some(registration) = registration {
@@ -481,6 +485,7 @@ impl Ledger {
         // Keep private room labels and instructions out of study snapshots.
         let mut snapshot = snapshot;
         snapshot.subject.room_options.clear();
+        snapshot.identity.isolate();
         tx.execute(
             "INSERT OR IGNORE INTO checkpoints VALUES(?1,?2)",
             params![snapshot.revision, serde_json::to_string(&snapshot)?],
@@ -568,6 +573,7 @@ impl Ledger {
         // Retain the time of a rejected request so an observed expiry cannot
         // revive after a clock rollback, even across a process restart.
         let previous = ledger_rows::History::capture(&snapshot.subject);
+        let identity_count = snapshot.identity.active();
         tx.execute_batch("SAVEPOINT state_change")?;
         let (result, changed) = match change(&tx, &mut snapshot, at) {
             Ok(outcome) => outcome,
@@ -594,6 +600,7 @@ impl Ledger {
             if snapshot.subject.continuation.is_some() {
                 personality::continuation::prune(&mut snapshot.subject);
             }
+            snapshot.reconcile_identity(&tx, operation, room, identity_count, at)?;
             personality_cache::retire(&tx, &snapshot, operation, room)?;
             personality_study::retire(&tx, &snapshot, operation, room)?;
             plugins::retire(&tx, &mut snapshot, operation, room)?;
@@ -861,7 +868,12 @@ impl Ledger {
         let mut turn = match base.subject.prepare_turn(id, started, model, |ctx| {
             if external {
                 self.prepare_recall(&base, ctx, started, visual.as_ref());
-                if !self.recall_current(ctx, clock.now()) {
+                if !self.recall_current(ctx, clock.now())
+                    || (basis.is_some()
+                        && self.head_revision().map_err(|_| Error::Scope)? != revision
+                        && self.snapshot().map_err(|_| Error::Scope)?.identity.serial()
+                            != base.identity.serial())
+                {
                     return Err(Error::Scope);
                 }
             }

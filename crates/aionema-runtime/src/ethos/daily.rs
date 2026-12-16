@@ -1,6 +1,7 @@
 //! Reconstruct one authorized personality trajectory from the native observation ledger.
 //! The caller owns consent and the exact scope. This module has no planner, action or sender.
 
+pub(crate) mod identity;
 pub mod intervention;
 pub mod ranking;
 
@@ -24,7 +25,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Readout {
     pub affect: [f32; 8],
-    /// Change since the preceding observation, or since the initial state for the first one.
+    /// Change since the preceding daily frame, or since the initial state for the first one.
     pub change: [f32; 8],
     pub observations: usize,
     pub state_sha256: String,
@@ -198,13 +199,23 @@ fn current_signal(
         };
         (snapshot.state, snapshot.change, snapshot.recalled)
     };
-    Ok(Some(Readout {
-        affect: affect(model, &model.readout(&state)?)?,
+    summarize(model, &state, events.len(), change, recalled).map(Some)
+}
+
+fn summarize(
+    model: &Ethos5M,
+    state: &State,
+    observations: usize,
+    change: [f32; 8],
+    recalled: usize,
+) -> Result<Readout> {
+    Ok(Readout {
+        affect: affect(model, &model.readout(state)?)?,
         change,
-        observations: events.len(),
-        state_sha256: state_hash(&state),
+        observations,
+        state_sha256: state_hash(state),
         recalled,
-    }))
+    })
 }
 
 fn signal(
@@ -230,6 +241,16 @@ pub(crate) fn frozen_ranking(
     observe: bool,
 ) -> Option<super::memory_ranking::Frozen> {
     let checked = checked_snapshot(model, binding, scope, events, bytes)?;
+    freeze(model, scope, events, checked, observe)
+}
+
+fn freeze(
+    model: &Ethos5M,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    checked: Snapshot,
+    observe: bool,
+) -> Option<super::memory_ranking::Frozen> {
     let z = model.readout(&checked.state).ok()?;
     let readings = aionema_life::memory_rank::Signals {
         affect: affect(model, &z).ok()?,
@@ -326,12 +347,16 @@ struct Snapshot {
 
 impl Snapshot {
     fn encode(&self, count: usize, prefix: &[u8]) -> Vec<u8> {
+        self.encode_as(MAGIC, count, prefix)
+    }
+
+    fn encode_as(&self, magic: &[u8; 8], count: usize, prefix: &[u8]) -> Vec<u8> {
         let rows = self.history.rows();
         if rows.len() > MAX_ROWS {
             return Vec::new();
         }
         let mut bytes = Vec::with_capacity(BASE + rows.len() * ROW_BYTES);
-        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(magic);
         bytes.extend_from_slice(prefix);
         bytes.extend_from_slice(&(count as u64).to_le_bytes());
         let s = &self.state;
@@ -360,12 +385,30 @@ impl Snapshot {
         events: &[PersonalityEvent],
         prefix: &[u8],
     ) -> Option<Self> {
+        Self::decode_prefix(bytes, model, events, &[], prefix)
+    }
+
+    // The host resolves the exact prefix first. No flag in the untrusted
+    // payload can grant permission to restore a nonzero identity.
+    fn decode_prefix(
+        bytes: &[u8],
+        model: &Ethos5M,
+        events: &[PersonalityEvent],
+        reflections: &[identity::Reflection],
+        prefix: &[u8],
+    ) -> Option<Self> {
+        let magic = if reflections.is_empty() {
+            MAGIC
+        } else {
+            identity::MAGIC
+        };
+        let frames = events.len() + reflections.len();
         if !(BASE..=MAX_BYTES).contains(&bytes.len())
             || (bytes.len() - BASE) % ROW_BYTES != 0
             || (bytes.len() - BASE) / ROW_BYTES > events.len()
-            || !bytes.starts_with(MAGIC)
+            || !bytes.starts_with(magic)
             || &bytes[MAGIC.len()..HEADER - 8] != prefix
-            || bytes[HEADER - 8..HEADER] != (events.len() as u64).to_le_bytes()
+            || bytes[HEADER - 8..HEADER] != (frames as u64).to_le_bytes()
         {
             return None;
         }
@@ -375,7 +418,13 @@ impl Snapshot {
         }
         let (body, recalled) = body.split_at(body.len() - RECALL_BYTES);
         let recalled = usize::try_from(u64::from_le_bytes(recalled.try_into().ok()?)).ok()?;
-        if recalled > events.len().saturating_sub(1).min(4) {
+        let last_is_reflection = reflections
+            .last()
+            .is_some_and(|r| events.last().is_some_and(|e| e.id == r.anchor));
+        let eligible = events
+            .len()
+            .saturating_sub(usize::from(!last_is_reflection));
+        if recalled > eligible.min(4) {
             return None;
         }
         let (body, delta) = body.split_at(body.len() - CHANGE_BYTES);
@@ -402,12 +451,19 @@ impl Snapshot {
             payload = tail;
         }
         model.validate_state(&state).ok()?;
-        if state.i.iter().any(|&v| v != 0.)
+        // Starting from zero, a convex identity update can increase the
+        // absolute coordinate by at most its cap, plus FP32 rounding.
+        let identity_bound: f64 = reflections
+            .iter()
+            .map(|r| f64::from(r.cap) + f64::from(f32::EPSILON))
+            .sum();
+        if state.i.iter().any(|v| f64::from(v.abs()) > identity_bound)
             || state
                 .f
                 .iter()
                 .chain(&state.a)
                 .chain(&state.p)
+                .chain(&state.i)
                 .any(|v| v.abs() > 1.00001)
         {
             return None;
@@ -466,25 +522,69 @@ fn run(
     prior: Option<Snapshot>,
     encode: impl FnMut(&str) -> Result<Vec<f32>>,
 ) -> Result<(Readout, Snapshot)> {
+    let (out, snapshot, _) = run_frames(
+        model,
+        projection,
+        scope,
+        events.len(),
+        events.iter().map(Source::Observation),
+        prior.map(|s| (events.len().saturating_sub(1), s)),
+        encode,
+    )?;
+    Ok((out, snapshot))
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Observation(&'a PersonalityEvent),
+    Reflection(&'a identity::Reflection),
+}
+
+impl<'a> Source<'a> {
+    fn fields(self) -> (&'a str, &'a str, i64, &'a Scope) {
+        match self {
+            Self::Observation(e) => (&e.id, &e.text, e.at, &e.scope),
+            Self::Reflection(r) => (&r.id, &r.text, r.at, &r.scope),
+        }
+    }
+}
+
+fn run_frames<'a>(
+    model: &Ethos5M,
+    projection: &MemoryProjection,
+    scope: &Scope,
+    observations: usize,
+    frames: impl ExactSizeIterator<Item = Source<'a>>,
+    prior: Option<(usize, Snapshot)>,
+    encode: impl FnMut(&str) -> Result<Vec<f32>>,
+) -> Result<(Readout, Snapshot, Vec<identity::Receipt>)> {
+    let count = frames.len();
+    let mut receipts = Vec::new();
     let (mut state, history) = match prior {
-        Some(snapshot) => (snapshot.state, Some(snapshot.history)),
+        Some((offset, snapshot)) => (snapshot.state, Some((offset, snapshot.history))),
         None => (State::initial(), None),
     };
     let mut z = model.readout(&state)?;
     let mut previous = [0.; 8];
-    let (recalled, history) = walk(
+    let (recalled, history) = walk_frames(
         scope,
-        events,
+        frames,
         model.config(),
         projection,
         history,
         encode,
-        |frame| {
-            if frame.sequence == events.len() as u64 {
+        |frame, source| {
+            if frame.sequence == count as u64 {
                 previous = affect(model, &z)?;
             }
-            let next =
-                model.transition(&state, &frame.x, frame.dt_seconds, Step::Active, frame.caps)?;
+            let step = match source {
+                Source::Observation(_) => Step::Active,
+                Source::Reflection(r) => super::frame_features(frame, &r.scope)?,
+            };
+            let next = model.transition(&state, &frame.x, frame.dt_seconds, step, frame.caps)?;
+            if let Source::Reflection(r) = source {
+                receipts.push(identity::Receipt::new(r, frame, &state, &next.state)?);
+            }
             state = next.state;
             z = next.z;
             Ok(())
@@ -499,7 +599,7 @@ fn run(
     let out = Readout {
         affect,
         change,
-        observations: events.len(),
+        observations,
         state_sha256: state_hash(&state),
         recalled,
     };
@@ -511,6 +611,7 @@ fn run(
             change,
             recalled,
         },
+        receipts,
     ))
 }
 
@@ -519,20 +620,39 @@ fn walk<'a>(
     events: impl IntoIterator<Item = &'a PersonalityEvent>,
     config: &InferenceConfig,
     projection: &MemoryProjection,
-    prior: Option<History>,
-    mut encode: impl FnMut(&str) -> Result<Vec<f32>>,
+    prior: Option<(usize, History)>,
+    encode: impl FnMut(&str) -> Result<Vec<f32>>,
     mut advance: impl FnMut(&EventInput) -> Result<()>,
 ) -> Result<(usize, History)> {
+    walk_frames(
+        scope,
+        events.into_iter().map(Source::Observation),
+        config,
+        projection,
+        prior,
+        encode,
+        |frame, _| advance(frame),
+    )
+}
+
+fn walk_frames<'a>(
+    scope: &Scope,
+    frames: impl Iterator<Item = Source<'a>>,
+    config: &InferenceConfig,
+    projection: &MemoryProjection,
+    prior: Option<(usize, History)>,
+    mut encode: impl FnMut(&str) -> Result<Vec<f32>>,
+    mut advance: impl FnMut(&EventInput, Source<'a>) -> Result<()>,
+) -> Result<(usize, History)> {
     require(scope.is_complete(), "incomplete personality scope")?;
-    let mut events = events.into_iter().enumerate().peekable();
-    let mut at = events
+    let mut frames = frames.peekable();
+    let mut at = frames
         .peek()
         .ok_or(Error::Invalid("missing personality observations"))?
-        .1
-        .at;
+        .fields()
+        .2;
     let mut seen = HashSet::new();
-    let resumed = prior.is_some();
-    let mut history = prior.unwrap_or_default();
+    let (offset, mut history) = prior.unwrap_or_default();
     // One recurrent state advances in host observation order. The retrieval
     // context, including its centering mean, only sees this event's room.
     let mut scoped = HashMap::<&Scope, History>::new();
@@ -545,62 +665,89 @@ fn walk<'a>(
     // vector, while each distinct observation still contributes its own transition.
     let mut vectors = HashMap::<&str, Arc<[f32]>>::new();
     let mut recalled = 0;
-    while let Some((index, event)) = events.next() {
+    let mut observation = 0u64;
+    for (index, source) in frames.enumerate() {
+        let (id, body, now, scope) = source.fields();
         require(
-            !event.id.trim().is_empty() && seen.insert(&event.id),
+            !id.trim().is_empty() && seen.insert(id),
             "invalid or repeated personality event",
         )?;
         require(
-            event.text.len() <= text::MAX_TEXT_BYTES,
+            body.len() <= text::MAX_TEXT_BYTES,
             "personality event text exceeds 16 KiB",
         )?;
-        require(event.at >= at, "personality clock moved backwards")?;
-        let sequence = index as u64 + 1;
-        let scope = &event.scope;
+        require(now >= at, "personality clock moved backwards")?;
         require(scope.is_complete(), "incomplete event scope")?;
         let local = scoped.entry(scope).or_default();
-        if resumed && events.peek().is_some() {
-            if let Some((seq, vector)) = cached.next_if(|(seq, _)| *seq == sequence) {
-                local.commit(seq, vector);
+        let dt_seconds = (now.abs_diff(at) as f64 / 1000.) as f32;
+        at = now;
+        let sequence = index as u64 + 1;
+        // The recurrent clock counts every frame. History keys remain ordinary
+        // observation ordinals so a summary can never become a recall source.
+        let remember = matches!(source, Source::Observation(_));
+        observation += u64::from(remember);
+        if index < offset {
+            if remember {
+                if let Some((seq, vector)) = cached.next_if(|(seq, _)| *seq == observation) {
+                    local.commit(seq, vector);
+                }
             }
-            at = event.at;
             continue;
         }
+        let (kind, metadata) = match source {
+            Source::Observation(e) => (
+                TextKind::Observation,
+                EventMetadata {
+                    reply_to_self: Some(f32::from(e.reply_to_self)),
+                    group_chat: Some(f32::from(scope.audience == Audience::Group)),
+                    private_chat: Some(f32::from(scope.audience == Audience::Direct)),
+                    ..Default::default()
+                },
+            ),
+            Source::Reflection(_) => (
+                TextKind::SelfTick,
+                EventMetadata {
+                    self_initiated: Some(1.),
+                    ..Default::default()
+                },
+            ),
+        };
         let mut frame = TextEvent {
-            // External identifiers are opaque deduplication keys, not input
-            // features. Their spelling must not poison later replay frames.
-            id: format!("observation-{sequence}"),
-            sequence,
-            kind: TextKind::Observation,
-            dt_seconds: (event.at.abs_diff(at) as f64 / 1000.) as f32,
-            metadata: EventMetadata {
-                reply_to_self: Some(f32::from(event.reply_to_self)),
-                group_chat: Some(f32::from(scope.audience == Audience::Group)),
-                private_chat: Some(f32::from(scope.audience == Audience::Direct)),
-                ..Default::default()
+            // External identifiers are opaque deduplication keys, not input features.
+            id: if remember {
+                format!("observation-{sequence}")
+            } else {
+                format!("reflection-{sequence}")
             },
-            // Text is encoded directly from the borrowed ledger observation below.
+            sequence,
+            kind,
+            dt_seconds,
+            metadata,
             text: String::new(),
-            remember: true,
+            remember,
         }
         .frame(scope, config)?;
-        let raw = event.text.trim();
+        if let Source::Reflection(r) = source {
+            frame.mode = super::Mode::SelfReflection;
+            frame.evidence = Some(r.evidence_sha256.clone());
+            frame.caps[1] = r.cap;
+        }
+        let raw = body.trim();
         let unit = match vectors.entry(raw) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(text::semantic(raw, &mut encode)?.into()),
         };
         let trace = local.fill(&mut frame, scope, unit, projection)?;
-        advance(&frame)?;
-        if frame.x[408] == 1. {
-            local.commit(sequence, Arc::clone(unit));
-            history.commit(sequence, Arc::clone(unit));
+        advance(&frame, source)?;
+        if remember && frame.x[408] == 1. {
+            local.commit(observation, Arc::clone(unit));
+            history.commit(observation, Arc::clone(unit));
         }
         recalled = if trace.memory_valid {
             trace.selected.len()
         } else {
             0
         };
-        at = event.at;
     }
     Ok((recalled, history))
 }
@@ -622,7 +769,7 @@ mod tests {
         walk(scope, events, config, projection, None, encode, advance).map(|(count, _)| count)
     }
 
-    fn room() -> Scope {
+    pub(super) fn room() -> Scope {
         Scope {
             platform: "replay".into(),
             account: "local".into(),
@@ -632,7 +779,7 @@ mod tests {
         }
     }
 
-    fn event(index: usize, text: &str) -> PersonalityEvent {
+    pub(super) fn event(index: usize, text: &str) -> PersonalityEvent {
         PersonalityEvent {
             scope: room(),
             id: format!("observation-{index}"),
@@ -642,7 +789,7 @@ mod tests {
         }
     }
 
-    fn encode(text: &str) -> Result<Vec<f32>> {
+    pub(super) fn encode(text: &str) -> Result<Vec<f32>> {
         let mut v = vec![0.; 384];
         v[usize::from(text == "basil")] = 2.;
         Ok(v)
@@ -650,7 +797,11 @@ mod tests {
 
     // The first projected memory coordinate is the only external feature driving
     // this fixture. Nonzero recurrent biases also make any state reset observable.
-    fn synthetic_model() -> Ethos5M {
+    pub(super) fn synthetic_model() -> Ethos5M {
+        model_with_identity_bias(1.)
+    }
+
+    pub(super) fn model_with_identity_bias(bias: f32) -> Ethos5M {
         let tensors = PARAMETERS
             .iter()
             .map(|spec| {
@@ -659,7 +810,8 @@ mod tests {
                     "enc.0.weight" => values[448] = 1.,
                     "enc.1.weight" => values.fill(1.),
                     "fast.weight_ih" => values[2 * 384 * spec.shape[1]] = 0.05,
-                    "fast.bias_ih" | "affect.bias_ih" | "slow.bias_ih" | "identity.bias_ih" => {
+                    "identity.bias_ih" => values[2 * spec.shape[0] / 3] = bias,
+                    "fast.bias_ih" | "affect.bias_ih" | "slow.bias_ih" => {
                         values[2 * spec.shape[0] / 3] = 1.;
                     }
                     "key.bias" | "value.bias" | "readout.0.weight" | "affect_head.weight" => {

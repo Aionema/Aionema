@@ -14,7 +14,7 @@ pub(super) const OPERATION: &str = "personality_settings";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Control {
     version: i64,
-    binding_sha256: Option<String>,
+    pub(super) binding_sha256: Option<String>,
     operator: String,
     updated_at: i64,
 }
@@ -586,6 +586,12 @@ impl Ledger {
                 state.cancel_room_decisions(&grant.scope, at);
             }
             state.invalidate_initiatives(None);
+            state.identity.replace_personality(
+                state.revision + 1,
+                consent
+                    .continuation
+                    .is_some_and(|choice| choice.mode == ContinuationMode::Resume),
+            );
             state.subject.personality = Some(Control {
                 version,
                 binding_sha256: binding.map(str::to_owned),

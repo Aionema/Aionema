@@ -117,8 +117,10 @@ impl Ledger {
         let Some(last) = events.last() else {
             return Ok(false);
         };
-        let (_, payload) = crate::ethos::daily::advance(bundle, scope, &events, None)
-            .map_err(|_| Error::Model("人格状态重放失败，原观察仍保留。".into()))?;
+        let frames = state.identity_frames(&events)?;
+        let payload = crate::ethos::daily::identity::advance(bundle, scope, &events, &frames, None)
+            .map_err(|_| Error::Model("人格状态重放失败，原观察仍保留。".into()))?
+            .checkpoint;
         if payload.is_empty() {
             return Ok(false);
         }
@@ -198,9 +200,13 @@ impl Ledger {
             if events.last().is_none_or(|e| e.id != id) {
                 return Ok(view);
             }
-            if let Some((affect, change)) =
-                crate::ethos::daily::cached_signal(bundle, scope, &events, &bytes)
-            {
+            if let Some((affect, change)) = crate::ethos::daily::identity::cached_signal(
+                bundle,
+                scope,
+                &events,
+                &state.identity_frames(&events)?,
+                &bytes,
+            ) {
                 view.readout = Some(ObservationReadout {
                     observations: events.len(),
                     at: events.last().ok_or(StoreError::Stale)?.at,
@@ -232,14 +238,21 @@ impl Ledger {
             return Err(StoreError::Stale);
         }
         let events = state.personality_events(scope, id)?;
+        let frames = state.identity_frames(&events)?;
         let life = settings.life.to_string();
         let current = if state
             .event(id)
             .is_some_and(|event| matches!(event.kind, crate::EventKind::Initiative { .. }))
         {
             let cache = load_checkpoint(&self.connection, &settings, &events)?;
-            crate::ethos::daily::current_readout(bundle, scope, &events, cache.as_deref())
-                .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?
+            crate::ethos::daily::identity::current_readout(
+                bundle,
+                scope,
+                &events,
+                &frames,
+                cache.as_deref(),
+            )
+            .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?
         } else {
             None
         };
@@ -248,10 +261,15 @@ impl Ledger {
         } else {
             let (_, prefix) = events.split_last().ok_or(StoreError::Stale)?;
             let old = load_checkpoint(&self.connection, &settings, prefix)?;
-            let (signal, bytes) =
-                crate::ethos::daily::advance(bundle, scope, &events, old.as_deref())
-                    .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?;
-            (signal, Some(bytes))
+            let advanced = crate::ethos::daily::identity::advance(
+                bundle,
+                scope,
+                &events,
+                &frames,
+                old.as_deref(),
+            )
+            .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?;
+            (advanced.readout, Some(advanced.checkpoint))
         };
         // Never keep a derivative of a one-turn confidential observation.
         // Another connection can revoke permission while the encoder works.
@@ -292,7 +310,7 @@ impl Ledger {
 }
 
 #[cfg(feature = "ethos5m")]
-fn load_checkpoint(
+pub(super) fn load_checkpoint(
     connection: &Connection,
     settings: &personality::PersonalitySettings,
     events: &[personality::PersonalityEvent],
@@ -318,7 +336,7 @@ fn load_checkpoint(
 }
 
 #[cfg(feature = "ethos5m")]
-fn save_checkpoint(
+pub(super) fn save_checkpoint(
     tx: &Transaction<'_>,
     settings: &personality::PersonalitySettings,
     last: &str,
@@ -385,11 +403,12 @@ impl Ledger {
         let Some(bytes) = load_checkpoint(&tx, &settings, &events)? else {
             return Ok(None);
         };
-        let Some(frozen) = crate::ethos::daily::frozen_ranking(
+        let Some(frozen) = crate::ethos::daily::identity::frozen_ranking(
             bundle.core.model(),
             &basis.binding_sha256,
             scope,
             &events,
+            &state.identity_frames(&events)?,
             &bytes,
             observe.is_some(),
         ) else {

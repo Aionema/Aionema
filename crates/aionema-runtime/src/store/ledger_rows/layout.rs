@@ -10,6 +10,8 @@ use std::io::Write;
 struct Header<'a> {
     #[serde(borrow)]
     subject: Fields<'a>,
+    #[serde(default, borrow)]
+    identity: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -35,11 +37,17 @@ impl Rows {
     /// readers of the in-memory actor need to materialize the expanded state.
     pub(super) fn expand(&self, header: &str, mut out: impl Write) -> Result<()> {
         let stored: Stored<&RawValue> = serde_json::from_str(header)?;
-        if stored.layout != SPLIT {
+        let header = stored.snapshot.get();
+        let parsed = serde_json::from_str::<Header<'_>>(header)?;
+        let required = if parsed.identity.is_some() {
+            IDENTITY
+        } else {
+            SPLIT
+        };
+        if stored.layout != required {
             return Err(StoreError::Format);
         }
-        let header = stored.snapshot.get();
-        let fields = serde_json::from_str::<Header<'_>>(header)?.subject;
+        let fields = parsed.subject;
         let mut start = 0;
         for (field, kind) in [
             (fields.memory.versions, "fact"),

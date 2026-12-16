@@ -121,6 +121,32 @@ fn transition_preserves_padding_decays_idle_and_projects_active_plasticity() {
 }
 
 #[test]
+fn closed_identity_gate_is_bitwise_inert_at_a_nonzero_start() {
+    let mut state = State::initial();
+    state.i[..4].copy_from_slice(&[-0., 0.25, -0.75, f32::from_bits(1)]);
+    let bits = |s: &State| s.i.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let mut x = [0.; 512];
+    // A self tick alone cannot open an Active gate.
+    x[387] = 1.;
+    for step in [
+        Step::Active,
+        Step::SelfReflection {
+            evidence: "synthetic-root",
+        },
+    ] {
+        let out = model()
+            .transition(&state, &x, 21_600., step, [0.03, 0., 1.])
+            .unwrap();
+        assert_eq!(bits(&out.state), bits(&state));
+    }
+    assert!(
+        model()
+            .transition(&state, &x, 0., Step::Active, [0., 0.0005, 0.])
+            .is_err()
+    );
+}
+
+#[test]
 fn rank_uses_mask_only_for_scores_and_raw_projection_for_outcomes() {
     let mut first = Candidate {
         features: vec![0.; 416],

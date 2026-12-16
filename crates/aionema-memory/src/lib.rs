@@ -1,6 +1,7 @@
 //! Scoped, versioned statements with their original evidence.
 
 pub mod archive;
+pub mod identity;
 pub mod knowledge;
 pub mod learning;
 pub mod long_term;

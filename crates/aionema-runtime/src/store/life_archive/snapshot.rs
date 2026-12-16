@@ -84,6 +84,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
     s.verify_access(db, head)?;
     s.verify_participation(db, head)?;
     s.verify_initiative(db, head)?;
+    s.verify_portable_identity(db)?;
     let (at, retired): (i64, bool) = db.query_row(
         "SELECT j.at,EXISTS(SELECT 1 FROM journal WHERE operation='terminate' AND revision<=?1)
         FROM journal j JOIN native_history h ON j.revision=h.revision WHERE j.revision=?1",

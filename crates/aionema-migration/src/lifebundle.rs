@@ -54,7 +54,17 @@ impl Manifest {
         let rooms = self.archive.counts.get("personality_rooms").copied();
         if self.format != FORMAT
             || self.profile != PROFILE
-            || !matches!((self.version, rooms), (1, None) | (2, Some(1..)))
+            || !matches!(
+                (
+                    self.version,
+                    rooms,
+                    self.archive.counts.get("identity_updates").copied()
+                ),
+                (1, None, None)
+                    | (2, Some(1..), None)
+                    | (3, None, Some(0))
+                    | (3, Some(1..), Some(_))
+            )
         {
             return Err(bad(
                 "unsupported native life archive format, version or profile",
@@ -130,7 +140,7 @@ pub fn encode(ledger: &Path) -> Result<(Manifest, Vec<u8>)> {
     encode_archive(Ledger::open_read_only(ledger)?.export_life_archive()?)
 }
 
-/// Include the eligible personality replay index, falling back to v1 when no room qualifies.
+/// Include the eligible personality replay index. Any identity ledger requires v3.
 pub fn encode_with_personality(ledger: &Path) -> Result<(Manifest, Vec<u8>)> {
     encode_archive(Ledger::open_read_only(ledger)?.export_life_archive_with_personality()?)
 }

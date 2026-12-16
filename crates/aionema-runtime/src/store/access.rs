@@ -38,17 +38,21 @@ pub(super) struct Entry {
     disabled: bool,
 }
 
-/// Only the destination and actual shared context participate. The recurrent
-/// personality stream does not transfer message text between rooms.
-pub(super) struct Outbound(Vec<(Scope, i64)>);
+/// Text permissions include only the target and actual shared sources.
+/// A changed recurrent trajectory also invalidates a claimed response.
+pub(super) struct Outbound {
+    versions: Vec<(Scope, i64)>,
+    identity_epoch: i64,
+}
 
 impl Outbound {
     pub(super) fn current(&self, state: &Snapshot) -> bool {
-        self.0.iter().all(|(scope, version)| {
-            state
-                .source_access(scope)
-                .is_ok_and(|a| a.mode == Mode::Active && a.version == *version)
-        })
+        self.identity_epoch == state.identity.serial()
+            && self.versions.iter().all(|(scope, version)| {
+                state
+                    .source_access(scope)
+                    .is_ok_and(|a| a.mode == Mode::Active && a.version == *version)
+            })
     }
 }
 
@@ -73,7 +77,10 @@ impl Snapshot {
             }
             versions.push((source.clone(), grant.version));
         }
-        Ok(Outbound(versions))
+        Ok(Outbound {
+            versions,
+            identity_epoch: self.identity.serial(),
+        })
     }
 
     pub fn source_access(&self, scope: &Scope) -> Result<Access> {

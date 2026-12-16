@@ -313,8 +313,12 @@ impl Ethos5M {
         s.a = self.affect.forward(&join(&[&e, &s.f]), &s.a)?;
         let slow = self.slow.forward(&join(&[&e, &s.f, &s.a, &read]), &s.p)?;
         blend(&mut s.p, &slow, gates[0]);
-        let identity = self.identity.forward(&join(&[&s.p, &s.f, &s.a]), &s.i)?;
-        blend(&mut s.i, &identity, gates[1]);
+        // A closed identity gate must preserve every bit, including signed
+        // zero. Even adding a zero-valued delta can change its sign.
+        if gates[1] != 0. {
+            let identity = self.identity.forward(&join(&[&s.p, &s.f, &s.a]), &s.i)?;
+            blend(&mut s.i, &identity, gates[1]);
+        }
         let value = normalize(
             self.value.forward(&s.f)?,
             self.config.plasticity.normalize_eps,

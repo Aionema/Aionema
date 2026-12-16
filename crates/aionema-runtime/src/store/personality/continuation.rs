@@ -69,6 +69,25 @@ pub(in crate::store) fn eligible(subject: &Subject) -> Index<'_> {
 }
 
 impl Pending {
+    pub(in crate::store) fn inputs<'a>(
+        &'a self,
+        subject: &'a Subject,
+    ) -> (Vec<(&'a Event, i64)>, Option<&'a str>) {
+        let index = eligible(subject);
+        if !self.valid(subject, &index) {
+            return (Vec::new(), None);
+        }
+        let rows = self
+            .events
+            .iter()
+            .map(|id| {
+                let (_, at, e) = index[id.as_str()];
+                (e, at)
+            })
+            .collect();
+        (rows, Some(&self.binding_sha256))
+    }
+
     // The digest binds the reviewed inputs, not merely their count or event IDs.
     // The archive checksum is an integrity check, never proof of live permission.
     fn digest(&self, subject: &Subject, index: &Index<'_>) -> Option<String> {

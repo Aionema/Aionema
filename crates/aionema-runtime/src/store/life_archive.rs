@@ -13,6 +13,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const VERSION: u16 = 1;
 const WITH_PERSONALITY: u16 = 2;
+const WITH_IDENTITY: u16 = 3;
+
+fn archive_version(state: &Snapshot) -> u16 {
+    if !state.identity.empty() {
+        WITH_IDENTITY
+    } else if state.subject.continuation.is_some() {
+        WITH_PERSONALITY
+    } else {
+        VERSION
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,7 +205,7 @@ impl ValidatedArchive {
 }
 
 impl NativeArchive {
-    /// Version 2 adds a dormant replay index to the head snapshot only.
+    /// v2 adds a dormant replay index. v3 preserves the identity journal and its debits.
     pub fn version(&self) -> u16 {
         self.version
     }
@@ -225,11 +236,7 @@ impl NativeArchive {
 
     /// Verify the payload against a clean native schema before exposing manifest metadata.
     pub fn info(&self) -> Result<ArchiveInfo> {
-        let expected = if self.snapshot.subject.continuation.is_none() {
-            VERSION
-        } else {
-            WITH_PERSONALITY
-        };
+        let expected = archive_version(&self.snapshot);
         require(
             self.version == expected
                 && self.wall_floor >= self.snapshot.committed_at
@@ -258,7 +265,10 @@ impl NativeArchive {
             .map(|(k, v)| (k.clone(), v.len()))
             .collect();
         counts.insert("events".into(), self.snapshot.subject.events.len());
-        if self.version == WITH_PERSONALITY {
+        if self.version == WITH_IDENTITY {
+            counts.insert("identity_updates".into(), self.snapshot.identity.active());
+        }
+        if self.snapshot.subject.continuation.is_some() {
             counts.insert(
                 "personality_rooms".into(),
                 self.snapshot.pending_personality_rooms(),
@@ -394,6 +404,7 @@ impl Ledger {
             state.subject.continuation = None;
         }
         portable(&mut state, &grants);
+        state.portable_identity()?;
         visual::retire(&tx, &state, "erase_evidence", None)?;
         reflections::prune(&tx, &mut state)?;
         let references = validation::media_references(&state)?;
@@ -431,6 +442,7 @@ impl Ledger {
             }
             older.subject.continuation = None;
             portable(&mut older, &grants);
+            older.portable_identity()?;
             reflections::prune(&tx, &mut older)?;
             tx.execute(
                 "UPDATE checkpoints SET snapshot=?1 WHERE revision=?2",
@@ -439,11 +451,7 @@ impl Ledger {
         }
         validation::verify(&tx, &state)?;
         Ok(NativeArchive {
-            version: if state.subject.continuation.is_none() {
-                VERSION
-            } else {
-                WITH_PERSONALITY
-            },
+            version: archive_version(&state),
             wall_floor,
             snapshot: state,
             records: tables::capture(&tx)?,
