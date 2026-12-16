@@ -1,30 +1,17 @@
 {
   "providers": {
-    "openai": {
+    "reference": {
       "provider": "openai",
-      "model": "gpt-4.1-mini",
-      "api_key_env": "OPENAI_API_KEY"
+      "model": "<Your Reference Model ID>",
+      "api_key_env": "AIONEMA_REFERENCE_KEY",
+      "max_output_tokens": 256
     },
-    "deepseek": {
-      "provider": "deepseek",
-      "model": "deepseek-flash",
-      "api_key_env": "DEEPSEEK_API_KEY"
-    },
-    "qwen": {
-      "provider": "qwen",
-      "model": "qwen-plus",
-      "base_url": "https://YOUR-WORKSPACE-ID.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
-      "api_key_env": "DASHSCOPE_API_KEY"
-    },
-    "gemini": {
-      "provider": "gemini",
-      "model": "gemini-4-hydrogen",
-      "api_key_env": "GEMINI_API_KEY"
-    },
-    "local": {
+    "candidate": {
       "provider": "openai_compatible",
-      "model": "your-loaded-model",
-      "base_url": "http://127.0.0.1:11434/v1"
+      "model": "<Your Candidate Model ID>",
+      "base_url": "<Your API Base URL>",
+      "api_key_env": "AIONEMA_CANDIDATE_KEY",
+      "max_output_tokens": 256
     }
   }
 }

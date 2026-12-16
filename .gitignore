@@ -36,14 +36,10 @@
 !/docs/
 !/docs/README.md
 !/docs/guides/
-!/docs/guides/chat.en.md
-!/docs/guides/chat.zh-CN.md
 !/docs/guides/research.en.md
 !/docs/guides/research.zh-CN.md
 !/crates/aionema-research/tests/
 !/crates/aionema-research/tests/provider_cli.rs
-!/docs/guides/providers.en.md
-!/docs/guides/providers.zh-CN.md
 !/docs/guides/providers.example.json
 !/crates/aionema-gateway/web/
 !/crates/aionema-gateway/web/index.html
@@ -101,8 +97,6 @@
 !/crates/aionema-gateway/tests/plugins/fixtures/
 !/crates/aionema-gateway/tests/plugins/fixtures/examples.json
 !/crates/aionema-gateway/tests/plugins/fixtures/build_wheels.py
-!/docs/guides/plugins.en.md
-!/docs/guides/plugins.zh-CN.md
 !/crates/aionema-gateway/tests/
 !/crates/aionema-gateway/tests/console.rs
 !/crates/aionema-gateway/tests/sources/
@@ -129,8 +123,6 @@
 !/crates/aionema-gateway/tests/plugins/images.rs
 !/crates/aionema-gateway/tests/plugins/dependencies.rs
 !/assets/screens/plugins.png
-!/docs/guides/adapter.en.md
-!/docs/guides/adapter.zh-CN.md
 !/assets/screens/
 !/assets/screens/console.png
 !/assets/screens/research.png
@@ -146,17 +138,11 @@
 !/.github/workflows/
 !/.github/workflows/preview.yml
 !/.github/workflows/plugin-catalog.yml
-!/docs/guides/deploy.en.md
-!/docs/guides/deploy.zh-CN.md
-!/docs/guides/deploy-prompt.en.md
-!/docs/guides/deploy-prompt.zh-CN.md
 !/crates/aionema-gateway/tests/maintenance/
 !/crates/aionema-gateway/tests/maintenance/mod.rs
 !/crates/aionema-gateway/tests/platforms/
 !/crates/aionema-gateway/tests/platforms/mod.rs
 !/crates/aionema-gateway/tests/platforms/connections.rs
-!/docs/guides/platforms.en.md
-!/docs/guides/platforms.zh-CN.md
 !/docs/guides/recall-policy.wat
 !/docs/guides/recall-policy.wasm
 !/crates/aionema-research/tests/society_cli.rs
@@ -172,8 +158,6 @@
 !/crates/aionema-migration/tests/fixtures/with-image.amembundle
 
 !/assets/screens/import-review.png
-!/docs/guides/import.en.md
-!/docs/guides/import.zh-CN.md
 
 !/crates/aionema-migration/tests/instance_backup.rs
 !/crates/aionema-migration/tests/fixtures/instance-v149.zip
@@ -189,8 +173,6 @@
 !/assets/screens/room-learning.png
 !/crates/aionema-migration/tests/continuity_cli.rs
 !/assets/screens/continuity.png
-!/docs/guides/ethos.zh-CN.md
-!/docs/guides/ethos.en.md
 !/crates/aionema-gateway/tests/ethos/
 !/crates/aionema-gateway/tests/ethos/mod.rs
 !/assets/screens/ethos-probe.png
