@@ -202,16 +202,23 @@ Beta RC 的「学习 → 独立实验 → 检索检查」只读分支建立时�
 
 [只读检索实现](../../crates/aionema-runtime/src/store/recall/inspect.rs) · [检查器接口](../../crates/aionema-gateway/src/web/research/inspection.rs)
 
-### 验证独立记忆排序器
+<a id="memory-ranker4m"></a>
 
-冻结的 Ethos5M 与 E5 提供原有特征。独立记忆排序器使用另行训练的权重。取得特征清单、工作站交付的 ZIP 和独立记录的整包 SHA-256 后，可用上面的 `BUNDLE` 和 `E5` 路径检查交付物。
+### 用 MemoryRanker4M 选择记忆
+
+在「模型 → 人格与记忆」选择「4M · 只读观察」或「4M · 应用」。第一次保存时，管理台显示下载量和校验值。确认后，程序从 [Hugging Face](https://huggingface.co/Kohaku2580/Aionema-MemoryRanker4M) 获取固定版本的安装包，核对清单、114 个张量、冻结模型指纹和参考向量。缺少 E5 和 Ethos5M 文件时会一并安装。结构化人格可保持原样，反思和身份更新仍须另行启用。
+
+在对话的「回忆过程」中查看候选数、选中条目、停止和回退原因。观察模式仅在管理台显示预估结果。应用模式先保留确定事实、承诺和必要反证，再从剩余的获准候选中选择。零召回时外部模型仍然规划。该权重的个体增量只适用于已能读取全部六组状态的情形。切换主体的规划模型、重新绑定人格或替换权重后，请重新确认排序设置。
+
+离线使用可直接在面板上传完整 `ranker4m.zip`。也可在主机上用下列命令校验并安装到新目录。将 `AIONEMA_RANKER4M_PACKAGE` 指向该目录，或将它指向原 ZIP，并设置 `AIONEMA_RANKER4M_SHA256`。手动配置路径时，程序保留主机上的文件。
 
 ```sh
-./target/debug/aionema-ethos verify-memory-ranker "$BUNDLE" "$E5" \
-  "<Path to features.json>" "<Path to Handoff ZIP>" "<Expected ZIP SHA256>"
+./target/debug/aionema-ethos verify-ranker4m "$BUNDLE" "$E5" ranker4m.zip \
+  3f1086aae24bae405ad6b3810e3a3a015c5c69f46b7ad3bad16f13fbd8eb85f2 \
+  --install ./ranker4m-local
 ```
 
-核对特征与模型指纹、包内清单、十个张量和四组参考向量。通过后可选择追加 `--install "<Your New Directory>"` 安装到新目录。安装和启用分别控制。真实训练包仍待交付，校验接口与规则微调的可用性不能代替训练模型的效果评估。
+[工作站工具与离线数据协议](../../crates/aionema-research/python/ranker4m/)
 
 ## 7. 添加实验与核验结果
 

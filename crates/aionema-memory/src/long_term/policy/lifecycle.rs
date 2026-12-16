@@ -144,6 +144,11 @@ impl Lifecycle {
         Ok(true)
     }
 
+    /// Referenced support revisions, for the host's contextual proof.
+    pub fn supporting_records(&self) -> impl Iterator<Item = &RecordRef> {
+        self.receipts.iter().map(|receipt| &receipt.record)
+    }
+
     /// Use the same authorized prefix as retrieval. The host can delete
     /// obsolete references by key without retaining old content.
     pub fn retain(&mut self, mut permitted: impl FnMut(&RecordRef, &EvidenceRef) -> bool) {

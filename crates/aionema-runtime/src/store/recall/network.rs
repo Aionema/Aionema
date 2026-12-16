@@ -222,7 +222,9 @@ pub(super) fn read(
         if edge.dependencies().all(|k| approved.contains(k)) {
             // Only eligible edges consume this local traversal allowance.
             if result.len() >= 4096 || payload.len() > remaining {
-                break;
+                // Incomplete adjacency cannot be interpreted as a known
+                // absence of support, conflict, dependency or path.
+                return Err(StoreError::Budget("index payload"));
             }
             remaining -= payload.len();
             result.push(edge);

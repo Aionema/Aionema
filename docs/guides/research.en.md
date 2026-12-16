@@ -202,16 +202,23 @@ In Beta RC, **Learning → Isolated experiment → Inspect recall** reads the or
 
 [Read-only retrieval](../../crates/aionema-runtime/src/store/recall/inspect.rs) · [Inspection endpoint](../../crates/aionema-gateway/src/web/research/inspection.rs)
 
-### Verify the separate memory ranker
+<a id="memory-ranker4m"></a>
 
-Frozen Ethos5M and E5 provide the original features. The separate memory ranker needs its own trained weights. With the feature manifest, workstation handoff ZIP and independently recorded archive SHA-256, use the `BUNDLE` and `E5` directories from above.
+### Select memories with MemoryRanker4M
+
+In Models → Personality and memory, choose **4M · Observe** or **4M · Apply**. On the first save, review the download size and checksum. After confirmation, the host obtains a pinned package from [Hugging Face](https://huggingface.co/Kohaku2580/Aionema-MemoryRanker4M), verifies its manifest, 114 tensors, frozen asset fingerprints and reference vectors, and caches it locally. Missing E5 and Ethos5M files are included in the download estimate. Structured personality can stay enabled. Reflection and identity updates have separate permissions.
+
+Open a turn’s recall trace to inspect candidate count, selected items, stopping conditions and fallback reasons. Observe previews selections locally. Apply reserves known facts, commitments and required counterevidence before choosing among remaining authorized candidates. The external planner still runs on empty recall. Personal adjustments in this package require all six state signals. Confirm the mode again after changing the planner, personality binding or installed package.
+
+For offline use, upload the complete `ranker4m.zip` in the console or verify and install it into a new directory with the command below. Set `AIONEMA_RANKER4M_PACKAGE` to that directory, or point it at the ZIP and provide `AIONEMA_RANKER4M_SHA256`. Host-managed packages take precedence over console installation.
 
 ```sh
-./target/debug/aionema-ethos verify-memory-ranker "$BUNDLE" "$E5" \
-  "<Path to features.json>" "<Path to Handoff ZIP>" "<Expected ZIP SHA256>"
+./target/debug/aionema-ethos verify-ranker4m "$BUNDLE" "$E5" ranker4m.zip \
+  3f1086aae24bae405ad6b3810e3a3a015c5c69f46b7ad3bad16f13fbd8eb85f2 \
+  --install ./ranker4m-local
 ```
 
-Check feature and model fingerprints, internal manifests, ten tensors and four reference vector sets. After successful verification, optionally append `--install "<Your New Directory>"` to install in a new directory. Activation is separate. The trained package is still pending. Verification support and rule adjustment establish no performance result for the trained ranker.
+[Workstation tools and offline data protocol](../../crates/aionema-research/python/ranker4m/)
 
 ## 7. Add and audit an experiment
 

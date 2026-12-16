@@ -238,12 +238,31 @@ fn checked(
     reflections: &[Reflection],
     bytes: &Checkpoint,
 ) -> Option<Snapshot> {
+    checked_prefix(model, binding, scope, events, reflections, bytes).map(|p| p.0)
+}
+
+#[cfg(test)]
+thread_local! {
+    static DECODES:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
+}
+
+fn checked_prefix(
+    model: &Ethos5M,
+    binding: &str,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    reflections: &[Reflection],
+    bytes: &Checkpoint,
+) -> Option<(Snapshot, [u8; 32])> {
     if events.is_empty() {
         return None;
     }
     sequence(model, scope, events, reflections).ok()?;
     let digest = prefix(binding, scope, events, reflections).ok()?;
-    bytes.decode(model, events, reflections, &digest)
+    #[cfg(test)]
+    DECODES.with(|n| n.set(n.get() + 1));
+    let snapshot = bytes.decode(model, events, reflections, &digest)?;
+    Some((snapshot, digest))
 }
 
 pub(crate) fn current_readout(
@@ -286,11 +305,11 @@ pub(crate) fn frozen_ranking(
     observe: bool,
 ) -> Option<Frozen> {
     let s = checked(model, binding, scope, events, reflections, bytes)?;
-    freeze(model, scope, events, s, observe)
+    freeze(model, scope, events, &s, observe)
 }
 
 mod signals;
-pub(crate) use signals::{Access, Signals, Status};
+pub(crate) use signals::{Access, Signals, Status, with_frozen_signals};
 
 /// The caller verifies the exact authorized committed prefix and holds the
 /// read lease through the callback. A stale or missing checkpoint masks all

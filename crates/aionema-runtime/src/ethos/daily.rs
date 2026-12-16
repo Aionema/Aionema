@@ -5,7 +5,6 @@ pub(crate) mod checkpoint;
 pub(crate) mod identity;
 use checkpoint::Checkpoint;
 pub mod intervention;
-pub mod ranking;
 
 use super::{
     Error, EventInput, Result, require,
@@ -212,23 +211,32 @@ pub(crate) fn frozen_ranking(
     observe: bool,
 ) -> Option<super::memory_ranking::Frozen> {
     let checked = checked_snapshot(model, binding, scope, events, bytes)?;
-    freeze(model, scope, events, checked, observe)
+    freeze(model, scope, events, &checked, observe)
+}
+
+fn readings(
+    model: &Ethos5M,
+    state: &State,
+    change: [f32; 8],
+) -> Result<aionema_life::recall_features::Signals> {
+    let z = model.readout(state)?;
+    Ok(aionema_life::recall_features::Signals {
+        affect: affect(model, &z)?,
+        change,
+        z: z.try_into()
+            .map_err(|_| Error::Invalid("invalid readout width"))?,
+    })
 }
 
 fn freeze(
     model: &Ethos5M,
     scope: &Scope,
     events: &[PersonalityEvent],
-    checked: Snapshot,
+    checked: &Snapshot,
     observe: bool,
 ) -> Option<super::memory_ranking::Frozen> {
-    let z = model.readout(&checked.state).ok()?;
-    let readings = aionema_life::memory_rank::Signals {
-        affect: affect(model, &z).ok()?,
-        change: checked.change,
-        z: z.try_into().ok()?,
-    };
-    let mut frozen = super::memory_ranking::Frozen::new(readings);
+    let values = readings(model, &checked.state, checked.change).ok()?;
+    let mut frozen = super::memory_ranking::Frozen::new(values);
     if observe {
         for (sequence, unit) in checked.history.shared_rows() {
             let event = events.get(sequence as usize - 1)?;

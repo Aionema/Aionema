@@ -213,7 +213,7 @@ impl Ledger {
         {
             return Err(ToolStatus::Stale);
         }
-        let result = match recall::search_tool(&tx, &state, ctx, query, at) {
+        let result = match recall::search_tool(self, &tx, &state, ctx, query, at) {
             Ok(Some(read)) => {
                 if read.results.len() > query.limit
                     || read.trace.operation != query.operation

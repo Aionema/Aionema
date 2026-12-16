@@ -30,6 +30,8 @@ pub(crate) struct ReadMeta {
     pub personality_adjusted: usize,
     #[serde(default)]
     pub personality_observed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) set_ranker: Option<rank_policy::Audit>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -620,6 +622,52 @@ fn ordered(
     Ok((channels, dense_generation))
 }
 
+fn dependencies(
+    docs: &network::Records,
+    decision: &policy::Decision,
+    mut dependencies: BTreeSet<RecordRef>,
+) -> Result<BTreeSet<RecordRef>> {
+    for row in &decision.results {
+        dependencies.insert(row.key.clone());
+        dependencies.extend(row.parents.iter().cloned());
+        if let Some(candidate) = decision.trace.candidates.iter().find(|c| c.key == row.key) {
+            dependencies.extend(candidate.paths.iter().flatten().cloned());
+        }
+    }
+    // Every contextualized score depends on the full cohort. Also retain
+    // transitive ancestors, including a parent with no channel hit of its own.
+    let mut pending: Vec<_> = dependencies.iter().cloned().collect();
+    while let Some(k) = pending.pop() {
+        if let Some(doc) = docs.get(&k) {
+            for ancestor in doc.record.parents.iter().chain(
+                doc.record
+                    .evidence
+                    .iter()
+                    .filter_map(|e| e.amendment.as_ref()),
+            ) {
+                if dependencies.insert(ancestor.clone()) {
+                    pending.push(ancestor.clone());
+                }
+            }
+        }
+    }
+    Ok(dependencies)
+}
+
+fn proofs(
+    docs: &network::Records,
+    keys: BTreeSet<RecordRef>,
+    pictures: &[RecordRef],
+) -> Result<Vec<(RecordRef, String)>> {
+    keys.into_iter()
+        .filter(|k| !pictures.contains(k))
+        .map(|k| {
+            let doc = docs.get(&k).ok_or(StoreError::Stale)?;
+            Ok((k, records::fingerprint(doc)?))
+        })
+        .collect()
+}
+
 fn search(
     db: &Connection,
     s: &Snapshot,
@@ -781,7 +829,6 @@ fn search(
     {
         meta.personality_adjusted =
             rank.apply_ranked(&r, &r.authority, &records, &channels, &mut policy);
-        meta.personality_observed = rank.diagnostics().map_or(0, |v| v.count);
         if !rank.is_current() {
             policy.personality_enabled = false;
             for signal in policy.signals.values_mut() {
@@ -793,6 +840,79 @@ fn search(
     }
     let mut decision = policy::select(&r, &r.authority, &records, &channels, &policy, at)
         .map_err(|_| StoreError::Budget("memory selection"))?;
+    let baseline_keys = dependencies(&docs, &decision, BTreeSet::new())?;
+    meta.proofs = proofs(&docs, baseline_keys, &meta.pictures)?;
+    let baseline_ms = started.elapsed().as_millis() as u64;
+    if at.saturating_add(baseline_ms as i64) >= r.budget.deadline_ms {
+        decision.results.clear();
+        decision.trace.tokens = 0;
+        decision.trace.empty = Some(EmptyReason::Budget);
+        meta.proofs.clear();
+    }
+    #[cfg(feature = "ethos5m")]
+    if let Some(rank) = host
+        .and_then(|h| h.memory_ranking.as_ref())
+        .filter(|v| v.selector.is_some())
+    {
+        // The baseline is complete before spending any of the additional
+        // local-encoder allowance. Never extend the message's own lifetime.
+        let mut set_request = r.clone();
+        let due = match ctx.question.kind {
+            EventKind::Initiative { deadline, .. } | EventKind::Message { deadline, .. } => {
+                deadline
+            }
+            _ => r.budget.deadline_ms,
+        };
+        set_request.budget.deadline_ms = due.min(
+            at.saturating_add(baseline_ms as i64)
+                .saturating_add(if tool.is_some() { 1200 } else { 750 }),
+        );
+        let selection = neural::Selection {
+            db,
+            state: s,
+            request: &set_request,
+            context: ctx,
+            records: &records,
+            docs: &docs,
+            policy: &policy,
+            started,
+            at,
+        };
+        let mut proposed = decision.clone();
+        if let Some((mut audit, keys)) = selection.run(rank, &mut proposed) {
+            let evaluated = if audit.steps > 0 && audit.fallback.is_none() {
+                dependencies(&docs, &proposed, keys).and_then(|k| proofs(&docs, k, &meta.pictures))
+            } else {
+                Ok(Vec::new())
+            };
+            let failure = if evaluated.is_err() {
+                Some("incomplete")
+            } else if !rank.is_current() || !audit.current(db, s) {
+                Some("stale")
+            } else if started.elapsed().as_millis()
+                >= set_request.budget.deadline_ms.saturating_sub(at).max(0) as u128
+            {
+                Some("timeout")
+            } else {
+                None
+            };
+            if let Some(reason) = failure {
+                audit.fallback = Some(reason.into());
+                audit.stopped = "fallback".into();
+                audit.personal = false;
+                audit.order.clear();
+                audit.graph = None;
+            } else if audit.applies() {
+                meta.proofs = evaluated?;
+                decision = proposed;
+            } else if audit.mode == rank_policy::Setting::Observe && audit.fallback.is_none() {
+                meta.personality_observed = audit.candidates;
+                audit.observed = evaluated?;
+            }
+            meta.set_ranker = Some(audit);
+        }
+    }
+    decision.trace.elapsed_ms = started.elapsed().as_millis() as u64;
     meta.recall = decision.recall;
     // Topic keys are opaque. Resolve approved labels only in the local UI.
     meta.topics = decision.topics;
@@ -806,28 +926,6 @@ fn search(
         .iter()
         .filter(|(_, r)| *r == policy::Exclusion::Duplicate)
         .count() as u32;
-    let mut dependencies = BTreeSet::new();
-    for row in &decision.results {
-        dependencies.insert(row.key.clone());
-        dependencies.extend(row.parents.iter().cloned());
-        if let Some(candidate) = decision.trace.candidates.iter().find(|c| c.key == row.key) {
-            dependencies.extend(candidate.paths.iter().flatten().cloned());
-        }
-    }
-    for key in dependencies {
-        if meta.pictures.contains(&key) {
-            continue;
-        }
-        let doc = docs.get(&key).ok_or(StoreError::Stale)?;
-        meta.proofs.push((key, records::fingerprint(doc)?));
-    }
-    decision.trace.elapsed_ms = started.elapsed().as_millis() as u64;
-    if at.saturating_add(decision.trace.elapsed_ms as i64) >= r.budget.deadline_ms {
-        decision.results.clear();
-        decision.trace.tokens = 0;
-        decision.trace.empty = Some(EmptyReason::Budget);
-        meta.proofs.clear();
-    }
     for candidate in &mut decision.trace.candidates {
         candidate.injected = decision.results.iter().any(|r| r.key == candidate.key);
     }
@@ -839,6 +937,7 @@ fn search(
 }
 
 pub(in crate::store) fn search_tool(
+    host: &Ledger,
     db: &Connection,
     s: &Snapshot,
     ctx: &Context,
@@ -851,7 +950,7 @@ pub(in crate::store) fn search_tool(
     if !tool_current(db, s, ctx, automatic, at)? {
         return Err(StoreError::Stale);
     }
-    search(db, s, ctx, Some(tool), None, None, at)
+    search(db, s, ctx, Some(tool), Some(host), None, at)
 }
 
 pub(in crate::store) fn tool_current(

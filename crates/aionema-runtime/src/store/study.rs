@@ -118,6 +118,9 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 33 {
         super::personality_cache::migrate_pages(tx)?;
     }
+    if version <= 34 {
+        super::recall::rank_policy::prepare(tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

@@ -104,7 +104,11 @@ impl App {
         let ethos = Arc::new(ethos::Backend::configured(shadow, &data));
         let app = Self {
             #[cfg(feature = "ethos5m")]
-            ranker: Arc::new(memory_ranker::Assets::configured(shadow, ethos.bundle())),
+            ranker: Arc::new(memory_ranker::Assets::configured(
+                shadow,
+                &data,
+                ethos.bundle(),
+            )),
             #[cfg(feature = "ethos5m")]
             ethos,
             data,

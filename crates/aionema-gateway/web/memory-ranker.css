@@ -15,14 +15,14 @@
 }
 #memory-ranker-panel fieldset {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   min-width: 0;
   margin: 1rem 0;
   padding: 0;
   border: 0;
 }
-#memory-ranker-panel label {
+#memory-ranker-panel fieldset label {
   display: grid;
   grid-template-columns: 1.15rem minmax(0, 1fr);
   align-content: start;
@@ -34,21 +34,21 @@
   border: 1px solid var(--line);
   cursor: pointer;
 }
-#memory-ranker-panel label:has(input:checked) {
+#memory-ranker-panel fieldset label:has(input:checked) {
   border-color: var(--action);
   background: var(--pale);
 }
-#memory-ranker-panel label:has(input:disabled) {
+#memory-ranker-panel fieldset label:has(input:disabled) {
   background: var(--well);
   color: var(--muted);
   cursor: default;
 }
-#memory-ranker-panel input {
+#memory-ranker-panel :is(input[type="checkbox"], input[type="radio"]) {
   height: 1.1rem;
   width: 1.1rem;
   margin: 0.2rem 0 0;
 }
-#memory-ranker-panel label .small {
+#memory-ranker-panel fieldset label .small {
   display: block;
   margin-top: 0.35rem;
 }
@@ -58,7 +58,46 @@
 #memory-ranker-panel [role="status"]:empty {
   margin: 0;
 }
-@container (max-width:680px) {
+#memory-ranker-panel .ranker-package {
+  padding: 0.8rem 1rem;
+  background: var(--well);
+  border-radius: 9px;
+}
+#memory-ranker-panel .ranker-package dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.4rem 1rem;
+  font-size: 0.85rem;
+}
+#memory-ranker-panel .ranker-package dd {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  user-select: all;
+}
+#memory-ranker-panel .ranker-install {
+  display: grid;
+  gap: 0.65rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+#memory-ranker-panel .ranker-install input,
+#memory-ranker-panel progress {
+  width: 100%;
+  min-width: 0;
+}
+#memory-ranker-panel .ranker-install button {
+  justify-self: start;
+}
+#memory-ranker-panel .ranker-confirm:not([hidden]) {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  margin-bottom: 1rem;
+}
+#memory-ranker-panel .ranker-confirm input {
+  flex-shrink: 0;
+}
+@container (max-width:560px) {
+  #memory-ranker-panel .ranker-package dl,
   #memory-ranker-panel fieldset {
     grid-template-columns: minmax(0, 1fr);
   }

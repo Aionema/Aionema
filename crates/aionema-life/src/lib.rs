@@ -4,9 +4,11 @@ pub mod character;
 pub mod compute;
 #[cfg(feature = "ethos5m")]
 pub mod ethos;
-pub mod memory_rank;
+#[cfg(feature = "ethos5m")]
+pub mod memory_set;
 pub mod motivation;
 pub mod persona;
+pub mod recall_features;
 pub mod social;
 
 use serde::{Deserialize, Serialize};

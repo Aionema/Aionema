@@ -9,6 +9,8 @@
 
 Aionema is a Rust platform for digital life research. Branch from one checkpoint, vary a memory or disposition, and trace each decision back to its evidence.
 
+[MemoryRanker4M](docs/guides/research.en.md#memory-ranker4m) can preview which memories fit the current turn. Inspect why it stopped or let it choose supporting material alongside required evidence. Conversations share one personality while source permissions govern access to the original text.
+
 ## Run the first experiment
 
 A month ago, someone promised to bring a red star chart, then changed it to blue. When the question comes up again, `MentionsOnly` skips the unaddressed question. `Relevant` finds the correction.

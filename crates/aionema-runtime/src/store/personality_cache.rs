@@ -294,6 +294,9 @@ impl Ledger {
             } else {
                 let last = events.last().ok_or(StoreError::Stale)?;
                 save_checkpoint(&tx, &settings, &last.id, events.len(), &checkpoint)?;
+                if last.id == id && !state.subject.social.holds.contains_key(&last.id) {
+                    let _ = recall::rank_policy::remember(&tx, &state, last, signal.change);
+                }
             }
         }
         tx.commit()?;
@@ -311,71 +314,124 @@ impl Ledger {
 
 #[cfg(feature = "ethos5m")]
 impl Ledger {
-    /// Prepare a single-use ranking context after the normal daily readout.
-    /// No cache, incomplete history and one-turn confidential inputs all
-    /// preserve the base ordering. The caller owns the local control lease.
+    /// Prepare a single-use ordering context after the normal daily readout.
+    /// A Life using structured personality can select sets without exposing
+    /// any neural token. Unavailable authorized state preserves base ranking.
+    #[allow(clippy::too_many_arguments)]
     pub fn memory_ranking(
         &self,
-        bundle: &aionema_life::ethos::e5::Bundle,
-        basis: &personality::PersonalityBasis,
-        observe: Option<std::sync::Arc<crate::ethos::memory_ranking::Verified>>,
-        current: impl Fn() -> bool + Send + Sync + 'static,
+        bundle: std::sync::Arc<aionema_life::ethos::e5::Bundle>,
+        scope: &Scope,
+        id: &str,
+        basis: Option<&personality::PersonalityBasis>,
+        saved: &recall::rank_policy::Saved,
+        model: Option<std::sync::Arc<crate::ethos::memory_ranking::Verified>>,
         now: fn() -> i64,
     ) -> Result<Option<crate::ethos::memory_ranking::MemoryRanking>> {
-        use crate::ethos::memory_ranking::MemoryRanking;
+        use crate::ethos::memory_ranking::{MemoryRanking, Selector, input};
+        use recall::rank_policy::{self, Setting};
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
-        let scope = &basis.scope;
-        let id = &basis.event;
+        let life = state.birth().life_id;
         let access = state.source_access(scope)?;
         if !state.needs_plan(id)
             || state.subject.social.holds.contains_key(id)
+            || !state
+                .event(id)
+                .is_some_and(|e| e.scope == *scope && personality::model_turn(e))
             || access.mode != access::Mode::Active
-            || basis.binding_sha256 != bundle.descriptor.binding_sha256
-            || observe.as_ref().is_some_and(|model| !model.matches(bundle))
+            || !saved.matches(&state)
+            || rank_policy::read(&tx, life)? != *saved
+            || saved.binding.as_ref() != Some(&bundle.descriptor.binding_sha256)
+            || matches!(saved.mode, Setting::Observe | Setting::Apply) != model.is_some()
+            || model.as_ref().is_some_and(|m| {
+                !m.matches(&bundle) || saved.package.as_deref() != Some(m.manifest_sha256())
+            })
         {
             return Ok(None);
         }
-        state.check_personality_basis(id, Some(state.subject.model_version(scope)), Some(basis))?;
-        let settings = state.personality(scope)?;
-        let events = state.personality_events(scope, id)?;
         let Some(watermark) = state
             .trace()
             .iter()
-            .position(|row| row.event == *id && row.stage == crate::Stage::Observed)
+            .position(|row| row.event == id && row.stage == crate::Stage::Observed)
         else {
             return Ok(None);
         };
-        // A timer uses the latest cache without adding a frame. Never bind a
-        // later observation to an earlier timer, even at an identical clock tick.
-        if events.last().is_none_or(|last| {
-            !state.trace()[..=watermark]
-                .iter()
-                .any(|row| row.event == last.id && row.stage == crate::Stage::Observed)
-        }) {
-            return Ok(None);
-        }
-        let Some(bytes) = load_checkpoint(&tx, &settings, &events)? else {
-            return Ok(None);
+        state.check_personality_basis(id, Some(state.subject.model_version(scope)), basis)?;
+        let (frozen, signals) = if let Some(basis) = basis {
+            let settings = state.personality(scope)?;
+            let events = state.personality_events(scope, id)?;
+            if events.last().is_none_or(|last| {
+                !state.trace()[..=watermark]
+                    .iter()
+                    .any(|row| row.event == last.id && row.stage == crate::Stage::Observed)
+            }) {
+                return Ok(None);
+            }
+            use crate::ethos::daily::identity as neural;
+            let frames = state.identity_frames(&events)?;
+            let access = if model.is_some() {
+                let lease = state.signal_access(&settings, &bundle, scope, &events, &frames)?;
+                if !matches!(
+                    lease.status,
+                    neural::Status::Frozen | neural::Status::Controlled
+                ) {
+                    return Ok(None);
+                }
+                Some(lease)
+            } else {
+                None
+            };
+            let Some(bytes) = load_checkpoint(&tx, &settings, &events)? else {
+                return Ok(None);
+            };
+            let model = bundle.core.model();
+            if let Some(lease) = access {
+                let Some((cache, Some(value))) = neural::with_frozen_signals(
+                    (model, &basis.binding_sha256),
+                    scope,
+                    &events,
+                    &frames,
+                    &bytes,
+                    lease,
+                    |signal| input::State::from_signals(&signal).ok(),
+                ) else {
+                    return Ok(None);
+                };
+                (Some(cache), Some(value))
+            } else {
+                let Some(cache) = neural::frozen_ranking(
+                    model,
+                    &basis.binding_sha256,
+                    scope,
+                    &events,
+                    &frames,
+                    &bytes,
+                    false,
+                ) else {
+                    return Ok(None);
+                };
+                (Some(cache), None)
+            }
+        } else {
+            (None, None)
         };
-        let Some(frozen) = crate::ethos::daily::identity::frozen_ranking(
-            bundle.core.model(),
-            &basis.binding_sha256,
-            scope,
-            &events,
-            &state.identity_frames(&events)?,
-            &bytes,
-            observe.is_some(),
-        ) else {
+        let selector = model.map(|model| Selector {
+            model,
+            encoder: bundle,
+            policy: saved.clone(),
+            signals,
+        });
+        let Some(guard) = rank_policy::guard(&tx, life, saved.clone()) else {
             return Ok(None);
         };
         Ok(Some(MemoryRanking::new(
-            basis.clone(),
+            (life, scope.clone(), id.into()),
             watermark as u64,
             access.version as u64,
             frozen,
-            observe,
-            Box::new(current),
+            selector,
+            guard,
             now,
         )))
     }

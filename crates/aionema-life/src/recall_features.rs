@@ -1,6 +1,41 @@
-//! Shared extraction for approved candidates, before any learned reordering.
-//! An absent measurement and a measured zero are distinct in schema v1.
-use super::Features;
+//! Stable, masked evidence measurements shared by online set selection and
+//! the offline workstation exporter. Feature values never enter prompts.
+
+pub const SIGNALS: [&str; 24] = [
+    "exact",
+    "bm25",
+    "dense",
+    "episode",
+    "graph",
+    "time",
+    "multimodal",
+    "same_target",
+    "same_topic",
+    "quoted_ancestor",
+    "time_match",
+    "participated",
+    "shared",
+    "open_goal",
+    "commitment",
+    "latest_revision",
+    "direct_evidence",
+    "conflict",
+    "support",
+    "recency",
+    "importance",
+    "accessibility",
+    "explicit",
+    "original",
+];
+pub type Features = [Option<f32>; 24];
+
+/// A transient copy of one approved prefix. No serialization or Debug.
+pub struct Signals {
+    pub z: [f32; 384],
+    pub affect: [f32; 8],
+    pub change: [f32; 8],
+}
+
 pub struct Measurements {
     pub ranks: [Option<u32>; 7],
     pub same_target: Option<bool>,

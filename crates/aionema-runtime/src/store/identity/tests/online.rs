@@ -358,3 +358,137 @@ fn maintenance_commit_freeze_restart_restore_and_erasure() {
     assert_eq!(db.snapshot().unwrap().identity.charges().count(), 1);
     db.export_life_archive_with_personality().unwrap();
 }
+
+#[test]
+#[ignore = "requires local AIONEMA_ETHOS_BUNDLE, AIONEMA_ETHOS_E5 and AIONEMA_TEST_RANKER4M"]
+fn full_state_reaches_local_set_selection_and_disabling_it_fences_an_unsent_reply() {
+    use crate::ethos::memory_ranking::{Verified, read_package};
+    use crate::store::recall::rank_policy::{Saved, Setting};
+    use std::sync::Arc;
+    let bundle = Arc::new(
+        Bundle::open(
+            Path::new(&std::env::var_os("AIONEMA_ETHOS_BUNDLE").unwrap()),
+            Path::new(&std::env::var_os("AIONEMA_ETHOS_E5").unwrap()),
+        )
+        .unwrap(),
+    );
+    let bytes = read_package(Path::new(
+        &std::env::var_os("AIONEMA_TEST_RANKER4M").unwrap(),
+    ))
+    .unwrap();
+    let hash = archive::sha(&bytes);
+    let model = Arc::new(Verified::from_zip(&bytes, &hash, &bundle).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir);
+    enable(&mut db, &bundle.descriptor.binding_sha256, 4);
+    control(&mut db, Action::Mode { controlled: true }, 5);
+    control(
+        &mut db,
+        Action::Source {
+            scope: room(),
+            enabled: true,
+        },
+        6,
+    );
+    for (id, text, link, at) in [
+        ("garden", "花园里的望远镜换了镜片。目标：观测木星", None, 10),
+        ("follow", "多谢，这条线索很有用", Some("garden"), 11),
+        (
+            "field",
+            "北边观测站的天文望远镜换了蓝色镜片。目标：观测木星",
+            None,
+            12,
+        ),
+        (
+            "trip",
+            "天文望远镜搬到北边观测站了。目标：观测木星",
+            None,
+            DAY + 11,
+        ),
+    ] {
+        turn(&mut db, &bundle, message(id, text, link), at);
+    }
+    assert!(matches!(
+        db.maintain_identity(&bundle, 0, &Timestamp(DAY + 12))
+            .unwrap(),
+        Maintenance::Committed { .. }
+    ));
+    let state = db.snapshot().unwrap();
+    let life = state.birth().life_id;
+    let policy = Saved {
+        mode: Setting::Apply,
+        version: 1,
+        personality_version: state.personality(&room()).unwrap().version,
+        model_version: state.global_model_binding().version,
+        binding: Some(bundle.descriptor.binding_sha256.clone()),
+        package: Some(model.manifest_sha256().into()),
+    };
+    db.write_rank_policy(life, 0, &policy).unwrap();
+    let at = Timestamp(DAY + 13);
+    let id = "question";
+    db.observe(message(id, "北边观测站的天文望远镜还能用吗？", None), &at)
+        .unwrap();
+    let (basis, _) = db
+        .personality_readout(&bundle, &room(), id, db.head_revision().unwrap())
+        .unwrap();
+    let checkpoint = payload(&db);
+    let order = db
+        .memory_ranking(
+            bundle.clone(),
+            &room(),
+            id,
+            Some(&basis),
+            &policy,
+            Some(model),
+            || DAY + 13,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        order
+            .selector
+            .as_ref()
+            .unwrap()
+            .signals
+            .as_ref()
+            .unwrap()
+            .pattern(),
+        63
+    );
+    db.set_memory_ranking(Some(order));
+    db.decide_with_binding(
+        id,
+        Some(policy.model_version),
+        &at,
+        &mut SyntheticPlanner(basis),
+    )
+    .unwrap();
+    db.set_memory_ranking(None);
+    assert_eq!(payload(&db), checkpoint);
+    let view = recall::report(&db.connection, &db.snapshot().unwrap(), &room(), id).unwrap();
+    let result = &view[0]["set_ranker"];
+    assert_eq!(result["pattern"], 63, "{result}");
+    assert!(
+        result["steps"].as_u64().unwrap() > 0 && result["fallback"].is_null(),
+        "{result}"
+    );
+    assert_eq!(db.snapshot().unwrap().identity.active(), 1);
+    // The policy is local. No new life revision is necessary to invalidate a
+    // pending selection or prevent a later model from seeing its reports.
+    db.write_rank_policy(
+        life,
+        1,
+        &Saved {
+            version: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let view = recall::report(&db.connection, &db.snapshot().unwrap(), &room(), id).unwrap();
+    assert_eq!(view, serde_json::json!([]));
+    let lease = db.acquire(DAY + 99, &at).unwrap();
+    assert_eq!(
+        db.dispatch(id, &lease, &at, &mut Adapter).unwrap(),
+        Some(DeliveryStatus::Suppressed)
+    );
+}

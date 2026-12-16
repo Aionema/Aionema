@@ -1,7 +1,8 @@
 use super::*;
+use crate::store::personality::PersonalityBasis;
 use aionema_life::{Audience, Scope};
 use aionema_memory::long_term::{
-    Budget, CONTRACT, EvidenceRef, Partition, Period, Provenance, RecordRef,
+    Budget, CONTRACT, Direction, EvidenceRef, Partition, Period, Provenance, RecordRef, Trigger,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -36,14 +37,14 @@ fn fixture(
         binding_sha256: "fixture".into(),
     };
     let ranking = MemoryRanking::new(
-        basis,
+        (basis.life, basis.scope, basis.event),
         6,
         9,
-        Frozen::new(Signals {
+        Some(Frozen::new(Signals {
             z: [0.; 384],
             affect: [0.5; 8],
             change: [1.; 8],
-        }),
+        })),
         None,
         guard,
         || 90,
@@ -128,7 +129,6 @@ fn memory_ranker_rules_are_bounded_and_do_not_change_evidence() {
         updated.trace.candidates[0].base
     );
     assert!((1..=300).contains(&updated.trace.candidates[0].personality_delta));
-    assert!(ranking.diagnostics().is_none());
     p.signals.get_mut(&row.key).unwrap().protected = true;
     assert_eq!(
         ranking.apply_ranked(&q, &q.authority, rows, &channels, &mut p),

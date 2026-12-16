@@ -353,7 +353,7 @@ fn tool_time_filter_applies_to_every_channel_even_without_date_words() {
             limit: 4,
             ticket: None,
         };
-        let read = search_tool(&db.connection, &state, &ctx, &op, 31)
+        let read = search_tool(&db, &db.connection, &state, &ctx, &op, 31)
             .unwrap()
             .unwrap();
         assert_eq!(read.results.len(), 1, "{read:?}");

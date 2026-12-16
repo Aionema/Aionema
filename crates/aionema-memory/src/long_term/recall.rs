@@ -272,6 +272,7 @@ pub enum EmptyReason {
     UncertainIdentity,
     Unrelated,
     AlreadyMentioned,
+    ModelStop,
     Declined,
     Unavailable,
 }

@@ -263,3 +263,203 @@ pub(super) fn pack(
     }
     Ok(())
 }
+
+/// A reversible proposal over vetted material, before truncating to prompt
+/// size. The host fixes mandatory facts, conflicting evidence and hints.
+/// The model receives indices and costs, never the material or its tickets.
+pub struct SetWindow {
+    fixed: Vec<RecallResult>,
+    items: Vec<RecallResult>,
+    costs: Vec<usize>,
+    remaining: [usize; 2],
+    request: Authority,
+    max_tokens: u32,
+}
+
+impl SetWindow {
+    pub fn candidates(&self) -> &[RecallResult] {
+        &self.items
+    }
+    pub fn costs(&self) -> &[usize] {
+        &self.costs
+    }
+    pub fn remaining(&self) -> [usize; 2] {
+        self.remaining
+    }
+
+    /// The caller applies the stricter of the mention head and the host's
+    /// disclosure decision. An empty selection is a successful STOP.
+    pub fn apply(self, decision: &mut Decision, order: &[usize]) -> Result<(), MemoryError> {
+        if self.request != decision.trace.authority || order.len() > self.remaining[0] {
+            return Err(MemoryError::Stale);
+        }
+        let mut available = self.remaining[1];
+        let mut seen = BTreeSet::new();
+        let mut results = self.fixed;
+        for &i in order {
+            if !seen.insert(i) {
+                return Err(MemoryError::Invalid);
+            }
+            let item = self.items.get(i).ok_or(MemoryError::Invalid)?;
+            available = available
+                .checked_sub(self.costs[i])
+                .ok_or(MemoryError::Budget)?;
+            results.push(item.clone());
+        }
+        for (i, row) in results.iter_mut().enumerate() {
+            row.item.ticket = (i + 1) as u16;
+        }
+        let tokens = if results.is_empty() {
+            0
+        } else {
+            serde_json::to_vec(&results.iter().map(|r| &r.item).collect::<Vec<_>>())
+                .map_err(|_| MemoryError::Invalid)?
+                .len() as u32
+        };
+        if tokens > self.max_tokens {
+            return Err(MemoryError::Budget);
+        }
+        for (key, info) in &mut decision.scores {
+            if results.iter().any(|r| r.key == *key) {
+                info.excluded = None;
+            } else if info.excluded.is_none() || self.items.iter().any(|r| r.key == *key) {
+                info.excluded = Some(Exclusion::NotSelected);
+            }
+        }
+        decision.trace.empty = results.is_empty().then_some(EmptyReason::ModelStop);
+        decision.trace.tokens = tokens;
+        decision.results = results;
+        Ok(())
+    }
+}
+
+/// Preserve the same null result, duplicate checks and all-or-nothing groups
+/// as the baseline. A rejected or malformed model result can be discarded
+/// without mutating that baseline.
+pub fn set_window(
+    request: &RecallRequest,
+    records: &[MemoryRecord],
+    policy: &Policy,
+    decision: &Decision,
+    now: i64,
+) -> Result<SetWindow, MemoryError> {
+    request.check(&decision.trace.authority, now)?;
+    let automatic = request.trigger != Trigger::Explicit;
+    let limit = request.budget.limit.min(if automatic {
+        4
+    } else if request.budget.hops <= 2 {
+        8
+    } else {
+        16
+    });
+    let max_tokens = request
+        .budget
+        .tokens
+        .min(if automatic { 1200 } else { 4096 });
+    let mut window = SetWindow {
+        fixed: vec![],
+        items: vec![],
+        costs: vec![],
+        remaining: [0, 0],
+        max_tokens,
+        request: request.authority.clone(),
+    };
+    if decision.trace.empty.is_some() || decision.results.is_empty() {
+        return Ok(window);
+    }
+    let visible = fusion::admitted(records, request, &request.authority, now);
+    let mut used = BTreeSet::new();
+    let mut fixed_bytes = 1;
+    let mut contested = BTreeSet::new();
+    for (key, signal) in &policy.signals {
+        if signal.disputed || !signal.conflicts.is_empty() {
+            contested.insert(key);
+            contested.extend(signal.conflicts.iter());
+        }
+    }
+    let fixed = |key: &RecordRef| {
+        let r = visible[key];
+        decision.scores[key].protected
+            || contested.contains(key)
+            || r.kind == MemoryKind::Social
+            || r.kind == MemoryKind::Prospective
+            || r.provenance == Provenance::VisualDescription
+            || r.confidence < 5000
+            || r.status != Status::Current
+            || !matches!(policy.signals[key].disclosure, Disclosure::Approved(_))
+    };
+    for result in &decision.results {
+        if !visible.contains_key(&result.key) {
+            return Err(MemoryError::Stale);
+        }
+        if !fixed(&result.key) {
+            continue;
+        }
+        let (row, duplicate) = material(
+            visible[&result.key],
+            &policy.signals[&result.key],
+            result.item.disputed,
+            (window.fixed.len() + 1) as u16,
+        )
+        .map_err(|_| MemoryError::Stale)?;
+        fixed_bytes += 1 + serde_json::to_vec(&row.item)
+            .map_err(|_| MemoryError::Invalid)?
+            .len();
+        used.insert(duplicate);
+        window.fixed.push(row);
+    }
+    window.remaining = [
+        limit.saturating_sub(window.fixed.len()),
+        (max_tokens as usize).saturating_sub(fixed_bytes),
+    ];
+    if window.remaining.contains(&0) {
+        return Ok(window);
+    }
+    let width = if request.budget.hops > 2 {
+        64
+    } else if automatic {
+        16
+    } else {
+        32
+    };
+    for row in &decision.trace.candidates {
+        let key = &row.key;
+        if !visible.contains_key(key)
+            || !matches!(
+                decision.scores[key].excluded,
+                None | Some(Exclusion::Budget)
+            )
+            || fixed(key)
+        {
+            continue;
+        }
+        let Ok((result, duplicate)) =
+            material(visible[key], &policy.signals[key], false, limit as u16)
+        else {
+            continue;
+        };
+        let cost = 1 + serde_json::to_vec(&result.item)
+            .map_err(|_| MemoryError::Invalid)?
+            .len();
+        if cost > window.remaining[1] || !used.insert(duplicate) {
+            continue;
+        }
+        window.items.push(result);
+        window.costs.push(cost);
+        if window.items.len() >= width {
+            break;
+        }
+    }
+    // Never return a partial peer set if an existing eligible selection
+    // would disappear solely because the contextual window was truncated.
+    if decision.results.iter().any(|r| {
+        !window
+            .fixed
+            .iter()
+            .chain(&window.items)
+            .any(|v| v.key == r.key)
+    }) {
+        return Err(MemoryError::Unavailable);
+    }
+    Ok(window)
+}

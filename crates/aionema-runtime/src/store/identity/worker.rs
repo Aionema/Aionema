@@ -425,6 +425,40 @@ impl Ledger {
 }
 
 impl Snapshot {
+    /// Both local inspection and ranking require the exact committed Life
+    /// prefix. A partial conversation view is never a personality lease.
+    pub(in crate::store) fn signal_access(
+        &self,
+        settings: &personality::PersonalitySettings,
+        bundle: &Bundle,
+        scope: &Scope,
+        events: &[PersonalityEvent],
+        frames: &[neural::Reflection],
+    ) -> Result<neural::Access<'static>> {
+        use neural::Status;
+        let authorized = self.active().is_ok()
+            && self.source_access(scope)?.mode == access::Mode::Active
+            && self.subject.external_profile(scope).is_some()
+            && settings.life == self.birth().life_id
+            && settings.binding_sha256.as_ref() == Some(&bundle.descriptor.binding_sha256)
+            && events.len() == settings.observations;
+        let status = if !authorized {
+            Status::Unavailable
+        } else if events.is_empty() {
+            Status::Newborn
+        } else if !frames.is_empty() && self.identity.controlled {
+            Status::Controlled
+        } else {
+            Status::Frozen
+        };
+        Ok(neural::Access {
+            watermark: self.revision,
+            identity_version: self.identity.version,
+            policy_version: policy::POLICY_VERSION,
+            status,
+        })
+    }
+
     pub(in crate::store) fn with_identity_signals<T>(
         &self,
         db: &Connection,
@@ -435,33 +469,16 @@ impl Snapshot {
     ) -> Result<T> {
         use neural::Status;
         let settings = self.personality(scope)?;
-        let authorized = self.active().is_ok()
-            && self.source_access(scope)?.mode == access::Mode::Active
-            && self.subject.external_profile(scope).is_some()
-            && settings.binding_sha256.as_ref() == Some(&bundle.descriptor.binding_sha256)
-            && events.len() == settings.observations;
-        let bytes = if authorized {
-            load_checkpoint(db, &settings, events)?
+        let frames = self.identity_frames(events)?;
+        let mut access = self.signal_access(&settings, bundle, scope, events, &frames)?;
+        let bytes = if matches!(access.status, Status::Controlled | Status::Frozen) {
+            let cache = load_checkpoint(db, &settings, events)?;
+            if cache.is_none() {
+                access.status = Status::Rebuilding;
+            }
+            cache
         } else {
             None
-        };
-        let frames = self.identity_frames(events)?;
-        let status = if !authorized {
-            Status::Unavailable
-        } else if events.is_empty() {
-            Status::Newborn
-        } else if bytes.is_none() {
-            Status::Rebuilding
-        } else if !frames.is_empty() && self.identity.controlled {
-            Status::Controlled
-        } else {
-            Status::Frozen
-        };
-        let access = neural::Access {
-            watermark: self.revision,
-            identity_version: self.identity.version,
-            policy_version: policy::POLICY_VERSION,
-            status,
         };
         neural::with_signals(
             bundle,

@@ -252,7 +252,8 @@ impl<'de> Deserialize<'de> for Document {
     }
 }
 
-pub(crate) fn document(name: &str, bytes: &[u8]) -> Result<Value> {
+/// Decode a bounded asset manifest, rejecting duplicate fields at any depth.
+pub fn document(name: &str, bytes: &[u8]) -> Result<Value> {
     serde_json::from_slice::<Document>(bytes)
         .map(|d| d.0)
         .map_err(|e| invalid(format!("{name}: {e}")))

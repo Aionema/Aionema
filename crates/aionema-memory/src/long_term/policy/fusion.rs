@@ -249,7 +249,11 @@ pub(super) fn rank(
             c.key.clone(),
         )
     });
-    ranked.truncate(FINALISTS);
+    ranked.truncate(if request.budget.hops > 2 {
+        64
+    } else {
+        FINALISTS
+    });
     ranked.sort_by_cached_key(|(c, s)| {
         (
             s.excluded.is_some(),

@@ -169,6 +169,7 @@ window.turnTrace = (() => {
     autobiographical: t("主体自传", "Life history"), prospective: t("目标与承诺", "Goals & commitments"),
   };
   const emptyReasons = {
+    model_stop: t("4M 判断无需继续回忆", "4M stopped retrieval"),
     no_evidence: t("没有匹配证据", "No matching evidence"),
     budget: t("预算不足", "Insufficient budget"),
     uncertain_identity: t("人物身份不明确", "Unclear identity"),
@@ -181,6 +182,7 @@ window.turnTrace = (() => {
     unrelated: emptyReasons.unrelated, budget: emptyReasons.budget,
     cooling: emptyReasons.already_mentioned, unavailable: emptyReasons.unavailable,
     withheld: t("不可披露", "Withheld"), archived: t("已冷存", "Archived"),
+    not_selected: t("未被 4M 选入", "Not selected by 4M"),
     duplicate: t("与其他候选重复", "Duplicate candidate"),
     conflict: t("冲突证据不全", "Incomplete counterevidence"),
   };
@@ -191,19 +193,61 @@ window.turnTrace = (() => {
   const validScore = (value) => number(value) && value <= 10000;
   const validChannels = (values) => Array.isArray(values) && values.length === channels.length &&
     values.every((v) => v === null || number(v));
+  const setStops = {
+    stop: t("模型选择停止", "Model chose STOP"),
+    budget: t("达到上下文预算", "Context budget reached"),
+    limit: t("达到条数上限", "Selection limit reached"),
+    empty: t("没有候选", "No candidates"),
+    protected: t("保留必要证据", "Required evidence protected"),
+    fallback: t("回到基础排序", "Base ranking used"),
+    complete: t("选择完成", "Selection complete"),
+  };
+  const setFallbacks = {
+    timeout: t("超过时限", "Time limit exceeded"),
+    missing_vector: t("缺少向量", "Missing vector"),
+    incomplete: t("证据不全", "Incomplete evidence"),
+    model: t("模型不可用", "Model unavailable"),
+    stale: t("版本或授权已变化", "Version or permission changed"),
+    capacity: t("超出处理容量", "Capacity exceeded"),
+    not_applicable: t("本次不适用", "Not applicable"),
+  };
+  function validSetRanker(r) {
+    return r == null || (["observe", "apply"].includes(r.mode) &&
+      [r.candidates, r.selected, r.steps, r.pattern].every(number) && r.pattern <= 63 &&
+      typeof r.personal === "boolean" && lookup(setStops, r.stopped) &&
+      (r.fallback == null || lookup(setFallbacks, r.fallback)));
+  }
+  function rankerFacts(body, r) {
+    const observe = r.mode === "observe";
+    const count = r.pattern.toString(2).split("1").length - 1;
+    facts(body, [
+      observe ? t("4M 只读观察 · 沿用基础排序", "4M observation · Base ranking retained")
+        : t("4M 集合选择", "4M selection"),
+      t("候选 ", "Candidates ") + format.format(r.candidates),
+      (observe ? t("预计选中 ", "Predicted picks ") : t("选中 ", "Selected ")) + format.format(r.selected),
+      t("步骤 ", "Steps ") + format.format(r.steps),
+      setStops[r.stopped],
+    ]);
+    facts(body, [
+      r.personal ? t("使用个体偏好", "Personal adjustment used") : t("未使用个体偏好", "No personal adjustment"),
+      t("有效状态 ", "State signals ") + count + " / 6",
+      r.fallback == null ? "" : t("回退 · ", "Fallback · ") + setFallbacks[r.fallback],
+    ]);
+  }
   function validCandidate(c) {
     return lookup(memoryKinds, c?.kind) && typeof c.title === "string" &&
       number(c.version) && c.version > 0 && validScore(c.base) && validScore(c.score) &&
       Number.isSafeInteger(c.personality_delta) && Math.abs(c.personality_delta) <= 10000 &&
       typeof c.injected === "boolean" && typeof c.cited === "boolean" &&
       number(c.paths) && validChannels(c.ranks) &&
+      (c.set_position == null || (number(c.set_position) && c.set_position > 0)) &&
       (c.excluded == null || lookup(exclusions, c.excluded));
   }
   function validRecall(q) {
     return lookup(recallModes, q?.mode) && lookup(recallTriggers, q.trigger) &&
       lookup(recallOperations, q.operation) && validScore(q.recall) &&
       Array.isArray(q.topics) && q.topics.every((v) => typeof v === "string") &&
-      validChannels(q.channels) && Array.isArray(q.candidates) && q.candidates.every(validCandidate) &&
+      validSetRanker(q.set_ranker) && validChannels(q.channels) && Array.isArray(q.candidates) && q.candidates.every(validCandidate) &&
       (q.empty == null || lookup(emptyReasons, q.empty)) &&
       [q.tokens, q.filtered, q.duplicates].every(number) && Number.isFinite(q.elapsed_ms) && q.elapsed_ms >= 0;
   }
@@ -234,12 +278,16 @@ window.turnTrace = (() => {
     };
     return details;
   }
-  function candidateRow(s, item, candidates) {
+  function candidateRow(s, item, candidates, ranker) {
     const summary = el("summary");
     const title = el("bdi", string(item.title) || memoryKinds[item.kind]);
     summary.append(title);
     const note = el("span", [
       "v" + item.version,
+      ranker && item.set_position != null
+        ? (ranker.mode === "observe" || ranker.fallback != null
+          ? t("4M 预估位次 ", "4M predicted ") : t("4M 选择位次 ", "4M selection ")) + "#" + item.set_position
+        : "",
       item.injected ? t("已注入", "Injected") : t("未注入", "Not injected"),
       item.cited ? t("已明确引用", "Explicitly cited") : t("无明确引用", "No explicit citation"),
       lookup(exclusions, item.excluded),
@@ -290,8 +338,7 @@ window.turnTrace = (() => {
       body.append(channelValues(q.channels));
       if (number(q.personality_adjusted) && q.personality_adjusted > 0)
         facts(body, [t("规则调整候选 ", "Rule adjustments ") + format.format(q.personality_adjusted)]);
-      if (number(q.personality_observed) && q.personality_observed > 0)
-        facts(body, [t("仅观察，顺序不变 · ", "Observed without reordering · ") + format.format(q.personality_observed)]);
+      if (q.set_ranker) rankerFacts(body, q.set_ranker);
       facts(body, [
         t("已过滤 ", "Filtered ") + format.format(q.filtered),
         t("已去重 ", "Duplicates removed ") + format.format(q.duplicates),
@@ -301,7 +348,7 @@ window.turnTrace = (() => {
       const list = el("ol", undefined, "turn-recall-candidates");
       list.setAttribute("role", "list");
       list.setAttribute("aria-label", t("候选记忆", "Candidate memories"));
-      list.append(...q.candidates.map((item) => candidateRow(s, item, q.candidates)));
+      list.append(...q.candidates.map((item) => candidateRow(s, item, q.candidates, q.set_ranker)));
       body.append(list);
     }, "turn-recall-query");
   }

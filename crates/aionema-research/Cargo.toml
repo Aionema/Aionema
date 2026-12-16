@@ -9,14 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aionema-migration = { path = "../aionema-migration", optional = true }
 aionema-life.workspace = true
 aionema-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile = "3"
-crc32fast = { version = "1", optional = true }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 
 wasmi = { version = "=0.41.3", optional = true, default-features = false, features = ["std", "extra-checks"] }
@@ -26,7 +25,7 @@ rustix = { version = "1", features = ["fs"], optional = true }
 
 [features]
 wasm-controller = ["dep:wasmi"]
-ethos5m = ["aionema-life/ethos5m", "aionema-runtime/ethos5m", "serde_json/float_roundtrip", "dep:crc32fast", "dep:flate2", "dep:rustix"]
+ethos5m = ["dep:aionema-migration", "aionema-life/ethos5m", "aionema-runtime/ethos5m", "serde_json/float_roundtrip", "dep:rustix"]
 
 [[bin]]
 name = "aionema-ethos"

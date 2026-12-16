@@ -13,6 +13,8 @@
 
 Aionema is a Rust platform for digital life research. Branch from one checkpoint, vary a memory or disposition, and trace each decision back to its evidence.
 
+[MemoryRanker4M · 记忆选择](docs/guides/research.zh-CN.md#memory-ranker4m) · [Local inference](docs/guides/research.en.md#memory-ranker4m) · [Model weights](https://huggingface.co/Kohaku2580/Aionema-MemoryRanker4M)
+
 ## 复现一次选择 · Replay a decision
 
 一个月前，有人答应带红色星图，随后改成了蓝色。今天再问起这件事，谁会接话？回放里，`MentionsOnly` 跳过了这条没有点名的提问，`Relevant` 找到了更正记录。

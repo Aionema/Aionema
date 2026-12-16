@@ -39,6 +39,7 @@ pub(super) fn fingerprint(d: &Document) -> Result<String> {
         &d.claim,
         d.commitment,
         &d.group,
+        d.shared,
         &d.imported,
     ))
 }
@@ -69,6 +70,13 @@ pub(super) fn valid(
         || state.subject.social.holds.contains_key(&meta.event)
         || state.subject.social.superseded.contains_key(&meta.event)
         || search::recipient(db, state, scope)? != a.recipient
+    {
+        return Ok(false);
+    }
+    if meta
+        .set_ranker
+        .as_ref()
+        .is_some_and(|r| r.applies() && !r.current(db, state))
     {
         return Ok(false);
     }
@@ -196,9 +204,17 @@ fn attach(
             }
         }
     }
-    let entry = Entry {
+    let mut entry = Entry {
         meta: turn.meta.clone(),
         trace: turn.trace.clone(),
+    };
+    // Observations are detachable local metadata. They are never part of
+    // the evidence digest or a provider's or sender's authorization.
+    let observation = if entry.meta.set_ranker.as_ref().is_some_and(|r| !r.applies()) {
+        entry.meta.personality_observed = 0;
+        entry.meta.set_ranker.take()
+    } else {
+        None
     };
     let text = serde_json::to_string(&entry)?;
     let digest = archive::sha(text.as_bytes());
@@ -253,6 +269,17 @@ fn attach(
             text
         ],
     )?;
+    if let Some(view) = observation.filter(|v| v.current(db, state)) {
+        let _ = db.execute(
+            "INSERT OR REPLACE INTO lm_rank_observations VALUES(?1,?2,?3,?4)",
+            params![
+                id,
+                mode,
+                serde_json::to_string(&a.partition)?,
+                serde_json::to_string(&view)?
+            ],
+        );
+    }
     // Keep unacknowledged decisions until they can be checked at handoff.
     let protected: Vec<_> = state.subject.outbox.keys().collect();
     db.execute(
@@ -313,6 +340,36 @@ pub(super) fn retire(
     if !allowed || s.source_access(&p.scope)?.mode != access::Mode::Active {
         db.execute("DELETE FROM lm_reads WHERE partition=?1", [partition])?;
         return Ok(());
+    }
+    if capacity::exists(db, "lm_rank_observations")? {
+        let mut stmt =
+            db.prepare("SELECT event,mode,record FROM lm_rank_observations WHERE partition=?1")?;
+        let rows = stmt
+            .query_map([&partition], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        for (event, mode, text) in rows {
+            let valid = serde_json::from_str::<rank_policy::Audit>(&text).is_ok_and(|v| {
+                v.current(db, s)
+                    && v.observed.iter().all(|(k, h)| {
+                        docs.get(k).is_some_and(|d| {
+                            d.enabled(s) && fingerprint(d).as_ref().ok() == Some(h)
+                        })
+                    })
+            });
+            if !valid {
+                db.execute(
+                    "DELETE FROM lm_rank_observations WHERE event=?1 AND mode=?2",
+                    params![event, mode],
+                )?;
+            }
+        }
     }
     let mut list = db.prepare("SELECT event,mode,payload FROM lm_reads WHERE partition=?1")?;
     let mut drop_rows = Vec::new();
@@ -423,6 +480,23 @@ pub(in crate::store) fn report(
         if !valid(db, s, &trace.authority, &meta, Some(&docs))? {
             continue;
         }
+        let detached:Option<rank_policy::Audit>=db.query_row(
+            "SELECT record FROM lm_rank_observations WHERE event=?1 AND mode=?2 AND partition=?3",
+            params![id,mode,serde_json::to_string(&p)?],|row|row.get::<_,String>(0))
+            .ok().and_then(|raw|serde_json::from_str(&raw).ok());
+        let ordering = meta.set_ranker.as_ref().or(detached.as_ref()).filter(|v| {
+            v.current(db, s)
+                && v.observed.iter().all(|(key, hash)| {
+                    docs.get(key).is_some_and(|d| {
+                        d.enabled(s)
+                            && fingerprint(d).as_ref().ok() == Some(hash)
+                            && d.record
+                                .evidence
+                                .iter()
+                                .all(|ev| view.has_source(&ev.event))
+                    })
+                })
+        });
         let mut candidates = vec![];
         for c in trace.candidates {
             if meta.pictures.contains(&c.key) {
@@ -461,7 +535,10 @@ pub(in crate::store) fn report(
                 .map(|(_, v)| v);
             let cited=db.query_row("SELECT EXISTS(SELECT 1 FROM lm_citations WHERE event=?1 AND mode=?2 AND id=?3 AND version=?4)",
                 params![id,mode,c.key.id,c.key.version.to_string()],|r|r.get::<_,bool>(0))?;
-            candidates.push(json!({"title":title.chars().take(80).collect::<String>(),"kind":r.kind,
+            let position = ordering
+                .and_then(|order| order.order.iter().position(|key| key == &c.key))
+                .map(|i| i + 1);
+            candidates.push(json!({"set_position":position,"title":title.chars().take(80).collect::<String>(),"kind":r.kind,
                 "version":c.key.version,"base":c.base,"personality_delta":c.personality_delta,
                 "score":c.score,"ranks":c.ranks,"injected":c.injected,"cited":cited,"paths":c.paths.len(),"excluded":exclusion}));
         }
@@ -475,7 +552,9 @@ pub(in crate::store) fn report(
             .collect();
         out.push(
             json!({"mode":mode,"trigger":trace.trigger,"operation":trace.operation,
-            "personality_adjusted":meta.personality_adjusted,"personality_observed":meta.personality_observed,
+            "personality_adjusted":meta.personality_adjusted,
+            "personality_observed":ordering.filter(|r|r.mode==rank_policy::Setting::Observe && r.fallback.is_none()).map_or(0,|r|r.candidates),
+            "set_ranker":ordering.map(rank_policy::Audit::view),
             "topics":topics,"channels":trace.channels,"candidates":candidates,"empty":trace.empty,
             "tokens":trace.tokens,"elapsed_ms":trace.elapsed_ms,"filtered":meta.filtered,
             "duplicates":meta.duplicates,"recall":meta.recall}),

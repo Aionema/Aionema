@@ -333,6 +333,11 @@ fn plan_once(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), 
         let planner = if let Some(pin) = settings.binding_sha256.as_deref() {
             with_state(app, db, model, &state, scope, id, pin)?
         } else {
+            #[cfg(feature = "ethos5m")]
+            {
+                let ranking = memory_ranker::prepare(app, db, scope, id, None);
+                db.set_memory_ranking(ranking);
+            }
             model
         };
         if initiative {
@@ -345,7 +350,7 @@ fn plan_once(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), 
         })
     };
     #[cfg(feature = "ethos5m")]
-    if settings.enabled {
+    if settings.enabled || app.ethos.bundle().is_some() {
         return app.local_inference(state.birth().life_id, execute);
     }
     execute()
@@ -376,7 +381,7 @@ fn with_state(
     } else {
         db.personality_readout(bundle, scope, id, state.revision())?
     };
-    let ranking = memory_ranker::prepare(app, db, scope, id, &basis);
+    let ranking = memory_ranker::prepare(app, db, scope, id, Some(&basis));
     db.set_memory_ranking(ranking);
     model
         .with_personality(basis, &readout)

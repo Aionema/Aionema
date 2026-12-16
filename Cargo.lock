@@ -108,9 +108,8 @@ name = "aionema-research"
 version = "0.1.0-beta.0.rc.1"
 dependencies = [
  "aionema-life",
+ "aionema-migration",
  "aionema-runtime",
- "crc32fast",
- "flate2",
  "rusqlite",
  "rustix",
  "serde",
@@ -127,7 +126,10 @@ dependencies = [
  "aionema-life",
  "aionema-memory",
  "base64 0.22.1",
+ "crc32fast",
+ "flate2",
  "image",
+ "libc",
  "reqwest",
  "rusqlite",
  "serde",

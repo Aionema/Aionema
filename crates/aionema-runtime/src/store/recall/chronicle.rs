@@ -31,7 +31,7 @@ pub(super) fn tags(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn label_after(text: &str, keys: &[&str]) -> Option<String> {
+pub(super) fn label_after(text: &str, keys: &[&str]) -> Option<String> {
     keys.iter()
         .find_map(|k| text.split_once(k).map(|(_, tail)| tail))
         .map(|s| {

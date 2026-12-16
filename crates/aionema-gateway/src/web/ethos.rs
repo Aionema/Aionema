@@ -34,7 +34,7 @@ enum Model {
         core: Box<LoadedCore>,
         invalid_text: bool,
     },
-    Text(Box<Bundle>),
+    Text(Arc<Bundle>),
 }
 
 impl Model {
@@ -42,7 +42,7 @@ impl Model {
         let e5 = std::env::var_os("AIONEMA_ETHOS_E5");
         if let Some(path) = &e5 {
             match Bundle::open(root, Path::new(path)) {
-                Ok(bundle) => return Self::Text(Box::new(bundle)),
+                Ok(bundle) => return Self::Text(Arc::new(bundle)),
                 Err(_) => eprintln!("Ethos text probe failed local asset validation."),
             }
         }
@@ -79,6 +79,13 @@ impl Backend {
         self.installed.get().unwrap_or(&self.model)
     }
 
+    pub(super) fn shared_bundle(&self) -> Option<Arc<Bundle>> {
+        match self.current() {
+            Model::Text(bundle) => Some(Arc::clone(bundle)),
+            _ => None,
+        }
+    }
+
     pub(super) fn bundle(&self) -> Option<&Bundle> {
         match self.current() {
             Model::Text(bundle) => Some(bundle),
@@ -92,7 +99,7 @@ impl Backend {
         let mut transfer = Transfer::default();
         let model = if managed {
             match hub::cached(data) {
-                Ok(Some(bundle)) => Model::Text(Box::new(bundle)),
+                Ok(Some(bundle)) => Model::Text(Arc::new(bundle)),
                 Ok(None) => Model::Unconfigured,
                 Err(message) => {
                     transfer.error = Some(message);
@@ -164,7 +171,7 @@ impl Backend {
         match result {
             Ok(bundle) => {
                 self.installed
-                    .set(Model::Text(Box::new(bundle)))
+                    .set(Model::Text(Arc::new(bundle)))
                     .map_err(|_| StoreError::Stale)?;
                 Ok(())
             }

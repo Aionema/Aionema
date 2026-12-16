@@ -482,3 +482,58 @@ fn automatic_search_enforces_its_own_cap_despite_a_deep_caller_budget() {
         MemoryError::Budget
     );
 }
+
+#[test]
+fn set_selection_reserves_facts_and_does_not_repeat_or_recover_withheld_items() {
+    let mut q = request();
+    q.budget.limit = 2;
+    let (rows, channels, mut p) = fixture(&["fact", "candidate", "other", "hidden"]);
+    p.signals.get_mut(&key("fact")).unwrap().protected = true;
+    p.signals.get_mut(&key("hidden")).unwrap().disclosure = Disclosure::Withhold;
+    let base = run(&q, &rows, &channels, &p);
+    let window = || set_window(&q, &rows, &p, &base, 1000).unwrap();
+    let w = window();
+    assert_eq!(w.remaining()[0], 1);
+    assert_eq!(
+        w.candidates()
+            .iter()
+            .map(|r| r.key.clone())
+            .collect::<Vec<_>>(),
+        [key("candidate"), key("other")]
+    );
+    let mut decision = base.clone();
+    assert!(window().apply(&mut decision, &[0, 0]).is_err());
+    assert!(window().apply(&mut decision, &[3]).is_err());
+    assert_eq!(keys(&decision), keys(&base));
+    w.apply(&mut decision, &[1]).unwrap();
+    assert_eq!(keys(&decision), [key("fact"), key("other")]);
+    assert_eq!(decision.results[1].item.ticket, 2);
+    window().apply(&mut decision, &[]).unwrap();
+    assert_eq!(keys(&decision), [key("fact")]);
+    assert!(decision.trace.empty.is_none());
+}
+
+#[test]
+fn stop_is_a_complete_decision_and_contested_groups_remain_intact() {
+    let q = request();
+    let (rows, channels, mut policy) = fixture(&["a", "b", "c"]);
+    let mut decision = run(&q, &rows, &channels, &policy);
+    set_window(&q, &rows, &policy, &decision, 1000)
+        .unwrap()
+        .apply(&mut decision, &[])
+        .unwrap();
+    assert_eq!(decision.trace.empty, Some(EmptyReason::ModelStop));
+    assert_eq!(decision.trace.tokens, 0);
+    policy
+        .signals
+        .get_mut(&key("a"))
+        .unwrap()
+        .conflicts
+        .push(key("b"));
+    let mut decision = run(&q, &rows, &channels, &policy);
+    let w = set_window(&q, &rows, &policy, &decision, 1000).unwrap();
+    assert_eq!(w.candidates().len(), 1);
+    w.apply(&mut decision, &[]).unwrap();
+    assert_eq!(keys(&decision), [key("a"), key("b")]);
+    assert!(decision.results.iter().all(|r| r.item.disputed));
+}

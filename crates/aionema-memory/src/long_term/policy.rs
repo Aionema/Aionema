@@ -15,6 +15,7 @@ mod topics;
 
 pub use fusion::weights;
 pub use lifecycle::{Availability, Lifecycle, Reason, Stage};
+pub use selection::{SetWindow, set_window};
 pub(super) use topics::declined;
 pub use topics::{Gate, Topic, trigger};
 
@@ -105,6 +106,7 @@ pub enum Exclusion {
     Archived,
     Conflict,
     Duplicate,
+    NotSelected,
     Budget,
     Unavailable,
 }

@@ -290,7 +290,9 @@ impl Ledger {
             }
             let evidence = if let Some(query) = &memory {
                 let result = self.read_memory(ctx, query, revision, deadline, clock, model)?;
-                if !self.tool_current(&result, revision, false, model, deadline, clock) {
+                if !self.tool_current(ctx, revision, false, model, deadline, clock)
+                    || !self.tool_current(&result, revision, false, model, deadline, clock)
+                {
                     return Err(ToolStatus::Stale);
                 }
                 let read = result
@@ -318,6 +320,13 @@ impl Ledger {
                     .begin_reply(first.choice.message())
                     .map_err(|_| ToolStatus::Invalid)?;
             }
+            if let Some(result) = &answer {
+                if !self.tool_current(ctx, revision, false, model, deadline, clock)
+                    || !self.tool_current(result, revision, false, model, deadline, clock)
+                {
+                    return Err(ToolStatus::Stale);
+                }
+            }
             let quote = if booking.is_some() {
                 // Count the exact filtered request including the actual tool output.
                 Some(
@@ -330,6 +339,9 @@ impl Ledger {
             };
             Ok((evidence, quote))
         })();
+        // The second model can depend on a ticket offered by the first
+        // read even when the tool itself bypasses learned ranking.
+        let original = answer.as_ref().map(|_| ctx);
         let ctx = answer.as_ref().unwrap_or(ctx);
         let current = current(model, plugin_tool);
         let reservation = self.change_in_room(
@@ -341,7 +353,14 @@ impl Ledger {
             },
             scope,
             |tx, state, at| {
-                if !current || !state.tool_allowed(tx, ctx, revision, at, deadline, model)? {
+                if !current
+                    || !state.tool_allowed(tx, ctx, revision, at, deadline, model)?
+                    || original.is_some_and(|first| {
+                        !state
+                            .tool_allowed(tx, first, revision, at, deadline, model)
+                            .unwrap_or(false)
+                    })
+                {
                     state.stop_tool(id, at, tool, ToolStatus::Stale);
                     return Ok((None, true));
                 }
@@ -387,33 +406,39 @@ impl Ledger {
             return Ok(None);
         };
         model.planning_revision(revision);
-        let allowed = self.tool_current(ctx, revision, plugin_tool, model, deadline, clock);
+        let allowed = original.is_none_or(|first| {
+            self.tool_current(first, revision, plugin_tool, model, deadline, clock)
+        }) && self.tool_current(ctx, revision, plugin_tool, model, deadline, clock);
         let second = allowed.then(|| model.plan(ctx).ok()).flatten();
-        let status =
-            if !allowed || !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock) {
-                ToolStatus::Stale
-            } else if let Some(reply) = &second {
-                if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
-                    ToolStatus::Invalid
-                } else if reply.tool.is_some() {
-                    ToolStatus::Repeated
-                } else if reply
-                    .model
-                    .as_ref()
-                    .is_none_or(|m| !same_service(call, m, model))
-                    || self.snapshot()?.subject.validate_plan(reply, ctx).is_err()
-                    || !reply.learning.is_empty()
-                    || reply.knowledge.is_some()
-                    || !reply.commitments.is_empty()
-                    || matches!(reply.choice, crate::Choice::Sticker { .. })
-                {
-                    ToolStatus::Invalid
-                } else {
-                    ToolStatus::Completed
-                }
+        let status = if !allowed
+            || original.is_some_and(|first| {
+                !self.tool_current(first, revision, plugin_tool, model, deadline, clock)
+            })
+            || !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock)
+        {
+            ToolStatus::Stale
+        } else if let Some(reply) = &second {
+            if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
+                ToolStatus::Invalid
+            } else if reply.tool.is_some() {
+                ToolStatus::Repeated
+            } else if reply
+                .model
+                .as_ref()
+                .is_none_or(|m| !same_service(call, m, model))
+                || self.snapshot()?.subject.validate_plan(reply, ctx).is_err()
+                || !reply.learning.is_empty()
+                || reply.knowledge.is_some()
+                || !reply.commitments.is_empty()
+                || matches!(reply.choice, crate::Choice::Sticker { .. })
+            {
+                ToolStatus::Invalid
             } else {
-                ToolStatus::Unavailable
-            };
+                ToolStatus::Completed
+            }
+        } else {
+            ToolStatus::Unavailable
+        };
         if status == ToolStatus::Completed {
             let mut plan = second.expect("accepted response");
             if !tool && matches!(plan.choice, Choice::Reply(_)) {

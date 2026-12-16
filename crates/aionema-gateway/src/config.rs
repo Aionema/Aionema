@@ -69,7 +69,7 @@ impl Settings {
           CREATE INDEX IF NOT EXISTS models_by_provider ON provider_models(provider_id);
           CREATE TABLE IF NOT EXISTS model_tasks(life TEXT NOT NULL,task TEXT NOT NULL,version INTEGER NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,task));
           CREATE TABLE IF NOT EXISTS model_tuning(life TEXT PRIMARY KEY NOT NULL,version INTEGER NOT NULL,record TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS memory_ranker_policy(life TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS ranker4m_install(life TEXT PRIMARY KEY NOT NULL,digest TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS local_compute(life TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS visual_grants(life TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS platform_connections(life TEXT NOT NULL,kind TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(life,kind));

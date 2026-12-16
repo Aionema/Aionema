@@ -18,6 +18,10 @@ Start with fixed inputs and inspect a single decision. Fork the same checkpoint 
 
 运行方式、依赖、样本指纹与指标解释见[中文指南](guides/research.zh-CN.md)。See the [English guide](guides/research.en.md) for builds, optional features, reference values and interpretation.
 
+## 身份与记忆 · Identity and memory
+
+[受控身份、GPU 与 4M 选择](guides/research.zh-CN.md#memory-ranker4m) · [Local inference and set selection](guides/research.en.md#memory-ranker4m) · [MemoryRanker4M](https://huggingface.co/Kohaku2580/Aionema-MemoryRanker4M)
+
 ## 模块与验证 · Development map
 
 | Crate | 职责 | Inspect here |

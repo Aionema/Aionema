@@ -62,6 +62,7 @@ pub(in crate::store) fn clear(tx: &Transaction<'_>) -> Result<()> {
     dense::clear(tx)?;
     capacity::clear(tx)?;
     rerank::clear(tx)?;
+    rank_policy::clear(tx)?;
     tx.execute_batch("DELETE FROM lm_views;")?;
     sparse::reset(tx)
 }

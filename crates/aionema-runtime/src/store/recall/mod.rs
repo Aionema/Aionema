@@ -13,12 +13,15 @@ pub mod dense;
 pub mod inspect;
 pub mod media;
 mod network;
+#[cfg(feature = "ethos5m")]
+mod neural;
 mod projection;
+pub mod rank_policy;
 pub mod rerank;
 pub use network::{Link, Map, Vertex};
 mod records;
 mod search;
-mod sparse;
+pub(crate) mod sparse;
 mod storage;
 pub(super) use records::{cite, delivery_current, record_auto, record_tool, report};
 pub use search::TurnRecall;

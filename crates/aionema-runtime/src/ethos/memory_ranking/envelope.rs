@@ -2,27 +2,26 @@
 //! Only flat regular members with complete matching headers are accepted.
 //! All output names come from a static allow-list, never from a ZIP path.
 
-use super::*;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use flate2::{Decompress, FlushDecompress, Status};
 use std::collections::BTreeMap;
 
 const INVALID: &str = "invalid or unsupported ranker ZIP envelope";
 const INTEGRITY: &str = "ranker ZIP member failed size, stream or CRC verification";
-const FILES: [(&str, usize); 4] = [
+const FILES: [(&str, usize); 8] = [
     ("manifest.json", 4 << 10),
-    ("ranker.json", 64 << 10),
-    ("golden.json", 512 << 10),
-    ("ranker.safetensors", 8 + rank::PARAMETERS * 4 + (64 << 10)),
+    ("features.json", 16 << 10),
+    ("model.json", 128 << 10),
+    ("calibration.json", 64 << 10),
+    ("training_config.json", 256 << 10),
+    ("ranker.onnx", 19 << 20),
+    ("ranker.safetensors", 17 << 20),
+    ("golden.json", 24 << 20),
 ];
-
 type Members = BTreeMap<&'static str, Vec<u8>>;
 
 pub(super) fn unpack(bytes: &[u8]) -> Result<Members> {
-    let files = decode(bytes, &FILES)?;
-    if files["ranker.safetensors"].len() <= 8 + rank::PARAMETERS * 4 {
-        return Err(INTEGRITY.into());
-    }
-    Ok(files)
+    decode(bytes, &FILES)
 }
 
 fn take<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
@@ -143,6 +142,7 @@ fn decode(bytes: &[u8], profile: &[(&'static str, usize)]) -> Result<Members> {
 mod tests {
     use super::*;
     use flate2::{Compression, write::DeflateEncoder};
+    use std::io::Write;
 
     // Exercise the same parser with ordinary text members only. This fixture
     // cannot satisfy the production allow-list or impersonate ranker weights.

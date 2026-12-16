@@ -1,8 +1,10 @@
 //! Local shadow inference for a pinned, frozen Ethos-5M model.
-#[path = "aionema-ethos/export.rs"]
-mod export;
-#[path = "aionema-ethos/handoff.rs"]
-mod handoff;
+#[path = "aionema-ethos/bucket.rs"]
+mod bucket;
+#[path = "aionema-ethos/set_package.rs"]
+mod set_package;
+#[path = "aionema-ethos/source.rs"]
+mod source;
 #[path = "aionema-ethos/text.rs"]
 mod text;
 
@@ -19,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const CHECKPOINT_LIMIT: u64 = 128 * 1024 * 1024;
-const HELP: &str = "aionema-ethos describe\naionema-ethos check-gpu BACKEND BUNDLE E5_DIR\naionema-ethos identity-status LIFE_DB BUNDLE E5_DIR\naionema-ethos export-memory-ranker BUNDLE E5_DIR NEW_DIRECTORY [--lives-per-family N]\naionema-ethos verify-memory-ranker BUNDLE E5_DIR features.json HANDOFF.zip SHA256 [--install NEW_DIR]\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE [E5_DIR]\naionema-ethos verify-text BUNDLE E5_DIR\naionema-ethos example-text\naionema-ethos replay-text BUNDLE E5_DIR REQUEST.json [--include-features]\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
+const HELP: &str = "aionema-ethos describe\naionema-ethos export-memory-set BUNDLE E5_DIR SOURCE NEW_DIRECTORY\naionema-ethos source-4m catalog|generate|prepare|audit|blind|review ...\naionema-ethos check-gpu BACKEND BUNDLE E5_DIR\naionema-ethos identity-status LIFE_DB BUNDLE E5_DIR\naionema-ethos verify-ranker4m BUNDLE E5_DIR HANDOFF.zip SHA256 [--install NEW_DIR]\naionema-ethos inspect-observation4m BUNDLE E5_DIR HANDOFF.zip SHA256\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE [E5_DIR]\naionema-ethos verify-text BUNDLE E5_DIR\naionema-ethos example-text\naionema-ethos replay-text BUNDLE E5_DIR REQUEST.json [--include-features]\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
 
 fn read<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
     let file = File::open(path)?;
@@ -81,6 +83,13 @@ fn run(args: &[OsString]) -> Result<Value> {
         return Err(HELP.into());
     };
     match (command.to_str(), args) {
+        (Some("source-4m"), _) => source::run(args),
+        (Some("export-memory-set"), [core, e5, source, output]) => bucket::run(
+            Path::new(core),
+            Path::new(e5),
+            Path::new(source),
+            Path::new(output),
+        ),
         (Some("check-gpu"), [backend, core, e5]) => {
             use aionema_life::compute;
             let backend: compute::GpuBackend =
@@ -124,28 +133,25 @@ fn run(args: &[OsString]) -> Result<Value> {
                 ledger.identity_signals(&model, &grant.scope)?,
             )?)
         }
-        (Some("export-memory-ranker"), [core, e5, output]) => export::run(
-            Path::new(core),
-            Path::new(e5),
-            Path::new(output),
-            export::LIVES,
-        ),
-        (Some("export-memory-ranker"), [core, e5, output, flag, count])
-            if flag == "--lives-per-family" =>
-        {
-            let count = count.to_str().ok_or(HELP)?.parse()?;
-            export::run(Path::new(core), Path::new(e5), Path::new(output), count)
+        (Some("inspect-observation4m"), [core, e5, archive, hash]) => {
+            use aionema_runtime::ethos::memory_ranking::{Verified, read_package};
+            let bundle = aionema_life::ethos::e5::Bundle::open(Path::new(core), Path::new(e5))?;
+            let report = Verified::inspect_observation(
+                &read_package(Path::new(archive))?,
+                hash.to_str().ok_or(HELP)?,
+                &bundle,
+            )?;
+            Ok(json!({"verified":true,"observation_only":true,"installable":false,"report":report}))
         }
-        (Some("verify-memory-ranker"), [core, e5, features, archive, hash, extra @ ..]) => {
+        (Some("verify-ranker4m"), [core, e5, archive, hash, extra @ ..]) => {
             let install = match extra {
                 [] => None,
                 [flag, target] if flag == "--install" => Some(Path::new(target)),
                 _ => return Err(HELP.into()),
             };
-            handoff::verify(
+            set_package::verify(
                 Path::new(core),
                 Path::new(e5),
-                Path::new(features),
                 Path::new(archive),
                 hash.to_str().ok_or(HELP)?,
                 install,

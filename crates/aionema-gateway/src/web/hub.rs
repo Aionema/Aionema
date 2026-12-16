@@ -2,6 +2,7 @@
 //! Inputs are compiled into the binary. No environment token or caller URL is accepted.
 mod disk;
 mod network;
+pub(super) mod ranker;
 #[cfg(test)]
 mod tests;
 

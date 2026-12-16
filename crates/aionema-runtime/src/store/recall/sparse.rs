@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Hit {
+pub(crate) struct Hit {
     pub key: RecordRef,
     pub score: f64,
 }
@@ -26,7 +26,7 @@ fn write(db: &Connection, action: impl FnOnce(&Connection) -> Result<()>) -> Res
     Ok(())
 }
 
-pub(super) fn prepare(db: &Connection) -> Result<()> {
+pub(crate) fn prepare(db: &Connection) -> Result<()> {
     write(db, |db| {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS lm_fts_records(
@@ -101,7 +101,7 @@ pub(super) fn verified(record: &MemoryRecord, pin: &[u8], length: i64, stream: &
     pin.len() == 64 && pin[..32] == fingerprint(record) && pin[32..] == checksum(stream, length)
 }
 
-pub(super) fn upsert(db: &Connection, record: &MemoryRecord) -> Result<()> {
+pub(crate) fn upsert(db: &Connection, record: &MemoryRecord) -> Result<()> {
     if matches!(
         record.status,
         Status::Erased | Status::Revoked | Status::PendingReview
@@ -193,7 +193,7 @@ struct Candidate {
     counts: Vec<(usize, f64, f64)>,
 }
 
-pub(super) fn search(
+pub(crate) fn search(
     db: &Connection,
     partition: &Partition,
     query: &str,
