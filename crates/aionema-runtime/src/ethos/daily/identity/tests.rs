@@ -24,7 +24,7 @@ fn replay(
     model: &Ethos5M,
     events: &[PersonalityEvent],
     grants: &[Reflection],
-    prior: Option<&[u8]>,
+    prior: Option<&Checkpoint>,
 ) -> Outcome {
     compute(
         (model, projection()),
@@ -46,8 +46,10 @@ fn ordinary_checkpoint_promotes_once_and_a_later_observation_preserves_identity_
     let grants = [grant(&events[0], 4)];
     let base = replay(&model, first, &[], None);
     let old = incremental(&model, projection(), BINDING, &room(), first, None, encode).unwrap();
-    assert_eq!((base.readout.clone(), &base.checkpoint), (old.0, &old.1));
-    assert!(base.checkpoint.starts_with(super::super::MAGIC));
+    assert_eq!(base.readout, old.0);
+    let restored = checked(&model, BINDING, &room(), first, &[], &base.checkpoint).unwrap();
+    assert_eq!(restored.encode(first.len(), &old.1[8..40]), old.1);
+    assert!(base.checkpoint.state.starts_with(super::super::MAGIC));
     let reflected = compute(
         (&model, projection()),
         BINDING,
@@ -61,7 +63,7 @@ fn ordinary_checkpoint_promotes_once_and_a_later_observation_preserves_identity_
         },
     )
     .unwrap();
-    assert!(reflected.checkpoint.starts_with(MAGIC));
+    assert!(reflected.checkpoint.state.starts_with(MAGIC));
     assert_eq!(reflected.transitions.len(), 1);
     let receipt = &reflected.transitions[0];
     assert_eq!(receipt.id, grants[0].id);
@@ -71,7 +73,9 @@ fn ordinary_checkpoint_promotes_once_and_a_later_observation_preserves_identity_
     assert_eq!(receipt.after_sha256, reflected.readout.state_sha256);
     assert!(receipt.identity_delta_l2 > 0. && receipt.identity_delta_l2 <= 0.0005);
     assert_eq!(reflected.readout.recalled, 1);
-    assert!(checked_snapshot(&model, BINDING, &room(), first, &reflected.checkpoint).is_none());
+    assert!(
+        checked_snapshot(&model, BINDING, &room(), first, &reflected.checkpoint.state).is_none()
+    );
     let resumed = compute(
         (&model, projection()),
         BINDING,
@@ -89,7 +93,7 @@ fn ordinary_checkpoint_promotes_once_and_a_later_observation_preserves_identity_
     assert!(resumed.transitions.is_empty());
     assert_eq!(resumed.readout, direct.readout);
     assert_eq!(resumed.checkpoint, direct.checkpoint);
-    let identity = |rows: &[PersonalityEvent], bytes: &[u8]| {
+    let identity = |rows: &[PersonalityEvent], bytes: &Checkpoint| {
         checked(&model, BINDING, &room(), rows, &grants, bytes)
             .unwrap()
             .state
@@ -218,8 +222,8 @@ fn the_entire_grant_is_bound_to_the_prefix_and_invalid_frames_never_return_parti
     // even if the cache checksum is recomputed.
     let mut forged = out.checkpoint.clone();
     let start = HEADER + (384 + 128 + 320) * 4;
-    forged[start..start + 4].copy_from_slice(&0.01f32.to_le_bytes());
-    let (body, checksum) = forged.split_at_mut(out.checkpoint.len() - 32);
+    forged.state[start..start + 4].copy_from_slice(&0.01f32.to_le_bytes());
+    let (body, checksum) = forged.state.split_at_mut(out.checkpoint.state.len() - 32);
     checksum.copy_from_slice(&Sha256::digest(body));
     assert!(checked(&model, BINDING, &room(), &events, grants, &forged).is_none());
     let mutations: &[fn(&mut Reflection)] = &[
@@ -304,7 +308,7 @@ fn read_lease_tracks_provenance_even_when_the_approved_transition_has_zero_displ
     let grants = [grant(&events[0], 4)];
     let base = replay(&model, &events, &[], None);
     let approved = replay(&model, &events, &grants, Some(&base.checkpoint));
-    let bytes = Some(approved.checkpoint.as_slice());
+    let bytes = Some(&approved.checkpoint);
     assert_eq!(approved.transitions[0].identity_delta_l2, 0.);
     assert_ne!(base.readout.state_sha256, approved.readout.state_sha256);
 

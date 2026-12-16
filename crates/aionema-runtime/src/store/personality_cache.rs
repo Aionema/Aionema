@@ -14,6 +14,27 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Only private derivatives live in this table. Older blobs are read once
+/// through the original codec and promoted when the next frame is committed.
+pub(super) fn migrate_pages(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS personality_cache_pages(
+            life TEXT NOT NULL REFERENCES personality_cache(life) ON DELETE CASCADE,
+            page INTEGER NOT NULL CHECK(page>=0),
+            digest BLOB NOT NULL CHECK(length(digest)=32),
+            payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1544 AND 395264),
+            PRIMARY KEY(life,page)
+        ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+#[cfg(feature = "ethos5m")]
+mod pages;
+
+#[cfg(feature = "ethos5m")]
+pub(super) use pages::{load_checkpoint, save_checkpoint};
+
 /// Remove invalidated derivatives atomically with the operation on the
 /// original evidence. Ordinary appends can reuse the previous prefix.
 pub(super) fn retire(
@@ -172,34 +193,13 @@ impl Ledger {
         if settings.observations == 0 {
             return Ok(view);
         }
-        let cached: Option<(String, Vec<u8>)> = tx
-            .query_row(
-                "SELECT last_event,payload FROM personality_cache
-             WHERE life=?1 AND generation=?2 AND binding=?3 AND frame_count=?4
-             AND typeof(last_event)='text' AND typeof(payload)='blob'
-             AND length(payload) BETWEEN 1 AND 33554432",
-                params![
-                    settings.life.to_string(),
-                    settings.version,
-                    binding,
-                    settings.observations as i64
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        if let Some((id, bytes)) = cached {
-            if state.subject.social.holds.contains_key(&id) {
-                return Ok(view);
-            }
-            let events: Vec<_> = state
-                .subject
-                .life_rows(None)
-                .into_iter()
-                .map(personality::PersonalityEvent::from_observation)
-                .collect();
-            if events.last().is_none_or(|e| e.id != id) {
-                return Ok(view);
-            }
+        let events: Vec<_> = state
+            .subject
+            .life_rows(None)
+            .into_iter()
+            .map(personality::PersonalityEvent::from_observation)
+            .collect();
+        if let Some(bytes) = load_checkpoint(&tx, &settings, &events)? {
             if let Some((affect, change)) = crate::ethos::daily::identity::cached_signal(
                 bundle,
                 scope,
@@ -260,7 +260,7 @@ impl Ledger {
             (signal, None)
         } else {
             let (_, prefix) = events.split_last().ok_or(StoreError::Stale)?;
-            let old = load_checkpoint(&self.connection, &settings, prefix)?;
+            let old = pages::load_prefix(&self.connection, &settings, prefix)?;
             let advanced = crate::ethos::daily::identity::advance(
                 bundle,
                 scope,
@@ -307,51 +307,6 @@ impl Ledger {
         };
         Ok((basis, signal))
     }
-}
-
-#[cfg(feature = "ethos5m")]
-pub(super) fn load_checkpoint(
-    connection: &Connection,
-    settings: &personality::PersonalitySettings,
-    events: &[personality::PersonalityEvent],
-) -> Result<Option<Vec<u8>>> {
-    let Some(last) = events.last() else {
-        return Ok(None);
-    };
-    Ok(connection
-        .query_row(
-            "SELECT payload FROM personality_cache WHERE life=?1 AND generation=?2
-             AND binding=?3 AND last_event=?4 AND frame_count=?5 AND typeof(payload)='blob'
-             AND length(payload) BETWEEN 1 AND 33554432",
-            params![
-                settings.life.to_string(),
-                settings.version,
-                settings.binding_sha256,
-                last.id,
-                events.len() as i64
-            ],
-            |row| row.get(0),
-        )
-        .optional()?)
-}
-
-#[cfg(feature = "ethos5m")]
-pub(super) fn save_checkpoint(
-    tx: &Transaction<'_>,
-    settings: &personality::PersonalitySettings,
-    last: &str,
-    count: usize,
-    payload: &[u8],
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO personality_cache(life,generation,binding,last_event,frame_count,payload)
-         VALUES(?1,?2,?3,?4,?5,?6)
-         ON CONFLICT(life) DO UPDATE SET generation=excluded.generation,
-         binding=excluded.binding,last_event=excluded.last_event,frame_count=excluded.frame_count,payload=excluded.payload",
-        params![settings.life.to_string(),settings.version,
-                settings.binding_sha256,last,count as i64,payload],
-    )?;
-    Ok(())
 }
 
 #[cfg(feature = "ethos5m")]

@@ -1,7 +1,9 @@
 //! Reconstruct one authorized personality trajectory from the native observation ledger.
 //! The caller owns consent and the exact scope. This module has no planner, action or sender.
 
+pub(crate) mod checkpoint;
 pub(crate) mod identity;
+use checkpoint::Checkpoint;
 pub mod intervention;
 pub mod ranking;
 
@@ -147,40 +149,7 @@ pub fn advance(
     )
 }
 
-/// Read the signal only for an exact, authorized checkpoint. A miss never runs
-/// the encoder, consumes an observation, or writes a replacement checkpoint.
-pub(crate) fn cached_signal(
-    bundle: &Bundle,
-    scope: &Scope,
-    events: &[PersonalityEvent],
-    bytes: &[u8],
-) -> Option<([f32; 8], [f32; 8])> {
-    signal(
-        bundle.core.model(),
-        &bundle.descriptor.binding_sha256,
-        scope,
-        events,
-        bytes,
-    )
-}
-
-/// Read an unchanged trajectory for a host timer. A cache miss with
-/// observations requires a replay of real inputs before returning a signal.
-pub(crate) fn current_readout(
-    bundle: &Bundle,
-    scope: &Scope,
-    events: &[PersonalityEvent],
-    bytes: Option<&[u8]>,
-) -> Result<Option<Readout>> {
-    current_signal(
-        bundle.core.model(),
-        &bundle.descriptor.binding_sha256,
-        scope,
-        events,
-        bytes,
-    )
-}
-
+#[cfg(test)]
 fn current_signal(
     model: &Ethos5M,
     binding: &str,
@@ -218,6 +187,7 @@ fn summarize(
     })
 }
 
+#[cfg(test)]
 fn signal(
     model: &Ethos5M,
     binding: &str,
@@ -232,6 +202,7 @@ fn signal(
 
 /// Decode only an exact, consent-bound daily checkpoint. No input is
 /// encoded, no transition is run and no replacement cache is produced.
+#[cfg(test)]
 pub(crate) fn frozen_ranking(
     model: &Ethos5M,
     binding: &str,
@@ -269,6 +240,7 @@ fn freeze(
     Some(frozen)
 }
 
+#[cfg(test)]
 fn checked_snapshot(
     model: &Ethos5M,
     binding: &str,
@@ -335,8 +307,6 @@ const ROW_BYTES: usize = 8 + 384 * 4;
 const CHANGE_BYTES: usize = 8 * 4;
 const RECALL_BYTES: usize = 8;
 const BASE: usize = HEADER + STATE_BYTES + CHANGE_BYTES + RECALL_BYTES + 32;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
-const MAX_ROWS: usize = (MAX_BYTES - BASE) / ROW_BYTES;
 
 struct Snapshot {
     state: State,
@@ -347,15 +317,26 @@ struct Snapshot {
 
 impl Snapshot {
     fn encode(&self, count: usize, prefix: &[u8]) -> Vec<u8> {
-        self.encode_as(MAGIC, count, prefix)
+        // Preserve the public in-memory v3 format. The live store uses pages.
+        self.encode_as(MAGIC, count, prefix, true)
     }
 
-    fn encode_as(&self, magic: &[u8; 8], count: usize, prefix: &[u8]) -> Vec<u8> {
-        let rows = self.history.rows();
-        if rows.len() > MAX_ROWS {
+    fn encode_as(&self, magic: &[u8; 8], count: usize, prefix: &[u8], inline: bool) -> Vec<u8> {
+        let rows = self
+            .history
+            .rows()
+            .take(if inline { usize::MAX } else { 0 });
+        let Some(len) = rows
+            .len()
+            .checked_mul(ROW_BYTES)
+            .and_then(|n| n.checked_add(BASE))
+        else {
+            return Vec::new();
+        };
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(len).is_err() {
             return Vec::new();
         }
-        let mut bytes = Vec::with_capacity(BASE + rows.len() * ROW_BYTES);
         bytes.extend_from_slice(magic);
         bytes.extend_from_slice(prefix);
         bytes.extend_from_slice(&(count as u64).to_le_bytes());
@@ -366,10 +347,7 @@ impl Snapshot {
             }
         }
         for (sequence, unit) in rows {
-            bytes.extend_from_slice(&sequence.to_le_bytes());
-            for value in unit {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
+            checkpoint::write_row(&mut bytes, sequence, unit);
         }
         for value in self.change {
             bytes.extend_from_slice(&value.to_le_bytes());
@@ -403,7 +381,7 @@ impl Snapshot {
             identity::MAGIC
         };
         let frames = events.len() + reflections.len();
-        if !(BASE..=MAX_BYTES).contains(&bytes.len())
+        if bytes.len() < BASE
             || (bytes.len() - BASE) % ROW_BYTES != 0
             || (bytes.len() - BASE) / ROW_BYTES > events.len()
             || !bytes.starts_with(magic)
@@ -469,10 +447,24 @@ impl Snapshot {
             return None;
         }
         let mut history = History::default();
-        let mut last = 0;
+        Self::append_rows(&mut history, events, payload, &mut 0)?;
+        Some(Self {
+            state,
+            history,
+            change,
+            recalled,
+        })
+    }
+
+    fn append_rows(
+        history: &mut History,
+        events: &[PersonalityEvent],
+        payload: &[u8],
+        last: &mut u64,
+    ) -> Option<()> {
         for row in payload.chunks_exact(ROW_BYTES) {
             let sequence = u64::from_le_bytes(row[..8].try_into().ok()?);
-            if sequence <= last
+            if sequence <= *last
                 || sequence > events.len() as u64
                 || events[sequence as usize - 1].text.trim().is_empty()
             {
@@ -486,14 +478,9 @@ impl Snapshot {
                 return None;
             }
             history.commit(sequence, unit.into());
-            last = sequence;
+            *last = sequence;
         }
-        Some(Self {
-            state,
-            history,
-            change,
-            recalled,
-        })
+        Some(())
     }
 }
 
@@ -549,19 +536,38 @@ impl<'a> Source<'a> {
     }
 }
 
+#[derive(Default)]
+struct Resume<'a> {
+    offset: usize,
+    history: History,
+    rooms: HashSet<&'a Scope>,
+}
+
 fn run_frames<'a>(
     model: &Ethos5M,
     projection: &MemoryProjection,
     scope: &Scope,
     observations: usize,
-    frames: impl ExactSizeIterator<Item = Source<'a>>,
+    frames: impl ExactSizeIterator<Item = Source<'a>> + Clone,
     prior: Option<(usize, Snapshot)>,
     encode: impl FnMut(&str) -> Result<Vec<f32>>,
 ) -> Result<(Readout, Snapshot, Vec<identity::Receipt>)> {
     let count = frames.len();
     let mut receipts = Vec::new();
     let (mut state, history) = match prior {
-        Some((offset, snapshot)) => (snapshot.state, Some((offset, snapshot.history))),
+        Some((offset, snapshot)) => {
+            // Only the scopes of new frames need a centering sum and local
+            // Top-4 index. Retain every vector for later turns in other rooms.
+            let rooms = frames.clone().skip(offset).map(|s| s.fields().3).collect();
+            (
+                snapshot.state,
+                Some(Resume {
+                    offset,
+                    history: snapshot.history,
+                    rooms,
+                }),
+            )
+        }
         None => (State::initial(), None),
     };
     let mut z = model.readout(&state)?;
@@ -620,7 +626,7 @@ fn walk<'a>(
     events: impl IntoIterator<Item = &'a PersonalityEvent>,
     config: &InferenceConfig,
     projection: &MemoryProjection,
-    prior: Option<(usize, History)>,
+    prior: Option<Resume<'a>>,
     encode: impl FnMut(&str) -> Result<Vec<f32>>,
     mut advance: impl FnMut(&EventInput) -> Result<()>,
 ) -> Result<(usize, History)> {
@@ -640,7 +646,7 @@ fn walk_frames<'a>(
     frames: impl Iterator<Item = Source<'a>>,
     config: &InferenceConfig,
     projection: &MemoryProjection,
-    prior: Option<(usize, History)>,
+    prior: Option<Resume<'a>>,
     mut encode: impl FnMut(&str) -> Result<Vec<f32>>,
     mut advance: impl FnMut(&EventInput, Source<'a>) -> Result<()>,
 ) -> Result<(usize, History)> {
@@ -652,7 +658,11 @@ fn walk_frames<'a>(
         .fields()
         .2;
     let mut seen = HashSet::new();
-    let (offset, mut history) = prior.unwrap_or_default();
+    let Resume {
+        offset,
+        mut history,
+        rooms,
+    } = prior.unwrap_or_default();
     // One recurrent state advances in host observation order. The retrieval
     // context, including its centering mean, only sees this event's room.
     let mut scoped = HashMap::<&Scope, History>::new();
@@ -678,7 +688,6 @@ fn walk_frames<'a>(
         )?;
         require(now >= at, "personality clock moved backwards")?;
         require(scope.is_complete(), "incomplete event scope")?;
-        let local = scoped.entry(scope).or_default();
         let dt_seconds = (now.abs_diff(at) as f64 / 1000.) as f32;
         at = now;
         let sequence = index as u64 + 1;
@@ -689,11 +698,14 @@ fn walk_frames<'a>(
         if index < offset {
             if remember {
                 if let Some((seq, vector)) = cached.next_if(|(seq, _)| *seq == observation) {
-                    local.commit(seq, vector);
+                    if rooms.contains(scope) {
+                        scoped.entry(scope).or_default().commit(seq, vector);
+                    }
                 }
             }
             continue;
         }
+        let local = scoped.entry(scope).or_default();
         let (kind, metadata) = match source {
             Source::Observation(e) => (
                 TextKind::Observation,
@@ -1224,22 +1236,6 @@ mod tests {
         assert!(frozen_ranking(&model, "fixture", &room(), &events[..1], &cache, true).is_none());
         events[0].text = "corrected".into();
         assert!(frozen_ranking(&model, "fixture", &room(), &events, &cache, true).is_none());
-    }
-
-    #[test]
-    fn oversized_derived_history_is_never_partially_cached() {
-        let unit: Arc<[f32]> = encode("mint").unwrap().into();
-        let mut history = History::default();
-        for sequence in 1..=MAX_ROWS + 1 {
-            history.commit(sequence as u64, Arc::clone(&unit));
-        }
-        let snapshot = Snapshot {
-            state: State::initial(),
-            history,
-            change: [0.; 8],
-            recalled: 0,
-        };
-        assert!(snapshot.encode(MAX_ROWS + 1, &[0; 32]).is_empty());
     }
 
     #[test]

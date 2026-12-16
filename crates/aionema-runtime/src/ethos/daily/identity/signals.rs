@@ -53,7 +53,7 @@ pub(super) fn inspect<T>(
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    bytes: Option<&[u8]>,
+    bytes: Option<&Checkpoint>,
     access: Access<'_>,
     read: impl FnOnce(Signals<'_>) -> T,
 ) -> Result<T> {

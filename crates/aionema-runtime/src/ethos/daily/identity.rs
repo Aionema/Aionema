@@ -65,7 +65,7 @@ impl Receipt {
 
 pub(crate) struct Outcome {
     pub readout: Readout,
-    pub checkpoint: Vec<u8>,
+    pub checkpoint: Checkpoint,
     /// Computed reflections only. Replayed receipts never imply fresh charges.
     pub transitions: Vec<Receipt>,
 }
@@ -124,7 +124,10 @@ fn prefix(
     events: &[PersonalityEvent],
     reflections: &[Reflection],
 ) -> Result<[u8; 32]> {
-    let mut sha = prefix_hash(binding, scope, events)?;
+    finalize_prefix(prefix_hash(binding, scope, events)?, reflections)
+}
+
+fn finalize_prefix(mut sha: Sha256, reflections: &[Reflection]) -> Result<[u8; 32]> {
     if !reflections.is_empty() {
         sha.update(b"\0aionema-daily-ethos-v4\0");
         sha.update(FEATURE_SCHEMA.as_bytes());
@@ -154,7 +157,7 @@ pub(crate) fn advance(
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    previous: Option<&[u8]>,
+    previous: Option<&Checkpoint>,
 ) -> Result<Outcome> {
     compute(
         (bundle.core.model(), &bundle.projection),
@@ -167,60 +170,62 @@ pub(crate) fn advance(
     )
 }
 
-fn compute(
+pub(super) fn compute(
     (model, projection): (&Ethos5M, &MemoryProjection),
     binding: &str,
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    previous: Option<&[u8]>,
+    previous: Option<&Checkpoint>,
     encode: impl FnMut(&str) -> Result<Vec<f32>>,
 ) -> Result<Outcome> {
-    if reflections.is_empty() {
-        let (readout, checkpoint) =
-            incremental(model, projection, binding, scope, events, previous, encode)?;
-        return Ok(Outcome {
-            readout,
-            checkpoint,
-            transitions: Vec::new(),
-        });
-    }
-
     let frames = sequence(model, scope, events, reflections)?;
     let count = frames.len();
-    let prior = previous.and_then(|bytes| {
-        // Count is an untrusted hint. Confirm the entire matching prefix and
-        // its provenance before accepting any state or cached semantic row.
-        let n = usize::try_from(u64::from_le_bytes(
-            bytes.get(HEADER - 8..HEADER)?.try_into().ok()?,
-        ))
-        .ok()?;
-        if n == 0 || n >= count {
-            return None;
-        }
-        let ordinary = frames[..n]
-            .iter()
-            .filter(|s| matches!(s, Source::Observation(_)))
-            .count();
-        let approved = &events[..ordinary];
+    // Frame count is an untrusted hint. Hash the approved observations
+    // once, then finalize separate grants for the old and new prefixes.
+    let n = previous
+        .and_then(Checkpoint::frames)
+        .filter(|n| *n < count)
+        .unwrap_or(0);
+    let ordinary = frames[..n]
+        .iter()
+        .filter(|s| matches!(s, Source::Observation(_)))
+        .count();
+    let approved = &events[..ordinary];
+    let mut sha = prefix_hash(binding, scope, approved)?;
+    let prior = previous.filter(|_| n > 0).and_then(|bytes| {
         let grants = &reflections[..n - ordinary];
-        let digest = prefix(binding, scope, approved, grants).ok()?;
-        let checked = Snapshot::decode_prefix(bytes, model, approved, grants, &digest)?;
+        let digest = finalize_prefix(sha.clone(), grants).ok()?;
+        let checked = bytes.decode(model, approved, grants, &digest)?;
         Some((n, checked))
     });
+    for event in &events[ordinary..] {
+        hash_event(&mut sha, event);
+    }
+    let reusable = previous.filter(|_| prior.is_some());
     let (readout, snapshot, transitions) = run_frames(
         model,
         projection,
         scope,
         events.len(),
-        frames.into_iter(),
+        frames.iter().copied(),
         prior,
         encode,
     )?;
-    let digest = prefix(binding, scope, events, reflections)?;
+    let digest = finalize_prefix(sha, reflections)?;
     Ok(Outcome {
         readout,
-        checkpoint: snapshot.encode_as(MAGIC, count, &digest),
+        checkpoint: Checkpoint::encode(
+            &snapshot,
+            if reflections.is_empty() {
+                super::MAGIC
+            } else {
+                MAGIC
+            },
+            count,
+            &digest,
+            reusable,
+        )?,
         transitions,
     })
 }
@@ -231,14 +236,14 @@ fn checked(
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    bytes: &[u8],
+    bytes: &Checkpoint,
 ) -> Option<Snapshot> {
-    if reflections.is_empty() {
-        return checked_snapshot(model, binding, scope, events, bytes);
+    if events.is_empty() {
+        return None;
     }
     sequence(model, scope, events, reflections).ok()?;
     let digest = prefix(binding, scope, events, reflections).ok()?;
-    Snapshot::decode_prefix(bytes, model, events, reflections, &digest)
+    bytes.decode(model, events, reflections, &digest)
 }
 
 pub(crate) fn current_readout(
@@ -246,12 +251,13 @@ pub(crate) fn current_readout(
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    bytes: Option<&[u8]>,
+    bytes: Option<&Checkpoint>,
 ) -> Result<Option<Readout>> {
-    if reflections.is_empty() {
-        return super::current_readout(bundle, scope, events, bytes);
-    }
     let model = bundle.core.model();
+    if events.is_empty() && reflections.is_empty() {
+        require(scope.is_complete(), "incomplete personality scope")?;
+        return summarize(model, &State::initial(), 0, [0.; 8], 0).map(Some);
+    }
     let binding = &bundle.descriptor.binding_sha256;
     let Some(s) = bytes.and_then(|b| checked(model, binding, scope, events, reflections, b)) else {
         return Ok(None);
@@ -264,11 +270,8 @@ pub(crate) fn cached_signal(
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    bytes: &[u8],
+    bytes: &Checkpoint,
 ) -> Option<([f32; 8], [f32; 8])> {
-    if reflections.is_empty() {
-        return super::cached_signal(bundle, scope, events, bytes);
-    }
     let out = current_readout(bundle, scope, events, reflections, Some(bytes)).ok()??;
     Some((out.affect, out.change))
 }
@@ -279,12 +282,9 @@ pub(crate) fn frozen_ranking(
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    bytes: &[u8],
+    bytes: &Checkpoint,
     observe: bool,
 ) -> Option<Frozen> {
-    if reflections.is_empty() {
-        return super::frozen_ranking(model, binding, scope, events, bytes, observe);
-    }
     let s = checked(model, binding, scope, events, reflections, bytes)?;
     freeze(model, scope, events, s, observe)
 }
@@ -300,7 +300,7 @@ pub(crate) fn with_signals<T>(
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
-    bytes: Option<&[u8]>,
+    bytes: Option<&Checkpoint>,
     access: Access<'_>,
     read: impl FnOnce(Signals<'_>) -> T,
 ) -> Result<T> {
