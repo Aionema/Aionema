@@ -90,6 +90,12 @@ impl From<&Entry> for Record {
 }
 
 impl Snapshot {
+    /// Once the identity journal is in use, its persistent transition path
+    /// keeps a deterministic CPU reduction order across hosts.
+    pub fn identity_replay_required(&self) -> bool {
+        self.identity.controlled || !self.identity.history.is_empty()
+    }
+
     pub(super) fn identity_token(&self) -> Result<String> {
         archive::digest(&(
             self.birth().life_id,
@@ -178,6 +184,12 @@ impl Ledger {
                     }
                     // Activity during a freeze cannot be backfilled on resume.
                     if controlled {
+                        // Canonical identity replay always uses CPU projections.
+                        // A pre-enrollment accelerator checkpoint may have a
+                        // different floating-point reduction order.
+                        if s.identity.history.is_empty() {
+                            tx.execute("DELETE FROM personality_cache", [])?;
+                        }
                         for permit in &mut s.identity.sources {
                             permit.after_ms = at;
                             permit.revision = revision;

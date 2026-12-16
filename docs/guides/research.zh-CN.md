@@ -131,6 +131,41 @@ E5="<Your E5 Directory>"
 
 记录权重与编码器指纹、观察顺序、候选顺序和状态哈希。恢复时使用同一主体、作用域、分支和模型，将下一条观察交给 `replay`，追加 `--resume state-1.json --save state-2.json`。状态差异描述一次转移，行为效应需另行采样。
 
+### 选择本机推理设备
+
+在「模型 → 人格与记忆 → 本机推理设备」打开 GPU，选择后端并保存。设备检查使用合成矩阵。发送一条获准消息后刷新，查看最近一次实际推理的设备、计算次数或 CPU 回退原因。默认使用 CPU。部署者可以用 `AIONEMA_GPU=auto` 设置初始偏好，管理台保存后以本机设置为准。外部模型服务自行决定设备。
+
+| 主机 | 后端 | 运行条件 |
+| --- | --- | --- |
+| macOS | `mps` | 系统 Metal Performance Shaders。Apple Silicon 直接运行原生程序 |
+| Linux x86_64、Windows x64 | `cuda` | NVIDIA 驱动，CUDA 12 或 13 运行库和同版本 cuBLAS |
+| Linux x86_64 | `rocm` | AMD 驱动，ROCm 6 与 rocBLAS 4 或 ROCm 7 与 rocBLAS 5 |
+| Linux、Windows、macOS | `opencl` | 支持 OpenCL 1.2 的 GPU 与厂商运行库，例如 [Intel Graphics Compute Runtime](https://github.com/intel/compute-runtime) |
+
+本机 E5 的线性投影可以使用 GPU。启用自主反思或已有身份记录时，持续人格的编码与重放固定在 CPU，避免跨设备浮点差异改变身份历史。更新系统运行库后重启程序。可用以下命令检查本机 E5 的实际推理输出。
+
+```sh
+./target/debug/aionema-ethos check-gpu auto "$BUNDLE" "$E5"
+```
+
+Linux 容器使用下方三组命令中的一组，保留原来的数据卷。先配置 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) 或准备 [AMD 设备](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html)、Intel 渲染节点。多卡时先指定 `AIONEMA_RENDER_NODE`。Apple GPU 走原生 MPS。
+
+```sh
+# NVIDIA
+docker compose -f compose.yaml -f compose.cuda.yaml up -d --build
+
+# AMD
+export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
+export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
+export AIONEMA_KFD_GID="$(stat -c %g /dev/kfd)"
+docker compose -f compose.yaml -f compose.rocm.yaml up -d --build
+
+# Intel
+export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
+export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
+docker compose -f compose.yaml -f compose.intel.yaml up -d --build
+```
+
 ### 复核身份变化
 
 在「模型 → 人格与记忆」启用 Ethos5M，开启自主反思，再逐个授权来源。普通消息、巩固和排序的身份写入额度始终为零。每个 LifeId 共用一条人格时间线。后台仅在单个获准来源中核对新经历，至少需要 3 次独立选择、24 小时跨度和可核验的后续反馈。查看「更新记录」可以核对依据、未采纳原因、额度和实际位移。

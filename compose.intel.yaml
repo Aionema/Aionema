@@ -1,0 +1,13 @@
+# Intel graphics with the OpenCL ICD. No device discovery outside the mapped node.
+services:
+  aionema:
+    image: aionema:0.1.0-beta.0.rc.1-intel
+    build:
+      args:
+        COMPUTE_VARIANT: intel
+    environment:
+      AIONEMA_GPU: opencl
+    devices:
+      - ${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}:${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}:rw
+    group_add:
+      - "${AIONEMA_RENDER_GID:?Set the host render node group ID}"

@@ -76,7 +76,13 @@ impl Affine {
     }
 
     fn apply(&self, input: &Array2<f32>) -> Array2<f32> {
-        let mut out = input.dot(&self.weight.view().t());
+        let weight = self.weight.view();
+        let mut out = input
+            .as_slice()
+            .zip(weight.as_slice())
+            .and_then(|(x, w)| crate::compute::linear(x, w, weight.ncols(), weight.nrows()))
+            .and_then(|values| Array2::from_shape_vec((input.nrows(), weight.nrows()), values).ok())
+            .unwrap_or_else(|| input.dot(&weight.t()));
         out += &self.bias;
         out
     }
@@ -213,6 +219,56 @@ mod tests {
         assert!((data[[1, 0]] + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
         assert!((data[[1, 1]] - 1. - std::f32::consts::SQRT_2).abs() < 1e-6);
         assert!(norm.apply(&mut array![[f32::INFINITY, 0.]]).is_err());
+    }
+
+    #[test]
+    fn unavailable_backend_reuses_the_cpu_projection_and_bias() {
+        use crate::compute::{GpuBackend, GpuError, with_backend};
+        #[cfg(target_os = "macos")]
+        let unavailable = GpuBackend::Cuda;
+        #[cfg(not(target_os = "macos"))]
+        let unavailable = GpuBackend::Mps;
+        let layer = Affine {
+            weight: Matrix::Decoded(array![[1., 2.], [3., 4.]]),
+            bias: array![-1., 1.],
+        };
+        let (output, report) = with_backend(true, unavailable, || layer.apply(&array![[2., 3.]]));
+        assert_eq!(output, array![[7., 19.]]);
+        assert_eq!(report.gpu_ops, 0);
+        assert_eq!(report.fallback, Some(GpuError::Unsupported));
+    }
+
+    #[test]
+    #[ignore = "requires a local GPU"]
+    fn gpu_block_preserves_synthetic_e5_output() {
+        let affine = |input, output| Affine {
+            weight: Matrix::Decoded(Array2::from_shape_fn((output, input), |(i, j)| {
+                ((i * 3 + j * 7) % 17) as f32 / 1024. - 0.007
+            })),
+            bias: Array1::from_elem(output, 0.001),
+        };
+        let norm = || LayerNorm {
+            scale: Array1::ones(WIDTH),
+            bias: Array1::zeros(WIDTH),
+        };
+        let block = Block {
+            query: affine(WIDTH, WIDTH),
+            key: affine(WIDTH, WIDTH),
+            value: affine(WIDTH, WIDTH),
+            attention: affine(WIDTH, WIDTH),
+            attention_norm: norm(),
+            intermediate: affine(WIDTH, INTERMEDIATE),
+            output: affine(INTERMEDIATE, WIDTH),
+            output_norm: norm(),
+        };
+        let x = Array2::from_shape_fn((5, WIDTH), |(i, j)| ((i + j * 3) % 13) as f32 / 16. - 0.25);
+        let cpu = block.forward(x.clone()).unwrap();
+        let (gpu, report) = crate::compute::with_device(true, || block.forward(x).unwrap());
+        assert_eq!(report.fallback, None);
+        assert_eq!(report.gpu_ops, 6);
+        for (a, b) in cpu.iter().zip(gpu.iter()) {
+            assert!((a - b).abs() < 1e-4);
+        }
     }
 
     #[test]

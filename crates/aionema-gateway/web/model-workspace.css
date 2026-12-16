@@ -373,3 +373,38 @@
   }
   .local-model-row > div { flex-basis: 100%; }
 }
+
+.device-form, .device-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.device-form { margin-top: 1rem; }
+.device-form select { flex: 1 1 190px; width: auto; min-width: 0; }
+.device-toggle { cursor: pointer; min-height: 44px; margin: 0; }
+.device-toggle input {
+  cursor: pointer;
+  appearance: none;
+  border: 0;
+  border-radius: 20px;
+  width: 42px;
+  height: 24px;
+  padding: 3px;
+  margin: 0;
+  background: var(--muted);
+}
+.device-toggle input::before {
+  content: "";
+  display: block;
+  background: white;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+.device-toggle input:checked { background: var(--action); }
+.device-toggle input:checked::before { transform: translateX(18px); }
+@media (forced-colors: active) {
+  .device-toggle input { appearance: auto; }
+  .device-toggle input::before { display: none; }
+}

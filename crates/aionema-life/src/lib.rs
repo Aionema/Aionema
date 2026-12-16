@@ -1,6 +1,7 @@
 //! Native identity, birth provenance and the subject's conversation boundaries.
 
 pub mod character;
+pub mod compute;
 #[cfg(feature = "ethos5m")]
 pub mod ethos;
 pub mod memory_rank;

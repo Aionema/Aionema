@@ -117,6 +117,8 @@ window.localModels = (() => {
           );
           body.replaceChildren();
           draw(body, data, offer, read);
+          if (update && id === "identity-panel")
+            panels.find((p) => p.id === "compute-panel")?.render();
           for (const elem of body.querySelectorAll("details"))
             if (opened.has(elem.dataset.section)) elem.open = true;
           note.textContent = update
@@ -141,7 +143,7 @@ window.localModels = (() => {
       box.hidden = false;
       read();
     }
-    panels.push({ render, reset });
+    panels.push({ id, render, reset });
   }
 
   const reasons = {
@@ -380,6 +382,148 @@ window.localModels = (() => {
     t("自主反思与身份", "Reflection and identity"),
     "/api/personality/identity",
     identity,
+  );
+
+  const names = {
+    auto: t("自动选择", "Automatic"),
+    cuda: "NVIDIA CUDA",
+    rocm: "AMD ROCm",
+    opencl: "OpenCL",
+    mps: "Apple Metal / MPS",
+  };
+  const faults = {
+    unsupported: t(
+      "当前系统不支持这个后端。",
+      "This backend is unavailable on this system.",
+    ),
+    runtime_unavailable: t(
+      "未找到对应的驱动运行库。",
+      "The matching GPU runtime was not found.",
+    ),
+    no_gpu: t(
+      "没有找到可用的 GPU，请检查驱动或容器设备。",
+      "No GPU is visible. Check the driver or container devices.",
+    ),
+    initialization: t("驱动初始化失败。", "The device could not start."),
+    build: t(
+      "驱动无法编译计算内核。",
+      "The driver could not compile the kernel.",
+    ),
+    allocation: t("设备可用内存不足。", "Insufficient device memory."),
+    execution: t("设备执行失败。", "Device execution failed."),
+    invalid_shape: t(
+      "矩阵尺寸超出本机上限。",
+      "Matrix dimensions exceed the device limit.",
+    ),
+    non_finite: t("检测到非有限值。", "Non-finite value detected."),
+    verification: t("设备未通过数值校验。", "Device verification failed."),
+  };
+  function hardware(body, d, offer, update) {
+    const title = d.last?.fallback
+      ? t("已回退 CPU", "CPU fallback")
+      : d.last?.gpu_ops
+        ? names[d.last.backend]
+        : !d.enabled
+          ? "CPU"
+          : d.probe?.failure
+            ? t("使用 CPU", "Using CPU")
+            : d.probe?.name || t("等待本机推理", "Awaiting local inference");
+    const detail = d.last?.fallback
+      ? faults[d.last.fallback]
+      : d.last?.gpu_ops
+        ? [
+            d.probe?.backend === d.last.backend && d.probe?.name,
+            stamp(d.last.at),
+            d.last.gpu_ops + t(" 次 GPU 矩阵运算", " GPU operations"),
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : d.probe?.failure
+          ? faults[d.probe.failure]
+          : !d.enabled
+            ? t(
+                "本机模型使用 CPU。外部模型由供应商运行。",
+                "Local models use the CPU. Remote models run at the provider.",
+              )
+            : d.probe
+              ? t(
+                  "设备检查通过，等待首次模型推理。",
+                  "Device verified. Waiting for the first model inference.",
+                )
+              : t(
+                  "下一次本机推理将尝试选定的设备。",
+                  "The next local inference will try the selected backend.",
+                );
+    body.append(row(title, detail));
+    if (!d.supported || !d.backends.length) {
+      body.append(
+        el(
+          "p",
+          t(
+            "此构建未包含本机 GPU 推理。",
+            "This build has no local GPU backend.",
+          ),
+          "small",
+        ),
+      );
+      return;
+    }
+    if (d.canonical_identity)
+      body.append(
+        el(
+          "p",
+          t(
+            "为保持身份重放一致，持续人格使用 CPU。记忆排序仍可使用 GPU。",
+            "Persistent personality uses the CPU for reproducible identity replay. Memory ranking can still use the GPU.",
+          ),
+          "small",
+        ),
+      );
+    if (!store.owner || !d.can_change) return;
+    const form = el("form", undefined, "device-form");
+    const label = el("label", undefined, "device-toggle");
+    const use = el("input");
+    use.type = "checkbox";
+    use.setAttribute("role", "switch");
+    use.checked = d.enabled;
+    label.append(use, el("span", t("使用 GPU", "Use GPU")));
+    const select = el("select");
+    select.setAttribute("aria-label", t("推理后端", "Inference backend"));
+    for (const id of ["auto", ...d.backends]) {
+      const o = el("option", names[id] || id);
+      o.value = id;
+      o.selected = id === d.backend;
+      select.append(o);
+    }
+    const save = el("button");
+    save.type = "submit";
+    function changed() {
+      select.disabled = !use.checked;
+      save.disabled = !use.checked && !d.enabled;
+      save.textContent = use.checked
+        ? t("保存并检测", "Save and check")
+        : t("保存", "Save");
+    }
+    use.onchange = changed;
+    changed();
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (!save.disabled && store.owner)
+        update({
+          life: d.life,
+          version: d.version,
+          enabled: use.checked,
+          backend: select.value,
+        });
+    };
+    form.append(label, select, save);
+    body.append(form);
+  }
+  panel(
+    "compute-panel",
+    t("本机推理设备", "Local inference device"),
+    "/api/local-compute",
+    hardware,
   );
 
   function render() {

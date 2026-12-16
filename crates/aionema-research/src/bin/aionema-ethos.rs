@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const CHECKPOINT_LIMIT: u64 = 128 * 1024 * 1024;
-const HELP: &str = "aionema-ethos describe\naionema-ethos identity-status LIFE_DB BUNDLE E5_DIR\naionema-ethos export-memory-ranker BUNDLE E5_DIR NEW_DIRECTORY [--lives-per-family N]\naionema-ethos verify-memory-ranker BUNDLE E5_DIR features.json HANDOFF.zip SHA256 [--install NEW_DIR]\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE [E5_DIR]\naionema-ethos verify-text BUNDLE E5_DIR\naionema-ethos example-text\naionema-ethos replay-text BUNDLE E5_DIR REQUEST.json [--include-features]\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
+const HELP: &str = "aionema-ethos describe\naionema-ethos check-gpu BACKEND BUNDLE E5_DIR\naionema-ethos identity-status LIFE_DB BUNDLE E5_DIR\naionema-ethos export-memory-ranker BUNDLE E5_DIR NEW_DIRECTORY [--lives-per-family N]\naionema-ethos verify-memory-ranker BUNDLE E5_DIR features.json HANDOFF.zip SHA256 [--install NEW_DIR]\naionema-ethos example\naionema-ethos inspect BUNDLE\naionema-ethos verify-vectors BUNDLE\naionema-ethos verify-text-assets BUNDLE [E5_DIR]\naionema-ethos verify-text BUNDLE E5_DIR\naionema-ethos example-text\naionema-ethos replay-text BUNDLE E5_DIR REQUEST.json [--include-features]\naionema-ethos project BUNDLE INPUT.json\naionema-ethos replay BUNDLE REQUEST.json [--resume CHECKPOINT.json] [--save NEW_CHECKPOINT.json]";
 
 fn read<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
     let file = File::open(path)?;
@@ -81,6 +81,35 @@ fn run(args: &[OsString]) -> Result<Value> {
         return Err(HELP.into());
     };
     match (command.to_str(), args) {
+        (Some("check-gpu"), [backend, core, e5]) => {
+            use aionema_life::compute;
+            let backend: compute::GpuBackend =
+                serde_json::from_value(json!(backend.to_str().ok_or(HELP)?))?;
+            let (api, name) = compute::probe_for(backend).map_err(|e| e.code())?;
+            let bundle = aionema_life::ethos::e5::Bundle::open(Path::new(core), Path::new(e5))?;
+            let text = "The telescope has a new blue lens. 观测台的新镜片是蓝色的。";
+            let reference = bundle.encoder.encode(text)?;
+            let (out, report) = compute::with_backend(true, api, || bundle.encoder.encode(text));
+            let out = out?;
+            let error = out
+                .embedding
+                .iter()
+                .zip(&reference.embedding)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            if out.input_ids != reference.input_ids
+                || out.embedding.len() != 384
+                || out.embedding.iter().any(|v| !v.is_finite())
+                || error > 1e-4
+                || report.gpu_ops == 0
+                || report.fallback.is_some()
+            {
+                return Err("GPU failed the local E5 consistency check".into());
+            }
+            Ok(
+                json!({"backend":api,"device":name,"gpu_ops":report.gpu_ops,"dimensions":out.embedding.len(),"max_absolute_error":error}),
+            )
+        }
         (Some("identity-status"), [db, core, e5]) => {
             let ledger = aionema_runtime::store::Ledger::open_read_only(Path::new(db))?;
             let state = ledger.snapshot()?;

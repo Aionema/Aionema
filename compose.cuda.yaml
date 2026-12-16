@@ -1,0 +1,17 @@
+# docker compose -f compose.yaml -f compose.cuda.yaml up --build -d
+services:
+  aionema:
+    image: aionema:0.1.0-beta.0.rc.1-cuda
+    build:
+      args:
+        RUNTIME_IMAGE: ${AIONEMA_CUDA_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04}
+    environment:
+      AIONEMA_GPU: cuda
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

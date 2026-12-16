@@ -131,6 +131,41 @@ E5="<Your E5 Directory>"
 
 Record the model and encoder hashes, observation and candidate order, and resulting state hash. To resume, keep the same identity, scope, branch and assets. Pass the next observation to `replay` with `--resume state-1.json --save state-2.json`. A readout difference describes a transition. Estimate behavioral effects with a separate sampling design.
 
+### Choose a local inference device
+
+Under Models → Personality and memory → Local inference device, turn on GPU, select a backend and save. The probe checks a synthetic matrix. After an eligible message, refresh to see which backend ran, how many operations completed or why the host used CPU. CPU is the default. Set `AIONEMA_GPU=auto` for the initial preference. Saved host settings take precedence. External providers manage their own devices.
+
+| Host | Backend | Runtime |
+| --- | --- | --- |
+| macOS | `mps` | System Metal Performance Shaders. Run the native build on Apple Silicon |
+| Linux x86_64, Windows x64 | `cuda` | NVIDIA driver, CUDA 12 or 13 runtime and matching cuBLAS |
+| Linux x86_64 | `rocm` | AMD driver, ROCm 6 with rocBLAS 4 or ROCm 7 with rocBLAS 5 |
+| Linux, Windows, macOS | `opencl` | GPU with OpenCL 1.2 and a vendor runtime such as [Intel Graphics Compute Runtime](https://github.com/intel/compute-runtime) |
+
+Local E5 projections can use GPU. When reflection is enabled or the identity journal has entries, the persistent personality uses CPU encoding and replay to keep floating-point differences from changing its history. Restart after changing system libraries. To check a real local E5 inference, run the following command.
+
+```sh
+./target/debug/aionema-ethos check-gpu auto "$BUNDLE" "$E5"
+```
+
+For a Linux container, use one of the three configurations below with the existing data volume. Set up [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), [AMD devices](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html) or the Intel render node. Set `AIONEMA_RENDER_NODE` first on multi-GPU systems. On Apple hardware, use native MPS.
+
+```sh
+# NVIDIA
+docker compose -f compose.yaml -f compose.cuda.yaml up -d --build
+
+# AMD
+export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
+export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
+export AIONEMA_KFD_GID="$(stat -c %g /dev/kfd)"
+docker compose -f compose.yaml -f compose.rocm.yaml up -d --build
+
+# Intel
+export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
+export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
+docker compose -f compose.yaml -f compose.intel.yaml up -d --build
+```
+
 ### Inspect identity changes
 
 Under Models → Personality and memory, enable Ethos5M, enable reflection and approve each source separately. Ordinary messages, consolidation and ranking have a zero identity write cap. Each LifeId has one personality timeline. At a maintenance wake the host checks new experiences within one approved source. It needs at least three independent decisions spanning 24 hours and a verified follow-up. Update history shows the evidence, abstention reasons, caps and actual displacement.

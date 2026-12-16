@@ -1,0 +1,15 @@
+# Pass the intended GPU render node and its host group to the unprivileged user.
+services:
+  aionema:
+    image: aionema:0.1.0-beta.0.rc.1-rocm
+    build:
+      args:
+        RUNTIME_IMAGE: ${AIONEMA_ROCM_IMAGE:-rocm/dev-ubuntu-24.04:6.4.3-complete}
+    environment:
+      AIONEMA_GPU: rocm
+    devices:
+      - /dev/kfd:/dev/kfd:rw
+      - ${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}:${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}:rw
+    group_add:
+      - "${AIONEMA_RENDER_GID:?Set the host render node group ID}"
+      - "${AIONEMA_KFD_GID:?Set the host /dev/kfd group ID}"

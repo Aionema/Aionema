@@ -132,6 +132,9 @@
 !/Dockerfile
 !/.dockerignore
 !/compose.yaml
+!/compose.cuda.yaml
+!/compose.rocm.yaml
+!/compose.intel.yaml
 !/packaging/
 !/packaging/package.py
 !/packaging/smoke.py

@@ -329,19 +329,26 @@ fn plan_once(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), 
         }
         return Ok(());
     };
-    let planner = if let Some(pin) = settings.binding_sha256.as_deref() {
-        with_state(app, db, model, state.revision(), scope, id, pin)?
-    } else {
-        model
+    let execute = || {
+        let planner = if let Some(pin) = settings.binding_sha256.as_deref() {
+            with_state(app, db, model, &state, scope, id, pin)?
+        } else {
+            model
+        };
+        if initiative {
+            // A timer never re-submits a previous attachment to another service.
+            return plugins::decide(app, db, id, version, planner, true);
+        }
+        let query = dense_memory::query(app, db, scope, id);
+        db.with_memory_query(query, |db| {
+            visual_memory::plan(app, db, scope, id, version, planner)
+        })
     };
-    if initiative {
-        // A timer never re-submits a previous attachment to another service.
-        return plugins::decide(app, db, id, version, planner, true);
+    #[cfg(feature = "ethos5m")]
+    if settings.enabled {
+        return app.local_inference(state.birth().life_id, execute);
     }
-    let query = dense_memory::query(app, db, scope, id);
-    db.with_memory_query(query, |db| {
-        visual_memory::plan(app, db, scope, id, version, planner)
-    })
+    execute()
 }
 
 #[cfg(feature = "ethos5m")]
@@ -349,7 +356,7 @@ fn with_state(
     app: &App,
     db: &mut Ledger,
     model: aionema_runtime::provider::ApiModel,
-    revision: i64,
+    state: &Snapshot,
     scope: &Scope,
     id: &str,
     pin: &str,
@@ -361,7 +368,14 @@ fn with_state(
         .ok_or(HostError::Bad(
             "当前人格模型与授权版本不符或不可用，已停止本轮决策。",
         ))?;
-    let (basis, readout) = db.personality_readout(bundle, scope, id, revision)?;
+    let (basis, readout) = if state.identity_replay_required() {
+        aionema_life::compute::with_device(false, || {
+            db.personality_readout(bundle, scope, id, state.revision())
+        })
+        .0?
+    } else {
+        db.personality_readout(bundle, scope, id, state.revision())?
+    };
     let ranking = memory_ranker::prepare(app, db, scope, id, &basis);
     db.set_memory_ranking(ranking);
     model
@@ -374,7 +388,7 @@ fn with_state(
     _: &App,
     _: &mut Ledger,
     _: aionema_runtime::provider::ApiModel,
-    _: i64,
+    _: &Snapshot,
     _: &Scope,
     _: &str,
     _: &str,

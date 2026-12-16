@@ -15,6 +15,7 @@ mod initiative;
 mod intake;
 mod learning_settings;
 mod life_archive;
+mod local_compute;
 mod local_reranker;
 mod memory_ranker;
 mod memory_workspace;
@@ -68,6 +69,7 @@ pub struct App {
     waiters: turns::Waiters,
     bridge: Option<[u8; 32]>,
     local_simulation: bool,
+    compute: Arc<local_compute::Monitor>,
     platforms: Arc<platforms::Platforms>,
     plugins: Arc<plugins::Host>,
     vision_slots: Arc<tokio::sync::Semaphore>,
@@ -110,6 +112,7 @@ impl App {
             instance_marker,
             pending_marker,
             plugins,
+            compute: Default::default(),
             vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
             dense_slots: Arc::new(tokio::sync::Semaphore::new(3)),
             vision_jobs: Default::default(),
@@ -1161,6 +1164,7 @@ pub fn router(app: App) -> Router {
             .merge(dense_memory::routes())
             .merge(personality::routes())
             .merge(identity::routes())
+            .merge(local_compute::routes())
             .merge(plugins::routes())
             .merge(reflection::routes())
             .merge(social::routes())

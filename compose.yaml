@@ -12,6 +12,7 @@ services:
     environment:
       - AIONEMA_ADMIN_TOKEN
       - AIONEMA_LIFE_NAME
+      - AIONEMA_GPU
       - AIONEMA_GATEWAY_TOKEN
       - AIONEMA_SOURCE_URL
       - AIONEMA_PUBLIC_ORIGIN
