@@ -16,12 +16,12 @@ permissions:
   contents: read
 
 env:
-  VERSION: 0.1.0-beta.rc.1
+  VERSION: 0.1.0-beta.rc.2
   REGISTRY_IMAGE: ghcr.io/aionema/aionema
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: symbols
   AIONEMA_BUILD_REVISION: ${{ github.sha }}
-  AIONEMA_BUILD_SOURCE_URL: https://github.com/Aionema/Aionema/releases/download/v0.1.0-beta.rc.1/aionema-0.1.0-beta.rc.1-source.tar.gz
+  AIONEMA_BUILD_SOURCE_URL: https://github.com/Aionema/Aionema/releases/download/v0.1.0-beta.rc.2/aionema-0.1.0-beta.rc.2-source.tar.gz
 
 jobs:
   native:
@@ -55,7 +55,7 @@ jobs:
         run: |
           ./target/${{ matrix.target }}/release/aionema verify-catalog plugins
           python -B -S -m unittest discover -s crates/aionema-gateway/python
-          cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --lib --target ${{ matrix.target }} web::plugins
+          cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --lib --target ${{ matrix.target }} -- web::plugins web::search
           cargo +1.85.0 test --release --locked -p aionema-gateway --features ethos5m --test console --target ${{ matrix.target }}
           cargo +1.85.0 test --release --locked -p aionema-migration --test file_import --test instance_backup --test continuity_cli --test lifebundle_cli --target ${{ matrix.target }}
           cargo +1.85.0 test --release --locked -p aionema-life -p aionema-runtime --features ethos5m --lib --target ${{ matrix.target }} -- ethos personality store::branches store::visual provider::tasks

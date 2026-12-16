@@ -7,13 +7,13 @@
 
 [Bilingual home](README.md) · [简体中文](README.zh-CN.md) · [ChatBot setup and use](https://docs.aionema.chat/en/)
 
-[Download Beta RC.1](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.1) · [Docker Compose](compose.release.yaml) · [Native plugin SDK](https://github.com/Aionema/Aionema-SDK)
+[Download Beta RC.2](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.2) · [Docker Compose](compose.release.yaml) · [Native plugin SDK](https://github.com/Aionema/Aionema-SDK)
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
-## New on main
+## New in Beta RC.2
 
 - **Conversations**　New QQ chats appear automatically in receive-only mode. Enable replies and learning, then set review probability, batch size and maximum wait for each group. Queue messages while the console prepares a reply, or switch the Planner or Replyer directly.
 - **Recall and stickers**　The Planner can consult a participant’s permitted experiences across chats and decide how to respond. Photos and stickers are handled separately. Edit a sticker’s mood and meaning, or preview which records will be erased when clearing or deleting a chat.

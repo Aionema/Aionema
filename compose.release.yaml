@@ -1,9 +1,9 @@
 # docker compose -f compose.release.yaml up -d
 # docker compose -f compose.release.yaml logs aionema
-name: aionema-beta-rc1
+name: aionema-beta-rc2
 services:
   aionema:
-    image: ghcr.io/aionema/aionema:v0.1.0-beta.rc.1
+    image: ghcr.io/aionema/aionema:v0.1.0-beta.rc.2
     pull_policy: missing
     ports:
       - "127.0.0.1:${AIONEMA_PORT:-8787}:8787"

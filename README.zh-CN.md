@@ -7,13 +7,13 @@
 
 [双语首页](README.md) · [English](README.en.md) · [ChatBot 安装与使用](https://docs.aionema.chat/)
 
-[下载 Beta RC.1](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.1) · [Docker Compose](compose.release.yaml) · [原生插件 SDK](https://github.com/Aionema/Aionema-SDK)
+[下载 Beta RC.2](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.2) · [Docker Compose](compose.release.yaml) · [原生插件 SDK](https://github.com/Aionema/Aionema-SDK)
 
 给它起名，写下性格、喜好和厌恶，再接入 QQ 或 Telegram。同一份人格延续在每个会话里，聊天原文按来源授权。外部 Planner 决定何时接话，Replyer 负责表达。你可以调整群聊合批、送审概率和记忆衰减，展开一条消息查看模型调用、工具和引用。
 
 **开始聊天**　从[部署手册](https://docs.aionema.chat/deploy/)选择安装包或容器。首次登录后创建生命档案，也可以导入已有档案。在管理台绑定外部模型服务，支持 OpenAI、兼容接口、DeepSeek、通义千问和 Gemini。可选的 Ethos5M 维护人格状态。
 
-## 开发分支上的新功能
+## Beta RC.2 更新
 
 - **收件和回复**　QQ 新对话自动出现在侧栏，初始仅接收。启用回复和学习后，可以分别调整各群的送审概率、合批条数与等待时间。管理台支持连续发送，切换规划或回复模型可直接生效。
 - **回忆和表情**　Planner 能按需查找同一个人在其他会话中获准使用的经历，自主决定如何回应。图片与表情包分开处理，可以编辑表情的心情和释义。清空或删除会话前可预览涉及的消息和记忆。

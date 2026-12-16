@@ -133,7 +133,7 @@ Record the model and encoder hashes, observation and candidate order, and result
 
 ### Reuse local E5 for memory retrieval
 
-On main, enable Ethos5M and open **Models → Tasks → Text embeddings**. Select `intfloat/multilingual-e5-small` under **Local · Ethos5M**, test it and apply the assignment. Authorize semantic text memory in the target chat. Image caption embeddings use the separate visual memory grant.
+In Beta RC.2, enable Ethos5M and open **Models → Tasks → Text embeddings**. Select `intfloat/multilingual-e5-small` under **Local · Ethos5M**, test it and apply the assignment. Authorize semantic text memory in the target chat. Image caption embeddings use the separate visual memory grant.
 
 Record the model revision, device and index coverage. E5 encodes queries with `query: ` and indexed messages and captions with `passage: `. Each vector has 384 dimensions. Switching embedding models or disabling Ethos5M invalidates the previous grants and dependent indexes. After authorizing the new assignment, preview and rebuild the historical vectors.
 
@@ -190,13 +190,13 @@ In **Learning settings → Group chat pacing**, record the probability range, ta
 
 In the participation log, check the applied probability, previous planner suggestion, priority and sampling result. A skipped batch retains authorized originals. For an admitted batch the external planner selects messages for closer inspection. Only the first item carries the shared review charge. Expand a turn to distinguish a skipped draw, listening after review, silence after full planning, a blocked delivery and a successful handoff. Keep context, evidence versions, source grants and model assignments constant. Record prompts before editing them. Developer logs can contain authorized request and response text.
 
-The development build supports per-group overrides in **Chat settings → Group review**. Record the effective ranges, sampling outcome and batch order. **View steps** distinguishes memory retrieval, web search, writing and background learning. The Planner evaluates each search and can refine the query or hand its draft to the Replyer. The host records `STOP` when the turn ends. Background learning is metered separately and waits for delivery confirmation when a reply is sent.
+Beta RC.2 supports per-group overrides in **Chat settings → Group review**. Record the effective ranges, sampling outcome and batch order. **View steps** distinguishes memory retrieval, web search, writing and background learning. The Planner evaluates each search and can refine the query or hand its draft to the Replyer. The host records `STOP` when the turn ends. Background learning is metered separately and waits for delivery confirmation when a reply is sent.
 
 ### Compare branches at one checkpoint
 
 A research branch retains the original `LifeId` for a matched intervention. An independent child gets a new `LifeId` and accumulates its own trajectory. For a parent–child comparison record both IDs, fork revision, initial personality, authorized sources and subsequent event sequences.
 
-**Beta RC.1 (`0.1.0-beta.rc.1`).** **Start research** grants permission to maintain live long-term memory in the selected scope. Saving immediately revises the record and invalidates affected references, indexes and pending deliveries. Run controlled comparisons in **Isolated experiment** on a dedicated test ledger.
+**Beta RC.2 (`0.1.0-beta.rc.2`).** **Start research** grants permission to maintain live long-term memory in the selected scope. Saving immediately revises the record and invalidates affected references, indexes and pending deliveries. Run controlled comparisons in **Isolated experiment** on a dedicated test ledger.
 
 1. With an authorized research account, select the synthetic scope and open **Learning → Isolated experiment**. Enter `<Your Experiment Name>`. Record the checkpoint revision and evidence versions.
 2. Change one memory at a time, record a reason and select **Save to branch → Preview branch**. Compare the actual treatment and control inputs. Preview is local. **Call model once** submits the authorized input to the bound model and uses simulated receipts.

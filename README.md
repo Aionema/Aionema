@@ -9,13 +9,13 @@
   <a href="README.zh-CN.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="docs/README.md">研究文档 / Research</a> · <a href="https://docs.aionema.chat/">ChatBot 手册</a>
 </p>
 
-[Beta RC.1 · 下载 / Downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.1) · [Docker Compose](compose.release.yaml) · [插件 SDK / Plugin SDK](https://github.com/Aionema/Aionema-SDK)
+[Beta RC.2 · 下载 / Downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.2) · [Docker Compose](compose.release.yaml) · [插件 SDK / Plugin SDK](https://github.com/Aionema/Aionema-SDK)
 
 给它起名，写下性格、喜好和厌恶，再接入 QQ 或 Telegram。同一份人格延续在每个会话里，聊天原文按来源授权。外部 Planner 决定何时接话，Replyer 负责表达。你可以调整群聊合批、送审概率和记忆衰减，展开一条消息查看模型调用、工具和引用。
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
-## 开发分支 · On main
+## Beta RC.2 · 本次更新 / What’s new
 
 QQ 消息抵达时，对话会自动出现在侧栏。启用回复与学习后，可以给每个群设置独立的接话节奏。Planner 能按需查找同一个人在其他会话中获准使用的经历。表情包有自己的心情和释义，插件市场可按 MaiBot SDK 2.x 支持情况筛选。
 
