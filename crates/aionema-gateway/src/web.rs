@@ -10,6 +10,7 @@ mod dense_memory;
 mod ethos;
 #[cfg(feature = "ethos5m")]
 mod hub;
+mod identity;
 mod initiative;
 mod intake;
 mod learning_settings;
@@ -1159,6 +1160,7 @@ pub fn router(app: App) -> Router {
             .merge(visual_memory::routes())
             .merge(dense_memory::routes())
             .merge(personality::routes())
+            .merge(identity::routes())
             .merge(plugins::routes())
             .merge(reflection::routes())
             .merge(social::routes())
@@ -1314,6 +1316,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("../web/memory-ranker.css"),
+                )
+            }),
+        )
+        .route(
+            "/local-models.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/local-models.js"),
                 )
             }),
         )

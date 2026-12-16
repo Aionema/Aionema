@@ -31,6 +31,7 @@
 !crates/aionema-gateway/web/turn-trace.js
 !crates/aionema-gateway/web/model-workspace.js
 !crates/aionema-gateway/web/memory-workspace.js
+!crates/aionema-gateway/web/local-models.js
 !crates/aionema-gateway/web/memory-ranker.js
 !crates/aionema-gateway/web/dense-memory.js
 !crates/aionema-gateway/web/local-reranker.js

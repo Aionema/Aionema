@@ -91,17 +91,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if launcher {
                 launch::open_browser(listener.local_addr()?);
             }
-            let every = if app.is_shadow() {
-                0
-            } else {
-                std::env::var("AIONEMA_REFLECTION_INTERVAL_SECONDS")
-                    .ok()
-                    .map(|v| v.parse::<u64>())
-                    .transpose()?
-                    .unwrap_or(0)
-            };
+            let (every, _) = app.maintenance_interval()?;
             let worker = if every > 0 {
-                let folder = data.clone();
                 let host = app.clone();
                 Some(tokio::spawn(async move {
                     let mut first = 0_usize;
@@ -110,11 +101,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if host.setup_required() {
                             continue;
                         }
-                        let path = folder.clone();
-                        let result = tokio::task::spawn_blocking(move || {
-                            aionema_gateway::maintenance(&path, first)
-                        })
-                        .await;
+                        let worker = host.clone();
+                        let result =
+                            tokio::task::spawn_blocking(move || worker.maintenance_wake(first))
+                                .await;
                         if !matches!(
                             result,
                             Ok(Ok(()))

@@ -131,6 +131,18 @@ E5="<Your E5 Directory>"
 
 Record the model and encoder hashes, observation and candidate order, and resulting state hash. To resume, keep the same identity, scope, branch and assets. Pass the next observation to `replay` with `--resume state-1.json --save state-2.json`. A readout difference describes a transition. Estimate behavioral effects with a separate sampling design.
 
+### Inspect identity changes
+
+Under Models → Personality and memory, enable Ethos5M, enable reflection and approve each source separately. Ordinary messages, consolidation and ranking have a zero identity write cap. Each LifeId has one personality timeline. At a maintenance wake the host checks new experiences within one approved source. It needs at least three independent decisions spanning 24 hours and a verified follow-up. Update history shows the evidence, abstention reasons, caps and actual displacement.
+
+By default, an enrolled Life gets an hourly check. Set `AIONEMA_REFLECTION_INTERVAL_SECONDS=0` to pause maintenance. A positive interval also enables ordinary consolidation. Freezing preserves approved history. Revoking an update invalidates its effects and the next authorized inference rebuilds from the surviving prefix. Include observations in the native archive and choose Resume after restoration to replay past updates in order. New reflection still requires fresh consent on that host.
+
+```sh
+./target/debug/aionema-ethos identity-status life.db "$BUNDLE" "$E5"
+```
+
+This read-only command reports the version, watermark, status, dependency digest and availability of `f / a / p / i / z / affect+change`, in that order. Identity stays masked until an approved reflection exists. All six signals are masked while state is unavailable or rebuilding. The command exposes no tensors and never initiates a reply.
+
 ### Compare branches at one checkpoint
 
 A research branch retains the original `LifeId` for a matched intervention. An independent child gets a new `LifeId` and accumulates its own trajectory. For a parent–child comparison record both IDs, fork revision, initial personality, authorized sources and subsequent event sequences.
