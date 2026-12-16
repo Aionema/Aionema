@@ -1,5 +1,8 @@
 //! Synchronous, scoped recall. Only the already-authorized prefix competes
 //! for ranking. Missing optional channels never cancel an ordinary turn.
+#[cfg(test)]
+mod tests;
+mod topics;
 use super::*;
 use crate::{Context, EventKind, RecallTarget, dialogue::Transcript};
 use aionema_memory::long_term::{
@@ -298,34 +301,6 @@ fn prefer(terms: &str, record: &MemoryRecord) -> bool {
     })
 }
 
-fn topical(ctx: &Context, at: i64) -> Vec<policy::Topic> {
-    let Some(chat) = ctx.chat.as_ref() else {
-        return vec![];
-    };
-    let turns = chat
-        .history
-        .iter()
-        .filter(|l| !l.quote_unavailable && l.scope == ctx.question.scope)
-        .map(|l| Turn {
-            key: &l.event,
-            speaker: &l.speaker,
-            text: &l.text,
-            at: l.at,
-            quoted: chat.referenced.as_ref().is_some_and(|q| q.event == l.event),
-        })
-        .collect::<Vec<_>>();
-    temporal::topics(
-        Turn {
-            key: &ctx.question.id,
-            speaker: &ctx.question.speaker,
-            text: &ctx.question.text,
-            at,
-            quoted: false,
-        },
-        &turns,
-    )
-}
-
 fn hit(key: &RecordRef, strength: u16) -> Hit {
     Hit {
         key: key.clone(),
@@ -370,23 +345,40 @@ fn lexical(query: &sparse::text::Query, r: &MemoryRecord, bm25: f64) -> u16 {
         as u16
 }
 
-fn ordered(
-    records: &[MemoryRecord],
-    intent: &Intent,
-    r: &RecallRequest,
-    ctx: &Context,
-    tool: Option<&MemoryQuery>,
-    visible: &BTreeSet<RecordRef>,
-    docs: &network::Records,
-    db: &Connection,
-    dense_query: Option<&dense::Query>,
-    policy: &mut Policy,
+struct SearchView<'a> {
+    records: &'a [MemoryRecord],
+    intent: &'a Intent,
+    request: &'a RecallRequest,
+    context: &'a Context,
+    tool: Option<&'a MemoryQuery>,
+    visible: &'a BTreeSet<RecordRef>,
+    docs: &'a network::Records,
+    db: &'a Connection,
+    dense_query: Option<&'a dense::Query>,
+    cues: &'a [&'a topics::Cue],
     started: Instant,
     at: i64,
-) -> Result<(Channels, Option<String>)> {
+}
+
+fn ordered(view: SearchView<'_>, policy: &mut Policy) -> Result<(Channels, Option<String>)> {
+    let SearchView {
+        records,
+        intent,
+        request: r,
+        context: ctx,
+        tool,
+        visible,
+        docs,
+        db,
+        dense_query,
+        cues,
+        started,
+        at,
+    } = view;
     let partition = &r.authority.partition;
     let selected = |doc: &Document| {
         relevant_for(r.operation, doc)
+            && (cues.is_empty() || cues.iter().any(|cue| cue.candidate(doc)))
             && tool
                 .and_then(|t| t.kind)
                 .is_none_or(|k| k == doc.record.kind)
@@ -411,15 +403,35 @@ fn ordered(
             .iter()
             .find(|row| row.item.ticket == ticket)
     });
-    let text = sparse::text::Query::parse(&r.query)?;
     let explicit = r.trigger == Trigger::Explicit;
     let mut relevance = HashMap::<RecordRef, u16>::new();
-    for item in capacity::sparse(db, partition, &r.query, &public, 48) {
-        let strength = lexical(&text, &docs[&item.key].record, item.score);
-        if strength > 0 {
-            relevance.insert(item.key.clone(), strength);
-            sparse_hits.push(hit(&item.key, strength));
+    if cues.is_empty() {
+        let text = sparse::text::Query::parse(&r.query)?;
+        for item in capacity::sparse(db, partition, &r.query, &public, 48) {
+            let strength = lexical(&text, &docs[&item.key].record, item.score);
+            if strength > 0 {
+                relevance.insert(item.key.clone(), strength);
+                sparse_hits.push(hit(&item.key, strength));
+            }
         }
+    } else {
+        // A bare continuation has no useful lexical terms of its own.
+        // Query each approved topic separately. Keep the original request,
+        // dense embedding and all feature extractors untouched.
+        for cue in cues {
+            let query = cue.query();
+            let text = sparse::text::Query::parse(&query)?;
+            for item in capacity::sparse(db, partition, &query, &public, 16) {
+                let doc = &docs[&item.key];
+                let strength = lexical(&text, &doc.record, item.score);
+                if strength >= 6000 {
+                    let value = relevance.entry(item.key).or_default();
+                    *value = (*value).max(strength);
+                }
+            }
+        }
+        sparse_hits.extend(relevance.iter().map(|(key, &strength)| hit(key, strength)));
+        sort(&mut sparse_hits);
     }
     if let Some(q) =
         dense_query.filter(|q| q.event() == ctx.question.id && r.query == ctx.question.text)
@@ -428,7 +440,10 @@ fn ordered(
             if let Some(rows) = capacity::dense(db, partition, q, &public, 48) {
                 let mut dense = vec![];
                 for item in rows {
-                    if !item.score.is_finite() || item.score < 0.42 {
+                    if !item.score.is_finite()
+                        || item.score < 0.42
+                        || (!cues.is_empty() && !relevance.contains_key(&item.key))
+                    {
                         continue;
                     }
                     // Cosine is interpreted within a single service generation.
@@ -476,14 +491,16 @@ fn ordered(
                         | initiative::CommitmentStatus::Unscheduled
                 )
             );
+        let offered_goal = current_goal && cues.iter().any(|cue| cue.goal(key));
         let precise = cited
             || person
             || reference
-            || prefer(&r.query, row)
+            || (cues.is_empty() && prefer(&r.query, row))
+            || offered_goal
             || (r.operation == Operation::Commitments
                 && current_goal
                 && row.claimant.as_ref() == Some(&r.requester));
-        if precise && (explicit || reference || r.query.chars().count() > 2) {
+        if precise && (explicit || reference || offered_goal || r.query.chars().count() > 2) {
             exact.push(hit(
                 key,
                 if cited || reference || person {
@@ -494,6 +511,9 @@ fn ordered(
             ));
             if let Some(v) = policy.signals.get_mut(key) {
                 v.protected = true;
+                if reference {
+                    v.last_mentioned = None;
+                }
             }
         }
         let overlap = super::chronicle::tags(&r.query)
@@ -530,6 +550,9 @@ fn ordered(
     sort(&mut exact);
     sort(&mut episode);
     let mut seeds = BTreeMap::new();
+    for cue in cues {
+        seeds.insert(Node::Record(cue.source().clone()), 7500);
+    }
     for h in exact
         .iter()
         .chain(&sparse_hits)
@@ -557,6 +580,7 @@ fn ordered(
         .collect();
     let mut graph_available = false;
     if !seeds.is_empty() {
+        let visible = if cues.is_empty() { visible } else { &public };
         if let Some(edges) = capacity::graph(db, partition, visible) {
             let view = Graph {
                 records,
@@ -690,7 +714,6 @@ fn search(
         Some(RecallTarget::Unknown | RecallTarget::Ambiguous)
     );
     let mut policy = Policy {
-        topics: topical(ctx, at),
         declined: intent.declined,
         identity_ambiguous: ambiguous,
         spontaneous_allowed: r.trigger == Trigger::Spontaneous,
@@ -750,6 +773,30 @@ fn search(
             && r.admits(&d.record, &r.authority, at, |_| true, |_| true)
                 .is_ok()
     });
+    if tool.is_none()
+        && r.operation == Operation::Search
+        && r.target.is_none()
+        && temporal::follow_up(&r.query)
+    {
+        // Restrict both postings and graph transit before ranking. A source
+        // admitted for history alone cannot supply an inferred memory.
+        let restricted = s
+            .trace()
+            .iter()
+            .take(r.authority.watermark as usize)
+            .filter(|t| {
+                t.stage == crate::Stage::Observed
+                    && (t.receive_only || t.disabled_learning.contains(&LearnedKind::Memory))
+            })
+            .map(|t| t.event.as_str())
+            .collect::<BTreeSet<_>>();
+        docs.retain(|_, doc| {
+            doc.record
+                .evidence
+                .iter()
+                .all(|e| !restricted.contains(e.event.as_str()))
+        });
+    }
     // A summary cannot widen the set of permitted sources, including when a
     // user disables one learning category between two turns.
     loop {
@@ -763,7 +810,13 @@ fn search(
     let visible = docs.keys().cloned().collect::<BTreeSet<_>>();
     let records = docs.values().map(|d| d.record.clone()).collect::<Vec<_>>();
     let lifecycles = network::active_lifecycles(db, &r.authority.partition, s, &docs)?;
-    let recent = records::mentions(db, &r.authority.partition)?;
+    let recent = records::mentions(db, s, &r.authority, &view, &docs, at)?;
+    let mut contextual = if tool.is_none() && !intent.declined && !intent.switched && !ambiguous {
+        topics::Contextual::build(s, ctx, &r, &docs, &view, &recent, at)
+    } else {
+        topics::Contextual::default()
+    };
+    policy.topics = std::mem::take(&mut contextual.topics);
     for (key, d) in &docs {
         let mut signal = if let Some(index) = position.get(key) {
             meta.pictures.push(key.clone());
@@ -783,7 +836,10 @@ fn search(
         policy.signals.insert(key.clone(), signal);
     }
     let gate = policy::trigger(&r, &policy, at);
+    let cues = contextual.active(&gate);
     let channels = if intent.unresolved
+        || (tool.is_none() && intent.switched && r.trigger == Trigger::Implicit)
+        || (contextual.follow && cues.is_empty())
         || gate.empty.is_some()
         || (tool.is_none()
             && r.trigger != Trigger::Spontaneous
@@ -792,20 +848,23 @@ fn search(
         std::array::from_fn(|_| None)
     } else {
         let (mut channels, generation) = ordered(
-            &records,
-            &intent,
-            &r,
-            ctx,
-            tool,
-            &visible,
-            &docs,
-            db,
-            host.and_then(|h| h.dense_query.as_ref()),
+            SearchView {
+                records: &records,
+                intent: &intent,
+                request: &r,
+                context: ctx,
+                tool,
+                visible: &visible,
+                docs: &docs,
+                db,
+                dense_query: host.and_then(|h| h.dense_query.as_ref()),
+                cues: &cues,
+                started,
+                at,
+            },
             &mut policy,
-            started,
-            at,
         )?;
-        if meta.visual.is_some() {
+        if meta.visual.is_some() && cues.is_empty() {
             let mut photos = meta
                 .pictures
                 .iter()
@@ -840,7 +899,10 @@ fn search(
     }
     let mut decision = policy::select(&r, &r.authority, &records, &channels, &policy, at)
         .map_err(|_| StoreError::Budget("memory selection"))?;
-    let baseline_keys = dependencies(&docs, &decision, BTreeSet::new())?;
+    // Every selected result can depend on the full set of anchors, including
+    // anchors that did not win a slot. Bind these to both ranking paths.
+    let anchors: BTreeSet<_> = cues.iter().map(|cue| cue.source().clone()).collect();
+    let baseline_keys = dependencies(&docs, &decision, anchors.clone())?;
     meta.proofs = proofs(&docs, baseline_keys, &meta.pictures)?;
     let baseline_ms = started.elapsed().as_millis() as u64;
     if at.saturating_add(baseline_ms as i64) >= r.budget.deadline_ms {
@@ -879,7 +941,8 @@ fn search(
             at,
         };
         let mut proposed = decision.clone();
-        if let Some((mut audit, keys)) = selection.run(rank, &mut proposed) {
+        if let Some((mut audit, mut keys)) = selection.run(rank, &mut proposed) {
+            keys.extend(anchors);
             let evaluated = if audit.steps > 0 && audit.fallback.is_none() {
                 dependencies(&docs, &proposed, keys).and_then(|k| proofs(&docs, k, &meta.pictures))
             } else {

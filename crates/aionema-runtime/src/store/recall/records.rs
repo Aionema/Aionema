@@ -407,25 +407,97 @@ pub(super) fn retire(
     Ok(())
 }
 
-pub(super) fn mentions(db: &Connection, p: &Partition) -> Result<BTreeMap<RecordRef, i64>> {
-    let mut q=db.prepare(
-        "SELECT c.id,c.version,max(r.at) FROM lm_citations c JOIN lm_reads r USING(event,mode)
+/// A citation is a mention only after confirmed delivery, in this prefix,
+/// to this audience. Do not start the cooldown at planning or injection.
+pub(super) fn mentions(
+    db: &Connection,
+    state: &Snapshot,
+    authority: &Authority,
+    view: &Transcript<'_>,
+    docs: &network::Records,
+    now: i64,
+) -> Result<BTreeMap<RecordRef, i64>> {
+    let partition = &authority.partition;
+    let mut stmt = db.prepare(
+        "SELECT c.event,c.mode,c.id,c.version FROM lm_citations c JOIN lm_reads r USING(event,mode)
             JOIN deliveries d ON d.question=r.event
-            WHERE r.partition=?1 AND json_type(d.status,'$.delivered') IS NOT NULL GROUP BY c.id,c.version")?;
-    let mut rows = q.query([serde_json::to_string(p)?])?;
-    let mut last = BTreeMap::new();
+            WHERE r.partition=?1 AND json_type(d.status,'$.delivered')='text'",
+    )?;
+    let mut rows = stmt.query([serde_json::to_string(partition)?])?;
+    let mut citations = BTreeMap::<String, Vec<(String, RecordRef)>>::new();
     while let Some(row) = rows.next()? {
         let version = row
-            .get::<_, String>(1)?
+            .get::<_, String>(3)?
             .parse()
             .map_err(|_| StoreError::Format)?;
-        last.insert(
-            RecordRef {
-                id: row.get(0)?,
-                version,
-            },
-            row.get(2)?,
-        );
+        let key = RecordRef {
+            id: row.get(2)?,
+            version,
+        };
+        if docs.contains_key(&key) {
+            citations
+                .entry(row.get(0)?)
+                .or_default()
+                .push((row.get(1)?, key));
+        }
+    }
+    let mut last = BTreeMap::new();
+    if citations.is_empty() {
+        return Ok(last);
+    }
+    for (line, at, _) in view.recent_text() {
+        // Both the cooldown and the softer repeat penalty end within a day.
+        if now.saturating_sub(at) >= 86_400_000 {
+            break;
+        }
+        if !line.from_subject || at > now {
+            continue;
+        }
+        let Some(cited) = citations.remove(&line.event) else {
+            continue;
+        };
+        for (mode, _, entry) in read(db, partition, &line.event)? {
+            let prior = &entry.trace.authority;
+            if prior.authorization != authority.authorization
+                || prior.recipient != authority.recipient
+                || prior.purpose != authority.purpose
+                || prior.watermark >= authority.watermark
+            {
+                continue;
+            }
+            for (source, key) in &cited {
+                if source != &mode
+                    || last.contains_key(key)
+                    || !entry
+                        .trace
+                        .candidates
+                        .iter()
+                        .any(|c| c.injected && c.key == *key)
+                {
+                    continue;
+                }
+                if entry.meta.pictures.contains(key) {
+                    if let Some(basis) = &entry.meta.visual {
+                        if visual::basis_valid(db, state, &partition.scope, basis)? {
+                            last.insert(key.clone(), at);
+                        }
+                    }
+                    continue;
+                }
+                let stamp = fingerprint(&docs[key])?;
+                if entry
+                    .meta
+                    .proofs
+                    .iter()
+                    .any(|(k, h)| k == key && h == &stamp)
+                {
+                    last.insert(key.clone(), at);
+                }
+            }
+        }
+        if citations.is_empty() {
+            break;
+        }
     }
     Ok(last)
 }

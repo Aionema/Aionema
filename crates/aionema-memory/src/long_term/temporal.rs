@@ -892,22 +892,59 @@ fn greeting(q: &str) -> bool {
         )
 }
 
+/// A break in an implicit conversation thread. An explicit search in a new
+/// topic can still run against the current question.
+pub fn topic_boundary(text: &str) -> bool {
+    let q = normalize(text);
+    decline(&q) || super::policy::declined(&q) || greeting(&q) || switched(&q)
+}
+
+/// A continuation without a new subject. Do not treat a question containing
+/// an extra name, date, qualifier or exclusion as an unqualified pointer.
+pub fn follow_up(text: &str) -> bool {
+    let compact: String = normalize(text)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    common(
+        &compact,
+        "后来呢 然后呢 还有呢 那件事 那件事呢 那个呢 那后来呢 那然后呢 怎么样了 然后怎样 接着呢 继续 继续说 继续讲 接着说 结果呢 \
+        whataboutit andthen whathappenednext whataboutthat whatelse goon thenwhathappened \
+        whathappenedthen whathappenedtoit tellmemore continue whatnext howdidthatgo",
+    )
+}
+
+/// Bounded text-only terms for the host's local, permission-filtered lookup.
+/// Do not propagate query operators, dates alone or conversation scaffolding.
+pub fn topic_terms(text: &str) -> Vec<String> {
+    let q = normalize(text);
+    if skip_recommendations(&q) || follow_up(&q) {
+        return Vec::new();
+    }
+    const FILLER: &str = "an for from on and or as with has had are this those these their our my me they he she him her them you your \
+        can could would should tell know think now today yesterday tomorrow again more next said says please thanks yes just also still only \
+        very much new old got really well thing about there here how question time day week \
+        这个 那个 他们 她们 我们 这些 那些 今天 明天 昨天 时间 时候 刚才 之前 这里 那里 可以 这样 关于 一下 提到 再说 真的 还是 已经 一起 以后 因为 知道 觉得 继续 后来 然后";
+    anchors(&q)
+        .into_iter()
+        .filter(|word| {
+            word.len() <= 96 && word.chars().any(char::is_alphabetic) && !common(word, FILLER)
+        })
+        .take(12)
+        .collect()
+}
+
 /// Rank up to three distinct topic anchors. History is oldest first. A vague
 /// follow-up can retain several plausible antecedents instead of assigning
 /// the last speaker's message to the requester.
 pub fn topics(current: Turn<'_>, history: &[Turn<'_>]) -> Vec<Topic> {
     let q = normalize(current.text);
-    if decline(&q) || greeting(&q) {
+    if skip_recommendations(&q) {
         return vec![];
     }
     let switched_now = switched(&q);
     let focus = anchors(&q);
-    let follow = contains(
-        &q,
-        "后来呢|然后呢|还有呢|那件事|那个呢|怎么样了|what about it|and then|what happened next|\
-        what about that|what else|go on|then what happened|\
-        what happened then|what happened to it|what about them|然后怎样",
-    );
+    let follow = follow_up(&q);
     let mut best = BTreeMap::new();
     let mut carry = !switched_now;
     for (i, prior) in history.iter().rev().enumerate() {
@@ -918,13 +955,13 @@ pub fn topics(current: Turn<'_>, history: &[Turn<'_>]) -> Vec<Topic> {
             continue;
         }
         let text = normalize(prior.text);
-        if decline(&text) {
+        if decline(&text) || super::policy::declined(&text) {
             break;
         }
         if greeting(&text) {
-            if switched(&text) {
-                carry = false
-            }
+            break;
+        }
+        if follow_up(&text) && !prior.quoted {
             continue;
         }
         let across = switched(&text);
