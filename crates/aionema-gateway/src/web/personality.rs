@@ -335,7 +335,7 @@ fn plan_once(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), 
         } else {
             #[cfg(feature = "ethos5m")]
             {
-                let ranking = memory_ranker::prepare(app, db, scope, id, None);
+                let ranking = memory_ranker::prepare(app, db, &state, scope, id, None);
                 db.set_memory_ranking(ranking);
             }
             model
@@ -381,7 +381,7 @@ fn with_state(
     } else {
         db.personality_readout(bundle, scope, id, state.revision())?
     };
-    let ranking = memory_ranker::prepare(app, db, scope, id, Some(&basis));
+    let ranking = memory_ranker::prepare(app, db, state, scope, id, Some(&basis));
     db.set_memory_ranking(ranking);
     model
         .with_personality(basis, &readout)

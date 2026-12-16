@@ -294,6 +294,7 @@ pub(super) fn check_cache(
 pub(in crate::web) fn prepare(
     app: &App,
     db: &Ledger,
+    state: &Snapshot,
     scope: &Scope,
     id: &str,
     basis: Option<&PersonalityBasis>,
@@ -301,20 +302,16 @@ pub(in crate::web) fn prepare(
     if app.is_shadow() {
         return None;
     }
-    let state = db.snapshot().ok()?;
     let life = state.birth().life_id;
     let saved = db.read_rank_policy(life).ok()?;
     if saved.mode == Setting::Disabled || saved.version <= 0 {
         return None;
     }
     let bundle = app.ethos.shared_bundle()?;
-    let personality = state.personality(scope).ok()?;
     let planner = state.model_binding(scope).ok()?;
-    if saved.personality_version != personality.version
-        || saved.model_version != planner.version
+    if saved.model_version != planner.version
         || planner.target.is_none_or(|p| p.provider == "local")
         || saved.binding.as_ref() != Some(&bundle.descriptor.binding_sha256)
-        || personality.enabled != basis.is_some()
         || basis.is_some_and(|b| {
             b.life != life
                 || b.scope != *scope

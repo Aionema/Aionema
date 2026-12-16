@@ -139,6 +139,13 @@ impl Ledger {
             [life.to_string()],
         )?;
         tx.execute("DELETE FROM lm_rank_observations", [])?;
+        // Applied scores never survive the policy generation that allowed
+        // them. A queued handoff referencing a retired proof fails closed.
+        tx.execute(
+            "DELETE FROM lm_reads WHERE CASE WHEN json_valid(payload)
+            THEN json_type(payload,'$.meta.set_ranker')='object' ELSE 1 END",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }

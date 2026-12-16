@@ -279,8 +279,14 @@ impl Snapshot {
             self.invalidate_initiatives(None);
             // Preserve delivered actions as facts. All still-pending drafts,
             // diagnostics and mixed checkpoints lose their authority now.
-            for g in self.grants().to_vec() {
-                self.cancel_room_outbox(&g.scope, at);
+            let scopes: Vec<_> = self
+                .subject
+                .outbox
+                .values()
+                .map(|q| q.action.scope.clone())
+                .collect();
+            for scope in scopes {
+                self.cancel_room_outbox(&scope, at);
             }
             tx.execute_batch(
                 "DELETE FROM personality_cache;
