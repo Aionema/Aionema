@@ -11,6 +11,7 @@ use std::io::Cursor;
 
 pub const MAX_MEDIA: usize = 2 * 1024 * 1024;
 pub struct ChatInput {
+    pub interaction: Option<crate::Interaction>,
     pub platform_fingerprint: Option<String>,
     pub reply_to: Option<crate::ReplyRef>,
     pub platform_media: Option<(String, String)>,
@@ -149,22 +150,14 @@ impl Snapshot {
     pub(in crate::store) fn reply_context_ids(&self, id: &str) -> Option<BTreeSet<String>> {
         let e = self.event(id)?;
         let EventKind::Message {
-            reply_to, media, ..
+            reply_to: Some(link),
+            ..
         } = &e.kind
         else {
             return None;
         };
-        if reply_to.is_none()
-            && (media.is_some() || e.scope.audience != aionema_life::Audience::Group)
-        {
-            return None;
-        }
         let view = Transcript::new(&self.subject, &e.scope, Some(id));
-        let personal = aionema_memory::learning::PersonalQuery::parse(&e.text).is_some();
-        let (history, _, _, topic) = view.turn_context(e, reply_to.as_ref(), personal);
-        if reply_to.is_none() && topic.is_none() {
-            return None;
-        }
+        let (history, _, _) = view.context(Some(link));
         Some(
             history
                 .into_iter()
@@ -246,6 +239,7 @@ impl Snapshot {
 }
 pub(crate) fn native_fact(f: &aionema_memory::Fact) -> Learned {
     Learned {
+        claims: vec![],
         id: format!("fact:{}", f.key),
         kind: LearnedKind::Memory,
         basis: match f.source {
@@ -359,6 +353,7 @@ impl Ledger {
                 platform_time,
                 text: input.text,
                 kind: EventKind::Message {
+                    interaction:input.interaction,
                     reply_to:input.reply_to,
                     display: input.display,
                     addressed: input.addressed,

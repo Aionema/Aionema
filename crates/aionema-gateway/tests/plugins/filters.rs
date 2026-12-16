@@ -42,6 +42,10 @@ fn suggestion(term: &str, meaning: &str) -> Value {
     json!({"kind":"jargon","label":term,"quote":term,"detail":meaning})
 }
 
+fn remember(label: &str, source: &str) -> Value {
+    json!({"choice":"silence","learn":[{"kind":"jargon","label":label,"quote":source,"detail":source}]})
+}
+
 #[test]
 fn filters_keep_history_and_separate_explicit_learning_from_proposals() {
     let dir = tempfile::tempdir().unwrap();
@@ -52,14 +56,12 @@ fn filters_keep_history_and_separate_explicit_learning_from_proposals() {
     let state = host.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
     let source = "Sandbox means a temporary room";
-    host.send(room, "old", source, None);
-    host.send(room, "known", "Northstar means our meeting place", None);
-    let known = host.catalog(room);
-    assert!(known.iter().any(|entry| entry["label"] == "Sandbox"));
     let model = bind(
         &host,
         room,
         vec![
+            remember("Sandbox", source),
+            remember("Northstar", "Northstar — our meeting place"),
             json!({"choice":"reply","text":"Checking.","learn":[
                 suggestion("Trail","forest path"),suggestion("Cove","tentative name"),
                 suggestion("Missing","absent from message"),
@@ -70,6 +72,11 @@ fn filters_keep_history_and_separate_explicit_learning_from_proposals() {
             json!({"choice":"reply","text":"Still here."}),
         ],
     );
+    host.send(room, "old", source, None);
+    host.send(room, "known", "Northstar — our meeting place", None);
+    let known = host.catalog(room);
+    assert!(known.iter().any(|entry| entry["label"] == "Sandbox"));
+    assert_eq!(model.count(), 2);
     let result = host.send(room, "query", "Sandbox, Northstar, Trail and Cove?", None);
     assert_eq!(result["decision"]["reply"], "Checking.");
     let input = model.last_chat_context();
@@ -130,8 +137,13 @@ fn filters_keep_history_and_separate_explicit_learning_from_proposals() {
     let host = Host::start(dir.path());
     let reply = host.send(room, "reopen", "Sandbox?", None);
     assert_eq!(reply["decision"]["reply"], "Still here.");
-    assert_eq!(report(&host, room)["recall"]["kept"], 0);
-    assert_eq!(model.count(), 4);
+    assert_eq!(
+        report(&host, room)["recall"]["kept"],
+        0,
+        "{}",
+        model.last_chat_context()
+    );
+    assert_eq!(model.count(), 6);
     let erase = Command::new(env!("CARGO_BIN_EXE_aionema"))
         .env("AIONEMA_DATA", dir.path())
         .args([
@@ -155,7 +167,7 @@ fn debugging_filters_is_isolated_and_a_hidden_sticker_cannot_be_sent_from_histor
     }
     let meta = item(&host);
     let room = &host.info()["rooms"][0]["id"].as_str().unwrap().to_string();
-    let preview = |rows: Value| {
+    let preview = |meta: &Value, rows: Value| {
         host.post(
             INVOKE,
             json!({"key":meta["key"],"version_token":meta["version_token"],
@@ -164,26 +176,51 @@ fn debugging_filters_is_isolated_and_a_hidden_sticker_cannot_be_sent_from_histor
     };
     let mut entry =
         json!({"kind":"jargon","label":"Sandbox","basis":"observation","detail":"Synthetic"});
-    let out = preview(json!([entry])).json::<Value>().unwrap();
+    let out = preview(&meta, json!([entry])).json::<Value>().unwrap();
     assert_eq!(out["omit"], json!([0]));
     assert_eq!(out["text"], "");
     entry["speaker"] = json!("extra");
-    assert_eq!(preview(json!([entry])).status(), 400);
+    assert_eq!(preview(&meta, json!([entry])).status(), 400);
     assert!(host.catalog(room).is_empty());
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    let expected = format!("{:x}", Sha256::digest(STANDARD.decode(PNG).unwrap()));
+    let model = bind(
+        &host,
+        room,
+        vec![
+            json!({"choice":"silence","learn":[{"kind":"sticker","label":"Sandbox","quote":expected,"detail":"Sample sticker"}]}),
+            json!({"choice":"sticker","digest":expected,"text":""}),
+        ],
+    );
+    // Learning filters remain active for text while the host independently
+    // verifies a sticker digest. The recall hook can still withhold it.
     host.send(room, "sticker", "Sandbox", Some(PNG));
+    assert_eq!(model.count(), 1);
+    let meta = item(&host);
+    assert_eq!(preview(&meta, json!([])).status(), 200);
     let original = host
         .catalog(room)
         .into_iter()
         .find(|r| r["kind"] == "sticker")
         .unwrap();
     let digest = original["media"]["digest"].as_str().unwrap();
-    let model = bind(
-        &host,
-        room,
-        vec![json!({"choice":"sticker","digest":digest,"text":""})],
+    assert_eq!(digest, expected);
+    assert_eq!(
+        model.last_chat_context()["question"]["kind"]["media"]["digest"],
+        digest
     );
     let response = host.send(room, "ask", "Send the Sandbox sticker", None);
-    assert_eq!(model.count(), 1);
+    assert_eq!(model.count(), 2);
+    let shown = model.last_chat_context();
+    assert_eq!(shown["chat"]["learned"], json!([]));
+    assert!(
+        shown["chat"]["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["media"]["digest"] == digest)
+    );
     assert_eq!(response["decision"], "silence");
     assert_eq!(report(&host, room)["recall"]["kept"], 0);
     assert!(host.catalog(room).contains(&original));
@@ -195,7 +232,7 @@ fn debugging_filters_is_isolated_and_a_hidden_sticker_cannot_be_sent_from_histor
     let mut stale = action(&meta, "configure");
     stale["config"] = meta["config"].clone();
     assert_eq!(host.post(MANAGE, stale).status(), 204);
-    assert_eq!(preview(json!([])).status(), 409);
+    assert_eq!(preview(&meta, json!([])).status(), 409);
 }
 
 #[test]
@@ -207,7 +244,18 @@ fn one_omission_covers_a_consolidated_copy_and_repairs_are_visible_next_turn() {
     }
     let state = host.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
-    host.send(room, "old", "Sandbox means a draft note", None);
+    let source = "Sandbox means a draft note";
+    let model = bind(
+        &host,
+        room,
+        vec![
+            remember("Sandbox", source),
+            json!({"choice":"silence"}),
+            json!({"choice":"silence"}),
+            json!({"choice":"silence"}),
+        ],
+    );
+    host.send(room, "old", source, None);
     let entry = host
         .catalog(room)
         .into_iter()
@@ -228,7 +276,6 @@ fn one_omission_covers_a_consolidated_copy_and_repairs_are_visible_next_turn() {
     host.post(&format!("{jobs}/{task}/run"), json!({"provider":"local"}))
         .error_for_status()
         .unwrap();
-    let model = bind(&host, room, vec![]);
     let active = item(&host);
     assert_eq!(host.post(MANAGE, action(&active, "disable")).status(), 204);
     host.send(room, "before", "What does Sandbox mean?", None);
@@ -276,4 +323,43 @@ fn one_omission_covers_a_consolidated_copy_and_repairs_are_visible_next_turn() {
     assert_eq!(updated["chat"]["learned"][0]["basis"], "research_edit");
     assert!(updated.get("consolidated").is_none());
     assert_eq!(report(&host, room)["recall"]["kept"], 1);
+}
+
+#[test]
+fn the_same_input_can_be_held_or_learned_only_on_its_authorized_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    if !install(&host) {
+        return;
+    }
+    let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_string();
+    let source = "Abacus means our meeting place";
+    let proposal = remember("Abacus", source);
+    let mut held = proposal.clone();
+    held["meaning"] = json!({"privacy":"hold"});
+    let model = bind(&host, &room, vec![held, proposal]);
+    let calls = || {
+        diagnostics(&host, &item(&host))["health"]["calls"]
+            .as_u64()
+            .unwrap()
+    };
+    let before = calls();
+    let first = host.send(&room, "restricted", source, None);
+    assert!(first["delivery"].is_null());
+    assert_eq!(model.count(), 1);
+    assert_eq!(calls(), before);
+    assert!(report(&host, &room).get("learning").is_none());
+    assert!(host.catalog(&room).is_empty());
+    host.send(&room, "allowed", source, None);
+    let ctx = model.last_chat_context();
+    assert_eq!(model.count(), 2);
+    assert_eq!(ctx["chat"]["history"], json!([]));
+    assert_eq!(ctx["question"]["text"], source);
+    assert_eq!(calls(), before + 1);
+    assert_eq!(report(&host, &room)["learning"]["kept"], 1);
+    assert!(
+        host.catalog(&room)
+            .iter()
+            .any(|entry| entry["label"] == "Abacus")
+    );
 }

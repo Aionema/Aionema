@@ -1,9 +1,12 @@
 //! Native platform edges. Credentials never cross into the life ledger or model context.
 
+mod events;
+pub(super) use events::{Permit, Pin};
 mod onebot;
+mod reply_target;
 mod telegram;
 use super::*;
-use aionema_runtime::ReplyRef;
+use aionema_runtime::{Interaction, InteractionKind, Reaction, ReplyRef};
 use axum::body::Bytes;
 use reqwest::{
     Url,
@@ -83,6 +86,7 @@ fn stamp(scope: &Scope, id: &str) -> String {
 }
 
 struct Incoming {
+    interaction: Option<Interaction>,
     scope: Scope,
     id: String,
     speaker: String,
@@ -135,6 +139,9 @@ impl Sender for Deliver<'_> {
         if !self.platforms.current(&a.scope, self.driver.id()) {
             return Receipt::Rejected("connection changed".into());
         }
+        if !self.platforms.may_speak(a) {
+            return Receipt::Rejected("QQ account muted or event permission changed".into());
+        }
         self.driver
             .deliver(self.http, a, self.original, self.image.as_ref())
     }
@@ -144,11 +151,12 @@ fn process(
     driver: &impl Driver,
     prior: sources::Arrival,
     mut msg: Incoming,
+    policy: events::Policy,
 ) -> Result<turns::Step, HostError> {
     if !app.platforms.current(&msg.scope, driver.id()) {
         return Err(StoreError::Stale.into());
     }
-    let mut ledger = app.ledger()?;
+    let ledger = app.ledger()?;
     let state = ledger.snapshot()?;
     if !state.grants().iter().any(|g| g.scope == msg.scope) {
         app.platforms.discover(&msg.scope, driver.id());
@@ -166,6 +174,15 @@ fn process(
         return Ok(result);
     }
     let id = event_id(&msg.scope, &msg.id)?;
+    let notice = msg.interaction.as_ref().is_some_and(Interaction::notice);
+    let permit = msg
+        .interaction
+        .as_ref()
+        .and_then(|i| policy.permit(i.kind))
+        .filter(|value| app.platforms.permits(&msg.scope, Some(*value)));
+    if notice && permit.is_none() {
+        return Ok(turns::Step::Complete(sources::ignored("event_disabled")));
+    }
     let attachment_identity = msg.image.as_ref().map(|m| match m {
         InboundImage::Onebot { file, url } => (
             "onebot",
@@ -177,22 +194,48 @@ fn process(
         ),
         InboundImage::Telegram { kind, file_id } => (kind.as_str(), file_id.as_str()),
     });
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(
-            &msg.scope,
-            &msg.id,
-            &msg.speaker,
-            &msg.text,
-            msg.at,
-            msg.addressed,
-            &msg.reply,
-            attachment_identity
-        ))?)
+    // Keep the historical digest for messages without an interaction.
+    // Bind face metadata even when filtered out of the visible text so a
+    // redelivery under different forwarding settings never reopens a turn.
+    let fields = (
+        &msg.scope,
+        &msg.id,
+        &msg.speaker,
+        &msg.text,
+        msg.at,
+        msg.addressed,
+        &msg.reply,
+        attachment_identity,
     );
+    let wire = match &msg.interaction {
+        Some(value) => serde_json::to_vec(&(fields, value))?,
+        None => serde_json::to_vec(&fields)?,
+    };
+    let fingerprint = format!("{:x}", Sha256::digest(wire));
+    if permit.is_none() {
+        msg.interaction = None;
+    }
     let already_seen = ledger.seen_platform_message(&msg.scope, &id, &fingerprint)?;
     let media_status;
+    let mut input = None;
     if already_seen {
+        if state.queued_reply(&id)
+            && state.event(&id).is_some_and(|e| {
+                matches!(
+                    &e.kind,
+                    aionema_runtime::EventKind::Message {
+                        interaction: Some(_),
+                        ..
+                    }
+                )
+            })
+        {
+            // Only the original request retained the version of the event
+            // permit. A retry must not claim its draft after a policy change.
+            return Ok(turns::Step::Complete(Json(json!({
+                "accepted":true,"event":id,"media":"redelivery","status":null,"waiting":true
+            }))));
+        }
         media_status = "redelivery";
     } else {
         let (reply_to, reply_addressed) = if let Some((remote, upstream_subject)) = msg.reply {
@@ -205,6 +248,38 @@ fn process(
                     .filter(|e| e.scope == msg.scope)
                     .map(|e| e.id.clone())
             });
+            if let Some(action) = msg
+                .interaction
+                .as_mut()
+                .filter(|v| v.kind == InteractionKind::Reaction)
+            {
+                let Some(event_id) = event.as_deref() else {
+                    return Ok(turns::Step::Complete(sources::ignored(
+                        "unknown_reaction_source",
+                    )));
+                };
+                if !snap.can_receive_quote(
+                    &msg.scope,
+                    &aionema_runtime::LineRef {
+                        event: event_id.to_owned(),
+                        from_subject: to_subject,
+                    },
+                ) {
+                    return Ok(turns::Step::Complete(sources::ignored(
+                        "unknown_reaction_source",
+                    )));
+                }
+                let author = if to_subject {
+                    msg.scope.account.as_str()
+                } else {
+                    &snap.event(event_id).ok_or(StoreError::Stale)?.speaker
+                };
+                if action.target.as_deref().is_some_and(|id| id != author) {
+                    return Err(HostError::Forbidden);
+                }
+                action.subject_target = to_subject;
+                action.target = Some(author.into());
+            }
             (
                 Some(ReplyRef {
                     platform_message: remote,
@@ -227,7 +302,7 @@ fn process(
             (_, Some(_)) => "stored",
             _ => "unavailable",
         };
-        if msg.text.trim().is_empty() && image.is_none() {
+        if msg.text.trim().is_empty() && image.is_none() && msg.interaction.is_none() {
             if msg.image.is_none() {
                 return Ok(turns::Step::Complete(Json(
                     json!({"accepted":false,"reason":"unsupported_content"}),
@@ -239,53 +314,41 @@ fn process(
         let (attachment, platform_media) = image
             .map(|m| (Some(m.content), m.handle))
             .unwrap_or_default();
-        let listeners = if access.mode == Mode::Active {
-            plugins::Batch::incoming(app, &ledger)
-        } else {
-            plugins::Batch::default()
-        };
         if !app.platforms.current(&msg.scope, driver.id()) {
             return Err(StoreError::Stale.into());
         }
-        let inserted = ledger.receive_chat_at_version(
-            ChatInput {
-                id: id.clone(),
-                scope: msg.scope.clone(),
-                speaker: msg.speaker,
-                display: msg.display,
-                text: msg.text,
-                addressed: msg.addressed
-                    || reply_addressed
-                    || source_request
-                    || msg.scope.audience == Audience::Direct,
-                platform_time: msg.at,
-                attachment,
-                platform_media,
-                reply_to,
-                platform_fingerprint: Some(fingerprint.clone()),
-            },
-            access.version,
-            &WallClock,
-        );
-        let inserted = match inserted {
-            Err(StoreError::Stale) => {
-                return Ok(turns::Step::Complete(sources::ignored("source_changed")));
-            }
-            other => other?,
-        };
-        listeners.observed(app, &ledger, &id, inserted);
+        input = Some(ChatInput {
+            interaction: msg.interaction,
+            id: id.clone(),
+            scope: msg.scope.clone(),
+            speaker: msg.speaker,
+            display: msg.display,
+            text: msg.text,
+            addressed: msg.addressed
+                || reply_addressed
+                || source_request
+                || msg.scope.audience == Audience::Direct,
+            platform_time: msg.at,
+            attachment,
+            platform_media,
+            reply_to,
+            platform_fingerprint: Some(fingerprint),
+        });
     }
-    turns::plan(
-        app,
-        &mut ledger,
-        msg.scope,
-        id,
-        turns::Target::Platform {
-            connection: driver.id(),
-            remote: msg.id,
-            media: media_status,
-        },
-    )
+    let target = turns::Target::Platform {
+        connection: driver.id(),
+        remote: if notice { String::new() } else { msg.id },
+        media: media_status,
+        permit,
+    };
+    Ok(match input {
+        Some(input) => turns::Step::receive(ledger, input, access, target),
+        None => turns::Step::duplicate(ledger, msg.scope, id, access, target),
+    })
+}
+
+pub(super) fn current(app: &App, scope: &Scope, id: Uuid) -> bool {
+    app.platforms.current(scope, id)
 }
 
 pub(super) fn deliver(
@@ -310,6 +373,23 @@ pub(super) fn deliver_on(
         .filter(|d| expected.is_none_or(|id| id == d.id()))
     else {
         return handoff(app, ledger, &action.question, &mut Disconnected);
+    };
+    let resolved;
+    let original = match &action.reply_to {
+        aionema_runtime::ReplyTarget::Default => original,
+        aionema_runtime::ReplyTarget::None => None,
+        aionema_runtime::ReplyTarget::Line(target) => {
+            let Some(id) = reply_target::resolve(&ledger.snapshot()?, action, target) else {
+                return handoff(
+                    app,
+                    ledger,
+                    &action.question,
+                    &mut reply_target::Unavailable,
+                );
+            };
+            resolved = id;
+            Some(resolved.as_str())
+        }
     };
     let data = if let Some(media) = &action.media {
         let (mime, content) = ledger
@@ -364,39 +444,113 @@ async fn qq(
     incoming_qq(app, d, event).await
 }
 
-async fn incoming_qq(
-    app: App,
-    d: Arc<onebot::Onebot>,
-    event: Value,
-) -> Result<Json<Value>, HostError> {
+type Inbound = futures_util::future::BoxFuture<'static, Result<Json<Value>, HostError>>;
+
+fn incoming_qq(app: App, d: Arc<onebot::Onebot>, event: Value) -> Inbound {
     if !app.platforms.event(connections::Kind::Onebot, d.id()) {
-        return Err(StoreError::Stale.into());
+        return Box::pin(std::future::ready(Err(StoreError::Stale.into())));
     }
-    // Process a withdrawal immediately if it can invalidate an in-flight
-    // request. Otherwise recheck after any initial observation has committed.
-    if onebot::Onebot::is_recall(&event) {
-        let host = app.clone();
-        let recall = event.clone();
-        let driver = d.clone();
-        let result = blocking(move || driver.recall(&host, recall)).await?;
-        if result.0["reason"] != "unobserved_message" {
-            return Ok(result);
-        }
-        let turn = app.serial.clone().lock_owned().await;
-        return blocking(move || {
-            let _turn = turn;
-            d.recall(&app, event)
-        })
-        .await;
+    let policy = app.platforms.policy(&d.account);
+    if event["post_type"] == "notice" {
+        return match d.notice(&event) {
+            Ok(Some(msg)) => incoming_notice(app, d, msg, event, policy),
+            Ok(None) => Box::pin(std::future::ready(Ok(sources::ignored("ignored_event")))),
+            Err(error) => Box::pin(std::future::ready(Err(error))),
+        };
     }
     let room = if event["post_type"] == "message"
         && matches!(event["message_type"].as_str(), Some("group" | "private"))
     {
-        Some(room_id(&d.scope(&event, event["message_type"] == "group")?))
+        match d.scope(&event, event["message_type"] == "group") {
+            Ok(scope) => Some(room_id(&scope)),
+            Err(error) => return Box::pin(std::future::ready(Err(error))),
+        }
     } else {
         None
     };
-    turns::run(app, room, move |app, prior| d.handle(app, event, prior)).await
+    Box::pin(turns::run(
+        app,
+        room,
+        turns::Origin::Platform(d.id()),
+        move |app, prior| d.handle(app, event, prior, policy),
+    ))
+}
+
+fn incoming_notice(
+    app: App,
+    d: Arc<onebot::Onebot>,
+    msg: Incoming,
+    event: Value,
+    policy: events::Policy,
+) -> Inbound {
+    let interaction = msg.interaction.as_ref().expect("parsed notice");
+    let recall = interaction.kind == InteractionKind::Recall;
+    let mute = interaction
+        .duration_seconds
+        .filter(|_| interaction.subject_target);
+    let eligible = !msg.speaker.is_empty()
+        && msg.speaker != d.account
+        && policy.permit(interaction.kind).is_some();
+    let room = Some(room_id(&msg.scope));
+    if !recall && mute.is_none() {
+        if !eligible {
+            return Box::pin(std::future::ready(Ok(sources::ignored("event_disabled"))));
+        }
+        return Box::pin(turns::run(
+            app,
+            room,
+            turns::Origin::Platform(d.id()),
+            move |app, prior| process(app, d.as_ref(), prior, msg, policy),
+        ));
+    }
+
+    // Revocation and a ban against the connected account must be able to
+    // interrupt a turn already inside a provider. Their optional planner
+    // notification still passes through the same admission checks.
+    Box::pin(async move {
+        let host = app.clone();
+        let driver = d.clone();
+        let raw = event.clone();
+        let scope = msg.scope.clone();
+        let at = msg.at;
+        let id = msg.id.clone();
+        let (governed, arrival) = tokio::join!(
+            blocking(move || {
+                if let Some(seconds) = mute {
+                    let changed = events::silence(&host, driver.id(), &scope, at, seconds, &id)?;
+                    Ok(Json(
+                        json!({"accepted":changed,"restricted":seconds>0 && changed}),
+                    ))
+                } else {
+                    driver.recall(&host, raw)
+                }
+            }),
+            sources::arrival(life_path(&app.data), room.clone().filter(|_| eligible))
+        );
+        let mut status = governed?;
+        if recall && status.0["reason"] == "unobserved_message" {
+            let driver = d.clone();
+            status = turns::run(
+                app.clone(),
+                None,
+                turns::Origin::Platform(d.id()),
+                move |app, _| driver.recall(app, event).map(turns::Step::Complete),
+            )
+            .await?;
+        }
+        if !eligible || status.0["accepted"] != true || status.0["duplicate"] == true {
+            return Ok(status);
+        }
+        let prior = arrival?;
+        let mut result = turns::run(app, room, turns::Origin::Platform(d.id()), move |app, _| {
+            process(app, d.as_ref(), prior, msg, policy)
+        })
+        .await?;
+        if recall {
+            result.0["recalled"] = json!(true);
+        }
+        Ok(result)
+    })
 }
 
 async fn tg(
@@ -412,22 +566,25 @@ async fn tg(
         serde_json::from_slice(&body).map_err(|_| HostError::Bad("invalid Telegram update"))?;
     incoming_tg(app, d, update).await
 }
-async fn incoming_tg(
-    app: App,
-    d: Arc<telegram::Telegram>,
-    update: Value,
-) -> Result<Json<Value>, HostError> {
+// Reserve the FIFO position in poll order, before returning the future.
+fn incoming_tg(app: App, d: Arc<telegram::Telegram>, update: Value) -> Inbound {
     if !app.platforms.event(connections::Kind::Telegram, d.id()) {
-        return Err(StoreError::Stale.into());
+        return Box::pin(std::future::ready(Err(StoreError::Stale.into())));
     }
-    let Some(event) = d.incoming(&update)? else {
-        return Ok(Json(json!({"accepted":false,"reason":"ignored_update"})));
-    };
-    turns::run(app, Some(room_id(&event.scope)), move |app, prior| {
-        process(app, d.as_ref(), prior, event)
-    })
-    .await
+    match d.incoming(&update) {
+        Err(error) => Box::pin(std::future::ready(Err(error))),
+        Ok(None) => Box::pin(std::future::ready(Ok(Json(
+            json!({"accepted":false,"reason":"ignored_update"}),
+        )))),
+        Ok(Some(event)) => Box::pin(turns::run(
+            app,
+            Some(room_id(&event.scope)),
+            turns::Origin::Platform(d.id()),
+            move |app, prior| process(app, d.as_ref(), prior, event, events::Policy::default()),
+        )),
+    }
 }
+
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/platforms/onebot", post(qq))

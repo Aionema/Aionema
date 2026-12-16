@@ -4,8 +4,38 @@ use crate::{Context, ModelCall, Receipt, Sender, TokenUsage};
 use aionema_life::ethos::e5::Bundle;
 use personality::PersonalityBasis;
 
-struct SyntheticPlanner(PersonalityBasis);
+use crate::meaning::{Feedback, Link, Meaning};
+
+fn independent() -> Meaning {
+    Meaning {
+        link: Link::Independent,
+        ..Default::default()
+    }
+}
+fn follow_up() -> Meaning {
+    Meaning {
+        link: Link::Continuation,
+        feedback: Feedback::FollowUp,
+        ..Default::default()
+    }
+}
+
+struct SyntheticPlanner(PersonalityBasis, Meaning);
 impl Model for SyntheticPlanner {
+    fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+        let (choice, model) = self.decide_with_metadata(c)?;
+        Ok(crate::DecisionPlan {
+            reply_to: Default::default(),
+            choice,
+            model,
+            meaning: Some(self.1.clone()),
+            tool: None,
+            commitments: vec![],
+            topic: c.chat.as_ref().and_then(|chat| chat.topic.clone()),
+            knowledge: None,
+            learning: vec![],
+        })
+    }
     fn personality_basis(&self) -> Option<&PersonalityBasis> {
         Some(&self.0)
     }
@@ -49,6 +79,10 @@ impl Sender for Adapter {
     }
 }
 fn turn(db: &mut Ledger, bundle: &Bundle, e: Event, at: i64) {
+    planned(db, bundle, e, at, independent())
+}
+
+fn planned(db: &mut Ledger, bundle: &Bundle, e: Event, at: i64, meaning: Meaning) {
     let now = Timestamp(at);
     let id = e.id.clone();
     let scope = e.scope.clone();
@@ -61,7 +95,7 @@ fn turn(db: &mut Ledger, bundle: &Bundle, e: Event, at: i64) {
         &id,
         Some(state.subject.model_version(&scope)),
         &now,
-        &mut SyntheticPlanner(basis),
+        &mut SyntheticPlanner(basis, meaning),
     )
     .unwrap();
     let lease = db.acquire(at + 1, &now).unwrap();
@@ -117,11 +151,12 @@ fn maintenance_commit_freeze_restart_restore_and_erasure() {
         message("a", "Workshop seating?", None),
         10,
     );
-    turn(
+    planned(
         &mut db,
         &bundle,
         message("feedback", "Those cards helped.", Some("a")),
         11,
+        follow_up(),
     );
     turn(&mut db, &bundle, message("b", "How do we join?", None), 12);
     let now = DAY + 14;
@@ -390,23 +425,41 @@ fn full_state_reaches_local_set_selection_and_disabling_it_fences_an_unsent_repl
         },
         6,
     );
-    for (id, text, link, at) in [
-        ("garden", "花园里的望远镜换了镜片。目标：观测木星", None, 10),
-        ("follow", "多谢，这条线索很有用", Some("garden"), 11),
+    let goal = Meaning {
+        goal: Some("观测木星".into()),
+        ..independent()
+    };
+    for (id, text, link, at, meaning) in [
+        (
+            "garden",
+            "花园里的望远镜换了镜片。目标：观测木星",
+            None,
+            10,
+            goal.clone(),
+        ),
+        (
+            "follow",
+            "多谢，这条线索很有用",
+            Some("garden"),
+            11,
+            follow_up(),
+        ),
         (
             "field",
             "北边观测站的天文望远镜换了蓝色镜片。目标：观测木星",
             None,
             12,
+            goal.clone(),
         ),
         (
             "trip",
             "天文望远镜搬到北边观测站了。目标：观测木星",
             None,
             DAY + 11,
+            goal,
         ),
     ] {
-        turn(&mut db, &bundle, message(id, text, link), at);
+        planned(&mut db, &bundle, message(id, text, link), at, meaning);
     }
     assert!(matches!(
         db.maintain_identity(&bundle, 0, &Timestamp(DAY + 12))
@@ -455,16 +508,22 @@ fn full_state_reaches_local_set_selection_and_disabling_it_fences_an_unsent_repl
             .pattern(),
         63
     );
+    // Selection may inspect a tentative projection without publishing it.
+    assert_eq!(payload(&db), checkpoint);
     db.set_memory_ranking(Some(order));
     db.decide_with_binding(
         id,
         Some(policy.model_version),
         &at,
-        &mut SyntheticPlanner(basis),
+        &mut SyntheticPlanner(basis, independent()),
     )
     .unwrap();
     db.set_memory_ranking(None);
-    assert_eq!(payload(&db), checkpoint);
+    assert_ne!(payload(&db), checkpoint);
+    let reviewed = payload(&db);
+    let version = state.personality(&room()).unwrap().version;
+    assert!(db.warm_personality(&bundle, &room(), version).unwrap());
+    assert_eq!(payload(&db), reviewed);
     let view = recall::report(&db.connection, &db.snapshot().unwrap(), &room(), id).unwrap();
     let result = &view[0]["set_ranker"];
     assert_eq!(result["pattern"], 63, "{result}");

@@ -1,8 +1,8 @@
 use super::*;
 use crate::store::attention::{Limits, Policy};
 use crate::{
-    Choice, Context, DecisionPlan, Hint, LearnedKind as Kind, ModelCall, Stage, TokenQuote,
-    TokenUsage,
+    Choice, Context, DecisionPlan, EventKind, Hint, LearnedKind as Kind, ModelCall, Stage,
+    TokenQuote, TokenUsage,
 };
 use aionema_life::{Audience, Grant};
 use editor::EditorIdentity;
@@ -46,11 +46,26 @@ fn open(path: &Path) -> Ledger {
     .unwrap();
     ledger.transition(Lifecycle::Active, &NOW).unwrap();
     ledger
+        .select_room_model(
+            &room(Audience::Group),
+            0,
+            Some(binding::ModelRef {
+                name: "fixture".into(),
+                provider: "synthetic".into(),
+                model: "test".into(),
+                generation: "one".into(),
+            }),
+            "owner",
+            &NOW,
+        )
+        .unwrap();
+    ledger
 }
 fn chat(ledger: &mut Ledger, scope: &Scope, id: &str, text: &str, attachment: Option<Vec<u8>>) {
     ledger
         .receive_chat(
             chat::ChatInput {
+                interaction: None,
                 platform_fingerprint: None,
                 platform_media: None,
                 reply_to: None,
@@ -84,8 +99,16 @@ fn update(
     db.set_learning_settings(&operator(), scope, old.version, old.settings, &NOW)
         .unwrap()
 }
+fn excerpt(kind: Kind, label: &str, quote: &str) -> Hint {
+    Hint {
+        detail: quote.into(),
+        quote: quote.into(),
+        ..hint(kind, label)
+    }
+}
 fn hint(kind: Kind, label: &str) -> Hint {
     Hint {
+        claim: None,
         kind,
         label: label.into(),
         quote: label.into(),
@@ -109,17 +132,51 @@ impl<F: FnMut(&Context) -> DecisionPlan> Model for Planner<F> {
 }
 fn decision(choice: Choice, learning: Vec<Hint>) -> DecisionPlan {
     DecisionPlan {
+        reply_to: Default::default(),
+        meaning: None,
         tool: None,
         commitments: vec![],
         topic: None,
         choice,
         learning,
         knowledge: None,
-        model: None,
+        model: Some(meter()),
     }
 }
 fn plan(db: &mut Ledger, id: &str, func: impl FnMut(&Context) -> DecisionPlan) -> Result<()> {
     db.decide(id, &NOW, &mut Planner(func))
+}
+
+fn propose(db: &mut Ledger, id: &str, hints: Vec<Hint>) {
+    plan(db, id, |_| decision(Choice::Silence, hints.clone())).unwrap();
+}
+
+fn sticker(db: &Ledger, id: &str) -> Hint {
+    let snap = db.snapshot().unwrap();
+    let EventKind::Message {
+        media: Some(media), ..
+    } = &snap.event(id).unwrap().kind
+    else {
+        panic!()
+    };
+    Hint {
+        quote: media.digest.clone(),
+        ..hint(Kind::Sticker, "badge")
+    }
+}
+
+fn attribute(value: &str) -> Hint {
+    use aionema_memory::learning::claims::{PersonFact, Predicate};
+    Hint {
+        claim: Some(PersonFact {
+            predicate: Predicate::Preference,
+            value: value.into(),
+            positive: true,
+            third_party: false,
+            correction: false,
+        }),
+        ..hint(Kind::Person, value)
+    }
 }
 
 #[test]
@@ -132,6 +189,19 @@ fn hiding_catalogs_preserves_history_and_research_while_fencing_sticker_selectio
     chat(&mut db, &sc, "j", "Skyglass means violet tide.", None);
     chat(&mut db, &sc, "e", "My catchphrase is moonstep", None);
     chat(&mut db, &sc, "s", "comet", Some(picture()));
+    assert!(db.snapshot().unwrap().catalog(&sc).is_empty());
+    propose(
+        &mut db,
+        "j",
+        vec![excerpt(
+            Kind::Jargon,
+            "Skyglass",
+            "Skyglass means violet tide.",
+        )],
+    );
+    propose(&mut db, "e", vec![hint(Kind::Expression, "moonstep")]);
+    let media = sticker(&db, "s");
+    propose(&mut db, "s", vec![media]);
     let initial = db.checkpoint().unwrap();
     let serialized = serde_json::to_string(&initial).unwrap();
     assert!(
@@ -323,6 +393,14 @@ fn capture_and_model_hints_honor_each_category_at_observation_and_commit() {
     chat(&mut db, &sc, "p1", "My catchphrase is previousflare", None);
     chat(&mut db, &sc, "repeat-off", "new repeat", None);
     chat(&mut db, &sc, "late", "LatePhrase and LateJargon?", None);
+    let media = sticker(&db, "j");
+    propose(&mut db, "j", vec![hint(Kind::Jargon, "Northbell"), media]);
+    propose(&mut db, "p1", vec![hint(Kind::Expression, "previousflare")]);
+    propose(
+        &mut db,
+        "repeat-off",
+        vec![hint(Kind::Expression, "new repeat")],
+    );
     let s = db.snapshot().unwrap();
     assert_eq!(
         s.catalog(&sc).iter().map(|v| v.kind).collect::<Vec<_>>(),
@@ -352,8 +430,21 @@ fn capture_and_model_hints_honor_each_category_at_observation_and_commit() {
             .iter()
             .any(|v| v.kind == Kind::Expression)
     );
+    propose(&mut db, "j2", vec![hint(Kind::Jargon, "Oldbell")]);
+    propose(
+        &mut db,
+        "repeat-one",
+        vec![hint(Kind::Expression, "new repeat")],
+    );
     chat(&mut db, &sc, "repeat-two", "new repeat", None);
+    propose(
+        &mut db,
+        "repeat-two",
+        vec![hint(Kind::Expression, "new repeat")],
+    );
     chat(&mut db, &sc, "new-sticker", "new badge", Some(picture()));
+    let media = sticker(&db, "new-sticker");
+    propose(&mut db, "new-sticker", vec![media]);
     chat(
         &mut db,
         &sc,
@@ -396,6 +487,7 @@ fn capture_and_model_hints_honor_each_category_at_observation_and_commit() {
     }));
     // Input captured with one switch disabled can still yield another authorized category.
     chat(&mut db, &sc, "personal", "I like stargazing.", None);
+    propose(&mut db, "personal", vec![attribute("stargazing")]);
     assert!(
         db.snapshot()
             .unwrap()
@@ -405,6 +497,7 @@ fn capture_and_model_hints_honor_each_category_at_observation_and_commit() {
     );
     let private = room(Audience::Direct);
     chat(&mut db, &private, "private", "Oldbell means morning.", None);
+    propose(&mut db, "private", vec![hint(Kind::Jargon, "Oldbell")]);
     assert!(
         !db.snapshot()
             .unwrap()
@@ -438,7 +531,7 @@ fn enable_budget(db: &mut Ledger) {
 fn meter() -> ModelCall {
     ModelCall {
         profile: "fixture".into(),
-        provider: "local".into(),
+        provider: "synthetic".into(),
         requested_model: "test".into(),
         returned_model: None,
         template: "test".into(),
@@ -578,13 +671,22 @@ fn filter_projections_follow_the_effective_write_and_include_no_extra_fields() {
         "Please keep this private, Vega.",
         None,
     );
-    assert!(
+    // A structural hold fences this event irrespective of its wording.
+    let mut held = db.snapshot().unwrap();
+    held.subject
+        .social
+        .holds
+        .insert("private".into(), String::new());
+    assert!(held.filterable_learning("private", &pending).is_empty());
+    chat(&mut db, &scope, "raw", "Mars means a red planet.", None);
+    assert_eq!(
         db.snapshot()
             .unwrap()
-            .filterable_learning("private", &pending)
-            .is_empty()
+            .filterable_learning("raw", &[hint(Kind::Jargon, "Mars")])
+            .len(),
+        1
     );
-    chat(&mut db, &scope, "raw", "Mars means a red planet.", None);
+    propose(&mut db, "raw", vec![hint(Kind::Jargon, "Mars")]);
     assert!(
         db.snapshot()
             .unwrap()
@@ -594,6 +696,7 @@ fn filter_projections_follow_the_effective_write_and_include_no_extra_fields() {
 }
 
 mod maintenance;
+mod preferences;
 
 #[test]
 fn personal_and_memory_controls_preserve_old_encodings_and_filter_late_hints() {
@@ -629,6 +732,12 @@ fn personal_and_memory_controls_preserve_old_encodings_and_filter_late_hints() {
     assert!(db.snapshot().unwrap().catalog(&sc).is_empty());
     chat(&mut db, &sc, "person", "I like autumn", None);
     chat(&mut db, &sc, "memory", "I promised autumn flowers", None);
+    propose(&mut db, "person", vec![attribute("autumn")]);
+    propose(
+        &mut db,
+        "memory",
+        vec![hint(Kind::Memory, "autumn flowers")],
+    );
     assert_eq!(db.snapshot().unwrap().catalog(&sc).len(), 2);
     drop(db);
     let mut db = Ledger::open(&path).unwrap();
@@ -655,12 +764,66 @@ fn personal_and_memory_controls_preserve_old_encodings_and_filter_late_hints() {
     }
     update(&mut db, &sc, |p| p.person.use_catalog = true);
     chat(&mut db, &sc, "ask-again", "What do I like?", None);
-    plan(&mut db, "ask-again", |context| {
-        assert_eq!(
-            context.chat.as_ref().unwrap().learned[0].evidence,
-            ["person"]
-        );
+    let snap = db.snapshot().unwrap();
+    let author = snap.event("ask-again").unwrap();
+    let view = crate::dialogue::Transcript::new(&snap.subject, &sc, Some("ask-again"));
+    let query = aionema_memory::learning::PersonalQuery {
+        kind: Kind::Person,
+        predicate: None,
+        positive: None,
+    };
+    let allowed =
+        snap.subject
+            .library
+            .personal_recall_where(&sc, &author.speaker, &query, |item| {
+                view.permits_item(item, author)
+            });
+    assert_eq!(allowed[0].evidence, ["person"]);
+    plan(&mut db, "ask-again", |_context| {
         decision(Choice::Silence, vec![])
     })
     .unwrap();
+}
+
+#[test]
+fn only_a_bound_planner_can_promote_a_message_and_its_matching_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(&dir.path().join("life"));
+    let scope = room(Audience::Group);
+    for id in ["raw", "abstain", "invented", "authorized"] {
+        chat(&mut db, &scope, id, "Orchid", Some(picture()));
+    }
+    assert!(db.snapshot().unwrap().catalog(&scope).is_empty());
+    propose(&mut db, "abstain", vec![]);
+    let mut altered = sticker(&db, "invented");
+    altered.quote = "0".repeat(64);
+    propose(&mut db, "invented", vec![altered, attribute("absent")]);
+    assert!(db.snapshot().unwrap().catalog(&scope).is_empty());
+    let media = sticker(&db, "authorized");
+    propose(&mut db, "authorized", vec![media, attribute("Orchid")]);
+    let state = db.snapshot().unwrap();
+    assert_eq!(state.catalog(&scope).len(), 2);
+    assert!(
+        state
+            .catalog(&scope)
+            .iter()
+            .all(|v| v.evidence == ["authorized"])
+    );
+    assert!(state.dialogue(&scope).iter().any(|v| v.event == "raw"));
+    let binding = state.global_model_binding().version;
+    db.select_room_model(&scope, binding, None, "owner", &NOW)
+        .unwrap();
+    chat(&mut db, &scope, "unbound", "Orchid", None);
+    let snap = db.snapshot().unwrap();
+    assert!(
+        snap.filterable_learning("unbound", &[attribute("Orchid")])
+            .is_empty()
+    );
+    let _ = plan(&mut db, "unbound", |_| {
+        decision(Choice::Silence, vec![attribute("Orchid")])
+    });
+    assert_eq!(
+        db.snapshot().unwrap().catalog(&scope),
+        state.catalog(&scope)
+    );
 }

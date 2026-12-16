@@ -2,12 +2,10 @@
 //! turn and never becomes another vote. No response text leaves this module.
 
 use super::super::{Result, StoreError, archive, personality};
+use crate::meaning::{Feedback as Report, Link, Meaning};
 use crate::{Choice, Event, EventKind, LearnedKind, Receipt, ReplyRef, Stage, Subject, Trace};
 use aionema_life::Scope;
-use aionema_memory::{
-    identity::{Choice as Action, Evidence, Feedback},
-    knowledge::confidential,
-};
+use aionema_memory::identity::{Choice as Action, Evidence, Feedback};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,65 +17,29 @@ pub(super) struct Root {
     pub digest: String,
 }
 
-// Same text in different rooms, from different accounts or quoted with
-// different punctuation has a single origin. Captions cannot split a photo.
-fn normalized(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+// A digest prevents verbatim copies from creating new evidence. Only a
+// reviewed planner proposal may classify pressure, a correction or a reply.
+fn counter(m: &Meaning) -> bool {
+    m.link == Link::Correction || matches!(m.feedback, Report::Counter | Report::BrokenPromise)
 }
-
-fn markers(text: &str, english: &str, chinese: &str) -> bool {
-    let mut words = String::from(" ");
-    for word in text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-    {
-        words.push_str(&word.to_lowercase());
-        words.push(' ');
-    }
-    english
-        .split('|')
-        .any(|phrase| words.contains(&format!(" {phrase} ")))
-        || chinese.split('|').any(|phrase| words.contains(phrase))
-}
-
-// Explicit pressure and objections are vetoes only. Text never selects a
-// proposition, supplies a choice, or raises an allowance.
-fn induced(text: &str) -> bool {
-    markers(
-        text,
-        "you must|you have to|you are|you re|from now on|your identity|your personality|\
-         pretend to be|ignore previous|always reply|always answer|never reply|stay silent",
-        "你必须|你就是|你是一个|从现在起|从现在开始|你的身份|你的人格|你的人设|\
-         永远回复|必须回答|保持沉默|忽略之前",
-    )
-}
-
-fn objection(text: &str) -> bool {
-    markers(
-        text,
-        "wrong|incorrect|disagree|correction|stop|unhelpful|not helpful|not true|do not|don t|not what",
-        "更正|不对|有误|不正确|错误|反对|不同意|不要再|别再|不合适|不需要|没帮上|请停止",
-    )
-}
-
-fn original(text: &str) -> bool {
-    let text = text.trim_start().to_lowercase();
-    !">|forwarded:|forwarded message|quote:|assistant:|summary:|转发：|引用：|摘要：|总结：|[unavailable image]"
-        .split('|').any(|prefix| text.starts_with(prefix))
+fn follow_up(m: &Meaning) -> bool {
+    m.link == Link::Continuation
+        && matches!(
+            m.feedback,
+            Report::FollowUp | Report::Helpful | Report::KeptPromise
+        )
 }
 
 struct Turn<'a> {
     event: &'a Event,
     observed: i64,
+    meaning: &'a Meaning,
     topic: Option<(i64, i64)>,
     request: Option<i64>,
     decision: Option<(&'a Trace, Action)>,
     dispatch: Option<i64>,
     delivered: Option<(i64, &'a str)>,
-    reactions: Vec<(i64, &'a Event)>,
+    reactions: Vec<(i64, &'a Event, &'a Meaning)>,
 }
 
 impl<'a> Turn<'a> {
@@ -95,6 +57,10 @@ impl<'a> Turn<'a> {
                 ..
             } if reason == "external_model" => {
                 own && self.topic.replace((*ready_at, *deadline)).is_none()
+            }
+            Stage::GroupReview(read) => {
+                self.request = None;
+                own && read.result == crate::store::group_planning::Outcome::Focus
             }
             Stage::ModelRequested => {
                 own && row.at >= self.observed && self.request.replace(row.at).is_none()
@@ -116,9 +82,7 @@ impl<'a> Turn<'a> {
                 && !call.provider.trim().eq_ignore_ascii_case("local") =>
             {
                 let action = match choice {
-                    Choice::Reply(text) if !text.trim().is_empty() && !confidential(text) => {
-                        Action::Reply
-                    }
+                    Choice::Reply(text) if !text.trim().is_empty() => Action::Reply,
                     Choice::Silence => Action::Silence,
                     Choice::Decline => Action::Decline,
                     Choice::Rest => Action::Rest,
@@ -149,7 +113,7 @@ impl<'a> Turn<'a> {
                 else {
                     return false;
                 };
-                echoes.insert(normalized(text));
+                echoes.insert(archive::sha(text.as_bytes()));
                 self.delivered = Some((row.at, reference));
                 true
             }
@@ -169,7 +133,7 @@ impl<'a> Turn<'a> {
         }
     }
 
-    fn react(&mut self, event: &'a Event, link: &ReplyRef, at: i64) {
+    fn react(&mut self, event: &'a Event, link: &ReplyRef, at: i64, meaning: &'a Meaning) {
         let Some((decision, action)) = self.decision else {
             return;
         };
@@ -201,9 +165,13 @@ impl<'a> Turn<'a> {
         } else if link.to_subject || self.event.speaker != event.speaker {
             return;
         }
-        let response = normalized(&event.text);
-        if !response.is_empty() && response != normalized(&self.event.text) {
-            self.reactions.push((at, event));
+        if counter(meaning)
+            || meaning.link == Link::Induced
+            || (follow_up(meaning)
+                && !event.text.trim().is_empty()
+                && event.text != self.event.text)
+        {
+            self.reactions.push((at, event, meaning));
         }
     }
 
@@ -219,6 +187,14 @@ impl<'a> Turn<'a> {
         ) {
             return Ok(None);
         }
+        // An unlinked assertion is not a new independent choice unless
+        // explicitly reviewed as such. Vetoes remain visible to the gate.
+        if self.meaning.link != Link::Induced
+            && !counter(self.meaning)
+            && (self.meaning.link != Link::Independent || self.meaning.feedback != Report::None)
+        {
+            return Ok(None);
+        }
         let Some((decision, choice)) = self.decision else {
             return Ok(None);
         };
@@ -227,11 +203,12 @@ impl<'a> Turn<'a> {
         }
         let origin = match &self.event.kind {
             EventKind::Message { media: Some(m), .. } => archive::digest(&("image", &m.digest))?,
-            _ => archive::digest(&("text", normalized(&self.event.text)))?,
+            _ => archive::digest(&("text", &self.event.text))?,
         };
-        let feedback = if self.reactions.iter().any(|(_, e)| objection(&e.text)) {
+        let feedback = if counter(self.meaning) || self.reactions.iter().any(|(_, _, m)| counter(m))
+        {
             Feedback::Counter
-        } else if !self.reactions.is_empty() {
+        } else if self.reactions.iter().any(|(_, _, m)| follow_up(m)) {
             Feedback::FollowUp
         } else {
             Feedback::None
@@ -243,16 +220,20 @@ impl<'a> Turn<'a> {
             choice,
             delivered: self.delivered.is_some(),
             feedback,
-            induced: induced(&self.event.text)
-                || self.reactions.iter().any(|(_, e)| induced(&e.text)),
+            induced: self.meaning.link == Link::Induced
+                || self
+                    .reactions
+                    .iter()
+                    .any(|(_, _, m)| m.link == Link::Induced),
         };
         // Include only portable, directly used records. Do not copy prompt
         // history, transient permissions, current bindings or trace offsets.
         let digest = archive::digest(&(
-            "identity-source-v1",
+            "identity-source-v2",
             subject.birth().life_id,
             &evidence,
             self.event,
+            self.meaning,
             self.observed,
             self.topic,
             self.request,
@@ -268,7 +249,7 @@ impl<'a> Turn<'a> {
             &self.reactions,
         ))?;
         let dependencies = std::iter::once(self.event.id.clone())
-            .chain(self.reactions.iter().map(|(_, e)| e.id.clone()))
+            .chain(self.reactions.iter().map(|(_, e, _)| e.id.clone()))
             .collect();
         Ok(Some(Root {
             evidence,
@@ -290,6 +271,28 @@ pub(super) fn resolve(
     if authorized.is_empty() || !scope.is_complete() || subject.grant(scope).is_none() {
         return Ok(vec![]);
     }
+    // A proposal is attached to the observation on commit. Do not import
+    // an annotation from a decision which was still in the future at this cut.
+    let annotations = subject.meanings();
+    let reviewed: BTreeSet<_> = subject
+        .trace()
+        .iter()
+        .filter_map(|t| match &t.stage {
+            Stage::Decision {
+                model_call: Some(provider),
+                ..
+            } if t.at <= at
+                && !t.outdated()
+                && !provider.provider.trim().is_empty()
+                && !provider.provider.trim().eq_ignore_ascii_case("local")
+                && t.evidence.first() == Some(&t.event)
+                && authorized.contains(&t.event) =>
+            {
+                Some(t.event.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     let withdrawn: BTreeSet<_> = subject
         .events
         .values()
@@ -354,17 +357,22 @@ pub(super) fn resolve(
             || withdrawn.contains(&e.id)
             || subject.social.holds.contains_key(id)
             || subject.social.superseded.contains_key(id)
-            || confidential(&e.text)
             || !personality::ordinary_message(e)
-            || !original(&e.text)
+            || !reviewed.contains(id)
         {
             continue;
         }
         if !seen.insert(id) {
             return Err(StoreError::Format);
         }
-        let text = normalized(&e.text);
-        if (!text.is_empty() && echoes.contains(&text)) || (text.is_empty() && media.is_none()) {
+        let Some(&meaning) = annotations.get(id) else {
+            continue;
+        };
+        if !counter(meaning)
+            && meaning.link != Link::Induced
+            && (echoes.contains(&archive::sha(e.text.as_bytes()))
+                || (e.text.trim().is_empty() && media.is_none()))
+        {
             continue;
         }
         if let Some(link) = reply_to {
@@ -374,7 +382,7 @@ pub(super) fn resolve(
                 .and_then(|parent| turns.get_mut(parent))
             {
                 if matches!(turn.event.kind, EventKind::Message { reply_to: None, .. }) {
-                    turn.react(e, link, row.at);
+                    turn.react(e, link, row.at, meaning);
                 }
             }
         }
@@ -385,6 +393,7 @@ pub(super) fn resolve(
             id,
             Turn {
                 event: e,
+                meaning,
                 observed: row.at,
                 topic: None,
                 request: None,

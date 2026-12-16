@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 struct Candidate {
     key: RecordRef,
     length: f64,
-    terms: Vec<(usize, f64, f64)>,
+    terms: Vec<(usize, f64)>,
     matched: u128,
     vocabulary: BTreeSet<String>,
     semantic: Option<f64>,
@@ -41,7 +41,7 @@ fn shortlist(
         .terms
         .iter()
         .enumerate()
-        .map(|(i, (key, _))| (key.as_str(), i))
+        .map(|(i, key)| (key.as_str(), i))
         .collect();
     let mut out = Vec::new();
     for row in window.trace.candidates {
@@ -66,36 +66,23 @@ fn shortlist(
         };
         // A hint licenses just its approved abstraction, even for local DF.
         let (stream, length) = text::document(std::iter::once(summary));
-        if !query.admits(&stream) {
-            continue;
-        }
-        let mut frequencies = vec![(0u32, 0u32); terms.len()];
+        let mut frequencies = vec![0u32; terms.len()];
         let mut vocabulary = BTreeSet::new();
         for word in stream.split_ascii_whitespace() {
-            if vocabulary.len() < 128 && word != "|" && !word.starts_with('n') {
+            if vocabulary.len() < 128 && word != "|" {
                 vocabulary.insert(word.to_string());
             }
             if let Some(&i) = terms.get(word) {
-                frequencies[i].0 += 1
-            } else if let Some(&i) = word.strip_prefix('n').and_then(|t| terms.get(t)) {
-                frequencies[i].1 += 1
+                frequencies[i] += 1;
             }
         }
         let mut matched = 0u128;
         let mut hits = Vec::new();
-        for (i, (tf, negated)) in frequencies.into_iter().enumerate() {
-            if tf == 0 {
-                continue;
+        for (i, tf) in frequencies.into_iter().enumerate() {
+            if tf > 0 {
+                matched |= 1u128 << i;
+                hits.push((i, f64::from(tf)));
             }
-            let aligned = if query.terms[i].1 {
-                negated
-            } else {
-                tf.checked_sub(negated)?
-            };
-            if aligned > 0 {
-                matched |= 1u128 << i
-            }
-            hits.push((i, f64::from(tf), f64::from(aligned) / f64::from(tf)));
         }
         let dense = Channel::Dense as usize;
         let semantic = if row.ranks[dense].is_some_and(|rank| rank > 0) {
@@ -183,7 +170,7 @@ pub(super) fn rank(
     let width = query.terms.len() as f64;
     let mut df = vec![0.; query.terms.len()];
     for row in &rows {
-        for &(i, _, _) in &row.terms {
+        for &(i, _) in &row.terms {
             df[i] += 1.;
         }
     }
@@ -197,7 +184,7 @@ pub(super) fn rank(
         let bm25 = row
             .terms
             .iter()
-            .map(|&(i, tf, aligned)| idf[i] * tf * 2.2 / (tf + k) * (0.2 + 0.8 * aligned))
+            .map(|&(i, tf)| idf[i] * tf * 2.2 / (tf + k))
             .sum::<f64>();
         let coverage = f64::from(row.matched.count_ones()) / width;
         let signals = [

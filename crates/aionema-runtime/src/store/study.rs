@@ -121,6 +121,12 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
     if version <= 34 {
         super::recall::rank_policy::prepare(tx)?;
     }
+    if version <= 35 {
+        super::recall::renew_planner_projections(tx)?;
+    }
+    if version <= 36 {
+        super::diagnostics::migrate(tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -562,6 +568,7 @@ impl Ledger {
                 .filter(|_| state.subject.grant(&spec.scope).is_some_and(|g| g.can_send))
                 .map(|text| {
                     sender.send(&Action {
+                        reply_to: Default::default(),
                         media: None,
                         life_id: state.birth().life_id,
                         question: format!("study/{}/{sample}", branch.id()),

@@ -14,6 +14,7 @@ window.turnTrace = (() => {
   };
   const roles = {
     planner: t("规划", "Planner"), replyer: t("回复", "Replyer"),
+    group_review: t("群聊短读", "Group review"),
     plugin: t("插件", "Plugin"), host: t("宿主", "Host"),
   };
   const states = {
@@ -57,6 +58,38 @@ window.turnTrace = (() => {
     const text = values.filter(Boolean).join(" · ");
     if (text) row.append(el("p", text, cls));
   }
+  const reviewResults = {
+    focus: t("进入完整规划", "Selected for full planning"),
+    listen: t("保持倾听", "Listening"),
+    hold: t("已保密", "Kept private"),
+    invalid: t("短读结果无效", "Invalid review result"),
+    stale: t("依据已变化", "Evidence changed"),
+    unavailable: t("短读不可用", "Review unavailable"),
+    budget: t("额度不足", "Insufficient budget"),
+  };
+  function samplingSummary(sample) {
+    if (!sample || !number(sample.size) || sample.size < 1 || sample.size > 16 ||
+        !number(sample.probability) || sample.probability > 100 || typeof sample.selected !== "boolean") return "";
+    const size = t("本批 " + sample.size + " 条", sample.size === 1 ? "Single message" : "Batch of " + sample.size);
+    if (sample.priority) return size + " · " + t("优先送审，跳过抽样", "Priority review, no draw");
+    const rate = (sample.suggested
+      ? t("按上轮建议送审 ", "Planner-guided probability ")
+      : t("送审概率 ", "Review probability ")) + sample.probability + "%";
+    const outcome = sample.selected ? t("已抽中", "Selected") : t("未抽中，未调用模型", "Skipped without a model call");
+    return [size, rate, outcome].join(" · ");
+  }
+  function reviewSummary(review) {
+    if (!review || !number(review.position) || !number(review.size) ||
+        review.position < 1 || review.position > review.size) return "";
+    const result = lookup(reviewResults, review.result);
+    if (!result) return "";
+    return [
+      t("合批短读 ", "Batch review ") + review.position + "/" + review.size,
+      result,
+      review.metered_here === true ? t("本批短读用量记在此条", "Batch usage recorded here") : "",
+    ].filter(Boolean).join(" · ");
+  }
+
   function modelInfo(row, step) {
     facts(row, [lookup(providers, step.provider) || string(step.provider), string(step.model), string(step.profile)],
       "turn-step-service");
@@ -68,9 +101,11 @@ window.turnTrace = (() => {
       const value = step.usage?.[field];
       if (number(value)) tokens.push(label + " " + format.format(value));
     }
-    if (tokens.length) facts(row, ["Tokens", ...tokens]);
-    else if (step.attempted !== false && step.status !== "requested")
-      facts(row, [t("未报告用量", "Token usage not reported")]);
+    if (!step.review || step.review.metered_here === true) {
+      if (tokens.length) facts(row, [step.review ? t("整批短读 Tokens", "Batch review tokens") : "Tokens", ...tokens]);
+      else if (step.attempted !== false && step.status !== "requested")
+        facts(row, [t("未报告用量", "Token usage not reported")]);
+    }
 
     // Never consult a reply, raw provider object, signature or tool payload.
     const note = step.reasoning;
@@ -122,12 +157,16 @@ window.turnTrace = (() => {
     mark.setAttribute("aria-hidden", "true");
     const body = el("div", undefined, "turn-step-body");
     const head = el("div", undefined, "turn-step-head");
-    const result = lookup(statuses, step.status);
-    head.append(el("strong", kinds[step.kind]));
+    const review = reviewSummary(step.review);
+    const result = step.sampling?.selected === false && step.status === "gated"
+      ? t("未送审", "Not sampled")
+      : review ? lookup(reviewResults, step.review.result) : lookup(statuses, step.status);
+    head.append(el("strong", review ? t("群聊短读", "Group review") : kinds[step.kind]));
     if (result) {
       const badge = el("span", result, "turn-step-state");
-      if (["delivered", "completed"].includes(step.status)) badge.classList.add("done");
-      if (["failed", "rejected", "budget", "invalid", "stale", "unavailable"].includes(step.status))
+      const state = review ? step.review.result : step.status;
+      if (["delivered", "completed", "focus"].includes(state)) badge.classList.add("done");
+      if (["failed", "rejected", "budget", "invalid", "stale", "unavailable"].includes(state))
         badge.classList.add("issue");
       head.append(badge);
     }
@@ -139,7 +178,12 @@ window.turnTrace = (() => {
       elapsed && format.format(step.finished_at_ms - step.at_ms) + " ms",
       lookup(statuses, step.reason),
     ]);
-    if (step.kind === "model" && step.attempted === false)
+    facts(body, [samplingSummary(step.sampling)]);
+    if (review) facts(body, [
+      t("批次位置 ", "Position in batch ") + step.review.position + "/" + step.review.size,
+      step.review.metered_here ? t("本批短读用量记在此条", "Batch usage recorded here") : "",
+    ]);
+    if (step.kind === "model" && !review && step.attempted === false)
       facts(body, [t("未发起模型请求", "No model request sent")]);
     facts(body, [string(step.plugin), string(step.component)], "turn-step-service");
     if (step.kind === "model") modelInfo(body, step);
@@ -493,5 +537,5 @@ window.turnTrace = (() => {
   document.addEventListener("aionema-session-ended", reset);
   document.addEventListener("visibilitychange", () => { if (document.hidden) reset(); });
   window.addEventListener("pagehide", reset);
-  return { attach, reset };
+  return { attach, reset, reviewSummary, samplingSummary };
 })();

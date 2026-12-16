@@ -172,6 +172,10 @@ impl Ledger {
 mod tests {
     use super::*;
     use crate::{Action, Choice, Context, Event, Gate, Model, Receipt, ReplyRef, Sender, Stage};
+    use crate::{
+        meaning::{Link, Privacy},
+        store::fixture,
+    };
     use aionema_life::{Audience, BirthProfile, Grant};
 
     fn room(name: &str) -> Scope {
@@ -206,6 +210,7 @@ mod tests {
         )
         .unwrap();
         db.transition(Lifecycle::Active, &Timestamp(2)).unwrap();
+        fixture::bind(&mut db, &room("a"), &Timestamp(2));
         db
     }
     fn msg(room: &str, id: &str, text: &str, link: Option<(&str, bool)>) -> Event {
@@ -217,6 +222,7 @@ mod tests {
             platform_time: None,
             text: text.into(),
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: link.map(|(id, own)| ReplyRef {
                     event: Some(id.into()),
                     platform_message: id.into(),
@@ -229,12 +235,28 @@ mod tests {
             },
         }
     }
-    struct Answer;
+    struct Answer(Purpose, Option<&'static str>);
     impl Model for Answer {
-        fn decide(&mut self, c: &Context) -> std::result::Result<Choice, String> {
-            Ok(c.knowledge.first().map_or(Choice::Silence, |p| {
-                Choice::Reply(p.view.proposition.content.clone())
-            }))
+        fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+            unreachable!()
+        }
+        fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+            let mut p = fixture::plan(Choice::Silence);
+            if c.chat.as_ref().unwrap().tool_result.is_none() {
+                assert!(c.knowledge.is_empty());
+                p.tool = super::super::tools::shared::decode(serde_json::json!({"purpose":self.0}));
+            } else if let Some(topic) = self.1 {
+                if let Some(entry) = c
+                    .knowledge
+                    .iter()
+                    .find(|k| k.view.proposition.topic == topic)
+                {
+                    p.choice = Choice::Reply(entry.view.proposition.content.clone());
+                }
+            } else {
+                assert!(c.knowledge.is_empty());
+            }
+            Ok(p)
         }
     }
     #[derive(Default)]
@@ -259,9 +281,18 @@ mod tests {
             &at,
         )
         .unwrap();
+        fixture::claim(
+            &mut db,
+            "source",
+            &at,
+            "Moonbell",
+            "invented-cobalt-tide",
+            Link::Independent,
+        );
         db.observe(msg("b", "use", "What does Moonbell mean?", None), &at)
             .unwrap();
-        db.decide("use", &at, &mut Answer).unwrap();
+        db.decide("use", &at, &mut Answer(Purpose::Explain, Some("Moonbell")))
+            .unwrap();
         assert_eq!(
             db.snapshot().unwrap().queued_action("use").unwrap().text,
             "invented-cobalt-tide"
@@ -285,6 +316,14 @@ mod tests {
             &at,
         )
         .unwrap();
+        fixture::claim(
+            &mut db,
+            "corrected",
+            &at,
+            "Moonbell",
+            "invented-opal-tide",
+            Link::Correction,
+        );
         let view = db.snapshot().unwrap();
         let rows = view.social_view(&a).unwrap().knowledge;
         assert!(rows.iter().any(|k| k.event == "source" && k.superseded));
@@ -294,7 +333,12 @@ mod tests {
         );
         db.observe(msg("b", "approved", "What does Moonbell mean?", None), &at)
             .unwrap();
-        db.decide("approved", &at, &mut Answer).unwrap();
+        db.decide(
+            "approved",
+            &at,
+            &mut Answer(Purpose::Explain, Some("Moonbell")),
+        )
+        .unwrap();
         db.dispatch("approved", &lease, &at, &mut sink).unwrap();
         assert_eq!(sink.0, 1);
         db.sharing_mode(&a, Mode::StrictConsent, &at).unwrap();
@@ -308,9 +352,18 @@ mod tests {
             &at,
         )
         .unwrap();
+        fixture::claim(
+            &mut db,
+            "echo",
+            &at,
+            "Moonbell",
+            "invented-opal-tide",
+            Link::Independent,
+        );
         db.observe(msg("c", "offer", "What does Moonbell mean?", None), &at)
             .unwrap();
-        db.decide("offer", &at, &mut Answer).unwrap();
+        db.decide("offer", &at, &mut Answer(Purpose::Explain, None))
+            .unwrap();
         assert!(db.snapshot().unwrap().queued_action("offer").is_none());
         let cp = db.checkpoint().unwrap();
         let eid = cp.birth().life_id;
@@ -357,7 +410,8 @@ mod tests {
         let decision = |db: &mut Ledger, id: &str| {
             db.observe(msg("b", id, "What is Skyglass?", None), &at)
                 .unwrap();
-            db.decide(id, &at, &mut Answer).unwrap();
+            db.decide(id, &at, &mut Answer(Purpose::Answer, Some("Skyglass")))
+                .unwrap();
             db.snapshot()
                 .unwrap()
                 .subject
@@ -371,6 +425,14 @@ mod tests {
         assert_eq!(decision(&mut db, "single").decision, Decision::Use);
         db.observe(msg("c", "rumor", "Skyglass is amber.", None), &at)
             .unwrap();
+        fixture::claim(
+            &mut db,
+            "rumor",
+            &at,
+            "Skyglass",
+            "amber",
+            Link::Independent,
+        );
         let conflict = decision(&mut db, "contested");
         assert_eq!(conflict.decision, Decision::Retell);
         assert_eq!(conflict.reason, "conflicting_accounts");
@@ -393,7 +455,8 @@ mod tests {
             .unwrap();
         db.observe(msg("b", "bounded", "What is Skyglass?", None), &at)
             .unwrap();
-        db.decide("bounded", &at, &mut Answer).unwrap();
+        db.decide("bounded", &at, &mut Answer(Purpose::Explain, None))
+            .unwrap();
         let snapshot = db.snapshot().unwrap();
         assert!(snapshot.queued_action("bounded").is_none());
         assert!(
@@ -418,16 +481,34 @@ mod tests {
             &at,
         )
         .unwrap();
+        fixture::claim(
+            &mut db,
+            "held",
+            &at,
+            "Velvetlamp",
+            "evening tide",
+            Link::Independent,
+        );
         db.observe(msg("a", "boundary", "Please keep this private.", None), &at)
             .unwrap();
+        fixture::hold(&mut db, "boundary", &at, Privacy::HoldPrevious);
         db.observe(msg("a", "open", "Daylamp means morning tide.", None), &at)
             .unwrap();
+        fixture::claim(
+            &mut db,
+            "open",
+            &at,
+            "Daylamp",
+            "morning tide",
+            Link::Independent,
+        );
         drop(db);
         let mut db = Ledger::open(&path).unwrap();
         for (id, term, visible) in [("q1", "Velvetlamp", false), ("q2", "Daylamp", true)] {
             db.observe(msg("b", id, &format!("What does {term} mean?"), None), &at)
                 .unwrap();
-            db.decide(id, &at, &mut Answer).unwrap();
+            db.decide(id, &at, &mut Answer(Purpose::Explain, Some(term)))
+                .unwrap();
             assert_eq!(db.snapshot().unwrap().queued_action(id).is_some(), visible);
         }
         let s = db.snapshot().unwrap();

@@ -285,8 +285,11 @@ pub(super) fn resolve(
             return Ok((planner.version, None));
         };
         let mut model = Settings::connect_pin(c, life, &pin, scope, None)?;
+        let platforms = app.platforms.clone();
+        let source = scope.clone();
+        let current = move || platforms.review_current(&source);
         let Some(target) = writer.target.clone() else {
-            return Ok((planner.version, Some(model)));
+            return Ok((planner.version, Some(model.with_chat_guard(current))));
         };
         if writer.invalidated || registry.get(&target.name) != Some(&target) {
             return Err(StoreError::Stale.into());
@@ -327,7 +330,7 @@ pub(super) fn resolve(
         };
         Ok((
             version,
-            Some(model.with_chat_guard(move || check().unwrap_or(false))),
+            Some(model.with_chat_guard(move || current() && check().unwrap_or(false))),
         ))
     })
 }

@@ -13,9 +13,9 @@ fn room() -> Scope {
     }
 }
 
-fn start(dir: &tempfile::TempDir) -> (Ledger, PersonalitySettings, Vec<PersonalityEvent>) {
+fn staged(dir: &tempfile::TempDir) -> Ledger {
     let path = dir.path().join("life");
-    let mut db = Ledger::create(
+    Ledger::create(
         path,
         BirthProfile {
             name: "Synthetic".into(),
@@ -28,7 +28,11 @@ fn start(dir: &tempfile::TempDir) -> (Ledger, PersonalitySettings, Vec<Personali
         &Timestamp(1),
         Gate::MentionsOnly,
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn start(dir: &tempfile::TempDir) -> (Ledger, PersonalitySettings, Vec<PersonalityEvent>) {
+    let mut db = staged(dir);
     db.transition(Lifecycle::Active, &Timestamp(2)).unwrap();
     let mut settings = db.snapshot().unwrap().personality(&room()).unwrap();
     settings.version = 2;
@@ -147,6 +151,7 @@ fn downgrade_of_authority_erasure_and_native_transfer_retain_no_derived_pages() 
             platform_time: None,
             text: "A sample".into(),
             kind: EventKind::Message {
+                interaction: None,
                 display: "Synthetic".into(),
                 addressed: false,
                 deadline: 500,
@@ -180,7 +185,7 @@ fn downgrade_of_authority_erasure_and_native_transfer_retain_no_derived_pages() 
 }
 
 #[test]
-fn opening_v33_creates_the_page_table_without_changing_or_exporting_old_inline_data() {
+fn read_only_v33_is_unchanged_and_writable_upgrade_retires_unreviewed_inline_state() {
     let dir = tempfile::tempdir().unwrap();
     let (db, settings, events) = start(&dir);
     let path = dir.path().join("life");
@@ -213,14 +218,246 @@ fn opening_v33_creates_the_page_table_without_changing_or_exporting_old_inline_d
     let db = Ledger::open(&path).unwrap();
     assert_eq!(db.snapshot().unwrap(), baseline);
     assert_eq!(page_count(&db), 0);
-    assert_eq!(
+    // Schema 36 invalidates pre-Planner projections. The old inline blob
+    // remains readable only until the first writable migration.
+    assert!(
         load_checkpoint(&db.connection, &settings, &events)
             .unwrap()
-            .unwrap()
-            .state,
-        old
+            .is_none()
+    );
+    assert_eq!(
+        db.connection
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        SCHEMA_VERSION
     );
     save(&db, &settings, &events, &fixture(3));
     drop(db);
     assert_eq!(page_count(&Ledger::open(&path).unwrap()), 3);
 }
+
+#[test]
+fn planner_upgrade_removes_previous_pages_and_their_dependent_affect_rows() {
+    for version in [34, 35] {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, settings, events) = start(&dir);
+        let baseline = db.snapshot().unwrap();
+        save(&db, &settings, &events, &fixture(3));
+        if version == 35 {
+            db.connection
+                .execute(
+                    "INSERT INTO lm_rank_affect VALUES(?1, 'e5', 'legacy', zeroblob(32))",
+                    [settings.life.to_string()],
+                )
+                .unwrap();
+        }
+        db.connection
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        drop(db);
+        let db = Ledger::open(dir.path().join("life")).unwrap();
+        assert_eq!(db.snapshot().unwrap(), baseline);
+        assert!(
+            load_checkpoint(&db.connection, &settings, &events)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(page_count(&db), 0);
+        let affect: i64 = db
+            .connection
+            .query_row("SELECT count(*) FROM lm_rank_affect", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(affect, 0);
+    }
+}
+
+#[test]
+fn an_empty_approved_prefix_can_read_only_a_zero_count_head_and_no_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, settings, events) = start(&dir);
+    let initial = fixture(0);
+    let tx = db.connection.unchecked_transaction().unwrap();
+    save_checkpoint(&tx, &settings, "", 0, &initial).unwrap();
+    assert!(save_checkpoint(&tx, &settings, "nonempty", 0, &initial).is_err());
+    assert!(save_checkpoint(&tx, &settings, "", 0, &fixture(1)).is_err());
+    tx.commit().unwrap();
+    assert_eq!(page_count(&db), 0);
+    assert_eq!(
+        load_prefix(&db.connection, &settings, &[])
+            .unwrap()
+            .as_deref(),
+        Some(&initial)
+    );
+    assert_eq!(
+        load_prefix(&db.connection, &settings, &events[..1])
+            .unwrap()
+            .as_deref(),
+        Some(&initial)
+    );
+    assert!(
+        load_checkpoint(&db.connection, &settings, &events[..1])
+            .unwrap()
+            .is_none()
+    );
+    save(&db, &settings, &events[..1], &fixture(1));
+    assert!(
+        load_checkpoint(&db.connection, &settings, &[])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "requires local AIONEMA_ETHOS_BUNDLE and AIONEMA_ETHOS_E5"]
+fn an_authorized_persona_is_ready_before_observation_one_and_survives_restart() {
+    use crate::store::{fixture, persona::Profile, personality::PersonalityConsent};
+    use aionema_life::ethos::e5::Bundle;
+    let bundle = Bundle::open(
+        Path::new(&std::env::var_os("AIONEMA_ETHOS_BUNDLE").unwrap()),
+        Path::new(&std::env::var_os("AIONEMA_ETHOS_E5").unwrap()),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = staged(&dir);
+    let mut profile = Profile {
+        description: "Synthetic stargazer".into(),
+        likes: vec!["astronomy".into()],
+        dislikes: vec!["fog".into()],
+        group_guidance: "group only".into(),
+        direct_guidance: "private only".into(),
+        ..Profile::default()
+    };
+    db.initialize_persona(profile.clone(), "owner", &Timestamp(1))
+        .unwrap();
+    db.transition(Lifecycle::Active, &Timestamp(2)).unwrap();
+    fixture::bind(&mut db, &room(), &Timestamp(3));
+    let who = editor::EditorIdentity {
+        operator: "owner".into(),
+        login: "synthetic-session".into(),
+        expected_branch: None,
+    };
+    let before = db.snapshot().unwrap();
+    let life = before.birth().life_id;
+    let seed = before.subject.persona_seed().unwrap();
+    assert!(seed.contains("astronomy") && seed.contains("fog") && !seed.contains("only"));
+    assert!(!db.warm_personality(&bundle, &room(), 0).unwrap());
+    db.set_personality(
+        &who,
+        &room(),
+        PersonalityConsent {
+            life,
+            version: 0,
+            model_version: before.subject.model_version(&room()),
+            login_expires_at: 100,
+            continuation: None,
+        },
+        Some(&bundle.descriptor.binding_sha256),
+        &Timestamp(4),
+    )
+    .unwrap();
+    let state = db.snapshot().unwrap();
+    let settings = state.personality(&room()).unwrap();
+    let warm = |db: &mut Ledger| {
+        assert!(
+            db.warm_personality(&bundle, &room(), settings.version)
+                .unwrap()
+        )
+    };
+    let view = |db: &Ledger| {
+        db.personality_view(&who, &room(), &bundle, &Timestamp(10))
+            .unwrap()
+    };
+    let payload = |db: &Ledger| {
+        db.connection
+            .query_row("SELECT payload FROM personality_cache", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .unwrap()
+    };
+    assert!(view(&db).readout.is_none());
+    warm(&mut db);
+    let first = payload(&db);
+    assert!(
+        !first
+            .windows(seed.len())
+            .any(|bytes| bytes == seed.as_bytes())
+    );
+    assert_eq!(page_count(&db), 0);
+    warm(&mut db);
+    assert_eq!(payload(&db), first);
+    assert_eq!(db.snapshot().unwrap(), state);
+    let start = view(&db).readout.unwrap();
+    assert_eq!(start.observations, 0);
+    assert_eq!(start.change, [0.; 8]);
+    let signals = db.identity_signals(&bundle, &room()).unwrap();
+    assert_eq!(signals.status, "frozen");
+    assert_eq!(signals.mask, [true, true, true, false, true, true]);
+    profile.description = "Synthetic oceanographer".into();
+    db.update_persona(&who, life, 1, profile.clone(), &Timestamp(5))
+        .unwrap();
+    assert!(view(&db).readout.is_none());
+    warm(&mut db);
+    let initial = view(&db).readout.unwrap();
+    assert_ne!(initial.affect, start.affect);
+    drop(db);
+    let mut db = Ledger::open(dir.path().join("life")).unwrap();
+    assert_eq!(view(&db).readout.unwrap().affect, initial.affect);
+    db.observe(
+        Event {
+            version: EVENT_VERSION,
+            id: "first".into(),
+            scope: room(),
+            speaker: "visitor".into(),
+            platform_time: None,
+            text: "A sample".into(),
+            kind: EventKind::Message {
+                interaction: None,
+                display: "Synthetic".into(),
+                addressed: true,
+                deadline: 500,
+                media: None,
+                reply_to: None,
+            },
+        },
+        &Timestamp(6),
+    )
+    .unwrap();
+    let pending = db.snapshot().unwrap();
+    assert_eq!(pending.personality(&room()).unwrap().observations, 0);
+    let (basis, one) = db
+        .personality_readout(&bundle, &room(), "first", pending.revision())
+        .unwrap();
+    assert_eq!(one.observations, 1);
+    assert_eq!(one.recalled, 0);
+    assert_eq!(
+        one.change,
+        std::array::from_fn(|i| one.affect[i] - initial.affect[i])
+    );
+    assert_eq!(view(&db).readout.unwrap().affect, initial.affect);
+    assert_eq!(page_count(&db), 0);
+    db.decide_with_binding(
+        "first",
+        Some(pending.subject.model_version(&room())),
+        &Timestamp(7),
+        &mut fixture::Planner(fixture::plan(crate::Choice::Silence), Some(basis)),
+    )
+    .unwrap();
+    assert_eq!(view(&db).observations, 1);
+    assert_eq!(view(&db).readout.unwrap().affect, one.affect);
+    let committed = payload(&db);
+    let origin = db.snapshot().unwrap().subject.persona_seed();
+    profile.description = "Later conversation guide".into();
+    db.update_persona(&who, life, 2, profile, &Timestamp(8))
+        .unwrap();
+    assert_eq!(db.snapshot().unwrap().subject.persona_seed(), origin);
+    db.connection
+        .execute("DELETE FROM personality_cache", [])
+        .unwrap();
+    assert!(view(&db).readout.is_none());
+    warm(&mut db);
+    assert_eq!(payload(&db), committed);
+    assert_eq!(view(&db).readout.unwrap().affect, one.affect);
+    staged_turns::verify(db, &bundle, &dir, settings);
+}
+
+mod staged_turns;

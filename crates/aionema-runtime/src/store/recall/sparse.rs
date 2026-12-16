@@ -85,7 +85,7 @@ fn fields(record: &MemoryRecord) -> impl Iterator<Item = &String> + Clone {
 
 fn fingerprint(record: &MemoryRecord) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"lm-fts-v1");
+    digest.update(b"lm-fts-v2");
     for field in fields(record) {
         digest.update((field.len() as u64).to_le_bytes());
         digest.update(field);
@@ -94,10 +94,6 @@ fn fingerprint(record: &MemoryRecord) -> [u8; 32] {
 }
 
 pub(super) fn verified(record: &MemoryRecord, pin: &[u8], length: i64, stream: &str) -> bool {
-    if pin.len() == 32 {
-        let (expected, n) = text::document(fields(record));
-        return pin == fingerprint(record) && n as i64 == length && expected == stream;
-    }
     pin.len() == 64 && pin[..32] == fingerprint(record) && pin[32..] == checksum(stream, length)
 }
 
@@ -164,6 +160,7 @@ pub(crate) fn upsert(db: &Connection, record: &MemoryRecord) -> Result<()> {
 
 fn checksum(stream: &str, length: i64) -> [u8; 32] {
     let mut digest = Sha256::new();
+    digest.update(b"lm-fts-stream-v2");
     digest.update(length.to_le_bytes());
     digest.update(stream);
     digest.finalize().into()
@@ -189,10 +186,11 @@ const SEARCH: &str = "
 struct Candidate {
     key: RecordRef,
     length: f64,
-    // Query term, observed frequency, fraction consistent with query polarity.
-    counts: Vec<(usize, f64, f64)>,
+    // Query term and observed frequency.
+    counts: Vec<(usize, f64)>,
 }
 
+/// Explicit administrator search, including optional phrase/exclusion syntax.
 pub(crate) fn search(
     db: &Connection,
     partition: &Partition,
@@ -200,10 +198,30 @@ pub(crate) fn search(
     visible: &BTreeSet<RecordRef>,
     limit: usize,
 ) -> Result<Vec<Hit>> {
+    lookup(db, partition, text::Query::operator(query)?, visible, limit)
+}
+
+/// Plain text lookup for model input and chat history.
+pub(crate) fn search_text(
+    db: &Connection,
+    partition: &Partition,
+    query: &str,
+    visible: &BTreeSet<RecordRef>,
+    limit: usize,
+) -> Result<Vec<Hit>> {
+    lookup(db, partition, text::Query::parse(query)?, visible, limit)
+}
+
+fn lookup(
+    db: &Connection,
+    partition: &Partition,
+    query: text::Query,
+    visible: &BTreeSet<RecordRef>,
+    limit: usize,
+) -> Result<Vec<Hit>> {
     if visible.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let query = text::Query::parse(query)?;
     if query.terms.is_empty() {
         return Ok(Vec::new());
     }
@@ -222,10 +240,10 @@ pub(crate) fn search(
         .terms
         .iter()
         .enumerate()
-        .map(|(i, (term, _))| (term.as_str(), i))
+        .map(|(i, term)| (term.as_str(), i))
         .collect();
     let mut df = vec![0.0f64; terms.len()];
-    let mut frequencies = vec![(0usize, 0usize); terms.len()];
+    let mut frequencies = vec![0usize; terms.len()];
     let mut candidates = Vec::new();
     let mut documents = 0.0f64;
     let mut average = 0.;
@@ -243,36 +261,24 @@ pub(crate) fn search(
         let length: f64 = row.get(2)?;
         let stream = row.get_ref(3)?.as_str().map_err(|_| StoreError::Format)?;
         let pin = row.get_ref(6)?.as_blob().map_err(|_| StoreError::Format)?;
-        // Legacy rows carry only the 32-byte source digest. A local rebuild
-        // adds an independent digest over the stored FTS token stream.
-        if pin.len() != 32 && (pin.len() != 64 || pin[32..] != checksum(stream, row.get(2)?)) {
+        if pin.len() != 64 || pin[32..] != checksum(stream, row.get(2)?) {
             return Err(StoreError::Format);
         }
         if documents == 0. {
             documents = row.get(4)?;
             average = row.get::<_, f64>(5)? / documents;
         }
-        frequencies.fill((0, 0));
+        frequencies.fill(0);
         for word in stream.split_ascii_whitespace() {
             if let Some(&i) = terms.get(word) {
-                frequencies[i].0 += 1;
-            } else if let Some(i) = word.strip_prefix('n').and_then(|w| terms.get(w)) {
-                frequencies[*i].1 += 1;
+                frequencies[i] += 1;
             }
         }
         let mut counts = Vec::new();
-        for (i, (tf, negated)) in frequencies.iter().copied().enumerate() {
-            if negated > tf {
-                return Err(StoreError::Format);
-            }
+        for (i, &tf) in frequencies.iter().enumerate() {
             if tf > 0 {
                 df[i] += 1.;
-                let aligned = if query.terms[i].1 {
-                    negated
-                } else {
-                    tf - negated
-                };
-                counts.push((i, tf as f64, aligned as f64 / tf as f64));
+                counts.push((i, tf as f64));
             }
         }
         if query.admits(stream) && !counts.is_empty() {
@@ -284,8 +290,7 @@ pub(crate) fn search(
         }
     }
 
-    // BM25 with positive IDF. Preserve a weak contradictory match so the
-    // host can still surface disagreements. Explicit exclusions are hard.
+    // BM25 over the approved corpus, without a language-specific multiplier.
     let idf: Vec<_> = df
         .into_iter()
         .map(|n| ((documents - n + 0.5) / (n + 0.5)).ln_1p())
@@ -294,8 +299,8 @@ pub(crate) fn search(
     for candidate in candidates {
         let k = 1.2 * (0.25 + 0.75 * candidate.length / average);
         let mut score = 0.;
-        for (i, tf, aligned) in candidate.counts {
-            score += idf[i] * tf * 2.2 / (tf + k) * (0.2 + 0.8 * aligned);
+        for (i, tf) in candidate.counts {
+            score += idf[i] * tf * 2.2 / (tf + k);
         }
         hits.push(Hit {
             key: candidate.key,

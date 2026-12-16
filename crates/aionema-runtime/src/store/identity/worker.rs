@@ -86,6 +86,7 @@ impl Snapshot {
         {
             match row.stage {
                 Stage::Decision { .. }
+                | Stage::GroupReview(_)
                 | Stage::Receipt(_)
                 | Stage::Cancelled
                 | Stage::DecisionUnavailable
@@ -310,7 +311,8 @@ impl Ledger {
         frames.push(p.frame(state.revision + 1)?);
         let settings = state.personality(scope)?;
         let prior = load_checkpoint(&self.connection, &settings, &events)?;
-        let outcome = neural::advance(bundle, scope, &events, &frames, prior.as_deref())
+        let initial = state.initial_persona(&bundle.descriptor.binding_sha256)?;
+        let outcome = neural::advance(bundle, scope, &events, &frames, prior.as_deref(), &initial)
             .map_err(|_| Error::Model("independent personality reflection failed".into()))?;
         if outcome.checkpoint.is_empty() {
             return Err(StoreError::Budget("identity checkpoint"));
@@ -434,17 +436,34 @@ impl Snapshot {
         scope: &Scope,
         events: &[PersonalityEvent],
         frames: &[neural::Reflection],
+        planning: Option<&str>,
     ) -> Result<neural::Access<'static>> {
         use neural::Status;
+        // An admitted request may read its own tentative last frame only.
+        // Operator inspection must use the exact committed prefix.
+        let current = planning.is_some_and(|id| {
+            self.needs_plan(id)
+                && events.last().is_some_and(|last| last.id == id)
+                && self.trace().iter().any(|row| {
+                    row.event == id
+                        && row.stage == crate::Stage::Observed
+                        && !row.reviewed
+                        && !row.receive_only
+                })
+        });
         let authorized = self.active().is_ok()
             && self.source_access(scope)?.mode == access::Mode::Active
             && self.subject.external_profile(scope).is_some()
             && settings.life == self.birth().life_id
             && settings.binding_sha256.as_ref() == Some(&bundle.descriptor.binding_sha256)
-            && events.len() == settings.observations;
+            && events.len() == settings.observations + usize::from(current);
         let status = if !authorized {
             Status::Unavailable
-        } else if events.is_empty() {
+        } else if events.is_empty()
+            && !self
+                .initial_persona(&bundle.descriptor.binding_sha256)?
+                .present()
+        {
             Status::Newborn
         } else if !frames.is_empty() && self.identity.controlled {
             Status::Controlled
@@ -470,7 +489,8 @@ impl Snapshot {
         use neural::Status;
         let settings = self.personality(scope)?;
         let frames = self.identity_frames(events)?;
-        let mut access = self.signal_access(&settings, bundle, scope, events, &frames)?;
+        let mut access = self.signal_access(&settings, bundle, scope, events, &frames, None)?;
+        let initial = self.initial_persona(&bundle.descriptor.binding_sha256)?;
         let bytes = if matches!(access.status, Status::Controlled | Status::Frozen) {
             let cache = load_checkpoint(db, &settings, events)?;
             if cache.is_none() {
@@ -481,7 +501,7 @@ impl Snapshot {
             None
         };
         neural::with_signals(
-            bundle,
+            (bundle, &initial),
             scope,
             events,
             &frames,

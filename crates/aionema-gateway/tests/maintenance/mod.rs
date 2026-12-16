@@ -1,5 +1,19 @@
 //! Exercise the live editor through the same login and routes as the console.
 use super::*;
+fn planner(h: &Host, room: &str) -> bindings::Endpoint {
+    let model = bindings::Endpoint::scripted(
+        "maintenance",
+        vec![],
+        vec![
+            json!({"choice":"silence","learn":[{"kind":"jargon","label":"Skyglass",
+            "quote":"Skyglass means violet tide.","detail":"Skyglass means violet tide."}]}),
+            json!({"choice":"reply","text":"silver light"}),
+        ],
+    );
+    model.install(h, "maintenance");
+    bindings::activate_initial(h, room, "maintenance");
+    model
+}
 
 #[test]
 fn maintenance_saves_immediately_without_a_branch_or_pausing_chat() {
@@ -7,6 +21,7 @@ fn maintenance_saves_immediately_without_a_branch_or_pausing_chat() {
     let h = Host::start(dir.path());
     let info = h.info();
     let room = info["rooms"][0]["id"].as_str().unwrap();
+    let service = planner(&h, room);
     let base = format!("/api/rooms/{room}/research");
     let start = format!("{base}/start");
     let session = h
@@ -69,6 +84,13 @@ fn maintenance_saves_immediately_without_a_branch_or_pausing_chat() {
             .is_some_and(|s| s.contains("silver light")),
         "{after}"
     );
+    assert!(
+        service.last_chat_context()["chat"]["learned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == id && v["detail"] == "silver light")
+    );
     let db = rusqlite::Connection::open(aionema_gateway::life_path(dir.path())).unwrap();
     let counts=db.query_row("SELECT (SELECT count(*) FROM research_branches),(SELECT count(*) FROM research_sessions),(SELECT count(*) FROM maintenance_sessions)",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap();
     assert_eq!(counts, (0, 0, 1));
@@ -90,6 +112,7 @@ fn memory_workspace_scopes_versions_graph_rebuild_and_owner_erasure() {
     let h = Host::start(dir.path());
     let info = h.info();
     let room = info["rooms"][0]["id"].as_str().unwrap();
+    let service = planner(&h, room);
     let root = format!("/api/rooms/{room}");
     let base = format!("{root}/long-term");
     let list = |query: &str| {
@@ -100,6 +123,7 @@ fn memory_workspace_scopes_versions_graph_rebuild_and_owner_erasure() {
             .unwrap()
     };
     h.send(room, "swan", "Skyglass means violet tide.", None);
+    assert_eq!(service.count(), 1);
     let initial = list("?q=violet&history=false&limit=30");
     assert_eq!(initial["room"], room);
     assert_eq!(initial["life"], info["life"]);

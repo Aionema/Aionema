@@ -6,8 +6,28 @@ use aionema_life::Scope;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-mod parse;
-use parse::{Part, parse, parts};
+/// One proposed fact about the authenticated author. Third-party reports
+/// retain that author as claimant and never choose a target account here.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonFact {
+    pub predicate: Predicate,
+    pub value: String,
+    pub positive: bool,
+    #[serde(default)]
+    pub third_party: bool,
+    #[serde(default)]
+    pub correction: bool,
+}
+
+impl PersonFact {
+    pub(super) fn valid_for(&self, quote: &str) -> bool {
+        !self.value.trim().is_empty()
+            && self.value.chars().count() <= 512
+            && quote.contains(&self.value)
+            && !(self.third_party && self.correction)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,9 +98,10 @@ impl Claim {
 
     pub(super) fn quotation(&self, item: &Learned) -> Option<Learned> {
         let mut row = item.clone();
-        let clauses = parts(&item.detail);
-        if clauses.len() > 1 {
-            row.detail = clauses.get(self.source.part as usize)?.quote.to_owned();
+        if item.claims.len() > 1 {
+            let fact = item.claims.get(self.source.part as usize)?;
+            row.detail = fact.value.clone();
+            row.claims = vec![fact.clone()];
         }
         Some(row)
     }
@@ -185,7 +206,11 @@ fn compile<'a>(
     let mut last: HashMap<_, std::ops::Range<usize>> = HashMap::new();
     let mut active: HashMap<Slot, Vec<usize>> = HashMap::new();
     for item in visible {
-        if item.kind != Kind::Person || item.evidence.is_empty() || item.detail.trim().is_empty() {
+        if item.kind != Kind::Person
+            || !item.valid_claims()
+            || item.evidence.is_empty()
+            || item.detail.trim().is_empty()
+        {
             continue;
         }
         let mut context = metadata(item);
@@ -195,13 +220,17 @@ fn compile<'a>(
             continue;
         }
         let key = (&item.scope, &item.id);
-        let mut spans = parts(&item.detail);
+        // A legacy profile is a statement of record. Never infer additional
+        // predicates by rereading its free text during projection or import.
+        let mut spans = item.claims.clone();
         if spans.is_empty() {
-            spans.push(
-                parse(&item.detail, item.basis == Basis::SelfReport)
-                    .or_else(|| parse::hearsay(&item.detail))
-                    .unwrap_or_else(|| Part::statement(&item.detail)),
-            );
+            spans.push(PersonFact {
+                predicate: Predicate::Statement,
+                value: item.detail.clone(),
+                positive: true,
+                third_party: item.basis == Basis::ThirdPartyClaim,
+                correction: false,
+            });
         }
         let edit = item.basis == Basis::ResearchEdit;
         let mut effective = context.valid_from;
@@ -217,7 +246,7 @@ fn compile<'a>(
                 context.subject = prior.subject.clone();
                 if spans.len() == 1 && previous.len() == 1 {
                     effective = effective.or(prior.valid_from);
-                    if spans[0].predicate == Predicate::Statement {
+                    if item.claims.is_empty() {
                         spans[0].predicate = prior.predicate;
                     }
                 }
@@ -232,7 +261,11 @@ fn compile<'a>(
                     part: part as u32,
                 },
                 scope: item.scope.clone(),
-                subject: context.subject.clone(),
+                subject: if span.third_party && item.basis != Basis::ThirdPartyClaim {
+                    None
+                } else {
+                    context.subject.clone()
+                },
                 claimant: context.claimant.clone(),
                 observer: context.observer.clone(),
                 predicate: span.predicate,
@@ -333,41 +366,27 @@ fn compile<'a>(
     out
 }
 
-/// Live rules only emit verbatim first-person clauses. An incomplete
-/// sentence or a model's unverified quotation remains a separate statement.
-pub(super) fn reports(text: &str) -> impl Iterator<Item = &str> {
-    parts(text).into_iter().map(|part| part.quote)
-}
-
-pub(super) fn is_hearsay(text: &str) -> bool {
-    parse::hearsay(text).is_some()
-}
-
+/// A distinct preference is a new fact unless the planner explicitly
+/// corrects the author's own referenced source and the host resolves it.
 pub(super) fn same_slot(
     previous: &Learned,
+    next: Option<&PersonFact>,
     detail: &str,
-    basis: Basis,
     corrected: Option<&str>,
 ) -> bool {
-    if !matches!(basis, Basis::SelfReport | Basis::Observation) {
-        return basis == Basis::Inference
-            && previous.basis == basis
-            && previous.detail.eq_ignore_ascii_case(detail);
-    }
-    if !matches!(previous.basis, Basis::SelfReport | Basis::Observation) {
-        return false;
-    }
-    let Some(left) = parse(&previous.detail, true) else {
-        return previous.detail == detail;
+    let Some(next) = next else {
+        return previous.basis == Basis::Inference && previous.detail == detail;
     };
-    let Some(right) = parse(detail, true) else {
+    let [old] = previous.claims.as_slice() else {
         return false;
     };
-    left.predicate == right.predicate
-        && (left.predicate.single()
-            || left.value.to_lowercase() == right.value.to_lowercase()
-            || (right.correction
-                && corrected.is_some_and(|id| previous.evidence.iter().any(|e| e == id))))
+    if previous.basis != Basis::SelfReport || next.third_party || old.predicate != next.predicate {
+        return false;
+    }
+    if next.correction {
+        return corrected.is_some_and(|id| previous.evidence.iter().any(|e| e == id));
+    }
+    old.predicate.single() || old.value.eq_ignore_ascii_case(&next.value)
 }
 
 #[cfg(test)]

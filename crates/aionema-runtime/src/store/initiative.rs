@@ -127,6 +127,10 @@ impl Control {
         self.permissions.iter().find(|p| p.scope == *scope)
     }
 
+    pub(super) fn offset_minutes(&self) -> i16 {
+        self.policy.offset_minutes
+    }
+
     pub(super) fn follow_up_seconds(&self, scope: &Scope) -> Option<u32> {
         self.permission(scope)?;
         (self.policy.follow_up_seconds != 0).then_some(self.policy.follow_up_seconds)

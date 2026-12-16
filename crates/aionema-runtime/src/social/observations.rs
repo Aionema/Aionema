@@ -2,64 +2,40 @@
 use super::*;
 
 impl Subject {
-    /// Recover previously expressed boundaries before the first cross-room lookup on an older ledger.
+    /// Only typed facts can be projected without a model decision.
     pub(crate) fn restore_social_boundaries(&mut self) {
-        if !self.social.legacy {
-            return;
-        }
-        let mut previous = BTreeMap::new();
-        for row in self.trace.iter().filter(|t| t.stage == Stage::Observed) {
-            let Some(e) = self.events.get(&row.event) else {
-                continue;
-            };
-            if let Some(p) = original_proposition(e) {
-                self.social.candidates.insert(e.id.clone(), p);
-            }
-            let EventKind::Message { reply_to, .. } = &e.kind else {
-                continue;
-            };
-            let owner = (room_key(&e.scope), e.speaker.clone());
-            if knowledge::confidential(&e.text) {
-                self.social.holds.insert(e.id.clone(), e.id.clone());
-                let prior = reply_to
-                    .as_ref()
-                    .filter(|l| !l.to_subject)
-                    .and_then(|l| l.event.as_ref())
-                    .and_then(|id| self.events.get(id))
-                    .filter(|v| v.scope == e.scope && v.speaker == e.speaker)
-                    .map(|v| v.id.clone())
-                    .or_else(|| {
-                        if standalone_hold(&e.text) {
-                            previous.get(&owner).cloned()
-                        } else {
-                            None
-                        }
-                    });
-                if let Some(id) = prior {
-                    self.social.holds.insert(id, e.id.clone());
+        if self.social.legacy {
+            for event in self.events.values() {
+                if let Some(p) = original_proposition(event) {
+                    self.social.candidates.insert(event.id.clone(), p);
                 }
             }
-            if !e.text.trim_start().starts_with('/') {
-                previous.insert(owner, e.id.clone());
-            }
+            self.social.legacy = false;
         }
-        self.social.legacy = false;
     }
+
+    fn retire_source(&mut self, e: &Event, id: &str) {
+        let stale = BTreeSet::from([id.to_owned()]);
+        self.social.predictions.erase(&stale);
+        self.social.relations.erase(&stale);
+        self.library.withdraw(&e.scope, id);
+        self.extracts.retain(|v| !v.depends_on(id));
+        self.motivation.withdraw(&e.scope, id);
+        self.character.withdraw(&e.scope, id);
+    }
+
     fn revise_knowledge(&mut self, old: &str, new: &str) {
-        if let Some(boundary) = self.social.holds.get(old).cloned().or_else(|| {
-            self.event(old)
-                .filter(|e| knowledge::confidential(&e.text))
-                .map(|e| e.id.clone())
-        }) {
+        if let Some(boundary) = self.social.holds.get(old).cloned() {
             self.social.holds.insert(new.to_owned(), boundary);
         }
         self.social
             .superseded
             .insert(old.to_owned(), new.to_owned());
-        let stale = BTreeSet::from([old.to_owned()]);
-        self.social.predictions.erase(&stale);
-        self.social.relations.erase(&stale);
+        if let Some(previous) = self.event(old).cloned() {
+            self.retire_source(&previous, old);
+        }
     }
+
     pub(crate) fn social_observe(&mut self, e: &Event, at: i64) {
         if let Some(p) = original_proposition(e) {
             self.social.candidates.insert(e.id.clone(), p);
@@ -77,42 +53,125 @@ impl Subject {
             self.social.predictions.erase(&ids);
             self.social.relations.erase(&ids);
         }
+        if matches!(e.kind, EventKind::Message { .. }) && is_knowledge_command(&e.text) {
+            let (source, reply) = self.knowledge_command(e, at);
+            if let Some(id) = source
+                .as_deref()
+                .filter(|id| self.social.holds.contains_key(*id))
+            {
+                self.retire_source(e, id);
+            }
+            self.social.controls.push(Control {
+                event: e.id.clone(),
+                source,
+                reply,
+            });
+        }
+    }
+
+    /// A compact review may narrow source access. It cannot grant advice,
+    /// mark a full assessment or update any other semantic property.
+    pub(crate) fn review_hold(&mut self, e: &Event, privacy: meaning::Privacy, at: i64) {
+        if !privacy.private() {
+            return;
+        }
+        self.social_interpret(
+            e,
+            Some(meaning::Meaning {
+                privacy,
+                ..Default::default()
+            }),
+            at,
+        );
+        if let Some(row) = self
+            .trace
+            .iter_mut()
+            .rev()
+            .find(|r| r.stage == Stage::Observed && r.event == e.id && !r.reviewed)
+        {
+            row.meaning = None;
+        }
+    }
+
+    /// Commit only the interpretation of a successfully admitted turn. A
+    /// later, unrelated observation must never become the target of a hold.
+    pub(crate) fn social_interpret(
+        &mut self,
+        e: &Event,
+        meaning: Option<meaning::Meaning>,
+        at: i64,
+    ) {
+        use meaning::{Feedback, Link, Privacy};
         let EventKind::Message {
             media, reply_to, ..
         } = &e.kind
         else {
             return;
         };
-        if is_knowledge_command(&e.text) {
-            let (source, reply) = self.knowledge_command(e, at);
-            self.social.controls.push(Control {
-                event: e.id.clone(),
-                source,
-                reply,
-            });
+        let Some(m) = meaning else { return };
+        let Some(pos) = self
+            .trace
+            .iter()
+            .rposition(|r| r.stage == Stage::Observed && r.event == e.id && !r.receive_only)
+        else {
+            return;
+        };
+        if self.trace[pos].meaning.is_some()
+            || self.withdrawn(&e.id)
+            || self.social.holds.contains_key(&e.id)
+            || self.social.superseded.contains_key(&e.id)
+        {
             return;
         }
-        let previous = reply_to
-            .as_ref()
-            .filter(|l| !l.to_subject)
-            .and_then(|l| l.event.as_ref())
-            .and_then(|id| self.event(id))
-            .filter(|old| old.scope == e.scope && old.speaker == e.speaker)
-            .map(|old| old.id.clone());
-        if e.text.starts_with("Correction: ") || e.text.starts_with("更正：") {
-            if let Some(old) = previous
+        let prior = |row: &Trace| {
+            row.stage == Stage::Observed
+                && self.event(&row.event).is_some_and(|v| {
+                    v.scope == e.scope
+                        && v.speaker == e.speaker
+                        && store::personality::ordinary_message(v)
+                        && !self.withdrawn(&v.id)
+                })
+        };
+        let target = match (m.privacy, m.link) {
+            (Privacy::HoldPrevious, _) => self.trace[..pos].iter().rev().find(|r| prior(r)),
+            (Privacy::HoldQuoted, _) | (_, Link::Correction) => reply_to
                 .as_ref()
-                .filter(|id| !self.social.superseded.contains_key(*id))
-            {
-                self.revise_knowledge(old, &e.id);
-            }
+                .filter(|v| !v.to_subject)
+                .and_then(|v| v.event.as_ref())
+                .and_then(|id| {
+                    self.trace[..pos]
+                        .iter()
+                        .rev()
+                        .find(|r| r.event == *id && prior(r))
+                }),
+            _ => None,
         }
-        if knowledge::confidential(&e.text) {
-            self.social.holds.insert(e.id.clone(), e.id.clone());
-            let standalone = standalone_hold(&e.text);
-            if let Some(id) = previous.or_else(|| standalone.then(|| self.last_item(e)).flatten()) {
-                self.social.holds.insert(id, e.id.clone());
+        .map(|r| r.event.clone());
+        let mut m = m;
+        if m.link == Link::Correction
+            && target
+                .as_ref()
+                .is_none_or(|id| self.social.superseded.contains_key(id))
+        {
+            m.link = Link::Unknown;
+            m.privacy = Privacy::Scoped;
+        }
+        self.trace[pos].meaning = Some(m.clone());
+        if m.privacy.private() {
+            for id in std::iter::once(&e.id).chain(target.iter()) {
+                self.social
+                    .holds
+                    .entry(id.clone())
+                    .or_insert_with(|| e.id.clone());
+                self.retire_source(e, id);
             }
+            return;
+        }
+        if let Some(previous) = target.filter(|_| m.link == Link::Correction) {
+            self.revise_knowledge(&previous, &e.id);
+        }
+        if self.social.holds.contains_key(&e.id) || self.learning_paused(&e.scope) {
+            return;
         }
         let member = Actor::member(&e.scope, &e.speaker);
         let life = Actor::Life {
@@ -129,14 +188,13 @@ impl Subject {
             },
             at,
         );
-        let lower = e.text.to_lowercase();
         let matched: Vec<_> = self
             .social
             .predictions
             .scoped(&e.scope)
             .filter_map(|p| Some((&p.basis, p.outcome.as_ref()?)))
             .filter(|(_, o)| o.evidence == e.id)
-            .filter(|(basis, _)| self.event(basis).is_some_and(|v| promised_image(&v.text)))
+            .filter(|(basis, _)| self.meaning(basis).is_some_and(|v| v.promised_image))
             .map(|(basis, o)| (basis.clone(), o.supported))
             .collect();
         for (basis, supported) in matched {
@@ -151,7 +209,7 @@ impl Subject {
                 },
             });
         }
-        if promised_image(&e.text) {
+        if m.promised_image {
             self.social.predictions.propose(Prediction {
                 id: format!("promise/{}", e.id),
                 scope: e.scope.clone(),
@@ -170,23 +228,11 @@ impl Subject {
             ..Default::default()
         };
         if direct_feedback {
-            if ["that was helpful", "thanks for helping", "谢谢你帮忙"]
-                .iter()
-                .any(|p| lower.contains(p))
-            {
-                response.affinity = 2;
-            }
-            if ["you kept your word", "你遵守了承诺", "你守约了"]
-                .iter()
-                .any(|p| lower.contains(p))
-            {
-                response.trust = 2;
-            }
-            if ["you broke your word", "你失约了", "你泄密了"]
-                .iter()
-                .any(|p| lower.contains(p))
-            {
-                response.trust = -3;
+            match m.feedback {
+                Feedback::Helpful => response.affinity = 2,
+                Feedback::KeptPromise => response.trust = 2,
+                Feedback::BrokenPromise => response.trust = -3,
+                _ => {}
             }
             if response.trust != 0 || response.affinity != 0 {
                 self.social.relations.record(Encounter {
@@ -236,17 +282,4 @@ impl Subject {
             _ => {}
         }
     }
-}
-
-fn promised_image(text: &str) -> bool {
-    let v = text.to_lowercase();
-    [
-        "my next message will be a photo",
-        "i will send a photo next",
-        "i'll send a photo next",
-        "我下一条发图",
-        "下一条我会发照片",
-    ]
-    .iter()
-    .any(|k| v.contains(k))
 }

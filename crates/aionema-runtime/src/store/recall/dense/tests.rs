@@ -38,6 +38,7 @@ fn start(path: &Path) -> Ledger {
     )
     .unwrap();
     db.transition(Lifecycle::Active, &NOW).unwrap();
+    crate::store::recall::tests::bind_planner(&mut db, &room(false), 100);
     db
 }
 
@@ -51,6 +52,7 @@ fn observe(db: &mut Ledger, id: &str, text: &str, direct: bool) {
             platform_time: Some(1),
             text: text.into(),
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Alice".into(),
                 addressed: true,
@@ -61,6 +63,11 @@ fn observe(db: &mut Ledger, id: &str, text: &str, direct: bool) {
         &NOW,
     )
     .unwrap();
+}
+
+fn planned(db: &mut Ledger, id: &str, text: &str, direct: bool) {
+    observe(db, id, text, direct);
+    crate::store::recall::tests::assess(db, id, 100, vec![], Some(Default::default()));
 }
 
 fn binding() -> Binding {
@@ -93,10 +100,20 @@ fn historical_snapshot_is_explicit_staged_and_reverified_after_restart() {
     let path = dir.path().join("life.db");
     let mut db = start(&path);
     let scope = room(false);
-    observe(&mut db, "old-a", "The amber arch", false);
-    observe(&mut db, "old-b", "The blue arch", false);
+    planned(&mut db, "old-a", "The amber arch", false);
+    planned(&mut db, "old-b", "The blue arch", false);
     observe(&mut db, "other", "Private amber arch", true);
-    observe(&mut db, "secret", "Confidential meeting", false);
+    observe(&mut db, "secret", "A third arch", false);
+    crate::store::recall::tests::assess(
+        &mut db,
+        "secret",
+        100,
+        vec![],
+        Some(crate::meaning::Meaning {
+            privacy: crate::meaning::Privacy::Hold,
+            ..Default::default()
+        }),
+    );
     assert!(!status(&db).enabled);
     assert!(
         db.claim_dense(&scope, &binding(), Work::Recent, &NOW)
@@ -203,7 +220,7 @@ fn incremental_jobs_are_metered_and_cannot_commit_after_revocation() {
     let scope = room(false);
     let off = status(&db);
     change(&mut db, Action::Enable { daily_limit: 2 });
-    observe(&mut db, "input", "Receipt accepted", false);
+    planned(&mut db, "input", "Receipt accepted", false);
     let claim = db
         .claim_dense(&scope, &binding(), Work::Recent, &NOW)
         .unwrap()
@@ -238,7 +255,7 @@ fn incremental_jobs_are_metered_and_cannot_commit_after_revocation() {
         .is_err()
     );
     change(&mut db, Action::Enable { daily_limit: 2 });
-    observe(&mut db, "late", "Another receipt", false);
+    planned(&mut db, "late", "Another receipt", false);
     assert!(
         db.claim_dense(&scope, &binding(), Work::Recent, &NOW)
             .unwrap()
@@ -253,13 +270,13 @@ fn pauses_and_evidence_erasure_retire_pending_or_persisted_derivatives() {
     let mut db = start(&dir.path().join("test.db"));
     let scope = room(false);
     change(&mut db, Action::Enable { daily_limit: 10 });
-    observe(&mut db, "input", "Amber note", false);
+    planned(&mut db, "input", "Amber note", false);
     let claim = db
         .claim_dense(&scope, &binding(), Work::Recent, &NOW)
         .unwrap()
         .unwrap();
     change(&mut db, Action::Pause);
-    observe(&mut db, "not-included", "A message during the pause", false);
+    planned(&mut db, "not-included", "A message during the pause", false);
     assert!(
         db.finish_dense(claim, &binding(), Some(vec![1., 0.]), &NOW)
             .is_err()
@@ -308,8 +325,8 @@ fn losing_a_staged_source_cancels_the_batch_and_rejects_a_late_response() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = start(&dir.path().join("test.db"));
     let scope = room(false);
-    observe(&mut db, "older", "Meeting under the south arch", false);
-    observe(&mut db, "newer", "A different arch", false);
+    planned(&mut db, "older", "Meeting under the south arch", false);
+    planned(&mut db, "newer", "A different arch", false);
     change(&mut db, Action::Enable { daily_limit: 10 });
     let receipt = change(&mut db, Action::Preview { limit: 2 })
         .preview

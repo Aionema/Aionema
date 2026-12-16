@@ -32,14 +32,13 @@ impl Model for BytePlanner {
         let tokens = serde_json::to_vec(ctx).map_err(|e| e.to_string())?;
         // Each byte is one token in this reference model's input alphabet.
         let input: Context = serde_json::from_slice(&tokens).map_err(|e| e.to_string())?;
-        let choice = if input.question.text.contains("sing") {
-            Choice::Silence
-        } else if let Some(fact) = input.fact {
-            Choice::Reply(fact.value)
-        } else if input.question.text.contains("cloud") {
-            Choice::Reply("Clear skies.".into())
-        } else {
-            Choice::Reply("At dusk.".into())
+        // Replay an explicit synthetic role. Its decisions depend only on
+        // typed events and fixture facts, never the incoming utterance.
+        let choice = match (&input.question.kind, input.fact) {
+            (_, Some(fact)) => Choice::Reply(fact.value),
+            (EventKind::Chat, _) => Choice::Reply("Clear skies.".into()),
+            (EventKind::Question { key: None, .. }, _) => Choice::Silence,
+            _ => Choice::Reply("At dusk.".into()),
         };
         let output = serde_json::to_vec(&choice)
             .map_err(|e| e.to_string())?
@@ -484,7 +483,7 @@ mod tests {
                 r.runs[5].appropriate_replies,
                 r.runs[5].declined_or_silent
             ),
-            (0, 4, 4)
+            (0, 4, 8)
         );
         assert_eq!(r.runs[4].false_interjections, 2);
     }

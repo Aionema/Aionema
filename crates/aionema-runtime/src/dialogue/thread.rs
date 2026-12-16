@@ -10,6 +10,7 @@ struct Line<'a> {
     at: i64,
     answer: Option<&'a Choice>,
     usable: bool,
+    explicit_quote: bool,
     parent: Option<usize>,
     // A planning hint never joins the platform's explicit reply tree.
     inferred_parent: Option<usize>,
@@ -91,10 +92,10 @@ impl<'a> Transcript<'a> {
             match &row.stage {
                 Stage::Observed | Stage::Imported => {
                     let mut usable = !subject.social.holds.contains_key(id)
-                        && !subject.social.superseded.contains_key(id)
-                        && !aionema_memory::knowledge::confidential(&e.text);
+                        && !subject.social.superseded.contains_key(id);
                     if plugin {
                         usable &= row.stage == Stage::Observed
+                            && row.reviewed
                             && !row.receive_only
                             && matches!(e.kind, EventKind::Message { .. })
                             && !e.text.trim_start().starts_with('/');
@@ -148,11 +149,8 @@ impl<'a> Transcript<'a> {
                     // unquotable without revoking that separate experience.
                     // Only the state-only suffix can use this exception.
                     let usable = view.sources.contains(id)
-                        && (!plugin
-                            || choice
-                                .message()
-                                .is_none_or(|t| !aionema_memory::knowledge::confidential(t)))
                         && !row.outdated()
+                        && subject.preference_dependencies_current(row)
                         && !shared.contains(id)
                         && row
                             .picture_evidence
@@ -183,11 +181,11 @@ impl<'a> Transcript<'a> {
                         if let Some(media) = &row.plugin_image {
                             view.outputs.insert(id, media);
                         }
-                        replies.insert(id, (choice, usable));
+                        replies.insert(id, (choice, usable, &row.target));
                     }
                 }
                 Stage::Receipt(Receipt::Delivered(_)) => {
-                    if let Some((choice, usable)) = replies.remove(id) {
+                    if let Some((choice, usable, target)) = replies.remove(id) {
                         let parent = match &e.kind {
                             EventKind::Initiative {
                                 anchor,
@@ -195,10 +193,18 @@ impl<'a> Transcript<'a> {
                                 ..
                             } => view.positions.get(&(anchor.as_str(), false)).copied(),
                             EventKind::Initiative { .. } => None,
-                            EventKind::Message { .. } => view.positions.get(&(id, false)).copied(),
+                            EventKind::Message { .. } => match target {
+                                ReplyTarget::Default => view.positions.get(&(id, false)).copied(),
+                                ReplyTarget::None => None,
+                                ReplyTarget::Line(line) => {
+                                    view.find(&line.event, line.from_subject)
+                                }
+                            },
                             _ => continue,
                         };
-                        view.push(e, row.at, Some(choice), usable, parent, false);
+                        let explicit = matches!(target, ReplyTarget::Line(_));
+                        let usable = usable && (!explicit || parent.is_some());
+                        view.push(e, row.at, Some(choice), usable, parent, explicit);
                     }
                 }
                 _ => {}
@@ -223,6 +229,7 @@ impl<'a> Transcript<'a> {
             at,
             answer,
             usable,
+            explicit_quote: quoted,
             parent,
             inferred_parent: None,
             topic: None,
@@ -337,8 +344,7 @@ impl<'a> Transcript<'a> {
         item.evidence.iter().all(|id| {
             if id == &question.id {
                 return !self.subject.social.holds.contains_key(id)
-                    && !self.subject.social.superseded.contains_key(id)
-                    && !aionema_memory::knowledge::confidential(&question.text);
+                    && !self.subject.social.superseded.contains_key(id);
             }
             self.has_source(id)
         })
@@ -384,7 +390,7 @@ impl<'a> Transcript<'a> {
             .parent
             .filter(|p| {
                 row.usable
-                    && (row.answer.is_none() || matches!(event.kind, EventKind::Initiative { .. }))
+                    && (row.explicit_quote || matches!(event.kind, EventKind::Initiative { .. }))
                     && selected.is_none_or(|s| s.contains(p))
             })
             .map(|i| LineRef {
@@ -392,6 +398,12 @@ impl<'a> Transcript<'a> {
                 from_subject: self.lines[i].answer.is_some(),
             });
         DialogueLine {
+            interaction: match &event.kind {
+                EventKind::Message { interaction, .. } if row.answer.is_none() => {
+                    interaction.clone()
+                }
+                _ => None,
+            },
             event: event.id.clone(),
             // Context and thread windows have their own bounded evidence.
             topic: None,
@@ -526,7 +538,6 @@ impl<'a> Transcript<'a> {
         &self,
         question: &Event,
         reply_to: Option<&ReplyRef>,
-        personal: bool,
     ) -> (
         Vec<DialogueLine>,
         Option<DialogueLine>,
@@ -534,14 +545,12 @@ impl<'a> Transcript<'a> {
         Option<TopicView>,
     ) {
         if reply_to.is_none()
-            && !personal
             && question.scope.audience == aionema_life::Audience::Group
             && store::personality::ordinary_message(question)
             && !self.subject.social.holds.contains_key(&question.id)
             && !self.subject.social.superseded.contains_key(&question.id)
-            && !aionema_memory::knowledge::confidential(&question.text)
         {
-            if let Some((history, topic)) = self.inferred_context(question) {
+            if let Some((history, topic)) = self.topic_choices() {
                 return (history, None, None, Some(topic));
             }
         }

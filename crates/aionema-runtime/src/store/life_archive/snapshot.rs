@@ -1,6 +1,7 @@
 //! Check the same ownership and history invariants for the head and every checkpoint.
 use super::*;
 use crate::{EVENT_VERSION, EventKind, SourceKind, Stage};
+mod cancellations;
 
 pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
     require(
@@ -103,15 +104,25 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
         ),
         _ => s.lifecycle.operation() == explicit,
     })?;
+    s.validate_persona()?;
+    s.validate_prompts()?;
     events(db, s, head)?;
     memory(db, s, head)?;
     social(s)
 }
 
 fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
+    cancellations::verify(s)?;
+    let plans: BTreeMap<_, _> = s
+        .trace()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.metered_review())
+        .map(|(i, r)| (r.event.as_str(), i))
+        .collect();
     let mut observed = BTreeSet::new();
     let mut attempts = BTreeSet::new();
-    let mut positions = BTreeMap::new();
+    let mut positions: BTreeMap<(&str, bool), usize> = BTreeMap::new();
     let mut awakened = BTreeSet::new();
     let mut inputs = BTreeMap::new();
     let mut last = s.birth().at;
@@ -120,6 +131,24 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
         let ordinary = personality::ordinary_message(e);
         let initiative = matches!(e.kind, EventKind::Initiative { .. });
         require(row.topic.is_some() == row.offered_topics.is_some())?;
+        if let Some(zone) = row.observation_offset_minutes {
+            require(ordinary && row.stage == Stage::Observed && (-720..=840).contains(&zone))?;
+        }
+        if row.reviewed {
+            require(
+                ordinary
+                    && row.stage == Stage::Observed
+                    && !row.receive_only
+                    && plans.get(e.id.as_str()).is_some_and(|i| *i > index),
+            )?;
+        }
+        if let Some(meaning) = &row.meaning {
+            require(
+                row.reviewed
+                    && meaning.clone().checked(e).as_ref() == Some(meaning)
+                    && (!meaning.privacy.private() || s.subject.social.holds.contains_key(&e.id)),
+            )?;
+        }
         if let Some(media) = &row.plugin_image {
             require(
                 matches!(
@@ -134,6 +163,37 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
             )?;
             validation::media_ref(db, &e.scope, media)?;
         }
+        if !row.target.is_default() {
+            require(
+                ordinary
+                    && matches!(&row.stage,
+                        Stage::Decision { choice, model_call: Some(_), .. } if choice.message().is_some()
+                    ),
+            )?;
+            if let crate::ReplyTarget::Line(line) = &row.target {
+                let target = s.event(&line.event).ok_or(StoreError::Format)?;
+                let position = |event: &str, side| positions.get(&(event, side)).copied();
+                let input = position(&e.id, false).ok_or(StoreError::Format)?;
+                let prior = position(&line.event, line.from_subject).ok_or(StoreError::Format)?;
+                let visible = row.context_evidence_count.unwrap_or(row.evidence.len());
+                require(
+                    target.scope == e.scope
+                        && prior <= input
+                        && row
+                            .evidence
+                            .iter()
+                            .take(visible)
+                            .any(|id| id == &line.event)
+                        && if line.from_subject {
+                            row.reply_evidence.contains(&line.event)
+                        } else {
+                            !s.trace()[prior].receive_only
+                                && matches!(&target.kind,
+                                EventKind::Message {interaction, ..} if !interaction.as_ref().is_some_and(|a| a.notice()))
+                        },
+                )?;
+            }
+        }
         if let (Some(topic), Some(offered)) = (&row.topic, &row.offered_topics) {
             // Only observations and confirmed deliveries preceding the input
             // can be offered as topic candidates, even at identical times.
@@ -146,8 +206,6 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
                 ordinary
                     && matches!(e.kind, EventKind::Message { reply_to: None, .. })
                     && e.scope.audience == aionema_life::Audience::Group
-                    && aionema_memory::learning::PersonalQuery::permits_archived_topic(&e.text)
-                    && !aionema_memory::knowledge::confidential(&e.text)
                     && matches!(&row.stage, Stage::Decision {model_call,..} if !selected || model_call.is_some())
                     && offered.resolution != crate::TopicResolution::Selected
                     && offered.well_formed()
@@ -282,12 +340,16 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
             EventKind::Message {
                 display,
                 reply_to,
+                interaction,
                 media,
                 ..
             } => {
                 require(
                     !display.trim().is_empty()
-                        && (!event.text.trim().is_empty() || media.is_some()),
+                        && interaction.as_ref().is_none_or(|v| v.valid())
+                        && (!event.text.trim().is_empty()
+                            || media.is_some()
+                            || interaction.is_some()),
                 )?;
                 if let Some(target) = reply_to.as_ref().and_then(|v| v.event.as_ref()) {
                     require(
@@ -383,6 +445,53 @@ fn memory(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
                 && !item.evidence.is_empty()
                 && item.evidence.iter().all(|id| same(&item.scope, id)),
         )?;
+        require(item.valid_claims())?;
+        if !item.claims.is_empty()
+            && matches!(
+                item.basis,
+                crate::LearningBasis::SelfReport | crate::LearningBasis::ThirdPartyClaim
+            )
+        {
+            let [source] = item.evidence.as_slice() else {
+                return Err(StoreError::Format);
+            };
+            let event = s.event(source).ok_or(StoreError::Format)?;
+            let EventKind::Message {
+                display, reply_to, ..
+            } = &event.kind
+            else {
+                return Err(StoreError::Format);
+            };
+            require(
+                item.claims.len() == 1
+                    && item.label == display.trim()
+                    && event.speaker == item.speaker
+                    && event.text.contains(&item.detail)
+                    && s.trace().iter().any(|row| {
+                        row.event == *source
+                            && row.stage == Stage::Observed
+                            && !row.receive_only
+                            && !row.disabled_learning.contains(&item.kind)
+                    }),
+            )?;
+            if item.claims[0].correction {
+                let prior = reply_to
+                    .as_ref()
+                    .filter(|link| !link.to_subject)
+                    .and_then(|link| link.event.as_ref())
+                    .ok_or(StoreError::Format)?;
+                require(s.subject.library.history(&item.scope, &item.id).any(|old| {
+                    old.version.checked_add(1) == Some(item.version)
+                        && old.speaker == item.speaker
+                        && old.basis == crate::LearningBasis::SelfReport
+                        && old.evidence.contains(prior)
+                        && old
+                            .claims
+                            .first()
+                            .is_some_and(|c| c.predicate == item.claims[0].predicate)
+                }))?;
+            }
+        }
         if let Some(m) = &item.media {
             validation::media_ref(db, &item.scope, m)?;
         }

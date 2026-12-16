@@ -6,19 +6,19 @@ use crate::{
 };
 
 fn fixture(host: &Host, protocol: &str) -> (String, Endpoint) {
+    with_setup(host, protocol, vec![])
+}
+fn with_setup(host: &Host, protocol: &str, mut steps: Vec<Value>) -> (String, Endpoint) {
     let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
     let package = native_example("fieldnote");
     assert_eq!(host.post("/api/plugins/import", package).status(), 204);
     manage(host, "install");
     manage(host, "enable");
-    let model = Endpoint::scripted(
-        "sky",
-        vec![],
-        vec![
-            json!("Two swifts above the river."),
-            json!("Retired answer"),
-        ],
-    );
+    steps.extend([
+        json!("Two swifts above the river."),
+        json!("Retired answer"),
+    ]);
+    let model = Endpoint::scripted("sky", vec![], steps);
     model.install_protocol(host, "sky", protocol);
     activate_initial(host, &room, "sky");
     (room, model)
@@ -131,29 +131,37 @@ fn command_models_use_only_the_bound_profile_and_one_call_per_event() {
 }
 
 #[test]
-fn confidential_commands_and_revoked_workers_never_release_model_results() {
+fn commands_cannot_quote_held_messages_or_release_a_revoked_workers_result() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
     if listing(&host)["python"] != true {
         return;
     }
-    let (room, model) = fixture(&host, "openai_compatible");
+    let (room, model) = with_setup(
+        &host,
+        "openai_compatible",
+        vec![json!({"choice":"silence","meaning":{"privacy":"hold"}})],
+    );
+    let private = host.send(&room, "private", "Restricted entry", None);
+    assert!(private["delivery"].is_null());
+    let before = log(&host, &room)["today"]["known_tokens"].as_u64().unwrap();
     let send = |id, text| {
         host.post(
             &format!("/api/rooms/{room}/messages"),
             json!({"id":id,"text":text}),
         )
     };
-    assert!(
-        !send("private", "/fieldnote Keep this private")
-            .status()
-            .is_success()
+    let quoted = host.post(
+        &format!("/api/rooms/{room}/messages"),
+        json!({"id":"denied","text":"/fieldnote Above the river","reply_to":{
+            "event":format!("chat/{room}/private"),"from_subject":false}}),
     );
-    assert_eq!(model.count(), 0);
+    assert_eq!(quoted.status(), 400);
+    assert_eq!(model.count(), 1);
     model.set_hold(true);
     let response = std::thread::scope(|thread| {
         let pending = thread.spawn(|| send("race", "/fieldnote Above the river"));
-        until(|| model.count() == 1);
+        until(|| model.count() == 2);
         manage(&host, "disable");
         manage(&host, "enable");
         model.set_hold(false);
@@ -163,10 +171,15 @@ fn confidential_commands_and_revoked_workers_never_release_model_results() {
     assert!(!response.text().unwrap().contains("Two swifts"));
     let replay = host.send(&room, "race", "/fieldnote Above the river", None);
     assert!(replay["decision"].is_null() && replay["delivery"].is_null());
-    assert_eq!(model.count(), 1);
+    assert_eq!(model.count(), 2);
+    assert_eq!(
+        model.request(1)["messages"][1]["content"],
+        "Above the river"
+    );
+    assert!(!model.request(1).to_string().contains("Restricted entry"));
     let report = log(&host, &room);
     assert_eq!(report["records"][0]["plugin_model"]["status"], "stale");
-    assert_eq!(report["today"]["known_tokens"], 16);
+    assert_eq!(report["today"]["known_tokens"], before + 16);
 }
 
 #[test]

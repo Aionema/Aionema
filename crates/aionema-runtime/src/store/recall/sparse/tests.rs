@@ -173,24 +173,27 @@ fn phrases_acronyms_whole_words_and_approved_fields() -> Result<()> {
 }
 
 #[test]
-fn chinese_bigrams_and_local_negation_preserve_contradictions() -> Result<()> {
+fn terms_are_lexical_and_cannot_reweight_neighbors_by_polarity() -> Result<()> {
     let (db, keys) = indexed(&[
-        record("later", "不喜欢咖啡"),
-        record("early", "喜欢咖啡"),
-        record("yes", "I like tea"),
-        record("no", "I don't like tea"),
+        record("a", "not like tea"),
+        record("b", "now like tea"),
+        record("c", "不喜欢咖啡"),
+        record("d", "很喜欢咖啡"),
     ])?;
-    for (query, winner) in [
-        ("不喜欢咖啡", "later"),
-        ("喜欢咖啡", "early"),
-        ("not like tea", "no"),
-        ("like tea", "yes"),
-    ] {
-        let hits = search(&db, &partition(), query, &keys, 2)?;
+    for text in ["like tea", "喜欢咖啡"] {
+        let hits = search_text(&db, &partition(), text, &keys, 4)?;
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].key.id, winner, "{query}");
-        assert!(hits[0].score > hits[1].score);
+        assert_eq!(hits[0].score, hits[1].score);
     }
+    assert_eq!(
+        search_text(&db, &partition(), "not", &keys, 4)?[0].key.id,
+        "a"
+    );
+    assert_eq!(
+        search_text(&db, &partition(), "tea -not", &keys, 4)?.len(),
+        2
+    );
+    assert_eq!(search(&db, &partition(), "tea -not", &keys, 4)?.len(), 1);
     Ok(())
 }
 
@@ -230,6 +233,26 @@ fn same_scores_have_stable_keys_and_explicit_exclusions_run_before_truncation() 
             .key
             .id,
         "z"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pre_migration_stream_is_never_used_for_scoring() -> Result<()> {
+    let source = record("a", "lantern");
+    let (db, keys) = indexed(std::slice::from_ref(&source))?;
+    db.execute(
+        "UPDATE lm_fts_records SET fingerprint=substr(fingerprint,1,32)",
+        [],
+    )?;
+    assert!(matches!(
+        search_text(&db, &partition(), "lantern", &keys, 2),
+        Err(StoreError::Format)
+    ));
+    upsert(&db, &source)?;
+    assert_eq!(
+        search_text(&db, &partition(), "lantern", &keys, 2)?.len(),
+        1
     );
     Ok(())
 }

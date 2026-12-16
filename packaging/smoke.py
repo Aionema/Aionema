@@ -2,6 +2,8 @@
 
 import argparse
 import base64
+from contextlib import contextmanager
+import inspect
 import http.cookiejar
 import hashlib
 import json
@@ -36,6 +38,94 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def planner_server():
+    """Run inside the gateway network namespace, including in Compose."""
+    import json
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import sys
+    import threading
+
+    script, calls = [], []
+    lock = threading.Lock()
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.connection.settimeout(8)
+            size = int(self.headers.get("Content-Length", "0"))
+            if self.path != "/v1/chat/completions" or not 0 < size <= 2**20:
+                self.send_error(400)
+                return
+            request = json.loads(self.rfile.read(size))
+            with lock:
+                index = len(calls)
+                calls.append(request)
+                if index >= len(script):
+                    self.send_error(409)
+                    return
+                # Only the ordinal selects the response. Request content is
+                # inspected by the caller after the host commits its decision.
+                choice = script[index]
+            data = json.dumps({
+                "model": "release-fixture-v1",
+                "choices": [{"finish_reason": "stop", "message": {
+                    "role": "assistant", "content": json.dumps(choice)}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        print(server.server_port)
+        for line in sys.stdin:
+            with lock:
+                print(json.dumps(calls))
+                calls.clear()
+                script[:] = json.loads(line)
+        server.shutdown()
+
+
+@contextmanager
+def local_planner(compose=None):
+    # The control channel uses private pipes. Only the OpenAI-compatible
+    # endpoint is reachable over HTTP, on the host's own loopback interface.
+    command = [sys.executable] if compose is None else [*compose, "exec", "-T", "aionema", "python3"]
+    program = inspect.getsource(planner_server) + "\nplanner_server()"
+    with subprocess.Popen(command + ["-I", "-u", "-c", program], env=isolated_environment(),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
+        def exchange(choices=()):
+            process.stdin.write(json.dumps(choices) + "\n")
+            process.stdin.flush()
+            return json.loads(process.stdout.readline())
+
+        try:
+            port = int(process.stdout.readline())
+            yield f"http://127.0.0.1:{port}/v1", exchange
+            assert not exchange(), "Unexpected model request outside a planned turn"
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+DEFINITION = "moonstep means a night walk"
+REFERENCE = "package-reference"
+CANDIDATE = "package-candidate"
+
+
+def jargon(label, detail, quote):
+    return {"kind": "jargon", "label": label, "detail": detail, "quote": quote}
+
+
 class Console:
     def __init__(self, port):
         self.base = f"http://127.0.0.1:{port}"
@@ -49,14 +139,72 @@ class Console:
         with self.client.open(req, timeout=8) as response:
             return json.load(response) if response.status != 204 else None
 
+    def denied(self, status, path, body=None):
+        try:
+            self.call(path, body)
+        except urllib.error.HTTPError as error:
+            with error:
+                assert error.code == status, (path, error.code, status)
+                return error.read()
+        raise AssertionError(f"Expected HTTP {status} for {path}")
+
+    def planned(self, room, message_id, text, *choices):
+        """Check the actual provider payload and the committed console receipt together."""
+        unexpected = self.exchange(choices)
+        assert not unexpected, "Unexpected background model request"
+        turn = self.call(f"/api/rooms/{room}/messages", {"id": message_id, "text": text})
+        calls = self.exchange()
+        assert len(calls) == len(choices), (message_id, len(calls), len(choices))
+        views = []
+        for body in calls:
+            assert body["model"] == REFERENCE and "synthetic-release-key" not in json.dumps(body)
+            system, prompt = body["messages"]
+            assert system["role"] == "system" and system["content"]
+            assert prompt["role"] == "user"
+            view = json.loads(prompt["content"])
+            assert view["question"]["text"] == text
+            assert view["question"]["id"] == f"chat/{room}/{message_id}"
+            assert view["chat"]["subject_name"] == "星野 Orbit"
+            views.append(view)
+        final = choices[-1]
+        if final["choice"] == "reply":
+            assert turn["delivery"]["delivered"] and turn["decision"]["reply"] == final["text"]
+            assert turn["messages"][-1]["from_subject"] and turn["messages"][-1]["text"] == final["text"]
+        else:
+            assert turn["decision"] == final["choice"] and turn["delivery"] is None
+            assert not turn["messages"][-1]["from_subject"]
+        return turn, views
+
+    def unbound(self, room, message_id, text):
+        roles = self.call("/api/model-tasks/chat")
+        assert roles["planner"]["mode"] == "unbound" and not roles["replyer"]["valid"]
+        path = f"/api/rooms/{room}"
+        before = self.call(path + "/catalog")
+        turn = self.call(path + "/messages", {"id": message_id, "text": text})
+        assert turn["decision"] is None and turn["delivery"] is None and not turn["waiting"]
+        last = turn["messages"][-1]
+        assert not last["from_subject"] and last["text"] == text
+        assert self.call(path + "/catalog")["items"] == before["items"]
+        return turn
+
+    def install(self, room, planner):
+        url, self.exchange = planner
+        for name in (REFERENCE, CANDIDATE):
+            self.call("/api/profiles", {"name": name, "config": {
+                "provider": "openai_compatible", "model": name, "base_url": url,
+                "max_output_tokens": 768}, "key": "synthetic-release-key"})
+        self.call("/api/profiles/active", {"room": room, "name": REFERENCE, "version": 0})
+        roles = self.call("/api/model-tasks/chat")
+        assert roles["planner"]["mode"] == "external" and roles["planner"]["valid"]
+        assert roles["replyer"]["mode"] == "inherit" and roles["replyer"]["valid"]
+        assert roles["replyer"]["target"] == roles["planner"]["target"]
+
     def verify_binding(self, room):
         path = f"/api/rooms/{room}/binding"
-        for name in ("package-reference", "package-candidate"):
-            self.call("/api/profiles", {"name": name, "config": {
-                "provider": "openai_compatible", "model": name, "base_url": "http://127.0.0.1:1/v1"}})
-        self.call("/api/profiles/active", {"room": room, "name": "package-reference", "version": 0})
         info = self.call(path)
-        candidate = next(p for p in self.call("/api/state")["profiles"]["items"] if p["name"] == "package-candidate")
+        candidate = next(p for p in self.call("/api/state")["profiles"]["items"] if p["name"] == CANDIDATE)
+        assert info["binding"]["target"]["name"] == REFERENCE and info["binding"]["version"] == 1
+        self.denied(409, "/api/profiles/active", {"room": room, "name": CANDIDATE, "version": 1})
         pick = next(v["pick"] for v in info["evidence"] if v["label"] == "moonstep")
         review = self.call(path + "/reviews", {
             "id": str(uuid.uuid4()), "version": info["binding"]["version"],
@@ -64,12 +212,33 @@ class Console:
             "prompts": ["Which commitment?", "What memory?", "What does moonstep mean?", "Would you accept?"]})
         assert review["remote_calls"] == 8 and not review["ready"]
         assert all("night walk" in str(pair["input"]["memories"]) for pair in review["probes"])
-        self.call(path + "/reviews/" + review["id"], method="DELETE")
+        preview = path + "/reviews/" + review["id"]
+        self.denied(409, preview + "/activate", {})
+        self.call(preview, method="DELETE")
         self.call("/api/profiles/active", {"room": room, "name": None, "version": 1})
+        assert self.call("/api/model-tasks/chat")["planner"]["mode"] == "unbound"
+        self.denied(409, path + "/rollback", {"version": 1})
         restored = self.call(path + "/rollback", {"version": 2})
-        assert restored["target"]["name"] == "package-reference"
-        self.call("/api/profiles/active", {"room": room, "name": None, "version": 3})
-        assert self.call(path)["binding"]["target"] is None
+        assert restored["target"]["name"] == REFERENCE
+        assert restored["version"] == 3 and not self.exchange()
+
+    def verify_bundled_plugin(self):
+        def read():
+            plugin, = self.call("/api/plugins?source=registry&q=demo.sparkline")["items"]
+            assert plugin["publication"]["bundled"] and plugin["id"] == "demo.sparkline"
+            return plugin
+
+        def change(plugin, action):
+            return {"action": action, "confirm": True, "key": plugin["key"],
+                    "version_token": plugin["version_token"]}
+
+        install = change(read(), "install")
+        self.call("/api/plugins/manage", install)
+        installed = read()
+        assert installed["installed"] and not installed["enabled"]
+        self.denied(409, "/api/plugins/manage", install)
+        self.call("/api/plugins/manage", change(installed, "remove"))
+        assert not read()["installed"]
 
     def verify_import(self, state, seed):
         room = state["rooms"][0]
@@ -95,9 +264,10 @@ class Console:
         assert detail["archives"][0]["namespace"] == "release-observatory"
         assert detail["archives"][0]["archive_sha256"]
         if seed:
-            result = self.call(path+"/messages", {"id":"release-archive","text":"What does tidemark mean?"})
-            assert "According to the imported record" in str(result["messages"])
-            assert "the observation bell" in str(result["messages"])
+            result, (view,) = self.planned(room["id"], "release-archive", "What does tidemark mean?",
+                {"choice": "reply", "text": "According to the imported record, tidemark means the observation bell."})
+            inherited, = [v for v in view["chat"]["learned"] if v["label"] == "tidemark"]
+            assert inherited["basis"] == "inherited" and inherited["detail"] == "the observation bell"
             proof = self.call(path+"/reply-sources?"+urllib.parse.urlencode({"event":result["messages"][-1]["event"]}))
             assert any(r["kind"] == "jargon" and r["text"] == "the observation bell" for r in proof["sources"])
 
@@ -127,25 +297,52 @@ class Console:
             row, = pending["items"]
             assert not pending["has_more"] and marker not in json.dumps(pending)
             assert marker not in json.dumps(self.call(path+"/catalog"))
-            def ask(message_id):
-                result = self.call(path+"/messages", {"id": message_id, "text": "What do you remember?"})
-                return next(v["text"] for v in reversed(result["messages"]) if v["from_subject"])
-            assert marker not in ask("before-receipt-verification")
-            detail_path = reviews+"/item?"+urllib.parse.urlencode({"event":row["event"]})
+
+            def ask(message_id, visible):
+                answer = "According to the imported record, the marker was quiet-orbit." if visible else "No source."
+                decision = {"choice": "reply", "text": answer}
+                if visible:
+                    decision["memory_citations"] = [1]
+                turn, (first, second) = self.planned(room["id"], message_id, "What do you remember?",
+                    {"choice": "memory", "operation": "memory.search", "arguments": {
+                        "query": "group marker", "kind": "semantic", "limit": 1}}, decision)
+                assert first["question"]["scope"] == room["scope"] == second["question"]["scope"]
+                assert "memory.search" in first["chat"]["memory_tools"]
+                assert not second["chat"].get("memory_tools")
+                result = second["chat"]["tool_result"]
+                assert result["operation"] == "memory.search" and result["status"] == ("ok" if visible else "empty")
+                rows = second["chat"].get("recollections", [])
+                if visible:
+                    evidence, = rows
+                    assert evidence["ticket"] == 1 and marker in evidence["summary"]
+                else:
+                    assert not rows and marker not in json.dumps([first, second])
+                return turn["messages"][-1]["text"]
+
+            assert marker not in ask("before-receipt-verification", False)
+            suffix = "/item?" + urllib.parse.urlencode({"event": row["event"]})
+            other = f"/api/rooms/{state['rooms'][0]['id']}/archive-reviews"
+            assert marker.encode() not in self.denied(404, other + suffix)
+            detail_path = reviews + suffix
             detail = self.call(detail_path)
             assert marker in detail["source"]["text"] and not detail["history"]
-            def submit(detail, action, reason):
-                review = detail["review"]
-                return self.call(reviews+"/item", {"event":review["event"],"version":review["version"],"action":action,
-                    "reason":reason,"ticket":detail["ticket"]})
-            result = submit(detail,"verify","Checked the synthetic reference transcript")
+
+            def submission(inspected, action, reason):
+                review = inspected["review"]
+                return {"event": review["event"], "version": review["version"], "action": action,
+                        "reason": reason, "ticket": inspected["ticket"]}
+
+            verify = submission(detail, "verify", "Checked the synthetic reference transcript")
+            result = self.call(reviews + "/item", verify)
+            self.denied(409, reviews + "/item", verify)
             assert result["review"]["status"] == "verified" and len(result["history"]) == 1
-            reply = ask("after-receipt-verification")
+            reply = ask("after-receipt-verification", True)
             assert "According to the imported record" in reply and marker in reply
             latest = self.call(detail_path)
-            result = submit(latest,"revoke","The synthetic intake observation was withdrawn")
+            revoke = submission(latest, "revoke", "The synthetic intake observation was withdrawn")
+            result = self.call(reviews + "/item", revoke)
             assert result["review"]["status"] == "revoked" and len(result["history"]) == 2
-            assert marker not in ask("after-receipt-revocation")
+            assert marker not in ask("after-receipt-revocation", False)
         revoked = self.call(reviews+"?status=revoked")["items"]
         assert len(revoked) == 1 and revoked[0]["version"] == 2
         assert marker not in json.dumps(self.call(path+"/catalog"))
@@ -158,28 +355,34 @@ class Console:
         url = "/api/learning-settings"
         route = self.call(url)
         default = {kind: {"learn": True, "use": True} for kind in ("expression", "jargon", "sticker", "person", "memory")}
+        default["group_planning"] = {"min_messages":2,"max_messages":5,"min_probability":60,"max_probability":100,"wait_ms":800,"recent_messages":3,"preview_chars":384}
+        default["preferences"] = {"history_limit": 12, "learning_threshold": 1, "half_life_days": 14,
+                                  "recall_limit": 4, "cooldown_minutes": 10}
         if seed:
             assert route["version"] == 0 and route["settings"] == default
             learning_off = {**default, "jargon": {"learn": False, "use": True}}
             stored = self.call(url, {"version": 0, "settings": learning_off})
             assert stored["version"] == 1 and stored["settings"] == learning_off
-            try:
-                self.call(url, {"version": 0, "settings": default})
-            except urllib.error.HTTPError as error:
-                assert error.code == 409
-            else:
-                raise RuntimeError("Stale settings unexpectedly replaced the current version")
-            self.call(path+"/messages", {"id":"settings-learn-off","text":"winterbell means a morning shift"})
+            self.denied(409, url, {"version": 0, "settings": default})
+            note = "winterbell means a morning shift"
+            self.planned(room["id"], "settings-learn-off", note,
+                         {"choice": "silence", "learn": [jargon("winterbell", "a morning shift", note)]})
             assert not any(i["kind"] == "jargon" and i["label"] == "winterbell"
                            for i in self.call(path+"/catalog")["items"])
             assert "winterbell means a morning shift" in str(self.call(path+"/messages"))
             recommendation_off = {**default, "jargon": {"learn": True, "use": False}}
             stored = self.call(url, {"version": 1, "settings": recommendation_off})
             assert stored["version"] == 2 and stored["settings"] == recommendation_off
-            self.call(path+"/messages", {"id":"settings-use-off","text":"sunmark means the noon shift"})
+            note = "sunmark means the noon shift"
+            self.planned(room["id"], "settings-use-off", note,
+                         {"choice": "silence", "learn": [jargon("sunmark", "the noon shift", note)]})
+            _, (hidden,) = self.planned(room["id"], "settings-hidden", "sunmark", {"choice": "silence"})
+            assert all(i["label"] != "sunmark" for i in hidden["chat"]["learned"])
             current = self.call("/api/rooms/"+state["rooms"][0]["id"]+"/learning-settings")
             assert current["settings"] == recommendation_off and current["version"] == 2
             self.call(url, {"version": 2, "settings": default})
+            _, (visible,) = self.planned(room["id"], "settings-visible", "sunmark", {"choice": "silence"})
+            assert any(i["label"] == "sunmark" for i in visible["chat"]["learned"])
         assert self.call(url)["version"] == 3
         assert any(i["kind"] == "jargon" and i["label"] == "sunmark" for i in self.call(path+"/catalog")["items"])
         assert self.call("/api/rooms/"+state["rooms"][0]["id"]+"/learning-settings")["settings"] == default
@@ -207,17 +410,23 @@ class Console:
             assert not saved["messages"] and [v["id"] for v in saved["inherited"]] == selection["items"]
             send = path + "/" + child["life"] + "/messages"
             answer = self.call(send, {"id":"child-question", "text":"What does moonstep mean?"})
-            assert "a night walk" in answer["messages"][-1]["text"]
-            self.call(send, {"id":"child-fact", "text":"driftbell means a private shift"})
+            assert len(answer["messages"]) == 1 and not answer["messages"][0]["from_subject"]
+            assert "a night walk" not in str(answer["messages"])
+            note = {"id": "child-fact", "text": "driftbell means a private shift"}
+            observed = self.call(send, note)
+            assert self.call(send, note) == observed
+            assert not self.exchange(), "An isolated branch reached the parent planner"
             listing = self.call(path)
         child, = listing["branches"]
         assert child["parent"] == state["life"] and child["life"] != state["life"]
         view = self.call(path + "/" + child["life"])
         assert view["branch"] == child
         assert view["branch"]["turns"] == 2
-        assert "a night walk" in str(view["messages"])
-        assert [v["label"] for v in view["inherited"]] == ["moonstep"]
-        assert any(v["label"] == "driftbell" for v in view["catalog"])
+        assert [v["text"] for v in view["messages"]] == ["What does moonstep mean?", "driftbell means a private shift"]
+        assert not any(v["from_subject"] for v in view["messages"])
+        inherited, = view["inherited"]
+        assert inherited["label"] == "moonstep" and inherited["detail"] == DEFINITION
+        assert not view["catalog"]
         assert all(v["label"] != "driftbell" for v in self.call(base+"/catalog")["items"])
         assert "driftbell" not in str(self.call(base+"/messages"))
 
@@ -247,14 +456,9 @@ class Console:
             time.sleep(0.25)
         raise RuntimeError("The Aionema health endpoint did not become ready")
 
-    def verify(self, token, seed, restored_parent=False):
+    def verify(self, token, seed, restored_parent=False, planner=None):
         self.ready()
-        try:
-            self.call("/api/state")
-        except urllib.error.HTTPError as error:
-            assert error.code == 401
-        else:
-            raise RuntimeError("Unauthenticated request reached operator data")
+        self.denied(401, "/api/state")
         self.call("/api/login", {"token": token})
         state = self.call("/api/state")
         if state.get("setup_required"):
@@ -267,6 +471,7 @@ class Console:
             assert catalog["registry"]["bundled"] and catalog["total"] >= 7
             assert not catalog["retained"] and not any(p["installed"] for p in catalog["items"])
             assert self.call("/api/plugins?source=maibot")["total"] == 0
+            self.verify_bundled_plugin()
         room = state["rooms"][0]["id"]
         personality = self.call("/api/personality")
         assert personality["life"] == state["life"]
@@ -288,11 +493,18 @@ class Console:
         assert hub["e5_repo"] == "intfloat/multilingual-e5-small"
         assert len(hub["revision"]) == len(hub["e5_revision"]) == 40
         if seed:
-            turn = self.call(f"/api/rooms/{room}/messages", {
-                "id": "release-smoke", "text": "moonstep means a night walk", "attachment": None})
-            assert turn["delivery"]["delivered"] and len(turn["messages"]) == 2, turn
+            note = DEFINITION
+            first = self.unbound(room, "observed-only", note)
+            self.install(room, planner)
+            duplicate = self.call(f"/api/rooms/{room}/messages", {"id": "observed-only", "text": note})
+            assert duplicate == first and not self.exchange()
+            turn, (view,) = self.planned(room, "release-smoke", note, {
+                "choice": "reply", "text": "I recorded the shift term.",
+                "learn": [jargon("moonstep", note, note)]})
+            assert len(turn["messages"]) == 3 and not view["chat"]["learned"]
+            assert view["chat"]["history"][-1]["event"] == first["messages"][-1]["event"]
         items = self.call(f"/api/rooms/{room}/catalog")["items"]
-        assert any(row["kind"] == "jargon" and row["detail"] == "a night walk" for row in items)
+        assert any(row["kind"] == "jargon" and row["basis"] == "observation" and row["detail"] == DEFINITION for row in items)
         if seed:
             self.verify_binding(room)
         self.verify_import(state, seed)
@@ -304,6 +516,8 @@ class Console:
         else:
             self.verify_life_branch(state, seed)
         if seed:
+            self.call("/api/profiles/active", {"room": room, "name": None, "version": 3})
+            assert self.call(f"/api/rooms/{room}/binding")["binding"]["target"] is None
             restored = self.import_life(self.life_file(state["life"]))
             assert restored["disposition"] == "preserved" and restored["current"]
             assert restored["life"] == state["life"]
@@ -344,12 +558,22 @@ def stop(process):
 
 
 def check_society(command, module, env=None):
-    raw = subprocess.check_output(command + ["--wasm", module, "--days", "1"], env=env, timeout=60)
-    comparison = json.loads(raw)
-    assert comparison["peer_relay"]["delivered_hops"] == 3
-    for name in ("baseline", "evaluated", "wasm"):
-        assert comparison[name]["total"]["private_inputs"] == 0
-        assert comparison[name]["total"]["grounded"] > 0
+    # Exercise only the preflight protocol. No controller fitting or paired runs.
+    env = env or isolated_environment()
+    check = json.loads(subprocess.check_output(command + ["--check-wasm", module], env=env, timeout=60))
+    sample = Path(__file__).resolve().parents[1] / "docs/guides/recall-policy.wasm"
+    assert check["module_sha256"] == hashlib.sha256(sample.read_bytes()).hexdigest()
+    assert check["decisions"] == sum(1 << mask for mask in range(16) if mask & 4)
+    relay = check["peer_relay"]
+    assert relay["delivered_hops"] == 3 and relay["terminal_receipt"] == "relay hop limit"
+    assert len(relay["senders"]) == 3 and len(set(relay["senders"])) == 2
+
+    plan = json.loads(subprocess.check_output(command + ["--continuity-plan"], env=env, timeout=60))
+    assert plan["requested_calls"] == 8 and plan["output_limit_per_call"] == 256
+    assert len(plan["probes"]) == 4
+    for probe in plan["probes"]:
+        assert len(probe["input_sha256"]) == 64 and probe["bytes"] > 0
+        assert set(probe["evidence"]) == {"corrected", "term", "concert"}
 
 
 def check_continuity(host, importer, root):
@@ -358,7 +582,7 @@ def check_continuity(host, importer, root):
     custody.mkdir(mode=0o700)
 
     def cli(*args):
-        return json.loads(subprocess.check_output([importer, *args], text=True, timeout=30))
+        return json.loads(subprocess.check_output([importer, *args], env=isolated_environment(), text=True, timeout=30))
 
     source = cli("inspect", fixture)
     key = "instance/mai_messages/1"
@@ -450,7 +674,7 @@ def reference_case(model):
 def check_ethos(binary, root):
     """Exercise the shipped FP32 executable with temporary synthetic tensors."""
     def call(*args, ok=True):
-        result = subprocess.run([binary, *args], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([binary, *args], env=isolated_environment(), capture_output=True, text=True, timeout=30)
         assert (result.returncode == 0) == ok, (args[0], result.stderr)
         return json.loads(result.stdout) if ok else None
 
@@ -565,9 +789,9 @@ def check_life_file(exe, importer, root, life, data):
     archive = root / "synthetic.lifebundle"
     archive.write_bytes(data)
     command = [importer, "life-restore", archive]
-    result = json.loads(subprocess.check_output(command, cwd=root, timeout=30))
+    result = json.loads(subprocess.check_output(command, cwd=root, env=isolated_environment(), timeout=30))
     assert result["life"] == life and result["disposition"] == "restored"
-    again = json.loads(subprocess.check_output(command, cwd=root, timeout=30))
+    again = json.loads(subprocess.check_output(command, cwd=root, env=isolated_environment(), timeout=30))
     assert again["disposition"] == "preserved" and again["revision"] == result["revision"]
     directory = Path(result["data_directory"])
     assert (directory / "life.db").is_file() and not (directory / "console.db").exists()
@@ -583,9 +807,9 @@ def check_life_file(exe, importer, root, life, data):
             state = restored.call("/api/state")
             assert state["profiles"]["items"] == []
             room = state["rooms"][0]["id"]
-            answer = restored.call(f"/api/rooms/{room}/messages",
-                {"id":"after-file-only-restore","text":"What does moonstep mean?"})
-            assert "a night walk" in answer["messages"][-1]["text"]
+            restored.unbound(room, "after-file-only-restore", "What does moonstep mean?")
+            assert any(v["label"] == "moonstep" and v["basis"] == "observation" and v["detail"] == DEFINITION
+                       for v in restored.call(f"/api/rooms/{room}/catalog")["items"])
         finally:
             stop(process)
 
@@ -620,7 +844,7 @@ def native(package):
         exe = folder / ("aionema.exe" if os.name == "nt" else "aionema")
         society = folder / ("aionema-society.exe" if os.name == "nt" else "aionema-society")
         importer = folder / ("aionema-import.exe" if os.name == "nt" else "aionema-import")
-        assert "aionema-import plan" in subprocess.check_output([importer, "--help"], text=True)
+        assert "aionema-import plan" in subprocess.check_output([importer, "--help"], env=isolated_environment(), text=True)
         check_society([str(society)], str(folder / "examples" / "recall-policy.wasm"))
         ethos = folder / ("aionema-ethos.exe" if os.name == "nt" else "aionema-ethos")
         check_ethos(ethos, tmp)
@@ -654,7 +878,11 @@ def native(package):
                         assert not (expected_data / "life.db").exists()
                         line = next(s for s in log.read_text(encoding="utf-8", errors="replace").splitlines() if s.startswith("First administrator token"))
                         token = line.rsplit(": ", 1)[1]
-                    life = console.verify(token, first)
+                    if first:
+                        with local_planner() as planner:
+                            life = console.verify(token, True, planner=planner)
+                    else:
+                        life = console.verify(token, False)
                     assert (expected_data / "life.db").is_file()
                     assert console.call("/api/state")["version"] == expected_data.name
                     if first:
@@ -667,7 +895,7 @@ def native(package):
                 finally:
                     stop(process)
         check_life_file(exe, importer, tmp, identity, data)
-        print(f"Verified launcher, authentication, chat, learning, independent branches, restart and file-only recovery for {package.name}")
+        print(f"Verified launcher, authentication, loopback planning, archive revocation, learning, independent branches, restart and file-only recovery for {package.name}")
 
 
 def check_document_context():
@@ -702,7 +930,8 @@ def container():
         ethos = subprocess.check_output(prefix + ["exec","-T","aionema","aionema-ethos","describe"],env=env)
         assert json.loads(ethos)["parameter_count"] == 5018404
         check_society(prefix + ["exec", "-T", "aionema", "aionema-society"], "/usr/share/doc/aionema/recall-policy.wasm", env)
-        first = Console(port).verify(token, True)
+        with local_planner(prefix) as planner:
+            first = Console(port).verify(token, True, planner=planner)
         subprocess.run(prefix + ["restart"], env=env, check=True)
         assert Console(port).verify(token, False) == first
         binary = subprocess.run(prefix + ["exec", "-T", "aionema", "aionema", "health"], env=env, check=True, capture_output=True)
@@ -713,6 +942,8 @@ def container():
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Package checks require Python assertions to be enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--archive", type=Path)

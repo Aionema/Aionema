@@ -121,13 +121,29 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
     }
     // A queued reply has never been handed to an adapter. Keep the cancellation
     // and its evidence without moving an unsent draft in the decision trace.
+    let reviewed: BTreeSet<_> = s
+        .trace()
+        .iter()
+        .filter(|row| {
+            row.stage == crate::Stage::Observed
+                && row.reviewed
+                && s.subject.outbox.contains_key(&row.event)
+        })
+        .map(|row| row.event.clone())
+        .collect();
     for row in &mut s.subject.trace {
         row.personality_version = None;
         row.commitments = None;
         if s.subject.outbox.contains_key(&row.event)
             && matches!(&row.stage,crate::Stage::Decision{choice,..} if choice.message().is_some())
         {
+            if reviewed.contains(&row.event) {
+                if let crate::Stage::Decision { model_call, .. } = &mut row.stage {
+                    row.cancelled_review = model_call.take();
+                }
+            }
             row.stage = crate::Stage::Cancelled;
+            row.target = Default::default();
             row.offered_topics = None;
             row.plugin_image = None;
             row.topic = None;
@@ -533,6 +549,7 @@ impl Ledger {
             {
                 return Ok(RestoreStatus::KeptLocal);
             }
+            diagnostics::clear(&tx)?;
             tables::clear(&tx)?;
             tx.execute("DELETE FROM archive_restore_point", [])?;
             RestoreStatus::Advanced

@@ -5,7 +5,7 @@ use aionema_life::{Audience, Scope};
 use participation::{GroupMode, Policy, Quiet};
 
 pub(super) const OPERATION: &str = "room_options";
-pub(crate) const HISTORY_LIMIT: usize = 12;
+use learning::MemoryPreferences;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,10 +46,12 @@ impl Options {
                 .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
             && self
                 .history_limit
-                .is_none_or(|n| usize::from(n) <= HISTORY_LIMIT)
+                .is_none_or(|n| n <= MemoryPreferences::MAX_HISTORY)
             && (self.quiet_mode == QuietMode::Custom) == self.quiet.is_some()
             && (scope.audience == Audience::Group
-                || (self.mode != Some(GroupMode::Addressed)
+                || (!self
+                    .mode
+                    .is_some_and(|mode| mode.only_when_addressed() || mode.requires_reply())
                     && self.group_daily_limit.is_none()
                     && !self.quiet.is_some_and(|q| q.groups_only)))
             && Policy {
@@ -106,10 +108,10 @@ pub struct Effective {
 }
 
 impl Effective {
-    fn defaults(policy: Policy, scope: &Scope) -> Self {
+    fn defaults(policy: Policy, scope: &Scope, preferences: MemoryPreferences) -> Self {
         let group = scope.audience == Audience::Group;
         Self {
-            history_limit: HISTORY_LIMIT,
+            history_limit: usize::from(preferences.history_limit),
             mode: if group {
                 policy.group_mode
             } else {
@@ -167,7 +169,10 @@ impl Subject {
     pub(crate) fn history_limit(&self, scope: &Scope) -> usize {
         self.room_entry(scope)
             .and_then(|row| row.options.history_limit)
-            .map_or(HISTORY_LIMIT, usize::from)
+            .map_or_else(
+                || usize::from(self.library.settings().preferences.history_limit),
+                usize::from,
+            )
     }
     pub(crate) fn room_prompt(&self, question: &Event) -> String {
         if !personality::model_turn(question) {
@@ -190,7 +195,11 @@ impl Snapshot {
             .map_or(("", false), |row| (&row.options.alias, row.options.pinned))
     }
     pub fn room_policy(&self, scope: &Scope) -> Effective {
-        let defaults = Effective::defaults(self.participation.policy(), scope);
+        let defaults = Effective::defaults(
+            self.participation.policy(),
+            scope,
+            self.subject.library.settings().preferences,
+        );
         self.subject
             .room_entry(scope)
             .map_or(defaults, |row| defaults.with(&row.options))
@@ -228,7 +237,11 @@ impl Snapshot {
         }
         let entry = self.subject.room_entry(scope);
         let options = entry.map(|row| row.options.clone()).unwrap_or_default();
-        let defaults = Effective::defaults(self.participation.policy(), scope);
+        let defaults = Effective::defaults(
+            self.participation.policy(),
+            scope,
+            self.subject.library.settings().preferences,
+        );
         Ok(View {
             life: self.birth().life_id,
             room: crate::social::room_key(scope),

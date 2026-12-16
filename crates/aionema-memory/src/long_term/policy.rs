@@ -16,7 +16,6 @@ mod topics;
 pub use fusion::weights;
 pub use lifecycle::{Availability, Lifecycle, Reason, Stage};
 pub use selection::{SetWindow, set_window};
-pub(super) use topics::declined;
 pub use topics::{Gate, Topic, trigger};
 
 /// Position in a channel is ordinal. Strength is an optional, independent
@@ -63,6 +62,9 @@ pub struct Signal {
     /// Actual mention time, not lookup time or context injection time.
     pub last_mentioned: Option<i64>,
     pub lifecycle: Option<Lifecycle>,
+    /// Live, independently grounded incoming sources for a catalog excerpt.
+    /// These can meet a formation threshold but cannot raise confidence.
+    pub formation_sources: Vec<RecordRef>,
 }
 
 impl Signal {
@@ -95,6 +97,8 @@ pub struct Policy {
     pub channel_weights: Option<[u16; 7]>,
     /// Defaults to ten minutes. Explicit requests bypass presentation cooldown.
     pub cooldown_ms: Option<i64>,
+    /// Applied at read time. Persisted lifecycle records remain evidence-only.
+    pub preferences: crate::learning::MemoryPreferences,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -103,6 +107,7 @@ pub enum Exclusion {
     Unrelated,
     Withheld,
     Cooling,
+    Forming,
     Archived,
     Conflict,
     Duplicate,

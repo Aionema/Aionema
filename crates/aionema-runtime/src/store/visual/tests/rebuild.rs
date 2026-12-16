@@ -18,6 +18,7 @@ fn receive(db: &mut Ledger, id: &str, red: u8) {
     let mut msg = input(&room("alpha"), id, id, false, None);
     msg.attachment = Some(buffer.into_inner());
     db.receive_chat(msg, &NOW).unwrap();
+    accept(db, id);
 }
 
 fn history(db: &mut Ledger, spec: &GrantSpec) -> Job {
@@ -54,10 +55,12 @@ fn historical_window_is_frozen_and_only_drives_local_recall() {
         &NOW,
     )
     .unwrap();
+    hold(&mut db, "secret");
     db.receive_chat(input(&sc, "plugin", "/help", true, None), &NOW)
         .unwrap();
     db.receive_chat(input(&room("other"), "foreign", "other", true, None), &NOW)
         .unwrap();
+    accept(&mut db, "foreign");
     let mut gif = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(2, 2)
         .write_to(&mut gif, image::ImageFormat::Gif)
@@ -65,6 +68,7 @@ fn historical_window_is_frozen_and_only_drives_local_recall() {
     let mut msg = input(&sc, "gif", "unsupported", false, None);
     msg.attachment = Some(gif.into_inner());
     db.receive_chat(msg, &NOW).unwrap();
+    accept(&mut db, "gif");
     db.reset_visual(Some(KEY), &NOW).unwrap();
     db.reset_image_index(KEY, Some(IMAGE_KEY), &NOW).unwrap();
     let preview = db.rebuild_preview(&spec, &sc, 1, &NOW).unwrap();
@@ -203,6 +207,7 @@ fn governance_erases_staged_historical_items_and_rejects_late_results() {
     }
     db.receive_chat(input(&sc, "reply", "quote", true, Some("quoted")), &NOW)
         .unwrap();
+    accept(&mut db, "reply");
     db.reset_visual(Some(KEY), &NOW).unwrap();
     assert_eq!(history(&mut db, &spec).total, 5);
     let work = step(&mut db, &spec);
@@ -230,6 +235,7 @@ fn governance_erases_staged_historical_items_and_rejects_late_results() {
         &NOW,
     )
     .unwrap();
+    correct(&mut db, "correct");
     let life = db.snapshot().unwrap().birth().life_id;
     db.erase_evidence(life, &sc, "erased", &NOW).unwrap();
     assert_eq!((job(&db).done, job(&db).skipped), (0, 4));
@@ -326,6 +332,7 @@ fn same_file_reuses_only_compatible_results_and_an_image_rotation_preserves_text
     for (id, caption) in [("one", "blue"), ("two", "green"), ("three", "blue")] {
         db.receive_chat(input(&sc, id, caption, true, None), &NOW)
             .unwrap();
+        accept(&mut db, id);
     }
     db.reset_visual(Some(KEY), &NOW).unwrap();
     db.reset_image_index(KEY, Some(IMAGE_KEY), &NOW).unwrap();

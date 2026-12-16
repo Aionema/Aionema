@@ -53,6 +53,7 @@ fn observe(db: &mut Ledger, id: &str, text: &str, direct: bool) {
             platform_time: None,
             text: text.into(),
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Alice".into(),
                 addressed: true,
@@ -209,7 +210,14 @@ fn cold_repair_keeps_the_grant_and_meter_without_replaying_text() {
         &NOW,
     )
     .unwrap();
+    crate::store::fixture::bind(&mut db, &scope, &NOW);
     observe(&mut db, "v", "Copper telescope", false);
+    crate::store::fixture::decide(
+        &mut db,
+        "v",
+        &NOW,
+        crate::store::fixture::plan(crate::Choice::Silence),
+    );
     let job = db
         .claim_dense(&scope, &b, dense::Work::Recent, &NOW)
         .unwrap()

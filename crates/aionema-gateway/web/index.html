@@ -32,6 +32,7 @@
     <link rel="stylesheet" href="/memory-ranker.css" />
     <link rel="stylesheet" href="/memory-workspace.css" />
     <link rel="stylesheet" href="/threads.css" />
+    <link rel="stylesheet" href="/logging.css" />
     <link rel="stylesheet" href="/appearance.css" />
     <script defer src="/locale.js"></script>
     <script defer src="/errors.js"></script>
@@ -53,11 +54,14 @@
     <script defer src="/chat-options.js"></script>
     <script defer src="/plugins.js"></script>
     <script defer src="/archive-review.js"></script>
+    <script defer src="/persona.js"></script>
     <script defer src="/life-archive.js"></script>
+    <script defer src="/logging.js"></script>
     <script defer src="/life-branches.js"></script>
     <script defer src="/learning-settings.js"></script>
     <script defer src="/memory-workspace.js"></script>
     <script defer src="/memory-inspection.js"></script>
+    <script defer src="/research-prompts.js"></script>
     <script defer src="/participation.js"></script>
     <script defer src="/sources.js"></script>
   </head>
@@ -97,7 +101,7 @@
             <div id="setup-view" class="login-form" hidden>
               <form id="setup-form" class="login-form" aria-labelledby="setup-title" autocomplete="off" novalidate hidden>
                 <h1 id="setup-title">给新主体起个名字</h1>
-                <p>这个名字会显示在聊天中。以后接入的群聊和私聊也会共用这个主体。</p>
+                <p id="setup-intro">只填名字就能开始。以后可在「生命档案」里完善人设。</p>
                 <div class="birth-method" role="group" aria-label="创建方式">
                   <button type="button" id="setup-blank" aria-pressed="true">空白创建</button>
                   <button type="button" id="setup-maibot" aria-pressed="false">从 MaiBot 导入</button>
@@ -126,6 +130,7 @@
                   <span id="setup-hint">1 至 64 个字符</span>
                   <span id="setup-count" aria-hidden="true"></span>
                 </div>
+                <fieldset id="setup-persona" class="persona-fields"></fieldset>
                 <button type="submit" id="setup-create" class="primary">
                   <span id="setup-label">创建主体</span> <span aria-hidden="true">→</span>
                 </button>
@@ -181,6 +186,7 @@
           </div>
           <div class="account">
             <button type="button" id="workspace-appearance" data-view="preferences" data-icon="settings" title="WebUI 配置">WebUI 配置</button>
+            <button type="button" id="logs-open" data-view="logs" data-icon="logs">日志</button>
             <span id="operator"></span>
             <button id="logout" type="button" data-icon="exit" title="退出" aria-label="退出"></button>
           </div>
@@ -213,6 +219,7 @@
             <span id="ethos-fault" hidden>神经探针的本地模型未通过校验。</span>
           </div>
           <div>
+            <button type="button" id="research-prompts-open" aria-haspopup="dialog" hidden>系统 Prompt</button>
             <button type="button" id="intervention-open" aria-haspopup="dialog" hidden>
               人格干预
             </button>
@@ -657,12 +664,87 @@
             <button type="button" id="chat-tuning" aria-haspopup="dialog">任务参数</button>
           </div>
           <p id="model-cost">
-            绑定、切换、解绑和回退会同时影响该主体所有现有和未来会话。外部大语言模型负责规划和回答，也可选择沉默。每条符合条件的普通消息都可能产生费用，包括未点名的群消息。
+            绑定、切换、解绑和回退适用于该主体所有现有和未来会话。外部模型按参与设置规划和回答。未被提及的群消息也可能产生费用。
           </p>
           <p class="small" id="model-sample-scope"></p>
           <div id="profile-list" class="profile-list"></div>
           <div id="binding-history"></div>
           </section>
+        </section>
+        <section id="logs" class="screen" aria-labelledby="logs-title" hidden>
+          <div class="section-head">
+            <div>
+              <h1 id="logs-title" tabindex="-1">日志</h1>
+              <p class="small" id="logs-scope"></p>
+            </div>
+            <button id="logs-refresh" type="button">刷新</button>
+          </div>
+          <p id="logs-status" role="status" tabindex="-1" hidden></p>
+          <div id="logs-workspace" hidden>
+            <section id="logs-settings" class="logs-sheet" aria-labelledby="logs-settings-title">
+              <header class="logs-row">
+                <h2 id="logs-settings-title">记录与保留</h2>
+                <span id="logs-current" class="logs-current"></span>
+              </header>
+              <label class="logs-row small" for="logs-usage">
+                <span>已用空间</span><span id="logs-bytes"></span>
+              </label>
+              <progress id="logs-usage" value="0" max="1"></progress>
+              <form id="logs-form" autocomplete="off" novalidate>
+                <fieldset id="logs-fields" disabled>
+                  <legend class="sr">日志设置</legend>
+                  <label for="logs-level">记录等级</label>
+                  <select id="logs-level" aria-describedby="logs-help">
+                    <option value="off">关闭记录</option>
+                    <option value="error">仅错误</option>
+                    <option value="info" selected>信息</option>
+                    <option value="developer">开发者</option>
+                  </select>
+                  <p id="logs-help" class="small"></p>
+                  <div class="logs-limits">
+                    <label for="logs-max-mib">容量上限（MiB）
+                      <input type="number" id="logs-max-mib" min="1" max="1024" step="1" value="64" inputmode="numeric" required aria-describedby="logs-size-range logs-validation" />
+                      <small id="logs-size-range">1–1024 MiB</small>
+                    </label>
+                    <label for="logs-days">保留天数
+                      <input type="number" id="logs-days" min="1" max="365" step="1" value="7" inputmode="numeric" required aria-describedby="logs-days-range logs-validation" />
+                      <small id="logs-days-range">1–365 天</small>
+                    </label>
+                  </div>
+                </fieldset>
+                <p class="small">达到任一上限时，自动清理较早的日志。</p>
+                <p id="logs-validation" class="feedback" role="status" hidden></p>
+                <div id="logs-actions" class="logs-row" hidden>
+                  <button type="button" class="quiet" id="logs-undo">撤销修改</button>
+                  <button type="submit" class="primary" id="logs-save" disabled>保存设置</button>
+                </div>
+              </form>
+              <p class="small" id="logs-readonly" hidden>仅部署者可以修改设置和查看正文。</p>
+            </section>
+            <section class="logs-sheet logs-timeline" aria-labelledby="logs-list-title">
+              <header class="logs-row">
+                <h2 id="logs-list-title">最近调用</h2>
+                <span class="small" id="logs-count" role="status"></span>
+              </header>
+              <div class="logs-filters">
+                <label for="logs-filter-level">记录类型
+                  <select id="logs-filter-level" autocomplete="off">
+                    <option value="all">全部记录</option>
+                    <option value="error">错误</option>
+                    <option value="info">成功</option>
+                    <option value="developer">有正文</option>
+                  </select>
+                </label>
+                <label for="logs-filter-role">调用角色
+                  <select id="logs-filter-role" autocomplete="off">
+                    <option value="all">全部角色</option>
+                  </select>
+                </label>
+              </div>
+              <p id="logs-privacy" class="small" hidden>正文可能包含聊天原文、系统指令和工具参数。访问凭据已脱敏。</p>
+              <div id="logs-entries"></div>
+            </section>
+          </div>
         </section>
         <section id="preferences" class="screen" aria-labelledby="preferences-title" hidden>
           <div class="section-head">
@@ -676,66 +758,73 @@
           <div class="section-head">
             <div>
               <h1 id="life-archive-title" tabindex="-1">生命档案</h1>
-              <p class="small" id="life-archive-version"></p>
             </div>
           </div>
-          <div class="life-archive-actions">
-            <section class="life-archive-section" aria-labelledby="life-export-title">
-              <h2 id="life-export-title">下载当前主体</h2>
-              <p id="life-archive-identity" class="archive-id"></p>
-              <p>
-                默认下载 v1 档案，包含当前主体的会话和记忆。独立分支与临时研究会话留在本机。档案不含凭据、发送权限或模型权重，请妥善保管。
-              </p>
-              <div id="life-archive-option">
-                <label>
-                  <input
-                    type="checkbox"
-                    id="life-archive-personality"
-                    autocomplete="off"
-                    aria-describedby="life-archive-option-note"
-                  />
-                  附带 Ethos5M 延续信息
-                </label>
-                <p id="life-archive-option-note" class="small">
-                  存在可延续的记录时生成 v2 档案。按时间顺序附加整个主体获准观察的引用和模型指纹。恢复后为该主体授权一次，使用相同版本的 Ethos5M 和 E5 在本机重放。
-                </p>
-              </div>
-              <button type="button" id="life-archive-export" class="primary">下载 .lifebundle</button>
-            </section>
-            <section
-              id="life-archive-import"
-              class="life-archive-section"
-              aria-labelledby="life-restore-title"
-            >
-              <h2 id="life-restore-title">从文件恢复</h2>
-              <p>
-                只需导入文件，无需连接原设备。其他主体会恢复到独立目录。只有未经本机修改的恢复副本，才会随同源的新快照更新。
-              </p>
-              <form id="life-archive-form" class="fields">
-                <label for="life-archive-file">选择原生 .lifebundle 文件</label>
-                <input
-                  type="file"
-                  id="life-archive-file"
-                  accept=".lifebundle"
-                  aria-describedby="life-archive-limit"
-                  required
-                />
-                <small id="life-archive-limit" class="meta"
-                  >网页上限为 32 MiB，解压后为 64
-                  MiB。更大的档案可用本机命令行恢复。</small
-                >
-                <button
-                  type="submit"
-                  id="life-archive-restore"
-                  disabled
-                >
-                  恢复到本机
-                </button>
-              </form>
-            </section>
+          <div id="life-archive-nav" class="life-archive-nav" role="group" aria-label="档案内容">
+            <button type="button" id="life-persona-tab" aria-controls="life-persona" aria-pressed="true">人物设定</button>
+            <button type="button" id="life-backup-tab" aria-controls="life-backup" aria-pressed="false">备份与恢复</button>
           </div>
-          <p class="feedback" id="life-archive-status" role="status" tabindex="-1"></p>
-          <section id="life-archive-result" class="life-archive-section"></section>
+          <section id="life-persona" aria-labelledby="life-persona-tab"></section>
+          <section id="life-backup" aria-labelledby="life-backup-tab" hidden>
+            <p class="small" id="life-archive-version"></p>
+            <div class="life-archive-actions">
+              <section class="life-archive-section" aria-labelledby="life-export-title">
+                <h2 id="life-export-title">下载当前主体</h2>
+                <p id="life-archive-identity" class="archive-id"></p>
+                <p>
+                  默认下载 v1 档案，包含当前主体的会话和记忆。独立分支与临时研究会话留在本机。档案不含凭据、发送权限或模型权重，请妥善保管。
+                </p>
+                <div id="life-archive-option">
+                  <label>
+                    <input
+                      type="checkbox"
+                      id="life-archive-personality"
+                      autocomplete="off"
+                      aria-describedby="life-archive-option-note"
+                    />
+                    附带 Ethos5M 延续信息
+                  </label>
+                  <p id="life-archive-option-note" class="small">
+                    存在可延续的记录时生成 v2 档案。按时间顺序附加整个主体获准观察的引用和模型指纹。恢复后为该主体授权一次，使用相同版本的 Ethos5M 和 E5 在本机重放。
+                  </p>
+                </div>
+                <button type="button" id="life-archive-export" class="primary">下载 .lifebundle</button>
+              </section>
+              <section
+                id="life-archive-import"
+                class="life-archive-section"
+                aria-labelledby="life-restore-title"
+              >
+                <h2 id="life-restore-title">从文件恢复</h2>
+                <p>
+                  只需导入文件，无需连接原设备。其他主体会恢复到独立目录。只有未经本机修改的恢复副本，才会随同源的新快照更新。
+                </p>
+                <form id="life-archive-form" class="fields">
+                  <label for="life-archive-file">选择原生 .lifebundle 文件</label>
+                  <input
+                    type="file"
+                    id="life-archive-file"
+                    accept=".lifebundle"
+                    aria-describedby="life-archive-limit"
+                    required
+                  />
+                  <small id="life-archive-limit" class="meta"
+                    >网页上限为 32 MiB，解压后为 64
+                    MiB。更大的档案可用本机命令行恢复。</small
+                  >
+                  <button
+                    type="submit"
+                    id="life-archive-restore"
+                    disabled
+                  >
+                    恢复到本机
+                  </button>
+                </form>
+              </section>
+            </div>
+            <p class="feedback" id="life-archive-status" role="status" tabindex="-1"></p>
+            <section id="life-archive-result" class="life-archive-section"></section>
+          </section>
         </section>
 
       </main>
@@ -1003,24 +1092,66 @@
       </button>
       <form id="learning-settings-form" hidden>
         <div class="learning-policy-heading">
-          <h3>学习与推荐</h3>
+          <div class="learning-tabs" role="tablist" aria-labelledby="learning-settings-title">
+            <button type="button" id="learning-tab-catalog" role="tab"
+              aria-controls="learning-panel-catalog" aria-selected="true">学习与推荐</button>
+            <button type="button" id="learning-tab-memory" role="tab" tabindex="-1"
+              aria-controls="learning-panel-memory" aria-selected="false">上下文与记忆</button>
+            <button type="button" id="learning-tab-planning" role="tab" tabindex="-1"
+              aria-controls="learning-panel-planning" aria-selected="false">群聊节奏</button>
+          </div>
           <p id="learning-settings-version" class="meta"></p>
         </div>
-        <p class="meta">
-          所有现有和未来的群聊、私聊共用这些开关。自动学习从获准的新消息提取目录条目，回复时推荐决定已有条目是否进入候选资料。
-        </p>
-        <div id="learning-settings-rows" class="learning-policy"></div>
-        <p class="meta learning-boundaries">
-          关闭后，已有资料仍保留在各自的学习目录。关闭黑话推荐后，主体仍能理解当前获准的聊天原文。
-          跨会话知识共通、研究分支和旧档核实沿用各自的权限。
-        </p>
+        <section role="tabpanel" id="learning-panel-catalog" aria-labelledby="learning-tab-catalog">
+          <p class="meta">
+            规划模型可以从获准的新消息中提议学习。回复推荐决定哪些已有条目可供参考。
+          </p>
+          <div id="learning-settings-rows" class="learning-policy"></div>
+          <p class="meta learning-boundaries">
+            关闭开关后，已有资料仍保留在原会话。关闭黑话推荐后，主体仍能理解获准的聊天原文。
+          </p>
+        </section>
+        <section role="tabpanel" id="learning-panel-memory" aria-labelledby="learning-tab-memory" hidden>
+          <p class="meta">
+            这里设置所有会话的默认值。单独设置过上下文长度的会话优先使用自己的数值。
+          </p>
+          <div id="learning-memory-fields"></div>
+          <div class="learning-preview" id="learning-memory-preview" aria-live="polite"></div>
+        </section>
+        <section role="tabpanel" id="learning-panel-planning" aria-labelledby="learning-tab-planning" hidden>
+          <p class="small">以下设置只影响普通群消息。私聊直接完整规划。平台 @ 和直接引用主体的消息优先处理。选择提及必回时，Planner 仍会判断名字或别名是否在叫主体。</p>
+          <div class="learning-fill" role="group" aria-labelledby="learning-fill-label">
+            <span id="learning-fill-label">快速填入</span>
+            <button type="button" id="learning-balanced">均衡</button>
+            <button type="button" id="learning-immediate">逐条即时</button>
+          </div>
+          <div id="learning-planning-fields">
+            <div class="learning-memory-field learning-range">
+              <div>
+                <h3 id="learning-size-label">每批目标条数</h3>
+                <p id="learning-size-note" class="meta">在 1 至 16 条之间设定范围。上下限相同即可固定目标。</p>
+              </div>
+              <div id="learning-size-fields" class="learning-pair" role="group" aria-labelledby="learning-size-label"></div>
+            </div>
+            <div class="learning-memory-field learning-range">
+              <div>
+                <h3 id="learning-chance-label">送审概率</h3>
+                <p id="learning-chance-note" class="meta">范围为 0% 至 100%。优先采用上一轮 Planner 在范围内的建议值，否则随机取值。上下限相同时使用固定概率。</p>
+              </div>
+              <div id="learning-chance-fields" class="learning-pair" role="group" aria-labelledby="learning-chance-label"></div>
+            </div>
+          </div>
+          <p class="small">每批只抽样一次，一条也算一批。抽样与本批消息的内容无关。未送审的消息只保留获准原文。</p>
+          <div class="learning-preview" id="learning-planning-preview" aria-live="polite"></div>
+        </section>
+        <p id="learning-memory-error" class="feedback" role="alert" hidden></p>
         <section
           id="learning-settings-impact"
           class="learning-impact"
           aria-labelledby="learning-settings-impact-title"
           hidden
         >
-          <h3 id="learning-settings-impact-title">将应用到该主体的全部会话</h3>
+          <h3 id="learning-settings-impact-title">待保存的全局更改</h3>
           <ul id="learning-settings-diff"></ul>
         </section>
         <div class="learning-actions">
@@ -1091,12 +1222,15 @@
               <fieldset class="participation-fieldset">
                 <legend>群聊节奏</legend>
                 <label>自动回复方式
-                  <select name="groupMode">
-                    <option value="open">可主动接话</option>
-                    <option value="addressed">仅被点名时回复</option>
-                    <option value="silent">暂停普通群聊自动回复</option>
+                  <select name="groupMode" aria-describedby="participation-mentions-note">
+                    <option value="open">自主参与</option>
+                    <option value="addressed">只在被提及时自主决定</option>
+                    <option value="required">提及必回，平时自主参与</option>
+                    <option value="required_only">只回提及，提及必回</option>
+                    <option value="silent">只观察</option>
                   </select>
                 </label>
+                <p id="participation-mentions-note" class="meta">平台 @ 和直接引用主体的消息可识别为提及。名字和别名由 Planner 结合语境确认。选择必回时，发送权限和暂停设置仍然有效，模型调用失败时不会代答。</p>
                 <label>主动接话间隔（秒）
                   <input name="groupInterval" type="number" min="0" max="3600" step="1" required />
                 </label>
@@ -1118,7 +1252,7 @@
               <label>等待后续消息（毫秒）
                 <input name="burstWait" type="number" min="0" max="3000" step="1" required />
               </label>
-              <p class="meta">同一人在同一话题接着说时，恒宇会收起上一条回复草稿。每条消息仍单独规划。填 0 关闭等待，最长 3000 毫秒。</p>
+              <p class="meta">同一人在同一话题接着说时，恒宇会收起上一条回复草稿。填 0 关闭等待，最长 3000 毫秒。</p>
             </fieldset>
             <fieldset class="participation-fieldset">
               <legend>免打扰时段</legend>
@@ -1143,7 +1277,7 @@
                     <input name="quietGroups" type="checkbox" />仅群聊
                   </label>
                   <label class="participation-check">
-                    <input name="quietMentions" type="checkbox" />群内被点名时可回复
+                    <input name="quietMentions" type="checkbox" />群内被提及时可回复
                   </label>
                 </div>
               </div>
@@ -1158,7 +1292,7 @@
       <section id="participation-records" aria-labelledby="participation-today-title" hidden>
         <h3 id="participation-today-title">本会话今日用量 · UTC</h3>
         <dl id="participation-today" class="participation-today"></dl>
-        <p class="meta">规划次数包含未成功发出的请求。仅汇总服务已报告的 Token 用量。</p>
+        <p class="meta">规划次数包含未成功发出的请求。仅汇总服务已报告的 Token 用量，同一次合批短读只计一次。</p>
         <h3>最近 50 条决策与回执</h3>
         <ol id="participation-record-list" class="participation-record-list"></ol>
         <p class="meta" id="participation-record-empty" hidden>本会话还没有发言记录。</p>
@@ -1317,11 +1451,11 @@
             各会话共用同一个人格。私聊经历可能影响群聊中的情绪。外部模型接收人格状态摘要和当前用途获准的上下文，原文权限不随人格共享。
           </p>
           <p>
-            模型负责规划和回答，也可沉默。模型缺失或调用失败时，不用本机规则代答。
+            外部模型按参与设置决定如何回应。未绑定时仅保留获准原文，模型调用失败时本轮不发言。
           </p>
           <p>
             <strong>每条符合条件的普通消息都可能产生模型费用</strong
-            >，包括未点名的群消息。
+            >，包括未被提及的群消息。
           </p>
           <label>
             <input id="personality-consent" type="checkbox" required />
@@ -1418,6 +1552,63 @@
       </form>
       <p id="reflect-notice" class="feedback" role="status"></p>
       <div id="reflect-list"></div>
+    </dialog>
+    <dialog id="research-prompts-dialog" aria-labelledby="research-prompts-title" aria-describedby="research-prompts-scope">
+      <header class="rp-heading">
+        <div>
+          <h2 id="research-prompts-title" tabindex="-1">系统 Prompt</h2>
+          <p id="research-prompts-scope" class="small"></p>
+        </div>
+        <button id="research-prompts-close" type="button" class="quiet" aria-label="关闭系统 Prompt">×</button>
+      </header>
+      <form id="research-prompts-form" autocomplete="off" novalidate>
+        <div class="rp-body" id="research-prompts-body" hidden>
+          <div class="rp-tabs" role="group" aria-label="选择模型角色">
+            <button type="button" id="research-prompts-tab-planner" aria-controls="research-prompts-planner" aria-pressed="true">规划 · Planner</button>
+            <button type="button" id="research-prompts-tab-replyer" aria-controls="research-prompts-replyer" aria-pressed="false">回复 · Replyer</button>
+          </div>
+          <p id="research-prompts-role" class="small"></p>
+          <div class="rp-columns">
+            <div class="rp-column">
+              <div class="rp-bar">
+                <label id="research-prompts-label" for="research-prompts-planner">角色正文</label>
+                <button type="button" class="quiet" id="research-prompts-reset">恢复本角色默认</button>
+              </div>
+              <textarea id="research-prompts-planner" dir="auto" translate="no" autocomplete="off"
+                spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Planner 指令"
+                aria-describedby="research-prompts-role research-prompts-count research-prompts-error"></textarea>
+              <textarea id="research-prompts-replyer" dir="auto" translate="no" autocomplete="off"
+                spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Replyer 指令"
+                aria-describedby="research-prompts-role research-prompts-count research-prompts-error" hidden></textarea>
+              <div class="rp-meta small">
+                <span id="research-prompts-edits"></span>
+                <span id="research-prompts-count"></span>
+              </div>
+              <p class="feedback" id="research-prompts-error" role="status"></p>
+            </div>
+            <div class="rp-column">
+              <div class="rp-bar rp-tabs" role="group" aria-label="预览内容">
+                <button id="research-prompts-live" type="button" aria-controls="research-prompts-preview" aria-pressed="true">基础指令预览</button>
+                <button id="research-prompts-default" type="button" aria-controls="research-prompts-preview" aria-pressed="false">默认正文</button>
+              </div>
+              <pre id="research-prompts-preview" tabindex="0" dir="auto" translate="no" aria-labelledby="research-prompts-live"></pre>
+              <p id="research-prompts-note" class="small"></p>
+            </div>
+          </div>
+        </div>
+        <footer class="rp-footer">
+          <div>
+            <p id="research-prompts-message" role="status"></p>
+            <p class="small" id="research-prompts-record"></p>
+          </div>
+          <div class="rp-actions">
+            <button type="button" id="research-prompts-reload" hidden>重新读取</button>
+            <button type="button" id="research-prompts-stay" hidden>继续编辑</button>
+            <button type="button" id="research-prompts-discard" hidden>放弃并关闭</button>
+            <button type="submit" class="primary" id="research-prompts-save" disabled>保存更改</button>
+          </div>
+        </footer>
+      </form>
     </dialog>
     <dialog id="research-dialog">
       <form method="dialog" class="dialog-close">

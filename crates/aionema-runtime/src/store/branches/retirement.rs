@@ -66,6 +66,7 @@ pub(in crate::store) fn reconcile(
                     "observe"
                         | "chat_observe"
                         | "chat_recall"
+                        | "knowledge_revocation"
                         | "catalog_repair"
                         | "erase_evidence"
                 ) {

@@ -34,6 +34,7 @@ const store = {
   request: 0,
   research: null,
   maintenance: null,
+  systemPromptsCustom: false,
   continuity: null,
   owner: false,
   dailyReady: false,
@@ -111,7 +112,7 @@ function resumeAfterSwitch() {
   if (!saved || Date.now() - saved.at > 60000 ||
       saved.life !== $("life-id").textContent || saved.operator !== $("operator").textContent)
     return;
-  if (["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive","chat-options"].includes(saved.view))
+  if (["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive","logs","chat-options"].includes(saved.view))
     store.view = saved.view;
   if (store.view === "source-access") store.restoredSource = saved.source;
   if (!store.continuity) restoreSubmitted(saved);
@@ -182,13 +183,13 @@ function sourceModeLabel(mode) {
 function sourceModeNote(mode, platform) {
   if (mode === "receive_only") return platform === "console"
     ? uiText("此模式下管理台输入框不可用。本机聊天没有平台消息入口。", "This mode disables the composer. Local chats have no incoming platform messages.")
-    : uiText("接收新消息并按主体设置在本机学习。消息不会触发外部规划、插件或发言。", "Incoming messages can be learned locally under this Life’s settings. They trigger no external planning, plugins or replies.");
+    : uiText("只保留获准的原文和附件，暂停规划、学习、插件和发言。", "Keep only authorized messages and attachments. Planning, learning, plugins and replies are paused.");
   if (mode === "disabled") return uiText(
     "管理员仍可查阅历史。撤回和已交接消息的回执照常处理。",
     "Admins can still read chat history. Withdrawals and receipts for messages already handed off are still processed.",
   );
   return uiText(
-    "按主体设置处理新消息。外部模型规划可能产生费用，包括未点名的群消息。",
+    "按主体设置处理新消息。外部模型规划可能产生费用，包括未被提及的群消息。",
     "New messages follow this Life’s settings. External planning can incur charges, even without a mention.",
   );
 }
@@ -223,6 +224,7 @@ function setupNotice(text, error = false) {
 }
 function setupBusy(busy) {
   $("setup-name").readOnly = busy;
+  $("setup-persona").disabled = busy || !!setupSession?.importing;
   for (const id of ["setup-create", "setup-refresh", "setup-logout", "login-appearance", "setup-blank", "setup-maibot", "birth-file"])
     $(id).disabled = busy;
   $("setup-form").setAttribute("aria-busy", String(busy));
@@ -252,6 +254,11 @@ function renderBirthMethod() {
   $("setup-blank").setAttribute("aria-pressed", String(!importing));
   $("setup-maibot").setAttribute("aria-pressed", String(importing));
   $("birth-import").hidden = !importing;
+  $("setup-persona").hidden = importing;
+  $("setup-persona").disabled = importing || $("setup-name").readOnly;
+  $("setup-intro").textContent = importing
+    ? uiText("沿用备份中的人设。创建后可在「生命档案」里调整。", "Keep the persona from your backup. You can edit it later in Life archive.")
+    : uiText("只填名字就能开始。以后可在「生命档案」里完善人设。", "A name is enough to get started. You can add details later in Life archive.");
   $("setup-title").textContent = importing
     ? uiText("从 MaiBot 创建主体", "Start from a MaiBot backup")
     : uiText("给新主体起个名字", "Name your Life");
@@ -375,6 +382,7 @@ $("birth-file").onchange = async () => {
   }
 };
 function clearSetup() {
+  window.lifePersona.resetSetup();
   clearBirthReview(setupSession);
   setupSession = null;
   $("birth-import").hidden = true;
@@ -417,6 +425,7 @@ document.addEventListener("aionema-entry-locale", () => {
   }
 });
 window.addEventListener("pagehide", () => {
+  window.lifePersona.resetSetup();
   resetSetupName();
   clearBirthReview(setupSession);
   if (setupSession) renderBirthMethod();
@@ -431,7 +440,7 @@ function loginView() {
   window.platformConnections?.close();
   window.modelTasks.reset();
   window.visualMemory.reset();
-  store.owner = store.dailyReady = false;
+  store.owner = store.dailyReady = store.systemPromptsCustom = false;
   $("plugins-nav").hidden = $("plugins").hidden = true;
   if (["plugins", "source-access"].includes(store.view)) store.view = "chat";
   document.dispatchEvent(new Event("aionema-session-ended"));
@@ -526,6 +535,8 @@ async function request(path, method = "GET", body, signal) {
   ) {
     opts.headers["X-Aionema-Branch"] = editorSession().branch;
   }
+  if (path.endsWith("/research/prompts") || path === "/api/logs" || path.startsWith("/api/logs/"))
+    opts.cache = "no-store";
   if (body instanceof Blob) {
     opts.headers["Content-Type"] = path.endsWith("/plugins/import")
       ? "application/json"
@@ -572,11 +583,13 @@ async function initialize() {
   const previousRoom = store.room;
   const previousLife = $("life-id").textContent;
   const previousOperator = $("operator").textContent;
+  if (store.view === "logs") window.loggingPage.close();
   const wasShadow = !!store.continuity;
   store.ethosProbe = data.ethos_probe;
   store.ethosTextProbe = data.ethos_text_probe;
-  store.localSimulation = data.local_simulation === true;
   store.owner = data.operator.owner === true;
+  store.systemPromptsCustom = data.system_prompts_custom === true;
+  window.lifePersona.syncPrompts();
   store.continuity = data.continuity || null;
   store.platforms = data.platforms || {};
   const previousRooms = store.rooms;
@@ -613,8 +626,10 @@ async function initialize() {
     data.rooms.find((r) => r.id === preferred)?.id || data.rooms[0]?.id;
   const versions = new Map(previousRooms.map((r) => [r.id, r.version]));
   const changed = data.rooms.filter((r) => versions.has(r.id) && versions.get(r.id) !== r.version);
-  if (previousLife !== String(data.life) || previousOperator !== data.operator.name || wasShadow !== !!store.continuity)
+  if (previousLife !== String(data.life) || previousOperator !== data.operator.name || wasShadow !== !!store.continuity) {
+    window.lifeArchivePage.reset();
     roomDrafts.clear();
+  }
   for (const r of changed) {
     submittedChats.delete(sendScope(r.id));
     roomDrafts.delete(r.id);
@@ -707,7 +722,7 @@ $("life-control").onclick = async () => {
     status(e.message);
   }
 };
-const navigationPages = new Set(["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive","chat-options"]);
+const navigationPages = new Set(["chat","library","models","platforms","source-access","plugins","continuity","preferences","life-archive","logs","chat-options"]);
 function routeFromLocation() {
   const view = location.hash.startsWith("#/") ? location.hash.slice(2).split("/")[0] : "";
   return navigationPages.has(view) ? view : "";
@@ -731,6 +746,7 @@ function navigate(view, push = true) {
     window.modelWorkspace.close();
     personality.closeReadout();
   }
+  if (store.view === "logs" && view !== store.view) window.loggingPage.close();
   if (store.view === "preferences" && view !== store.view) window.appearancePage.close();
   if (store.view === "life-archive" && view !== store.view) window.lifeArchivePage.close();
   if (store.view === "chat-options" && view !== store.view) window.chatOptions.close();
@@ -752,6 +768,7 @@ function navigate(view, push = true) {
     "continuity",
     "preferences",
     "life-archive",
+    "logs",
     "chat-options",
   ]) {
     $(name).hidden = name !== view;
@@ -770,6 +787,7 @@ function navigate(view, push = true) {
     plugins: uiText("插件", "Plugins"),
     preferences: uiText("WebUI 配置", "Web interface"),
     "life-archive": uiText("生命档案", "Life archive"),
+    logs: uiText("日志", "Logs"),
     "chat-options": uiText("对话设置","Chat settings"),
   }[view];
   document.dispatchEvent(new Event("aionema-plugins-context"));
@@ -782,6 +800,7 @@ function navigate(view, push = true) {
   if (view === "platforms") renderPlatforms();
   if (view === "preferences") window.appearancePage.open();
   if (view === "life-archive") window.lifeArchivePage.open();
+  if (view === "logs") window.loggingPage.open();
   if (view === "chat-options") window.chatOptions.render();
   window.sourceAccess?.sync();
   window.memoryWorkspace?.sync();
@@ -869,7 +888,7 @@ async function reload(savedComposer = null) {
   for (const id of ["chat-learning-settings","library-learning-settings","intake-open","archive-review-open","reflect-open","social-open"])
     $(id).hidden = !!store.research;
   $("experiment-name").textContent = store.maintenance
-    ? uiText(" · 保存即更新本会话的长期记忆", " · Saved edits update long-term memory in this chat")
+    ? uiText(" · 记忆按会话保存，系统 Prompt 用于所有会话", " · Memory edits apply to this chat. System prompts apply to all chats.")
     : store.research ? store.research.experiment + uiText(" · 检查点 ", " · Checkpoint ") + store.research.checkpoint : "";
   if (store.maintenance) {
     const session = store.maintenance;
@@ -918,7 +937,30 @@ function renderChatAccess(room) {
       : local
         ? uiText("本会话仅供查阅。", "This chat is read-only.")
         : uiText("平台会话由聊天适配器接收和投递。", "The platform adapter receives and sends messages for this chat.");
-  $("readonly-room").hidden = !$("composer").hidden;
+  const pending = !store.research && !store.continuity && !selectedModel()
+    && store.lifecycle === "active" && room.mode === "active";
+  const notice = $("readonly-room");
+  notice.classList.toggle("planner-setup", pending);
+  if (pending) {
+    const text = el("span");
+    text.append(
+      el("strong", uiText("规划模型待配置", "Planner setup needed")),
+      el("span", local
+        ? uiText("选择外部模型，让 " + lifeName() + " 决定何时参与对话。", "Choose an external model so " + lifeName() + " can decide when to join in.")
+        : uiText("当前只保留获准的原文和附件。绑定外部规划模型后，主体才能参与对话和学习。", "Only authorized messages and attachments are kept. Assign a planner to enable participation and learning.")),
+    );
+    notice.replaceChildren(text);
+    if (canManageLife()) {
+      const configured = store.profiles.items.length > 0;
+      const setup = button(configured ? uiText("选择规划模型", "Assign planner") : uiText("添加提供商", "Add provider"), () => {
+        navigate("models");
+        if (!configured) window.modelWorkspace.provider();
+      }, "primary");
+      setup.id = "setup-planner";
+      notice.append(setup);
+    }
+  }
+  notice.hidden = !$("composer").hidden;
 }
 $("visual-library-open").onclick = () => window.visualMemory.open();
 function pictureButton(id) {
@@ -947,6 +989,8 @@ function renderTimeline() {
     bubble.append(el("div", [line.display, wake, date(line.at)].filter(Boolean).join(" · "), "meta"));
     const [reference, actions] = decorate(line);
     if (reference) bubble.append(reference);
+    const interaction = window.chatThreads.interaction(line);
+    if (interaction) bubble.append(interaction);
     if (line.text) bubble.append(el("div", line.text, "bodytext"));
     if (line.media) {
       bubble.append(media(line.media, line.text));
@@ -1378,12 +1422,10 @@ const personality = (() => {
       };
     return {
       name: uiText("未绑定外部模型", "No external model assigned"),
-      description: store.localSimulation
-        ? uiText("已开启本机规则模拟，不调用外部模型。", "Local simulation is on. It uses local rules without calling an external model.")
-        : uiText(
-          "管理台使用本机规则演示，外部平台仅收件、不自动回复。",
-          "The console uses local rules for demos. Platform chats receive messages without sending automatic replies.",
-        ),
+      description: uiText(
+        "选择外部规划模型后即可聊天。所有会话共用这项设置。",
+        "Choose an external planner to start chatting. All chats share this setting.",
+      ),
     };
   }
   function unavailable(s) {
@@ -1612,10 +1654,9 @@ const personality = (() => {
     restore.hidden = !data.enabled || !canDownload(data);
     restore.disabled = change.disabled || !!fault;
     const model = selectedModel();
-    const demo = store.localSimulation || s.room?.scope.platform === "console";
     shortcut.textContent = data.enabled
       ? "Ethos5M · " + (paused ? uiText("规划暂停", "Planning paused") : model)
-      : model || (demo ? uiText("本机模拟", "Local simulation") : uiText("未绑定外部模型", "No external model assigned"));
+      : model || uiText("规划模型待配置", "Set up planner");
     showSummary(s);
     const record = [
       [uiText("配置范围", "Applies to"), uiText("本主体所有现有和未来会话", "All current and future chats for this Life")],
@@ -1640,8 +1681,8 @@ const personality = (() => {
     const description = data.enabled
       ? paused
         ? uiText(
-          "人格状态已保留，暂停规划和回答。不会改用本机规则。",
-          "Personality state is preserved. Planning and replies are paused, with no fallback to local rules.",
+          "人格状态已保留。选择外部规划模型后继续聊天。",
+          "Personality state is saved. Select an external planner to resume chatting.",
         )
         : uiText(
           "Ethos5M 按时间顺序纳入所有会话的获准观察。切换外部模型会保留人格状态，后续摘要交给新模型。",
@@ -2039,6 +2080,11 @@ async function refreshBinding() {
     return;
   status("");
   store.profiles = state.profiles;
+  const room = store.rooms.find((entry) => entry.id === store.room);
+  if (room && store.dailyReady) {
+    renderChatAccess(room);
+    renderTimeline();
+  }
   if (store.view === "models") renderModels();
   else personality.load();
 }
@@ -2631,11 +2677,16 @@ async function setupLife(create) {
   if (!session || $("setup-refresh").disabled) return;
   const input = $("setup-name").value;
   const name = input.trim();
+  let persona;
   if (create) {
     if (!session.owner || $("setup-form").hidden) return;
     // HTML maxlength counts UTF-16 code units. The host counts Unicode code points.
     if (!name || Array.from(name).length > 64 || /\p{Cc}/u.test(input))
       return invalidSetupName(uiError(nameError));
+    if (!session.importing) {
+      persona = window.lifePersona.setupProfile();
+      if (persona === null) return;
+    }
   }
   setupBusy(true);
   setupNotice(create ? uiText("正在创建主体…", "Creating your Life…") : uiText("正在读取…", "Refreshing…"));
@@ -2649,13 +2700,14 @@ async function setupLife(create) {
             return setupNotice(uiText("请重新选择备份并核对内容。", "Select and review the backup again."), true);
           }
           await api("/api/setup/maibot/create", "POST", { ticket: session.review.ticket, name, confirm: true });
-        } else await api("/api/setup/life", "POST", { name });
+        } else await api("/api/setup/life", "POST", { name, persona });
       } catch (error) {
         // Another tab can finish setup between the state read and the submission.
         if (error.status !== 409) throw error;
       }
       if (setupSession !== session) return;
       resetSetupName();
+      window.lifePersona.resetSetup();
       $("setup-form").hidden = true;
       $("setup-created").hidden = false;
       $("setup-created").focus();
@@ -2664,7 +2716,7 @@ async function setupLife(create) {
     }
     await initialize();
   } catch (error) {
-    if (setupSession === session && !session.importing && error.status === 400 && create && !$("setup-form").hidden)
+    if (setupSession === session && !session.importing && !persona && error.status === 400 && create && !$("setup-form").hidden)
       invalidSetupName(error.message);
     else entryError(error);
   } finally {
@@ -2679,6 +2731,7 @@ $("setup-refresh").onclick = () => setupLife(false);
 $("logout").onclick = $("setup-logout").onclick = async () => {
   if (setupSession) {
     if ($("setup-logout").disabled) return;
+    window.lifePersona.resetSetup();
     resetSetupName();
     setupNotice("");
     setupBusy(true);
@@ -2951,8 +3004,8 @@ function renderSendResults() {
 function sendErrorMessage(error) {
   return error.status === 502
     ? uiText(
-      "外部模型未能完成本次规划，未改用本机规则。请检查模型服务。",
-      "The external model couldn’t finish planning. No local rules were used. Check the model service.",
+      "本次规划未完成。请检查模型连接和分工设置。",
+      "Planning failed. Check the model connection and task assignments.",
     )
     : error.message;
 }

@@ -253,9 +253,41 @@ async fn cancel(
     })
     .await
 }
+fn prompts(
+    app: &App,
+    who: &EditorIdentity,
+    room: &str,
+    update: Option<aionema_runtime::store::prompts::Update>,
+) -> Result<Json<Value>, HostError> {
+    let mut db = app.ledger()?;
+    let scope = resolve(&db, room)?;
+    app.settings()?.with_login(who, |_| {
+        Ok(Json(db.research_prompts(who, &scope, update, &WallClock)?))
+    })
+}
+async fn prompt_view(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Route(room): Route<String>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || prompts(&app, &who, &room, None)).await
+}
+async fn prompt_write(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Route(room): Route<String>,
+    Json(data): Json<aionema_runtime::store::prompts::Update>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || prompts(&app, &who, &room, Some(data))).await
+}
+
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/rooms/{room}/research", get(session))
+        .route(
+            "/api/rooms/{room}/research/prompts",
+            get(prompt_view).post(prompt_write),
+        )
         .route("/api/rooms/{room}/research/start", post(start))
         .route("/api/rooms/{room}/research/close", post(close))
         .route("/api/rooms/{room}/research/catalog", get(catalog))

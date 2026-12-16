@@ -2,7 +2,9 @@
 //! an access boundary for the individual catalog entries and their evidence.
 use super::*;
 use aionema_life::Scope;
-pub use aionema_memory::learning::{CategorySettings, LearningSettings, LifeLearningSettings};
+pub use aionema_memory::learning::{
+    CategorySettings, GroupPlanning, LearningSettings, LifeLearningSettings, MemoryPreferences,
+};
 
 pub(super) const OPERATION: &str = "learning_settings";
 
@@ -30,6 +32,7 @@ impl Snapshot {
     pub(super) fn validate_learning_settings(&self) -> Result<()> {
         if let Some(policy) = self.subject.library.life_settings() {
             if self.shadow
+                || !policy.settings.valid()
                 || policy.life != self.birth().life_id
                 || !(1..self.revision).contains(&policy.version)
                 || policy
@@ -66,6 +69,9 @@ impl Ledger {
             state.active()?;
             let old = state.learning_settings(scope)?;
             editor::life_operator(tx, state, who, at)?;
+            if !settings.valid() {
+                return Err(Error::InvalidEvent.into());
+            }
             if old.version != expected_version {
                 return Err(StoreError::Stale);
             }
@@ -79,6 +85,9 @@ impl Ledger {
                 operator: Some(who.operator.clone()),
                 updated_at: Some(at),
             };
+            if old.settings.group_planning != settings.group_planning {
+                state.fence_chat_work(at);
+            }
             state.subject.library.set_life_settings(row.clone());
             state.clear_commitment_menus(None);
             // Cancel drafts in every room. An already claimed copy is checked

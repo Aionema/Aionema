@@ -81,11 +81,22 @@ pub(super) fn valid(
         return Ok(false);
     }
     if let Some(basis) = &meta.visual {
-        if !visual::basis_valid(db, state, scope, basis)? {
+        if !visual::turn_basis_valid(db, state, scope, basis, &meta.event)? {
             return Ok(false);
         }
     }
     if meta.dense.is_some() && meta.dense != dense_proof(db, &a.partition, &meta.event)? {
+        return Ok(false);
+    }
+    if meta.proofs.is_empty() && meta.selected_lines.is_empty() {
+        return Ok(true);
+    }
+    let view = Transcript::new(&state.subject, scope, Some(&meta.event));
+    if meta
+        .selected_lines
+        .iter()
+        .any(|proof| !proof.current(state, &view, scope, meta.known_at))
+    {
         return Ok(false);
     }
     if meta.proofs.is_empty() {
@@ -98,7 +109,6 @@ pub(super) fn valid(
         loaded = storage::read(db, state, scope)?;
         &loaded
     };
-    let view = Transcript::new(&state.subject, scope, Some(&meta.event));
     for (key, stamp) in &meta.proofs {
         let Some(d) = docs.get(key) else {
             return Ok(false);
@@ -181,6 +191,14 @@ fn attach(
     let mut events = vec![];
     let mut answers = vec![];
     let mut catalog = vec![];
+    for proof in &turn.meta.selected_lines {
+        if !events.contains(&proof.line.event) {
+            events.push(proof.line.event.clone());
+        }
+        if proof.line.from_subject {
+            answers.push(proof.line.event.clone());
+        }
+    }
     for (key, hash) in &turn.meta.proofs {
         let doc = docs.get(key).ok_or(StoreError::Stale)?;
         if fingerprint(doc)? != *hash {
@@ -371,6 +389,7 @@ pub(super) fn retire(
             }
         }
     }
+    let selected_view = std::cell::OnceCell::new();
     let mut list = db.prepare("SELECT event,mode,payload FROM lm_reads WHERE partition=?1")?;
     let mut drop_rows = Vec::new();
     let mut rows = list.query([&partition])?;
@@ -390,6 +409,16 @@ pub(super) fn retire(
                 || e.meta.proofs.iter().any(|(key, hash)| {
                     docs.get(key)
                         .is_none_or(|d| !d.enabled(s) || fingerprint(d).as_ref().ok() != Some(hash))
+                })
+                || (!e.meta.selected_lines.is_empty() && {
+                    // A single current-scope projection suffices for cleanup.
+                    // Exact prefix and content are checked again at use time.
+                    let view =
+                        selected_view.get_or_init(|| Transcript::new(&s.subject, &p.scope, None));
+                    e.meta
+                        .selected_lines
+                        .iter()
+                        .any(|proof| !view.contains(&proof.line))
                 })
                 || e.meta.topics.iter().any(|id| s.event(id).is_none())
         });
@@ -445,6 +474,7 @@ pub(super) fn mentions(
     if citations.is_empty() {
         return Ok(last);
     }
+    let presentation = search::presentation(db, state, &partition.scope)?;
     for (line, at, _) in view.recent_text() {
         // Both the cooldown and the softer repeat penalty end within a day.
         if now.saturating_sub(at) >= 86_400_000 {
@@ -459,7 +489,8 @@ pub(super) fn mentions(
         for (mode, _, entry) in read(db, partition, &line.event)? {
             let prior = &entry.trace.authority;
             if prior.authorization != authority.authorization
-                || prior.recipient != authority.recipient
+                || (prior.recipient != authority.recipient
+                    && entry.meta.presentation.as_ref() != Some(&presentation))
                 || prior.purpose != authority.purpose
                 || prior.watermark >= authority.watermark
             {
@@ -619,7 +650,7 @@ pub(in crate::store) fn report(
             .iter()
             .filter(|key| view.has_source(key))
             .filter_map(|key| s.event(key))
-            .filter(|ev| ev.scope == *scope && !aionema_memory::knowledge::confidential(&ev.text))
+            .filter(|ev| ev.scope == *scope)
             .map(|ev| if ev.id == id { "current" } else { "prior" })
             .collect();
         out.push(

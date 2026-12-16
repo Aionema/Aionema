@@ -269,6 +269,7 @@ pub(super) fn generate(count: usize, batch: &mut Batch) -> Result<()> {
         for (site, text) in options {
             let mut item = observation(events.len() + 1, text, site, true);
             item.goal = Some(project.into());
+            item.entities.push(project.into());
             if site == left {
                 item.fact = Some(format!("{family}-site"));
                 item.revision = 2;
@@ -299,6 +300,7 @@ pub(super) fn generate(count: usize, batch: &mut Batch) -> Result<()> {
             true,
         );
         duplicate.goal = Some(project.into());
+        duplicate.entities.push(project.into());
         events.push(duplicate);
         edges.push(Edge {
             src: id(4),
@@ -329,6 +331,7 @@ pub(super) fn generate(count: usize, batch: &mut Batch) -> Result<()> {
                     format!("{site}的志愿者确认了{project}的会议记录。")
                 };
                 item.goal = Some(project.into());
+                item.entities.push(project.into());
                 item.episode = Some(family.clone());
             }
             // Only independent observations move. The revision always
@@ -380,6 +383,7 @@ pub(super) fn generate(count: usize, batch: &mut Batch) -> Result<()> {
             budget: 768,
             max_items: 4,
             query: question,
+            query_entities: vec![project.into()],
             query_ref: format!("{family}/queries/sites"),
             events,
             relations: edges,

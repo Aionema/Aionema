@@ -43,11 +43,13 @@ pub(super) struct Entry {
 pub(super) struct Outbound {
     versions: Vec<(Scope, i64)>,
     identity_epoch: i64,
+    guidance_revision: [i64; 2],
 }
 
 impl Outbound {
     pub(super) fn current(&self, state: &Snapshot) -> bool {
         self.identity_epoch == state.identity.serial()
+            && self.guidance_revision == state.subject.guidance_revision()
             && self.versions.iter().all(|(scope, version)| {
                 state
                     .source_access(scope)
@@ -80,6 +82,7 @@ impl Snapshot {
         Ok(Outbound {
             versions,
             identity_epoch: self.identity.serial(),
+            guidance_revision: self.subject.guidance_revision(),
         })
     }
 

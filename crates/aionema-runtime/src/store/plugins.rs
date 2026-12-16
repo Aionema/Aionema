@@ -124,7 +124,7 @@ impl Ledger {
         let tx = self.connection.unchecked_transaction()?;
         let s = Self::read(&tx)?;
         let at = clock.now();
-        if s.birth().life_id != life || s.revision() < admitted || !s.allows_chat_hooks(id) {
+        if s.birth().life_id != life || s.revision() < admitted || !s.allows_subscription(id) {
             return Ok(None);
         }
         let event = s.event(id).ok_or(StoreError::Stale)?;
@@ -151,6 +151,18 @@ impl Ledger {
 }
 
 impl Snapshot {
+    /// Observers receive no unplanned, expired, confidential or unbound text.
+    pub fn allows_subscription(&self, id: &str) -> bool {
+        self.allows_chat_hooks(id)
+            && self
+                .subject
+                .trace
+                .iter()
+                .rev()
+                .find(|row| row.event == id && row.stage == Stage::Observed)
+                .is_some_and(|row| row.reviewed)
+    }
+
     /// Apply installed history and output filters on authorized timer turns
     /// without presenting a timer as an incoming message to subscribers.
     pub fn allows_planning_hooks(&self, id: &str) -> bool {
@@ -272,8 +284,6 @@ fn allowed(s: &Subject, scope: &Scope, id: &str, plugin: &str) -> bool {
 
 pub(crate) fn tool_source(s: &Subject, scope: &Scope, id: &str, plugin: &str) -> bool {
     allowed(s, scope, id, plugin)
-        && s.event(id)
-            .is_some_and(|e| !aionema_memory::knowledge::confidential(&e.text))
 }
 
 /// A storage-derived reply must keep its own inputs even when the plugin
@@ -414,7 +424,7 @@ impl Ledger {
                 && !Self::plugin_revision_current(&tx, revision, &event.scope)?)
             || state.subject.closed(id, at).is_some()
             || editor::locked(&tx, &event.scope, at)?
-            || aionema_memory::knowledge::confidential(&event.text)
+            || state.subject.social.holds.contains_key(id)
         {
             return Err(StoreError::Stale);
         }
@@ -748,6 +758,7 @@ mod tests {
             text: text.into(),
             platform_time: None,
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Participant".into(),
                 addressed: false,
@@ -935,7 +946,14 @@ mod tests {
             &AT,
         )
         .unwrap();
+        crate::store::fixture::bind(&mut db, &scope, &AT);
         db.observe(message("history", "a", "visible"), &AT).unwrap();
+        crate::store::fixture::decide(
+            &mut db,
+            "history",
+            &AT,
+            crate::store::fixture::plan(Choice::Silence),
+        );
         db.observe(message("first", "a", "/knowledge.demo:remember"), &AT)
             .unwrap();
         let mut claim = db

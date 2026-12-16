@@ -22,7 +22,7 @@ impl Snapshot {
         }
     }
 
-    fn fence_chat_work(&mut self, at: i64) {
+    pub(super) fn fence_chat_work(&mut self, at: i64) {
         self.invalidate_initiatives(None);
         if let Some(attention) = &mut self.attention {
             attention.stop(&mut self.subject, at);

@@ -157,7 +157,23 @@ fn owner_can_import_and_install_without_python_but_cannot_bypass_authorization()
 
     let info = host.info();
     let room = info["rooms"][0]["id"].as_str().unwrap();
+    let model = super::bindings::Endpoint::scripted(
+        "approval-fixture",
+        vec![],
+        vec![
+            json!({"choice":"silence","learn":[{"kind":"jargon","label":"Moonbell",
+            "quote":"Moonbell means the end of a shift.","detail":"the end of a shift"}]}),
+        ],
+    );
+    model.install(&host, "approval-fixture");
+    super::bindings::activate_initial(&host, room, "approval-fixture");
     host.send(room, "source", "Moonbell means the end of a shift.", None);
+    assert_eq!(model.count(), 1);
+    assert!(
+        host.catalog(room)
+            .iter()
+            .any(|row| row["label"] == "Moonbell")
+    );
     let lab = format!("/api/rooms/{room}/research");
     host.post(
         &format!("{lab}/start"),
@@ -297,11 +313,17 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
         "Assistant: Sky",
         vec![],
         vec![
+            json!({"choice":"reply","text":"First draft from the planner"}),
             json!({"choice":"reply","text":"Assistant: Sky live"}),
             json!({"choice":"reply","text":"Assistant: Sky live","topic":1}),
+            json!({"choice":"reply","text":"Assistant: Sky live"}),
+            json!({"choice":"reply","text":"Assistant: Sky live"}),
+            json!({"choice":"silence"}),
+            json!({"choice":"silence"}),
         ],
     );
     model.install(&host, "sky");
+    super::bindings::activate_initial(&host, &room, "sky");
 
     let demo = native_example("hooks");
     let mut ungranted = demo.clone();
@@ -320,13 +342,13 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
     command("enable");
     let mut local = action(&list(), "configure");
     local["config"] = list()["config"].clone();
-    local["config"]["blocked_terms"] = json!(["你好，我是"]);
+    local["config"]["blocked_terms"] = json!(["First draft"]);
     assert_eq!(host.post(MANAGE, local).status(), 204);
     assert_eq!(send("hello", "Hello"), "silence");
     assert_eq!(send("hello", "Hello"), "silence");
-    assert_eq!(requests(dir.path()), 1);
+    assert_eq!(model.count(), 1);
+    assert_eq!(model.last_chat_context()["question"]["text"], "Hello");
     command("disable");
-    super::bindings::activate_initial(&host, &room, "sky");
     assert_eq!(send("first", "Campsite?")["reply"], "Assistant: Sky live");
     command("enable");
     let mut cfg = action(&list(), "configure");
@@ -339,7 +361,13 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
     assert_eq!(ctx["question"]["text"], long);
     // The matching member line survives. Dropping its answer still invalidates
     // the proposal, even when the planner returns the formerly valid position.
-    assert_eq!(ctx["chat"]["history"][0]["text"], "Campsite?");
+    assert!(
+        ctx["chat"]["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line["text"] == "Campsite?")
+    );
     assert!(ctx["chat"].get("topic").is_none());
     let transcript = host
         .get(&format!("/api/rooms/{room}/messages"))
@@ -364,12 +392,12 @@ fn native_hooks_edit_only_the_planning_view_and_the_proposed_reply() {
             .all(|l| l["from_subject"] == false)
     );
     assert_eq!(send("next", &long)["reply"], "Sky live");
-    assert_eq!(model.count(), 2);
+    assert_eq!(model.count(), 3);
     cfg["version_token"] = list()["version_token"].clone();
     cfg["config"]["blocked_terms"] = json!(["Sky"]);
     assert_eq!(host.post(MANAGE, cfg).status(), 204);
     assert_eq!(send("veto", "Again?"), "silence");
-    assert_eq!(model.count(), 3);
+    assert_eq!(model.count(), 4);
     command("disable");
     assert_eq!(send("after", "Ready?")["reply"], "Assistant: Sky live");
     let ctx = model.last_chat_context();
@@ -474,8 +502,46 @@ fn subscriptions_follow_committed_messages_and_receipt_changes_only() {
     assert_eq!(out["text"], "");
     wait_observers(&host, 0, 0);
     let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let raw: Value = host
+        .post(
+            "/api/rooms",
+            json!({"platform":"bridge","account":"north","conversation":"unplanned"}),
+        )
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let input = json!({"room":raw["id"],"id":"before","speaker":"001","display":"Guest","text":"Same message","addressed":true});
+    assert!(host.bridge("/gateway/messages", input.clone())["action"].is_null());
+    assert!(host.catalog(raw["id"].as_str().unwrap()).is_empty());
+    let model = super::bindings::Endpoint::scripted(
+        "observer-fixture",
+        vec![],
+        vec![
+            json!({"choice":"silence","meaning":{"privacy":"hold"}}),
+            json!({"choice":"reply","text":"One acknowledged reply"}),
+            json!({"choice":"reply","text":"Bridge reply"}),
+            json!({"choice":"reply","text":"After restart"}),
+        ],
+    );
+    model.install(&host, "observer-fixture");
+    super::bindings::activate_initial(&host, &room, "observer-fixture");
+    assert!(host.bridge("/gateway/messages", input)["action"].is_null());
+    assert_eq!(model.count(), 0);
+    model.set_hold(true);
+    let held = std::thread::scope(|thread| {
+        let pending = thread.spawn(|| host.send(&room, "held", "Same message", None));
+        super::initiative::until(|| model.count() == 1);
+        let waiting = observer(&host);
+        model.set_hold(false);
+        assert_eq!(waiting["observers"][0]["completed"], 0);
+        pending.join().unwrap()
+    });
+    assert!(held["delivery"].is_null());
+    assert_eq!(model.count(), 1);
+    wait_observers(&host, 0, 0);
     for _ in 0..2 {
-        assert!(host.send(&room, "a", "Hello", None)["delivery"]["delivered"].is_string());
+        assert!(host.send(&room, "a", "Same message", None)["delivery"]["delivered"].is_string());
     }
     assert_eq!(wait_observers(&host, 1, 1)[1]["last_status"], "delivered");
     host.send(&room, "control", "/source", None);
@@ -512,6 +578,7 @@ fn subscriptions_follow_committed_messages_and_receipt_changes_only() {
     );
     host.send(&room, "next", "Hello", None);
     wait_observers(&host, 1, 1);
+    assert_eq!(model.count(), 4);
 }
 
 #[test]

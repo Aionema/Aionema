@@ -23,6 +23,8 @@ const UNRELATED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEEl
 #[derive(Default)]
 struct Calls {
     contexts: Vec<Value>,
+    next_choice: Option<Value>,
+    next_vector: Option<[i32; 2]>,
     images: Vec<String>,
     texts: Vec<String>,
     image_embeddings: Vec<(String, String)>,
@@ -73,12 +75,7 @@ async fn respond(
         let input = body["input"].as_str().unwrap();
         assert!(!input.contains(PNG));
         calls.texts.push(input.to_owned());
-        // Keep the lookup fixtures orthogonal to the other pictures' vectors.
-        let vector = if matches!(input, QUERY | CORRECTED_OCR) || input.contains("NORTH-417") {
-            [1, 0]
-        } else {
-            [0, 1]
-        };
+        let vector = calls.next_vector.take().unwrap_or([0, 1]);
         return Json(json!({"model":"vectors-r1","data":[{"index":0,"embedding":vector}]}));
     }
     assert_eq!(uri.path(), "/v1/chat/completions");
@@ -114,7 +111,10 @@ async fn respond(
             let answer = context["chat"]["pictures"][0]["picture"]["ocr"]
                 .as_str()
                 .unwrap_or("No visual evidence");
-            let choice = json!({"choice":"reply","text":answer});
+            let choice = calls
+                .next_choice
+                .take()
+                .unwrap_or_else(|| json!({"choice":"reply","text":answer}));
             calls.contexts.push(context);
             choice
         }
@@ -142,6 +142,10 @@ impl Drop for Models {
 
 impl Models {
     fn install(h: &Host, room: &str) -> Self {
+        Self::with_planner(h, room, None)
+    }
+
+    fn with_planner(h: &Host, room: &str, planner: Option<&bindings::Endpoint>) -> Self {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let base = format!("http://{}/v1", socket.local_addr().unwrap());
@@ -172,7 +176,12 @@ impl Models {
             stop: Some(stop),
             worker: Some(worker),
         };
-        for name in ["planner", "vision", "vectors"] {
+        if let Some(planner) = planner {
+            planner.install(h, "planner");
+        } else {
+            models.register(h, "planner", "planner");
+        }
+        for name in ["vision", "vectors"] {
             models.register(h, name, name);
         }
         bindings::activate_initial(h, room, "planner");
@@ -216,6 +225,18 @@ impl Models {
                 "life":view["life"],"task":task,"version":item["version"],"probe_id":item["last"]["id"]
             })));
         assert_eq!(row(&applied)["binding"]["valid"], true);
+    }
+
+    // Select the next synthetic embedding by call order. Other requests
+    // receive the orthogonal vector, regardless of caption or wording.
+    fn aligned(&self) {
+        let mut calls = self.calls.lock().unwrap();
+        assert!(calls.next_vector.replace([1, 0]).is_none());
+    }
+
+    fn next_choice(&self, choice: Value) {
+        let mut calls = self.calls.lock().unwrap();
+        assert!(calls.next_choice.replace(choice).is_none());
     }
 
     fn last_chat(&self) -> Value {
@@ -268,6 +289,98 @@ fn similar(h: &Host, room: &str, event: &str) -> Value {
 }
 
 #[test]
+fn unbound_and_held_images_are_unavailable_to_later_planning_or_rebuilds() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let gallery = room(&host, "preflight", false);
+    host.send(&gallery, "raw", "Attachment", Some(UNRELATED_PNG));
+    let planner = bindings::Endpoint::scripted(
+        "planner",
+        vec![],
+        vec![
+            json!({"choice":"silence","meaning":{"privacy":"hold"}}),
+            json!({"choice":"silence"}),
+        ],
+    );
+    let models = Models::with_planner(&host, &gallery, Some(&planner));
+    let policy = state(host.post(POLICY, change(&state(host.get(POLICY)), true)));
+    assert_eq!(planner.count(), 0);
+    assert_eq!(models.counts(), (0, 0, 0));
+    // The granted vision service may prepare an image for the very turn
+    // in which the planner places the source on hold.
+    host.send(&gallery, "held", "Attachment", Some(PNG));
+    assert_eq!(planner.count(), 1);
+    assert_eq!(models.counts(), (0, 1, 1));
+    assert_eq!(pictures(&host, &gallery, ""), json!([]));
+    let preview = state(host.post(
+        REBUILD,
+        json!({"action":"preview","life":policy["life"],"version":policy["version"],
+        "token":policy["token"],"room":gallery,"limit":10}),
+    ));
+    assert_eq!(preview["preview"]["eligible"], 0);
+    host.send(&gallery, "fresh", "Attachment", None);
+    assert_eq!(planner.count(), 2);
+    let chat = &planner.last_chat_context()["chat"];
+    assert!(chat.get("pictures").is_none());
+    assert!(!chat.to_string().contains("NORTH-417"));
+    assert_eq!(models.counts(), (0, 1, 1));
+}
+
+#[test]
+fn failed_planning_keeps_the_meter_but_blocks_search_rebuild_and_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let gallery = room(&host, "failed-turn", false);
+    let planner = bindings::Endpoint::scripted(
+        "planner",
+        vec![],
+        vec![
+            json!("invalid action"),
+            json!({"choice":"silence"}),
+            json!({"choice":"silence"}),
+        ],
+    );
+    let models = Models::with_planner(&host, &gallery, Some(&planner));
+    let policy = state(host.post(POLICY, change(&state(host.get(POLICY)), true)));
+    let inbound = host.post(
+        &format!("/api/rooms/{gallery}/messages"),
+        json!({"id":"failure","text":"synthetic attachment","attachment":PNG}),
+    );
+    assert_eq!(inbound.status(), 502);
+    assert_eq!(planner.count(), 1);
+    assert_eq!(
+        planner.last_chat_context()["chat"]["pictures"][0]["picture"]["ocr"],
+        "NORTH-417"
+    );
+    assert_eq!(models.counts(), (0, 1, 1));
+    assert_eq!(pictures(&host, &gallery, ""), json!([]));
+    let stats = state(host.get(POLICY));
+    assert_eq!(stats["stats"]["today"], 2);
+    assert_eq!(stats["stats"]["pictures"], 0);
+    assert_eq!(stats["stats"]["indexed"], 0);
+    let preview = state(host.post(
+        REBUILD,
+        json!({"action":"preview","life":policy["life"],"version":policy["version"],
+        "token":policy["token"],"room":gallery,"limit":10}),
+    ));
+    assert_eq!(preview["preview"]["eligible"], 0);
+    host.send(&gallery, "next", "NORTH-417", None);
+    assert_eq!(planner.count(), 2);
+    assert!(
+        planner.last_chat_context()["chat"]
+            .get("pictures")
+            .is_none()
+    );
+    assert_eq!(models.counts(), (0, 1, 1));
+    host.send(&gallery, "new", "independent", Some(PNG));
+    assert_eq!(models.counts(), (0, 2, 2));
+    assert_eq!(planner.count(), 3);
+    let rows = pictures(&host, &gallery, "");
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["picture"]["ocr"], "EAST-612");
+}
+
+#[test]
 fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let h = Host::start(dir.path());
@@ -292,6 +405,7 @@ fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     assert_eq!(models.counts(), (1, 0, 0));
     assert_eq!(pictures(&h, &group, ""), json!([]));
 
+    models.aligned();
     let first = h.send(&group, "board", "Posted schedule", Some(PNG));
     assert_eq!(first["decision"]["reply"], "NORTH-417");
     let original = format!("chat/{group}/board");
@@ -317,6 +431,7 @@ fn current_image_then_semantic_recall_beyond_history_keep_the_same_evidence() {
     let before = models.counts();
     assert_eq!(pictures(&h, &group, "q=rendezvous"), json!([]));
     assert_eq!(models.counts(), before);
+    models.aligned();
     let recalled = h.send(&group, "recall", QUERY, None);
     assert_eq!(recalled["decision"]["reply"], "NORTH-417");
     assert!(
@@ -443,6 +558,7 @@ fn image_embedding_consent_starts_with_new_pictures_and_rotation_preserves_text_
     let baseline = state(h.post(POLICY, change(&state(h.get(POLICY)), true)));
     assert_eq!(baseline["image_embedding"], "image-vectors");
     assert_eq!(baseline["image_semantic"], false);
+    models.aligned();
     h.send(&group, "legacy", "Old caption", Some(PNG));
     let before = state(h.get(POLICY));
     assert_eq!(before["stats"]["indexed"], 1);
@@ -473,6 +589,7 @@ fn image_embedding_consent_starts_with_new_pictures_and_rotation_preserves_text_
     retained["image_indexed"] = json!(0);
     assert_eq!(rotated["stats"], retained);
     assert_eq!(pictures(&h, &group, ""), rows);
+    models.aligned();
     h.send(&group, "query", QUERY, None);
     assert_eq!(
         models.last_chat()["pictures"][0]["event"],
@@ -586,7 +703,7 @@ fn only_the_owner_can_grant_and_each_room_keeps_its_own_picture_history() {
     let second = room(&h, "second", false);
     let direct = room(&h, "private", true);
     h.send(&direct, "private", "Private caption", Some(PNG));
-    h.send(&first, "confidential", "Keep this private", Some(PNG));
+    h.send(&first, "command", "/source", Some(PNG));
     assert_eq!(models.counts().1, 0);
     assert_eq!(models.counts().2, 0);
     assert_eq!(pictures(&h, &direct, ""), json!([]));

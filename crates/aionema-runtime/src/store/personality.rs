@@ -110,11 +110,15 @@ pub struct PersonalityBasis {
     pub binding_sha256: String,
 }
 
-pub(crate) fn ordinary_message(event: &Event) -> bool {
-    matches!(event.kind, EventKind::Message { .. })
-        && !crate::social::is_knowledge_command(&event.text)
-        && !matches!(event.text.trim(), "/source" | "/源码")
-        && plugins::command(&event.text).is_none()
+/// Only explicit host commands use a separate protocol.
+pub fn ordinary_text(text: &str) -> bool {
+    !crate::social::is_knowledge_command(text)
+        && !matches!(text.trim(), "/source" | "/源码")
+        && plugins::command(text).is_none()
+}
+
+pub fn ordinary_message(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Message { .. }) && ordinary_text(&event.text)
 }
 
 pub(crate) fn model_turn(event: &Event) -> bool {
@@ -126,10 +130,7 @@ impl Subject {
         if !self.grant(&event.scope).is_some_and(|g| g.can_send) {
             return Some(Stage::SendDenied);
         }
-        if (matches!(event.kind, EventKind::Initiative { .. })
-            || ordinary_message(event) && self.personality_enabled(&event.scope))
-            && self.external_profile(&event.scope).is_none()
-        {
+        if model_turn(event) && self.external_profile(&event.scope).is_none() {
             return Some(Stage::DecisionUnavailable);
         }
         None
@@ -162,9 +163,7 @@ impl Subject {
                         "the decision lacks a matching provider call".into(),
                     ));
                 }
-            } else if matches!(event.kind, EventKind::Initiative { .. })
-                || self.personality_enabled(&event.scope)
-            {
+            } else {
                 return Err(Error::Scope);
             }
         }
@@ -239,7 +238,7 @@ impl Subject {
             })
             .collect();
         let mut rows = Vec::new();
-        for (index, row) in self.trace.iter().enumerate() {
+        for row in &self.trace {
             if row.stage != Stage::Observed || row.personality_version != Some(version) {
                 continue;
             }
@@ -250,23 +249,9 @@ impl Subject {
                 continue;
             };
             let current = through == Some(&row.event);
-            let blocked = self.social.holds.get(&row.event).is_some_and(|source| {
-                if !current {
-                    return true;
-                }
-                if source == &row.event {
-                    return false;
-                }
-                // A correction can inherit an older privacy marker at
-                // ingestion. Process the correction once in its own room.
-                // A later hold always wins, even within the same millisecond.
-                let inherited = self.social.superseded.values().any(|new| new == &row.event)
-                    && self.trace[..index].iter().any(|earlier| {
-                        earlier.stage == Stage::Observed && &earlier.event == source
-                    });
-                !inherited
-            });
+            let blocked = self.social.holds.contains_key(&row.event);
             if ordinary_message(event)
+                && (current || row.reviewed)
                 && !blocked
                 && !withdrawn.contains(row.event.as_str())
                 && !self.social.superseded.contains_key(&row.event)
@@ -417,7 +402,7 @@ impl Ledger {
     pub fn suppress_unavailable_chat(
         &mut self,
         id: &str,
-        local_simulation: bool,
+        _local_simulation: bool,
         installed_personality: Option<&str>,
         clock: &impl Clock,
     ) -> Result<bool> {
@@ -434,10 +419,7 @@ impl Ledger {
                 .personality_control(scope)
                 .and_then(|r| r.binding_sha256.as_deref());
             let missing = pin.is_some() && pin != installed_personality;
-            let unbound = state.subject.external_profile(scope).is_none()
-                && (matches!(event.kind, EventKind::Initiative { .. })
-                    || pin.is_some()
-                    || (scope.platform != "console" && !local_simulation));
+            let unbound = state.subject.external_profile(scope).is_none();
             if !(missing || unbound) {
                 return Ok((false, false));
             }

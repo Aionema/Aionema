@@ -155,8 +155,8 @@
     return (
       source +
       uiText(
-        "只用本机已加载的模型比较状态，回复仍由本机规则模拟，不更改主线人格。",
-        " The local model compares states. Local rules simulate replies. The mainline personality stays unchanged.",
+        "本机模型只比较状态。分支独立保留观察记录，主线人格保持不变。",
+        " The local model compares states. This branch records observations independently and leaves the main Life unchanged.",
       )
     );
   }

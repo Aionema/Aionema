@@ -11,12 +11,9 @@ impl RuleReflector {
     fn passages(self, input: &Input) -> Vec<Passage> {
         let mut items: Vec<_> = input.materials.iter().collect();
         items.sort_by_key(|m| {
-            let commitment = ["i will ", "i promised ", "我会", "我答应"]
-                .iter()
-                .any(|s| m.text.to_lowercase().starts_with(s));
             (
                 std::cmp::Reverse(if matches!(self, Self::Prioritized) {
-                    u8::from(m.version > 1) + u8::from(commitment)
+                    u8::from(m.version > 1) + u8::from(m.evidence.len() > 1)
                 } else {
                     0
                 }),

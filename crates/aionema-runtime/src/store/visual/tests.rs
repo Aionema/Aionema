@@ -3,6 +3,7 @@ use crate::{Receipt, ReplyRef, store::chat::ChatInput};
 use aionema_life::Grant;
 
 mod dependencies;
+mod lifecycle;
 mod rebuild;
 
 fn observed(db: &Ledger, scope: &Scope, event: &str) -> crate::PictureEvidence {
@@ -30,7 +31,7 @@ pub(super) fn room(name: &str) -> Scope {
     }
 }
 
-pub(super) fn start(path: &Path) -> Ledger {
+fn unbound(path: &Path) -> Ledger {
     let mut db = Ledger::create(
         path,
         BirthProfile {
@@ -52,6 +53,133 @@ pub(super) fn start(path: &Path) -> Ledger {
     db
 }
 
+fn bind(db: &mut Ledger) {
+    db.select_room_model(
+        &room("alpha"),
+        0,
+        Some(binding::ModelRef {
+            name: "visual".into(),
+            provider: "synthetic".into(),
+            model: "fixture".into(),
+            generation: "one".into(),
+        }),
+        "owner",
+        &NOW,
+    )
+    .unwrap();
+}
+
+pub(super) fn start(path: &Path) -> Ledger {
+    let mut db = unbound(path);
+    bind(&mut db);
+    db
+}
+
+fn meter() -> crate::ModelCall {
+    crate::ModelCall {
+        profile: "visual".into(),
+        provider: "synthetic".into(),
+        requested_model: "fixture".into(),
+        returned_model: None,
+        template: "fixture".into(),
+        max_output_tokens: 32,
+        temperature: None,
+        reasoning_effort: None,
+        usage: crate::TokenUsage::default(),
+    }
+}
+
+pub(super) fn assess(
+    db: &mut Ledger,
+    id: &str,
+    meaning: crate::meaning::Meaning,
+    learning: Vec<crate::Hint>,
+) {
+    struct Fixture(crate::meaning::Meaning, Vec<crate::Hint>);
+    impl Model for Fixture {
+        fn decide(&mut self, _: &crate::Context) -> std::result::Result<crate::Choice, String> {
+            unreachable!()
+        }
+        fn plan(&mut self, _: &crate::Context) -> std::result::Result<crate::DecisionPlan, String> {
+            Ok(crate::DecisionPlan {
+                reply_to: Default::default(),
+                choice: crate::Choice::Silence,
+                model: Some(meter()),
+                meaning: Some(self.0.clone()),
+                learning: std::mem::take(&mut self.1),
+                topic: None,
+                knowledge: None,
+                tool: None,
+                commitments: vec![],
+            })
+        }
+    }
+    db.decide(id, &NOW, &mut Fixture(meaning, learning))
+        .unwrap();
+}
+
+pub(super) fn correct(db: &mut Ledger, id: &str) {
+    assess(
+        db,
+        id,
+        crate::meaning::Meaning {
+            link: crate::meaning::Link::Correction,
+            ..Default::default()
+        },
+        vec![],
+    );
+}
+fn hold(db: &mut Ledger, id: &str) {
+    assess(
+        db,
+        id,
+        crate::meaning::Meaning {
+            privacy: crate::meaning::Privacy::Hold,
+            ..Default::default()
+        },
+        vec![],
+    );
+}
+
+#[test]
+fn an_unbound_picture_cannot_enter_automatic_or_historical_visual_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = unbound(&dir.path().join("life.db"));
+    let scope = room("alpha");
+    db.receive_chat(input(&scope, "unbound", "raw only", true, None), &NOW)
+        .unwrap();
+    let snapshot = db.snapshot().unwrap();
+    assert!(snapshot.event("unbound").is_some());
+    assert!(!snapshot.subject.pending.contains("unbound"));
+    for _ in 0..2 {
+        assert!(!db.eligible_visual(KEY, &scope, "unbound", &NOW).unwrap());
+        assert!(
+            !db.claim_visual(KEY, &scope, "unbound", "describe", 20, &NOW)
+                .unwrap()
+        );
+        let origins: i64 = db
+            .connection
+            .query_row(
+                "SELECT count(*) FROM visual_origins WHERE event='unbound'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(origins, 0);
+        if db
+            .snapshot()
+            .unwrap()
+            .model_binding(&scope)
+            .unwrap()
+            .target
+            .is_none()
+        {
+            bind(&mut db);
+        }
+    }
+    assert_eq!(db.visual_stats(KEY, &NOW).unwrap().today, 0);
+}
+
 pub(super) fn input(
     scope: &Scope,
     id: &str,
@@ -67,6 +195,7 @@ pub(super) fn input(
         bytes.into_inner()
     });
     ChatInput {
+        interaction: None,
         platform_fingerprint: None,
         platform_media: None,
         scope: scope.clone(),
@@ -95,6 +224,15 @@ pub(super) fn picture() -> Picture {
 }
 
 pub(super) fn describe(db: &mut Ledger, scope: &Scope, id: &str, caption: &str) {
+    prepare_picture(db, scope, id, caption);
+    accept(db, id);
+}
+
+fn accept(db: &mut Ledger, id: &str) {
+    assess(db, id, Default::default(), vec![]);
+}
+
+pub(super) fn prepare_picture(db: &mut Ledger, scope: &Scope, id: &str, caption: &str) {
     db.receive_chat(input(scope, id, caption, true, None), &NOW)
         .unwrap();
     assert!(
@@ -125,6 +263,7 @@ pub(super) fn color_picture(
     {
         db.record_picture(KEY, scope, id, picture(), &NOW).unwrap();
     }
+    accept(db, id);
     assert!(db.lookup_picture(KEY, scope, id).unwrap().is_some());
 }
 
@@ -335,6 +474,8 @@ fn same_timestamp_grants_do_not_backfill_and_daily_claims_survive_rotation() {
         !db.claim_visual(KEY, &direct, "d2", "describe", 1, &NOW)
             .unwrap()
     );
+    // Only an accepted earlier source remains eligible on the next day.
+    accept(&mut db, "d2");
     assert!(
         db.claim_visual(KEY, &direct, "d2", "describe", 1, &Timestamp(86_400_000))
             .unwrap()
@@ -393,6 +534,8 @@ fn concurrent_descriptions_share_one_claim_and_keep_each_caption() {
     db.record_picture(KEY, &sc, owner, picture(), &NOW).unwrap();
     assert_eq!(waiting_for(&db, follower), None);
     for (id, caption) in [(a, "one caption"), (b, "another caption")] {
+        assert!(peer.lookup_picture(KEY, &sc, id).unwrap().is_none());
+        accept(&mut db, id);
         let item = peer.lookup_picture(KEY, &sc, id).unwrap().unwrap();
         assert_eq!(item.picture, picture());
         assert_eq!(item.caption, caption);
@@ -415,6 +558,7 @@ fn an_unfinished_description_releases_its_independent_follower() {
         );
         assert!(db.reuse_picture(KEY, &sc, "follower", &NOW).unwrap());
         assert_eq!(waiting_for(&db, "follower").as_deref(), Some("owner"));
+        accept(&mut db, "follower");
         match end {
             "failure" => db.visual_failure(KEY, "owner", "describe", &NOW).unwrap(),
             "suspension" => {
@@ -499,6 +643,7 @@ fn recall_uses_the_authorized_event_caption_and_never_looks_ahead() {
     db.receive_chat(input(&a, "again", "meet", true, None), &NOW)
         .unwrap();
     assert!(db.reuse_picture(KEY, &a, "again", &NOW).unwrap());
+    accept(&mut db, "again");
     assert_eq!(db.visual_stats(KEY, &NOW).unwrap().indexed, 1);
     assert!(
         db.claim_visual(KEY, &a, "again", "embed", 20, &NOW)
@@ -579,6 +724,7 @@ fn governance_retires_dependent_records_and_rejects_late_results() {
         &NOW,
     )
     .unwrap();
+    correct(&mut db, "revision");
     assert!(!valid(&db));
     assert!(db.list_pictures(KEY, &sc, "").unwrap().is_empty());
     assert!(
@@ -596,6 +742,9 @@ fn governance_retires_dependent_records_and_rejects_late_results() {
     for (id, text) in [("cmd", "/source"), ("private", "keep this private")] {
         db.receive_chat(input(&sc, id, text, true, None), &NOW)
             .unwrap();
+        if id == "private" {
+            hold(&mut db, id);
+        }
         assert!(!db.claim_visual(KEY, &sc, id, "describe", 20, &NOW).unwrap());
     }
     describe(&mut db, &sc, "third", "three");
@@ -643,6 +792,12 @@ fn governance_retires_dependent_records_and_rejects_late_results() {
 
 struct Planner(crate::VisualBasis);
 impl Model for Planner {
+    fn decide_with_metadata(
+        &mut self,
+        c: &crate::Context,
+    ) -> std::result::Result<(crate::Choice, Option<crate::ModelCall>), String> {
+        Ok((self.decide(c)?, Some(meter())))
+    }
     fn visual_basis(&self) -> Option<&crate::VisualBasis> {
         Some(&self.0)
     }
@@ -748,6 +903,7 @@ fn quote_lineage_and_in_flight_delivery_follow_the_image_evidence() {
     db.receive_chat(input(&sc, "unrelated", "independent", true, None), &NOW)
         .unwrap();
     assert!(db.reuse_picture(KEY, &sc, "unrelated", &NOW).unwrap());
+    accept(&mut db, "unrelated");
     db.receive_chat(
         input(&sc, "held", "/knowledge hold old-photo", false, None),
         &NOW,
@@ -905,7 +1061,7 @@ fn a_focused_follow_up_does_not_import_another_posters_matching_ocr() {
             "question",
             "天文台登山路线周六北坡集合吗？",
             false,
-            None,
+            Some("first"),
         ),
         &NOW,
     )

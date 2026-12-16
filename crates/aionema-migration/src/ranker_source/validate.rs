@@ -35,6 +35,11 @@ pub fn validate(g: &Group) -> Result<()> {
         || g.pair_id.as_deref().is_some_and(|s| !key(s))
         || !g.query_ref.starts_with(&format!("{}/", g.scope))
         || !text(&g.query)
+        || g.query_entities.len() > 64
+        || g.query_entities.iter().collect::<BTreeSet<_>>().len() != g.query_entities.len()
+        || g.query_entities
+            .iter()
+            .any(|e| !text(e) || !g.query.contains(e))
         || g.events.len() > 16384
         || g.relations.len() > 65536
     {

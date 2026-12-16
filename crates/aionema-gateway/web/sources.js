@@ -11,7 +11,6 @@ window.sourceAccess = (() => {
   });
   const planners = {
     external: uiText("外部规划", "External planning"),
-    local: uiText("本机模拟", "Local simulation"),
     unbound: uiText("未绑定外部模型", "No external planner"),
     off: uiText("不规划", "Planning off"),
   };

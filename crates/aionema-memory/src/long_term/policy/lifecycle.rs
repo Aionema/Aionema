@@ -90,6 +90,18 @@ impl Lifecycle {
         }
     }
 
+    /// Scale the reference episodic half-life without rewriting the ledger.
+    /// Each category retains its relative duration. A copy avoids compounding
+    /// changes across repeated reads or configuration revisions.
+    pub fn adjusted(&self, preferences: crate::learning::MemoryPreferences) -> Self {
+        let mut curve = self.clone();
+        if preferences.valid() && preferences.half_life_days != 14 {
+            let ms = i128::from(curve.half_life_ms) * i128::from(preferences.half_life_days) / 14;
+            curve.half_life_ms = ms.clamp(1, i128::from(i64::MAX) / 2) as i64;
+        }
+        curve
+    }
+
     fn check(&self, record: &MemoryRecord, at: i64) -> Result<(), MemoryError> {
         record.validate()?;
         if self.owner != record.key || self.partition != record.partition {

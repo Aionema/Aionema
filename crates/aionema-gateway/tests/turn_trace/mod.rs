@@ -245,10 +245,23 @@ fn an_authorized_tool_turn_shows_two_models_and_an_argument_shape_only() {
     manage("install");
     manage("enable");
     let request = responses(json!({"choice":"tool","tool":1,"arguments":{"value":5,"unit":"km"}}));
-    let ((result, _, second), _, first) = exchange(&planner, "200 OK", "", request, || {
-        exchange(&writer, "200 OK", "", gemini("About three miles."), || {
-            h.send(room, "convert", "Convert five kilometres", None)
-        })
+    let (result, first, second) = std::thread::scope(|s| {
+        let decisions = s.spawn(|| {
+            let (_, first) = model_library::respond(&planner, "200 OK", "", &request);
+            let (_, after) = model_library::respond(
+                &planner,
+                "200 OK",
+                "",
+                &responses(json!({"choice":"reply","text":"Three miles."})),
+            );
+            assert!(after["input"].as_str().unwrap().contains("3.11 mi"));
+            first
+        });
+        let (result, _, second) =
+            exchange(&writer, "200 OK", "", gemini("About three miles."), || {
+                h.send(room, "convert", "Convert five kilometres", None)
+            });
+        (result, decisions.join().unwrap(), second)
     });
     assert_eq!(result["decision"]["reply"], "About three miles.");
     assert_eq!(first["reasoning"]["summary"], "auto");
@@ -272,9 +285,11 @@ fn an_authorized_tool_turn_shows_two_models_and_an_argument_shape_only() {
         json!([{"name":"unit","type":"text"},{"name":"value","type":"integer"}])
     );
     assert_eq!(steps[1]["result"]["bytes"], 7);
-    assert_eq!(steps[2]["role"], "replyer");
-    assert_eq!(steps[2]["usage"]["total"], 20);
-    assert_eq!(steps[2]["reasoning"]["text"], "Public Gemini summary");
+    assert_eq!(steps[2]["role"], "planner");
+    assert_eq!(steps[2]["usage"]["total"], 16);
+    assert_eq!(steps[3]["role"], "replyer");
+    assert_eq!(steps[3]["usage"]["total"], 20);
+    assert_eq!(steps[3]["reasoning"]["text"], "Public Gemini summary");
     for fragment in ["3.11 mi", "opaque-signature", "opaque-detail", SECRET] {
         assert!(!report.to_string().contains(fragment));
     }
@@ -292,7 +307,11 @@ fn withdrawal_and_hold_remove_details_even_when_the_operator_keeps_the_tab() {
     let room = info["rooms"][0]["id"].as_str().unwrap();
     let listener = install(&h, "fixture", "openai_compatible");
     bindings::activate_initial(&h, room, "fixture");
-    exchange(&listener, "200 OK", "", chat_reply("Answer"), || {
+    let mut observation = chat_reply("Answer");
+    observation["choices"][0]["message"]["content"]=json!(json!({"choice":"reply","text":"Answer",
+        "learn":[{"kind":"jargon","label":"Moonbell","detail":"the end of a shift","quote":"Moonbell means the end of a shift."}]
+    }).to_string());
+    exchange(&listener, "200 OK", "", observation, || {
         h.send(room, "initial", "Moonbell means the end of a shift.", None)
     });
     let path = trace(room, "initial");
@@ -475,7 +494,7 @@ fn automatic_recall_crosses_only_the_approved_room_and_survives_a_silent_choice(
         vec![
             json!({"choice":"silence"}),
             json!({"choice":"reply","text":"Hello"}),
-            json!({"choice":"silence"}),
+            json!({"choice":"silence","meaning":{"privacy":"hold"}}),
         ],
     );
     svc.install(&h, "memory");
@@ -529,6 +548,9 @@ fn automatic_recall_crosses_only_the_approved_room_and_survives_a_silent_choice(
     h.send(room, "refuse", "别再提我的住址了", None);
     let declined = svc.last_chat_context();
     assert!(!declined.to_string().contains("乌得勒支"));
-    assert!(declined["chat"].get("memory_tools").is_none());
+    // The host offers the same read menu. Only the planner can interpret
+    // this as a refusal and withhold the resulting source.
+    assert!(declined["chat"]["memory_tools"].is_array());
+    assert_eq!(accepted(h.get(&trace(room, "refuse")))["state"], "revoked");
     assert_eq!(svc.count(), 3);
 }

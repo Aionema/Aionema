@@ -720,6 +720,7 @@ fn apply_item(
         };
         let learned = Learned {
             basis,
+            claims: vec![],
             id: format!("archive-{native_key}"),
             scope: row.scope.clone(),
             speaker,

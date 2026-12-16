@@ -63,7 +63,7 @@ fn model(name: &str) -> ApiModel {
 }
 
 fn parse(ctx: &Context, value: Value) -> Option<MemoryQuery> {
-    let (choice, learning, knowledge, topic, commitments, request) =
+    let (choice, learning, knowledge, topic, commitments, request, _, _) =
         wire::chat_candidate(&value.to_string(), None).unwrap();
     assert_eq!(choice, Choice::Silence);
     assert!(
@@ -76,11 +76,24 @@ fn parse(ctx: &Context, value: Value) -> Option<MemoryQuery> {
 fn memory_and_plugin_selectors_cannot_impersonate_one_another() {
     let ctx = context();
     for op in Operation::ALL {
-        let q = parse(&ctx, json!({"choice":"memory","operation":op.tool(),
-            "arguments":{"query":"lantern","from_ms":1,"until_ms":4,"kind":"semantic","limit":1,"ticket":1}})).unwrap();
+        let mut args = json!({"query":"lantern","from_ms":1,"until_ms":4,"kind":"semantic","limit":1,"ticket":1});
+        if op == Operation::Person {
+            args["person"] = json!("self");
+        }
+        if op == Operation::Evidence {
+            args = json!({"ticket":1,"limit":1});
+        }
+        let q = parse(
+            &ctx,
+            json!({"choice":"memory","operation":op.tool(),"arguments":args}),
+        )
+        .unwrap();
         assert_eq!(q.operation, op);
         assert_eq!(q.ticket, Some(1));
-        assert_eq!(q.kind, Some(MemoryKind::Semantic));
+        assert_eq!(
+            q.kind,
+            (op != Operation::Evidence).then_some(MemoryKind::Semantic)
+        );
         assert_eq!(q.limit, 1);
     }
     for fields in [
@@ -92,7 +105,10 @@ fn memory_and_plugin_selectors_cannot_impersonate_one_another() {
         json!({"ticket":null}),
         json!({"limit":5}),
         json!({"limit":0}),
-        json!({"query":"../other"}),
+        json!({"path":"../other"}),
+        json!({"person":"private-account"}),
+        json!({"history":[0]}),
+        json!({"history":[1,1]}),
         json!({"from_ms":5,"until_ms":5}),
         json!({"kind":"plugin"}),
         json!({"sql":"query"}),
@@ -171,7 +187,9 @@ fn only_the_public_view_and_current_tickets_cross_the_model_boundary() {
         }),
     };
     planner = planner.with_replyer(writer, model("writer")).unwrap();
-    planner.begin_reply(None).unwrap();
+    planner
+        .begin_reply(Some("Use only this authorized observation"))
+        .unwrap();
     let data = planner
         .writer_payload(planner.active_writer().unwrap(), &ctx)
         .unwrap();
@@ -196,7 +214,7 @@ fn only_the_public_view_and_current_tickets_cross_the_model_boundary() {
 }
 
 #[test]
-fn hidden_unresolved_or_confidential_turns_offer_no_memory_read() {
+fn hidden_and_unresolved_turns_use_authority_not_words_to_offer_memory() {
     let planner = model("fixture");
     let mut ctx = context();
     for target in [RecallTarget::Ambiguous, RecallTarget::Unknown] {
@@ -204,8 +222,12 @@ fn hidden_unresolved_or_confidential_turns_offer_no_memory_read() {
         assert!(crate::store::tools::memory::menu(&ctx).is_empty());
     }
     ctx.chat.as_mut().unwrap().recall_target = None;
-    ctx.question.text = "Please keep this private.".into();
-    assert!(crate::store::tools::memory::menu(&ctx).is_empty());
+    let menu = crate::store::tools::memory::menu(&ctx);
+    assert!(!menu.is_empty());
+    for text in ["Please keep this private.", "继续", "?", "∮"] {
+        ctx.question.text = text.into();
+        assert_eq!(crate::store::tools::memory::menu(&ctx), menu);
+    }
     let ctx = chat_context(&chat_scope());
     let (_, instructions, data) = planner.planner_payload(&ctx).unwrap();
     assert!(!instructions.contains("memory_tools"));

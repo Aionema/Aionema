@@ -176,6 +176,7 @@ impl Telegram {
             ))
         };
         Ok(Some(Incoming {
+            interaction: None,
             scope,
             id: number(&m["message_id"])?,
             display: if display.trim().is_empty() {
@@ -287,6 +288,9 @@ impl Driver for Telegram {
             Err(_) => return Receipt::Rejected("invalid Telegram topic".into()),
         };
         let payload = |mut v: Value| {
+            if let Some(id) = message {
+                v["reply_parameters"] = json!({"message_id":id});
+            }
             if let Some(t) = thread {
                 v["message_thread_id"] = json!(t);
             }
@@ -297,33 +301,30 @@ impl Driver for Telegram {
             if a.text.encode_utf16().count() > 4096 {
                 return Receipt::Rejected("message exceeds Telegram text limit".into());
             }
-            let mut body = json!({"chat_id":chat,"text":a.text});
-            if let Some(id) = message {
-                body["reply_parameters"] = json!({"message_id":id});
-            }
+            let body = json!({"chat_id":chat,"text":a.text});
             return self.result(
                 http.post(self.method("sendMessage")).json(&payload(body)),
                 &a.scope,
             );
         };
-        let Some(message) = message else {
-            return Receipt::Rejected("an opening requires a text message".into());
-        };
-        let reply = json!({"message_id":message});
         if a.text.encode_utf16().count() > 1024 {
             return Receipt::Rejected("caption exceeds Telegram limit".into());
         }
         if let Some((kind, id)) = &img.handle {
             if kind == "sticker" && a.text.is_empty() {
                 return self.result(
-                    http.post(self.method("sendSticker")).json(&payload(
-                        json!({"chat_id":chat,"sticker":id,"reply_parameters":reply}),
-                    )),
+                    http.post(self.method("sendSticker"))
+                        .json(&payload(json!({"chat_id":chat,"sticker":id}))),
                     &a.scope,
                 );
             }
             if kind == "photo" {
-                return self.result(http.post(self.method("sendPhoto")).json(&payload(json!({"chat_id":chat,"photo":id,"caption":a.text,"reply_parameters":reply}))),&a.scope);
+                return self.result(
+                    http.post(self.method("sendPhoto")).json(&payload(
+                        json!({"chat_id":chat,"photo":id,"caption":a.text}),
+                    )),
+                    &a.scope,
+                );
             }
         }
         let (method, field, filename) = match img.mime.as_str() {
@@ -341,8 +342,12 @@ impl Driver for Telegram {
         let form = Form::new()
             .text("chat_id", chat.to_string())
             .text("caption", a.text.clone())
-            .text("reply_parameters", reply.to_string())
             .part(field, part);
+        let form = if let Some(id) = message {
+            form.text("reply_parameters", json!({"message_id":id}).to_string())
+        } else {
+            form
+        };
         let form = if let Some(t) = thread {
             form.text("message_thread_id", t.to_string())
         } else {

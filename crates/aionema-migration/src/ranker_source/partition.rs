@@ -76,6 +76,7 @@ fn paired(a: &Group, b: &Group) -> bool {
             .collect::<Vec<_>>()
     };
     a.query == b.query
+        && a.query_entities == b.query_entities
         && a.family_id == b.family_id
         && a.scope == b.scope
         && choices(a) == choices(b)

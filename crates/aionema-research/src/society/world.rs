@@ -76,14 +76,16 @@ impl Arena {
         let mut world = Self::birth(dir, &Controller::Always, 0)?;
         let start = StepClock::replay(1);
         let mut id = "handover".to_owned();
+        let payload = "Is the next observer on shift?";
         world.south.db.observe(
             event(
                 &id,
                 &world.south.public,
                 "coordinator",
-                "Is the next observer on shift?",
+                payload,
                 1,
                 EventKind::Message {
+                    interaction: None,
                     display: "Shift keeper".into(),
                     addressed: true,
                     deadline: 500,
@@ -97,7 +99,10 @@ impl Arena {
             world.south.db.acquire(500, &start)?,
             world.north.db.acquire(500, &start)?,
         ];
-        let mut witnesses = [Witness::default(), Witness::default()];
+        let mut witnesses: [Witness; 2] = std::array::from_fn(|_| Witness {
+            scenario: Scenario::Handover,
+            ..Default::default()
+        });
         let mut chain = Vec::new();
         for hop in 0..=3u8 {
             let from = usize::from(hop % 2);
@@ -117,7 +122,7 @@ impl Arena {
                         .ok_or("missing relayed observation")?;
                     if e.speaker != own.id.to_string()
                         || e.scope != other.public
-                        || e.text != "Is the next observer on shift?"
+                        || e.text != payload
                     {
                         return Err("relayed observation mismatch".into());
                     }

@@ -45,6 +45,22 @@ impl Snapshot {
     }
 
     pub(in crate::store) fn start_reply_wait(&mut self, id: &str, at: i64) {
+        // A new arrival on its own cannot cancel an approved message. Only
+        // the planner's explicit continuation may retire an earlier draft.
+        if self
+            .subject
+            .meaning(id)
+            .is_some_and(|m| m.link == crate::meaning::Link::Continuation)
+        {
+            if let Some(cursor) = self
+                .subject
+                .trace
+                .iter()
+                .rposition(|r| r.stage == Stage::Observed && r.event == id)
+            {
+                self.observe_continuation(cursor);
+            }
+        }
         let Some(queued) = self.subject.outbox.get(id) else {
             return;
         };
@@ -75,9 +91,7 @@ impl Snapshot {
         }
     }
 
-    // Only a new observation can retire an older draft. This runs inside
-    // the same transaction, before the next planner can fail or stay silent.
-    pub(in crate::store) fn observe_continuation(&mut self, cursor: usize) {
+    fn observe_continuation(&mut self, cursor: usize) {
         if self.subject.outbox.is_empty() {
             return;
         }
@@ -116,8 +130,7 @@ impl Snapshot {
         // Apply exactly the planner's window. An unresolved link produces
         // no history, and truncation cannot implicate an unseen message.
         let view = Transcript::new(&self.subject, &current.scope, Some(&current.id));
-        let personal = aionema_memory::learning::PersonalQuery::parse(&current.text).is_some();
-        let (history, _, _, _) = view.turn_context(current, link, personal);
+        let (history, _, _, _) = view.turn_context(current, link);
         let mut continued = Vec::new();
         for line in history {
             if line.from_subject

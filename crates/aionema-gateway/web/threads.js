@@ -16,19 +16,13 @@ window.chatThreads = (() => {
   let current = null;
   let topicSession = null;
   const topicNotes = new Map([
-    ["suggested", uiText("本机找到一条可能相关的消息。", "A local check found a possible match.")],
+    ["suggested", uiText("这条话题线索待确认。", "This topic clue is unconfirmed.")],
     ["ambiguous", uiText("话题未确定。", "The topic is unclear.")],
     ["selected", uiText(
       "外部模型在规划时选择了这条线索，关联仍待确认。",
       "The external model chose this clue while planning. The connection is still uncertain.",
     )],
   ]);
-  const topicReasons = new Map([
-    ["terms", uiText("用词相同", "Shared wording")],
-    ["speaker", uiText("同一账号续说", "Same account continued")],
-    ["recent", uiText("近期话题", "Recent topic")],
-  ]);
-
   function key(value) {
     if (!value || typeof value.event !== "string" || !value.event ||
         typeof value.from_subject !== "boolean") return null;
@@ -46,7 +40,7 @@ window.chatThreads = (() => {
 
   function canCompose() {
     const room = readRoom();
-    return !!room && room.scope.platform === "console" && canSend(room);
+    return !!room && room.scope.platform === "console" && canSend(room) && !!selectedModel();
   }
 
   function findLine(ref) {
@@ -59,8 +53,56 @@ window.chatThreads = (() => {
     return line?.quote_unavailable ? null : line;
   }
 
+  function duration(seconds) {
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) return "";
+    for (const [unit, zh, en] of [[86400, "天", "day"], [3600, "小时", "hour"],
+      [60, "分钟", "minute"], [1, "秒", "second"]]) {
+      if (seconds % unit === 0) {
+        const value = seconds / unit;
+        return uiText(" " + value + " " + zh, " for " + value + " " + en + (value === 1 ? "" : "s"));
+      }
+    }
+  }
+
+  // Platform actions have their own typed payload. A caption and an
+  // explicit reply reference remain independent parts of the same line.
+  function actionText(action) {
+    if (!action) return "";
+    const target = action.subject_target === true ? lifeName()
+      : typeof action.target === "string" ? action.target.trim() : "";
+    const member = target || uiText("一位成员", "a member");
+    switch (action.kind) {
+      case "poke": return uiText("戳了戳 " + member, "Poked " + member);
+      case "recall": return target
+        ? uiText("撤回了 " + target + " 的消息", "Recalled a message from " + target)
+        : uiText("撤回了一条消息", "Recalled a message");
+      case "face": return uiText("发送了 QQ 表情", "Sent a QQ emoji");
+      case "reaction": return target
+        ? uiText("回应了 " + target + " 的消息", "Reacted to a message from " + target)
+        : uiText("回应了一条消息", "Reacted to a message");
+      case "mute": return uiText("禁言了 " + member, "Muted " + member) + duration(action.duration_seconds);
+      case "unmute": return uiText("解除了 " + member + " 的禁言", "Unmuted " + member);
+      default: return "";
+    }
+  }
+
+  function interaction(line) {
+    const text = actionText(line.interaction);
+    if (!text) return null;
+    const node = el("div", undefined, "chat-interaction");
+    node.append(el("span", text));
+    const emojis = line.interaction.emojis;
+    if (Array.isArray(emojis)) {
+      for (const em of emojis) {
+        if (typeof em?.id !== "string" || !em.id || !Number.isSafeInteger(em.count) || em.count < 0) continue;
+        node.append(el("span", uiText("表情 ", "Emoji ") + em.id + " × " + em.count, "chat-emoji"));
+      }
+    }
+    return node;
+  }
+
   function summary(line) {
-    const text = line.text.trim().replace(/\s+/gu, " ");
+    const text = [actionText(line.interaction), line.text].filter(Boolean).join(" · ").trim().replace(/\s+/gu, " ");
     const symbols = Array.from(text);
     if (symbols.length > 100) return symbols.slice(0, 100).join("") + "…";
     return text || (line.media ? uiText("图片", "Image") : uiText("消息", "Message"));
@@ -159,8 +201,10 @@ window.chatThreads = (() => {
     for (const candidate of candidates) {
       const id = key(candidate?.anchor);
       const related = id && byId.get(id);
-      const reason = topicReasons.get(candidate?.basis);
-      if (reason && id !== key(line) && availableInScope(related, scope))
+      const reason = candidate?.basis === "recent"
+        ? uiText("近期消息", "Recent message")
+        : uiText("同一会话中的消息", "Message in this chat");
+      if (id !== key(line) && availableInScope(related, scope))
         matches.set(id, { line: related, reason });
     }
     return matches.size ? { note, matches: [...matches.values()] } : null;
@@ -171,6 +215,13 @@ window.chatThreads = (() => {
     control.setAttribute("aria-haspopup", "dialog");
     control.setAttribute("aria-controls", topicDialog.id);
     return control;
+  }
+
+  function referenceButton(line, parent, activate) {
+    const jump = button("", activate, "thread-reference-jump");
+    const label = line.from_subject ? uiText("回复 ", "Replying to ") : uiText("引用 ", "In reply to ");
+    jump.append(el("strong", label + parent.display), el("span", summary(parent), "thread-preview-text"));
+    return jump;
   }
 
   function timeline(lines) {
@@ -190,14 +241,9 @@ window.chatThreads = (() => {
       let reference = null;
       if (available && parent && !parent.quote_unavailable) {
         reference = el("div", undefined, "thread-reference");
-        const jump = button("", () => {
+        reference.append(referenceButton(line, parent, () => {
           if (readRoom() && quotable(parent)) focusChatMessage(parent.event, parent.from_subject);
-        }, "thread-reference-jump");
-        jump.append(
-          el("strong", uiText("引用 ", "In reply to ") + parent.display),
-          el("span", summary(parent), "thread-preview-text"),
-        );
-        reference.append(jump);
+        }));
         reference.append(threadButton(ref, true));
       } else if (available && (parentId || parents.has(key(ref)))) {
         actions.append(threadButton(ref));
@@ -368,6 +414,7 @@ window.chatThreads = (() => {
         data.lines.some((line) => !key(line) || !sameScope(line.scope, session.room.scope))) {
       throw new Error(uiText("话题与当前会话不匹配。", "This thread does not match the current chat."));
     }
+    const previous = new Map();
     let anchor = null;
     const lines = data.lines.map((line) => {
       const row = el("li", undefined, "thread-line");
@@ -381,6 +428,15 @@ window.chatThreads = (() => {
         headline.append(el("span", uiText("所选消息", "Selected message"), "thread-anchor"));
       }
       row.append(headline);
+      const parent = previous.get(key(line.reply_to));
+      if (parent && !parent.quote_unavailable && !line.quote_unavailable) {
+        const reference = el("div", undefined, "thread-reference");
+        reference.append(referenceButton(line, parent, () => goToLine(session, target(parent))));
+        row.append(reference);
+      }
+      previous.set(key(line), line);
+      const action = interaction(line);
+      if (action) row.append(action);
       if (line.text) row.append(el("p", line.text, "thread-line-text"));
       if (line.media) row.append(media(line.media, uiText("会话图片", "Chat image")));
       row.append(button(uiText("在聊天中定位", "Find in chat"), () => goToLine(session, target(line)), "source-link"));
@@ -435,6 +491,6 @@ window.chatThreads = (() => {
   });
   return {
     canCompose, draft, drawComposer, quoteAvailable, restore, invalidate, unavailableError, clear, close, timeline,
-    refreshTopic,
+    refreshTopic, interaction,
   };
 })();

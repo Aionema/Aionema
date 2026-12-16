@@ -39,6 +39,9 @@ impl<M: Model> Model for Rule<'_, M> {
             alternatives: vec![],
             probability: 1.into(),
             evidence: String::new(),
+            preferences: vec![],
+            evolve_preferences: false,
+            preference_sources: vec![],
         });
         self.0.decide(&local)
     }
@@ -263,6 +266,7 @@ impl Record {
                 platform_time: Some(at),
                 text: turn.text.clone(),
                 kind: EventKind::Message {
+                    interaction: None,
                     reply_to: None,
                     display: self.info.operator.clone(),
                     addressed: true,

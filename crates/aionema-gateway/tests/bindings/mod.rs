@@ -80,17 +80,22 @@ impl Endpoint {
                     write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{count}", count.len()).unwrap();
                     continue;
                 }
-                let system = if gemini {
-                    &body["systemInstruction"]["parts"][0]["text"]
+                // Distinguish the typed study envelope without reading the prompt.
+                let payload = if gemini {
+                    &body["contents"][0]["parts"][0]["text"]
                 } else if responses {
-                    &body["instructions"]
+                    &body["input"]
                 } else {
-                    &body["messages"][0]["content"]
+                    &body["messages"][1]["content"]
                 };
-                let study = system
+                let study = payload
                     .as_str()
-                    .unwrap_or_default()
-                    .starts_with("Respond as the same subject");
+                    .and_then(|wire| serde_json::from_str::<Value>(wire).ok())
+                    .is_some_and(|view| {
+                        view["invitation"].is_string()
+                            && view["memories"].is_array()
+                            && view["dispositions"].is_array()
+                    });
                 let index = {
                     let mut log = log.lock().unwrap();
                     log.push(body);
@@ -224,6 +229,10 @@ pub(super) fn activate_initial(h: &Host, r: &str, name: &str) {
     .unwrap();
 }
 
+fn remember(kind: &str, label: &str, quote: &str) -> Value {
+    json!({"choice":"silence","learn":[{"kind":kind,"label":label,"detail":quote,"quote":quote}]})
+}
+
 #[test]
 fn bridge_chat_keeps_the_transcript_but_sends_only_the_requested_persons_evidence() {
     let dir = tempfile::tempdir().unwrap();
@@ -238,119 +247,152 @@ fn bridge_chat_keeps_the_transcript_but_sends_only_the_requested_persons_evidenc
         .json()
         .unwrap();
     let room = created["id"].as_str().unwrap();
-    // Even an exact quote of a question must not turn it into a new promise.
-    let endpoint = Endpoint::with_learning(
+    let blue = "我答应周末带蓝色星图";
+    let red = "我答应周末带红色星图";
+    let green = "我答应周末带绿色星图";
+    let read = |person: &str| json!({"choice":"memory","operation":"memory.search","arguments":{"kind":"semantic","person":person,"query":"星图"}});
+    let reply = |text: &str| json!({"choice":"reply","text":text});
+    let endpoint = Endpoint::scripted(
         "chart-fixture",
+        vec![],
         vec![
-            json!({"kind":"memory","label":"答应过什么","detail":"spurious","quote":"我答应过什么"}),
+            json!({"choice":"silence","learn":[{"kind":"person","label":"拍月亮","detail":"我喜欢拍月亮","quote":"我喜欢拍月亮",
+            "claim":{"predicate":"preference","positive":true,"value":"拍月亮"}}]}),
+            remember("memory", "蓝色星图", blue),
+            remember("memory", "红色星图", red),
+            read("self"),
+            // A tool continuation cannot turn a question into a new promise.
+            json!({"choice":"reply","text":"蓝色星图","learn":[{"kind":"memory","label":"答应过什么","detail":"我答应过什么","quote":"我答应过什么"}]}),
+            read("self"),
+            reply("红色星图"),
+            read("self"),
+            reply("没有相关记录。"),
+            remember("memory", "绿色星图", green),
+            read("quote"),
+            reply("绿色星图"),
+            reply("有同名成员，请说明指哪一位。"),
+            reply("没有相关记录。"),
+            reply("天气很好。"),
         ],
     );
     endpoint.install(&host, "chart-fixture");
     activate_initial(&host, room, "chart-fixture");
-
-    // The local endpoint returns a fixed reply. Check what actually reached the provider.
-    let send = |id: &str, speaker: &str, display: &str, text: &str| {
+    let send = |id: &str,
+                speaker: &str,
+                display: &str,
+                text: &str,
+                quote: Option<&Value>,
+                calls: usize| {
         let before = endpoint.count();
-        let response = host.bridge(
-            "/gateway/messages",
-            json!({"room":room,"id":id,"speaker":speaker,"display":display,"text":text,"addressed":true}),
-        );
-        assert_eq!(response["action"]["text"], "chart-fixture live");
-        assert_eq!(endpoint.count(), before + 1);
+        let mut body = json!({"room":room,"id":id,"speaker":speaker,"display":display,"text":text,"addressed":true});
+        if let Some(event) = quote {
+            body["reply_to"] = json!({"event":event,"from_subject":false});
+        }
+        let response = host.bridge("/gateway/messages", body);
+        assert_eq!(endpoint.count(), before + calls);
         let input = endpoint.last_chat_context();
         assert_eq!(input["question"]["speaker"], speaker);
         assert_eq!(input["question"]["text"], text);
-        input
-    };
-    let blue = "我答应周末带蓝色星图";
-    let red = "我答应周末带红色星图";
-    let green = "我答应周末带绿色星图";
-    send("profile", "001", "同名", "我喜欢拍月亮");
-    send("blue", "001", "同名", blue);
-    send("red", "002", "同名", red);
-
-    let check = |input: &Value, target: Value, expected: Option<(&str, &str)>| {
-        let chat = &input["chat"];
-        assert_eq!(chat["recall_target"], target);
-        assert!(input.get("knowledge").is_none());
-        let history = chat["history"].as_array().unwrap();
-        for (speaker, text) in [("001", blue), ("002", red)] {
-            assert!(history.iter().any(|line| {
-                line["speaker"] == speaker && line["display"] == "同名" && line["text"] == text
-            }));
-        }
-        let entries: Vec<_> = chat["learned"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .chain(input["consolidated"].as_array().into_iter().flatten())
-            .collect();
-        if let Some((speaker, text)) = expected {
-            assert!(!entries.is_empty());
-            for entry in entries {
-                assert_eq!(entry["speaker"], speaker);
-                assert_eq!(entry["kind"], "memory");
-                assert_eq!(entry["detail"], text);
-                assert!(history.iter().any(|line| {
-                    line["speaker"] == speaker
-                        && line["text"] == text
-                        && entry["evidence"]
-                            .as_array()
-                            .unwrap()
-                            .contains(&line["event"])
-                }));
-            }
-        } else {
-            assert!(
-                entries.is_empty(),
-                "unexpected personal evidence: {entries:?}"
+        if response["action"].is_object() {
+            let receipt = format!("delivered-{id}");
+            let confirmed = host.bridge(
+                "/gateway/receipts",
+                json!({"room":room,"id":id,"receipt":receipt}),
             );
+            assert_eq!(confirmed["status"]["delivered"], receipt);
+        }
+        response
+    };
+    send("profile", "001", "同名", "我喜欢拍月亮", None, 1);
+    let blue_event = send("blue", "001", "同名", blue, None, 1);
+    let red_event = send("red", "002", "同名", red, None, 1);
+    let check = |wanted: Option<&str>| {
+        let input = endpoint.last_chat_context();
+        let chat = &input["chat"];
+        assert_eq!(chat["tool_result"]["operation"], "memory.search");
+        assert!(input.get("knowledge").is_none());
+        let rows = chat["recollections"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if let Some(label) = wanted {
+            assert_eq!(chat["tool_result"]["status"], "ok");
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0]["kind"], "semantic");
+            assert!(rows[0]["summary"].as_str().unwrap().contains(label));
+        } else {
+            assert_eq!(chat["tool_result"]["status"], "empty");
+            assert!(rows.is_empty());
+        }
+        for label in ["蓝色星图", "红色星图", "绿色星图", "拍月亮"] {
+            if Some(label) != wanted {
+                assert!(!chat["recollections"].to_string().contains(label));
+            }
         }
     };
-    let own = "你记得我答应过什么？";
-    for (id, speaker, display, expected) in [
-        ("self-blue", "001", "同名", Some(("001", blue))),
-        ("self-red", "002", "同名", Some(("002", red))),
+    for (id, speaker, display, wanted) in [
+        ("self-blue", "001", "同名", Some("蓝色星图")),
+        ("self-red", "002", "同名", Some("红色星图")),
         ("no-promise", "003", "小岚", None),
     ] {
-        check(
-            &send(id, speaker, display, own),
-            json!({"kind":"self_speaker"}),
-            expected,
+        let before = endpoint.count();
+        let response = send(id, speaker, display, "你记得我答应过什么？", None, 2);
+        let input: Value = serde_json::from_str(
+            endpoint.request(before)["messages"][1]["content"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let history = input["chat"]["history"].as_array().unwrap();
+        for (author, source, event) in [
+            ("001", blue, &blue_event["event"]),
+            ("002", red, &red_event["event"]),
+        ] {
+            assert!(history.iter().any(|line| line["event"] == *event
+                && line["speaker"] == author
+                && line["display"] == "同名"
+                && line["text"] == source));
+        }
+        assert_eq!(
+            response["action"]["text"],
+            wanted.unwrap_or("没有相关记录。")
+        );
+        check(wanted);
+    }
+    let source = send("green", "003", "小岚", green, None, 1);
+    let named = send(
+        "named",
+        "001",
+        "同名",
+        "小岚答应过什么？",
+        Some(&source["event"]),
+        2,
+    );
+    assert_eq!(named["action"]["text"], "绿色星图");
+    check(Some("绿色星图"));
+    for (id, question, answer) in [
+        (
+            "ambiguous",
+            "同名答应过什么？",
+            "有同名成员，请说明指哪一位。",
+        ),
+        ("unknown", "小雨答应过什么？", "没有相关记录。"),
+        ("ordinary", "今晚天气真好。", "天气很好。"),
+    ] {
+        let response = send(id, "003", "小岚", question, None, 1);
+        assert_eq!(response["action"]["text"], answer);
+        assert!(
+            endpoint.last_chat_context()["chat"]
+                .get("tool_result")
+                .is_none()
         );
     }
-    send("green", "003", "小岚", green);
-    check(
-        &send("named", "001", "同名", "小岚答应过什么？"),
-        json!({"kind":"named","speaker":"003","display":"小岚"}),
-        Some(("003", green)),
+    let catalog = host.catalog(room);
+    assert_eq!(
+        catalog.iter().filter(|row| row["kind"] == "memory").count(),
+        3
     );
-    check(
-        &send("ambiguous", "003", "小岚", "同名答应过什么？"),
-        json!({"kind":"ambiguous"}),
-        None,
-    );
-    check(
-        &send("unknown", "001", "同名", "小雨答应过什么？"),
-        json!({"kind":"unknown"}),
-        None,
-    );
-    let ordinary = send("ordinary", "001", "同名", "今晚天气真好。");
-    assert!(ordinary["chat"].get("recall_target").is_none());
-    assert!(
-        !host
-            .catalog(room)
-            .iter()
-            .any(|e| e["label"] == "答应过什么")
-    );
-    for request in endpoint.calls.lock().unwrap().iter() {
-        let system = request["messages"][0]["content"].as_str().unwrap();
-        assert!(system.contains("chat.recall_target.speaker"));
-        assert!(system.contains("chat.learned or consolidated"));
-        assert!(system.contains("For ambiguous, briefly ask which person"));
-        assert!(system.contains("no matching evidence, say you don't know"));
-        assert!(system.contains("Keep internal IDs out of replies"));
-    }
+    assert!(!catalog.iter().any(|row| row["label"] == "答应过什么"));
 }
 
 #[test]
@@ -359,7 +401,25 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
     let h = Host::start(dir.path());
     let state = h.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
-    h.send(room, "origin", "moonstep means a night walk.", None);
+    let text = "moonstep means a night walk.";
+    let a = Endpoint::scripted(
+        "one",
+        vec![],
+        vec![
+            remember("jargon", "moonstep", text),
+            json!({"choice":"silence"}),
+            remember(
+                "memory",
+                "private notebook",
+                "I will bring the private notebook.",
+            ),
+        ],
+    );
+    let b = Endpoint::new("two");
+    a.install(&h, "one");
+    b.install_protocol(&h, "two", "gemini");
+    activate_initial(&h, room, "one");
+    h.send(room, "origin", text, None);
     h.send(
         room,
         "unrelated",
@@ -379,11 +439,6 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
         "I will bring the private notebook.",
         None,
     );
-    let a = Endpoint::new("one");
-    let b = Endpoint::new("two");
-    a.install(&h, "one");
-    b.install_protocol(&h, "two", "gemini");
-    activate_initial(&h, room, "one");
     let private_id = other["id"].as_str().unwrap();
     assert_eq!(details(&h, private_id)["binding"]["target"]["name"], "one");
     assert_eq!(
@@ -394,13 +449,15 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
         .status(),
         409
     );
+    let setup_calls = a.count();
+    assert_eq!(setup_calls, 3);
     let req = request(&h, room, "two");
     assert_eq!(req["objects"].as_array().unwrap().len(), 1);
     let pre = prepare(&h, room, &req);
     let base = format!("{}/reviews/{}", path(room), pre["id"].as_str().unwrap());
     assert_eq!(pre["remote_calls"], 8);
     assert_eq!(pre["life_id"], state["life"]);
-    assert_eq!(a.count() + b.count(), 0);
+    assert_eq!(a.count() + b.count(), setup_calls);
     assert_eq!(pre, prepare(&h, room, &req));
     assert_eq!(h.post(&format!("{base}/activate"), json!({})).status(), 409);
     assert_eq!(
@@ -446,9 +503,9 @@ fn operator_previews_runs_switches_and_restores_the_model_without_rewinding_chat
     h.post(&format!("{base}/run"), json!({}))
         .error_for_status()
         .unwrap();
-    assert_eq!((a.count(), b.count()), (4, 4));
+    assert_eq!((a.count(), b.count()), (setup_calls + 4, 4));
     for (i, pair) in view["probes"].as_array().unwrap().iter().enumerate() {
-        let left = &a.calls.lock().unwrap()[i];
+        let left = &a.calls.lock().unwrap()[setup_calls + i];
         let right = &b.calls.lock().unwrap()[i];
         assert_eq!(left["max_tokens"], 256);
         assert_eq!(left["reasoning_effort"], "low");
@@ -712,17 +769,26 @@ fn uncertain_model_calls_are_not_submitted_again_and_foreign_items_are_rejected(
         .json::<Value>()
         .unwrap();
     let private = other["id"].as_str().unwrap();
+    let a = Endpoint::scripted(
+        "one",
+        vec![],
+        vec![remember(
+            "memory",
+            "private notebook",
+            "I will bring the private notebook.",
+        )],
+    );
+    let b = Endpoint::new("two");
+    a.install(&h, "one");
+    b.install(&h, "two");
+    activate_initial(&h, room, "one");
     h.send(
         private,
         "private",
         "I will bring the private notebook.",
         None,
     );
-    let a = Endpoint::new("one");
-    let b = Endpoint::new("two");
-    a.install(&h, "one");
-    b.install(&h, "two");
-    activate_initial(&h, room, "one");
+    assert_eq!(a.count(), 1);
     let mut invalid = request(&h, room, "two");
     let items = details(&h, private)["evidence"].as_array().unwrap().clone();
     assert!(!items.is_empty());
@@ -742,7 +808,7 @@ fn uncertain_model_calls_are_not_submitted_again_and_foreign_items_are_rejected(
         true
     );
     assert_eq!(h.post(&format!("{api}/activate"), json!({})).status(), 409);
-    assert_eq!((a.count(), b.count()), (1, 0));
+    assert_eq!((a.count(), b.count()), (2, 0));
     assert_eq!(h.info()["profiles"]["global_model"], "one");
     h.post("/api/logout", json!({})).error_for_status().unwrap();
     let fresh = h.login(ADMIN);
@@ -774,9 +840,13 @@ fn live_rooms_use_the_external_planner_for_every_message_and_never_fall_back_on_
     let unbound = msg("before", "I promised to bring a chart.", true);
     let before = h.bridge("/gateway/messages", unbound.clone());
     assert!(before["action"].is_null());
-    assert!(h.catalog(id).iter().any(|e| e["kind"] == "memory"));
+    assert!(h.catalog(id).is_empty());
+    let transcript: Value = h.get(&format!("/api/rooms/{id}/messages")).json().unwrap();
+    assert_eq!(transcript["messages"][0]["text"], unbound["text"]);
+    assert_eq!(transcript["messages"].as_array().unwrap().len(), 1);
     let service = Endpoint::new("remote");
     service.install(&h, "planner");
+    h.fixed_group_planning(1);
     activate_initial(&h, id, "planner");
     let path = format!("/api/rooms/{id}/personality");
     let settings = h.get(&path).json::<Value>().unwrap();

@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const CAPACITY: usize = 64;
 const PER_SPEAKER: usize = 12;
 const MAX_CHANGES: usize = 4;
-const MAX_TIMESTAMP: i64 = 253_402_300_799_999; // End of year 9999 UTC.
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +18,9 @@ pub(crate) struct Pointer {
     start: usize,
     end: usize,
     due_at: Option<i64>,
+    // A byte range in the message that added or most recently moved this item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when_span: Option<[usize; 2]>,
 }
 
 impl Pointer {
@@ -27,8 +29,14 @@ impl Pointer {
         format!("{}-{}", self.anchor, self.slot)
     }
 
+    fn scheduled_time(&self) -> Option<i64> {
+        // Legacy numeric times have no planner-verified quote. Keep the task
+        // editable, but do not use its former timer.
+        self.when_span.and(self.due_at)
+    }
+
     fn expires_at(&self, policy: Policy) -> Option<i64> {
-        self.due_at?
+        self.scheduled_time()?
             .checked_add(i64::from(policy.window_seconds) * 1000)
     }
 }
@@ -113,7 +121,10 @@ impl Permission {
                     && e.input.model > 0
                     && p.start < p.end
                     && p.end - p.start <= 512
-                    && p.due_at.is_none_or(|d| d <= MAX_TIMESTAMP)
+                    && p.due_at.is_none_or(|d| d <= when::MAX_TIMESTAMP)
+                    && p.when_span.is_none_or(|[start, end]| {
+                        start < end && end - start <= when::MAX_QUOTE && p.due_at.is_some()
+                    })
                     && matches!(e.closed, None | Some(Completed | Cancelled))
                     && (p.slot as usize) < MAX_CHANGES
                     && keys.insert((p.anchor, p.slot))
@@ -123,7 +134,7 @@ impl Permission {
 
 // Use the receipt order, not a possibly delayed platform timestamp. A
 // withdrawn, corrected or confidential source cannot resolve a pointer.
-struct Sources<'a>(BTreeMap<i64, &'a Event>);
+struct Sources<'a>(BTreeMap<i64, (&'a Event, i64)>);
 
 impl<'a> Sources<'a> {
     fn new(subject: &'a Subject, view: &Transcript<'_>) -> Self {
@@ -138,15 +149,21 @@ impl<'a> Sources<'a> {
                 })
                 .filter_map(|row| {
                     let event = subject.event(&row.event)?;
-                    personality::ordinary_message(event).then_some((row.initiative_revision, event))
+                    personality::ordinary_message(event)
+                        .then_some((row.initiative_revision, (event, row.at)))
                 })
                 .collect(),
         )
     }
 
     fn resolve(&self, p: &Pointer) -> Option<Commitment> {
-        let origin = self.0.get(&p.origin)?;
-        let anchor = self.0.get(&p.anchor)?;
+        let &(origin, _) = self.0.get(&p.origin)?;
+        let &(anchor, observed) = self.0.get(&p.anchor)?;
+        if let Some([start, end]) = p.when_span {
+            if !when::valid_quote(anchor.text.get(start..end)?) || p.due_at? <= observed {
+                return None;
+            }
+        }
         if origin.speaker != anchor.speaker || origin.scope != anchor.scope {
             return None;
         }
@@ -156,7 +173,7 @@ impl<'a> Sources<'a> {
             scope: origin.scope.clone(),
             speaker: origin.speaker.clone(),
             item: origin.text.get(p.start..p.end)?.to_owned(),
-            due_at: p.due_at,
+            due_at: p.scheduled_time(),
         })
     }
 }
@@ -263,8 +280,7 @@ impl Snapshot {
             || !personality::ordinary_message(event)
             || self.subject.social.holds.contains_key(&event.id)
             || self.subject.social.superseded.contains_key(&event.id)
-            || aionema_memory::knowledge::confidential(&event.text)
-            || aionema_memory::learning::PersonalQuery::parse(&event.text).is_some()
+            || self.subject.withdrawn(&event.id)
         {
             return None;
         }
@@ -309,11 +325,6 @@ impl Snapshot {
     }
 }
 
-fn proposal_time(text: &str, phrase: Option<&str>, observed: i64, policy: Policy) -> Option<i64> {
-    when::quoted_due_at(text, phrase?.trim(), observed, policy.offset_minutes)
-        .filter(|&t| t <= MAX_TIMESTAMP)
-}
-
 impl Snapshot {
     /// Apply only the changes proposed during this accepted, metered turn.
     /// Use the exact menu as it was observed. Never renumber after an edit.
@@ -332,6 +343,9 @@ impl Snapshot {
         };
         let scope = &event.scope;
         if !personality::ordinary_message(event)
+            || self.subject.social.holds.contains_key(id)
+            || self.subject.social.superseded.contains_key(id)
+            || self.subject.withdrawn(id)
             || self.subject.external_profile(scope).is_none()
             || !self.initiative_authorized(scope)
         {
@@ -386,11 +400,16 @@ impl Snapshot {
         for (slot, change) in changes.into_iter().enumerate() {
             let slot = slot as u8;
             match change {
-                CommitmentChange::Add { item, when } => {
-                    let label = item.trim();
+                CommitmentChange::Add {
+                    item,
+                    when,
+                    after_seconds,
+                    due_at_ms,
+                } => {
+                    let label = item.as_str();
                     if revision == 0
                         || count >= PER_SPEAKER
-                        || label.is_empty()
+                        || label.trim().is_empty()
                         || label.len() > 512
                         || label.chars().any(char::is_control)
                     {
@@ -399,13 +418,22 @@ impl Snapshot {
                     let Some(start) = text.find(label) else {
                         continue;
                     };
-                    let due_at = proposal_time(text, when.as_deref(), observed, policy);
+                    let (when_span, due_at) = when::schedule(
+                        text,
+                        when.as_deref(),
+                        after_seconds,
+                        due_at_ms,
+                        observed,
+                        at,
+                    )
+                    .unzip();
                     let pointer = Pointer {
                         origin: revision,
                         anchor: revision,
                         start,
                         end: start + label.len(),
                         slot,
+                        when_span,
                         due_at,
                     };
                     if p.items.iter().any(|e| {
@@ -456,14 +484,27 @@ impl Snapshot {
                         e.pointer.anchor = revision;
                         e.pointer.slot = slot;
                     }
+                    // Even an imprecise postponement retires the old time.
+                    e.pointer.due_at = None;
+                    e.pointer.when_span = None;
                     match change {
-                        CommitmentChange::Reschedule { when, .. } => {
-                            // Even an imprecise postponement retires the old time.
-                            e.pointer.due_at = if revision == 0 {
-                                None
-                            } else {
-                                proposal_time(text, when.as_deref(), observed, policy)
-                            };
+                        CommitmentChange::Reschedule {
+                            when,
+                            after_seconds,
+                            due_at_ms,
+                            ..
+                        } => {
+                            if revision != 0 {
+                                (e.pointer.when_span, e.pointer.due_at) = when::schedule(
+                                    text,
+                                    when.as_deref(),
+                                    after_seconds,
+                                    due_at_ms,
+                                    observed,
+                                    at,
+                                )
+                                .unzip();
+                            }
                         }
                         CommitmentChange::Complete { .. } => e.closed = Some(Completed),
                         _ => e.closed = Some(Cancelled),

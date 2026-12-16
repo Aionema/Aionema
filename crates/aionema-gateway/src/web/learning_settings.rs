@@ -1,6 +1,8 @@
 //! A single learning policy for the active life, accessible without selecting a room.
 use super::*;
-use aionema_runtime::store::learning::{CategorySettings, LearningSettings, LifeLearningSettings};
+use aionema_runtime::store::learning::{
+    CategorySettings, GroupPlanning, LearningSettings, LifeLearningSettings, MemoryPreferences,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +21,14 @@ struct Incoming {
     sticker: CategorySettings,
     person: Option<CategorySettings>,
     memory: Option<CategorySettings>,
+    preferences: Option<MemoryPreferences>,
+    #[serde(default, deserialize_with = "planning")]
+    group_planning: Option<GroupPlanning>,
+}
+
+// An omitted field belongs to an older form. An explicit null is not a policy.
+fn planning<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<GroupPlanning>, D::Error> {
+    GroupPlanning::deserialize(input).map(Some)
 }
 
 pub(super) fn controls(settings: LearningSettings) -> Value {
@@ -26,6 +36,8 @@ pub(super) fn controls(settings: LearningSettings) -> Value {
     json!({
         "expression": settings.expression, "jargon": settings.jargon,
         "sticker": settings.sticker, "person": settings.person, "memory": settings.memory,
+        "preferences":settings.preferences,
+        "group_planning":settings.group_planning,
     })
 }
 
@@ -81,6 +93,8 @@ async fn write(
                 sticker: fields.sticker,
                 person: fields.person.unwrap_or(previous.person),
                 memory: fields.memory.unwrap_or(previous.memory),
+                preferences: fields.preferences.unwrap_or(previous.preferences),
+                group_planning: fields.group_planning.unwrap_or(previous.group_planning),
             };
             Ok(view(db.set_learning_settings(
                 &who,

@@ -51,9 +51,9 @@ pub(in crate::store) fn load_checkpoint(
         let tx = db.unchecked_transaction()?;
         return load_checkpoint(&tx, settings, events);
     }
-    let Some(last) = events.last() else {
-        return Ok(None);
-    };
+    // A nonempty seed can have a checkpoint before observation one.
+    // The empty string is reserved: native observation IDs are never empty.
+    let last = events.last().map_or("", |e| e.id.as_str());
     let life = settings.life.to_string();
     let head: Option<Vec<u8>> = db
         .query_row(
@@ -64,7 +64,7 @@ pub(in crate::store) fn load_checkpoint(
                 life,
                 settings.version,
                 settings.binding_sha256,
-                last.id,
+                last,
                 events.len() as i64
             ],
             |r| r.get(0),
@@ -105,7 +105,7 @@ pub(in crate::store) fn load_checkpoint(
         }
         cache.pages.push(page);
     }
-    if head != manifest(settings, &last.id, events.len(), &cache)? {
+    if head != manifest(settings, last, events.len(), &cache)? {
         return Ok(None);
     }
     Ok(Some(Box::new(cache)))
@@ -119,14 +119,11 @@ pub(super) fn load_prefix(
     settings: &PersonalitySettings,
     prefix: &[PersonalityEvent],
 ) -> Result<Option<Box<Checkpoint>>> {
-    if prefix.is_empty() {
-        return Ok(None);
-    }
     let tx = db.unchecked_transaction()?;
     let count: Option<i64> = tx
         .query_row(
             "SELECT frame_count FROM personality_cache WHERE life=?1
-         AND typeof(frame_count)='integer' AND frame_count BETWEEN 1 AND ?2",
+         AND typeof(frame_count)='integer' AND frame_count BETWEEN 0 AND ?2",
             params![settings.life.to_string(), prefix.len() as i64],
             |r| r.get(0),
         )
@@ -146,7 +143,10 @@ pub(in crate::store) fn save_checkpoint(
     count: usize,
     cache: &Checkpoint,
 ) -> Result<()> {
-    if cache.state.len() != STATE_LEN || cache.pages.len() > Checkpoint::row_limit(count) {
+    if (count == 0) != last.is_empty()
+        || cache.state.len() != STATE_LEN
+        || cache.pages.len() > Checkpoint::row_limit(count)
+    {
         return Err(StoreError::Format);
     }
     let life = settings.life.to_string();

@@ -64,7 +64,7 @@ fn official_shaped_training_shards_preserve_only_past_evidence() {
     let kd = json!([{"name":"hidden-entity","messages":[
         {"message":"青舟在哪里？","attrs":[{"name":"青舟","attrname":"地点","attrvalue":"secret-kb"}]},
         {"message":"还没确定。"},
-        {"message":"青舟在哪里提过？"},{"message":"future-response"}
+        {"message":"青舟在哪里提过？","attrs":[{"name":"青舟"},{"name":"hidden-entity"}]},{"message":"future-response"}
     ]}]);
     let meeting = json!({"meeting_transcripts":[
         {"speaker":"private-name","content":"Left option."},{"speaker":"person","content":"One constraint."},
@@ -97,6 +97,8 @@ fn official_shaped_training_shards_preserve_only_past_evidence() {
     }
     assert_eq!(groups[0].events[0].entities, ["雨港"]);
     assert_eq!(groups[1].events[0].entities, ["青舟"]);
+    assert_eq!(groups[1].query_entities, ["青舟"]);
+    assert!(groups[0].query_entities.is_empty());
     assert_eq!(groups[1].events.len(), 2);
     assert_eq!(groups[2].split, groups[3].split);
     assert_eq!(groups[2].supervision.slots.len(), 2);

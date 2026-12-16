@@ -5,12 +5,14 @@ use crate::{Choice, Context, DecisionPlan, ModelCall, Stage, ToolEvidence, ToolS
 use attention::Booking;
 
 pub(crate) mod memory;
+pub(crate) mod shared;
 
 #[cfg(test)]
 mod tests;
 
 pub(super) enum Evidence {
     Plugin(ToolEvidence),
+    Shared(shared::Read),
     Memory(Option<Box<recall::TurnRecall>>),
 }
 
@@ -23,12 +25,21 @@ impl Evidence {
         at: i64,
     ) -> bool {
         match self {
+            Self::Shared(read) => read.current(state, ctx, at),
             Self::Memory(Some(read)) => {
                 recall::tool_current(db, state, ctx, read, at).unwrap_or(false)
             }
             Self::Memory(None) | Self::Plugin(_) => true,
         }
     }
+}
+
+/// Only a planner's accepted reply can enter the writing phase. Keep the
+/// original authority and the read proof alive across the extra call.
+struct AfterRead<'a> {
+    original: &'a Context,
+    evidence: Option<Evidence>,
+    spent: u64,
 }
 
 pub(super) struct Continuation {
@@ -38,11 +49,44 @@ pub(super) struct Continuation {
     pub evidence: Option<Evidence>,
 }
 
-pub(super) fn needs_continuation(plan: &DecisionPlan, model: &impl Model) -> bool {
+fn addressed(ctx: &Context, plan: &DecisionPlan) -> bool {
+    let crate::EventKind::Message {
+        addressed,
+        reply_to,
+        ..
+    } = &ctx.question.kind
+    else {
+        return false;
+    };
+    *addressed
+        || reply_to.as_ref().is_some_and(|r| r.to_subject)
+        || plan
+            .meaning
+            .clone()
+            .and_then(|v| v.checked(&ctx.question))
+            .is_some_and(|v| v.mention.is_some())
+}
+
+fn retry_duty(ctx: &Context, plan: &DecisionPlan) -> bool {
+    ctx.chat
+        .as_ref()
+        .is_some_and(|c| !c.required_retry && c.group_mode.is_some_and(|m| m.requires_reply()))
+        && personality::ordinary_message(&ctx.question)
+        && plan.model.is_some()
+        && plan.tool.is_none()
+        && plan.choice.message().is_none()
+        && !plan.meaning.as_ref().is_some_and(|m| m.privacy.private())
+        && addressed(ctx, plan)
+}
+
+pub(super) fn needs_continuation(plan: &DecisionPlan, model: &impl Model, ctx: &Context) -> bool {
+    let mode = ctx.chat.as_ref().and_then(|c| c.group_mode);
     plan.tool.is_some()
+        || retry_duty(ctx, plan)
         || (model.replyer().is_some()
             && plan.model.is_some()
-            && plan.choice.message().is_some_and(|s| !s.trim().is_empty()))
+            && plan.choice.message().is_some_and(|s| !s.trim().is_empty())
+            && !mode.is_some_and(|mode| mode.only_when_addressed() && !addressed(ctx, plan)))
 }
 
 fn current(model: &impl Model, tool: bool) -> bool {
@@ -100,10 +144,10 @@ impl Snapshot {
         }
         let fresh = self.subject.context(id, at);
         Ok(fresh.question == ctx.question
-            && fresh.knowledge == ctx.knowledge
+            && shared::matches(self, ctx, at)
             && self.subject.closed(id, at).is_none()
             && !editor::locked(tx, &ctx.question.scope, at)?
-            && self.visual_current(tx, &ctx.question.scope, model.visual_basis())?)
+            && self.turn_visual_current(tx, &ctx.question.scope, id, model.visual_basis())?)
     }
 
     fn stop_tool(&mut self, id: &str, at: i64, tool: bool, reason: ToolStatus) {
@@ -125,6 +169,10 @@ impl Snapshot {
         evidence: Option<Evidence>,
     ) -> Result<()> {
         let tool = match evidence {
+            Some(Evidence::Shared(read)) => {
+                read.attach(self, id);
+                return Ok(());
+            }
             Some(Evidence::Memory(Some(read))) => {
                 if self
                     .subject
@@ -192,26 +240,50 @@ impl Ledger {
         booking: Option<Booking>,
         deadline: i64,
     ) -> Result<Option<Continuation>> {
+        self.generate_stage(ctx, first, model, clock, revision, booking, deadline, None)
+    }
+
+    fn generate_stage(
+        &mut self,
+        ctx: &Context,
+        first: &mut DecisionPlan,
+        model: &mut impl Model,
+        clock: &impl Clock,
+        revision: i64,
+        booking: Option<Booking>,
+        deadline: i64,
+        after: Option<AfterRead<'_>>,
+    ) -> Result<Option<Continuation>> {
         let id = &ctx.question.id;
         let scope = &ctx.question.scope;
         let call = first.model.as_ref().ok_or(StoreError::Stale)?;
         let request = first.tool.as_ref();
         let tool = request.is_some();
         let memory = request.and_then(|r| MemoryQuery::parse(ctx, r));
-        let plugin_tool = tool && memory.is_none();
+        let shared = request.and_then(|r| shared::requested(ctx, r));
+        let plugin_tool = tool && memory.is_none() && shared.is_none();
+        let initial = after.as_ref().map(|r| r.original);
+        let spent = after.as_ref().map_or(0, |r| r.spent);
+        let retry = retry_duty(ctx, first);
+        if after.is_some()
+            && (tool || !retry && (model.replyer().is_none() || first.choice.message().is_none()))
+        {
+            return Err(StoreError::Stale);
+        }
         let selected = request
             .filter(|_| plugin_tool)
             .and_then(|r| r.resolve(model.tool_menu()));
         let plugin = selected.map(|t| t.plugin.clone());
         let name = selected
             .map(|t| t.name.clone())
-            .or_else(|| memory.as_ref().map(|q| q.operation.tool().into()));
-        let valid = if memory.is_some() {
+            .or_else(|| memory.as_ref().map(|q| q.operation.tool().into()))
+            .or_else(|| shared.map(|_| shared::NAME.to_owned()));
+        let valid = if memory.is_some() || shared.is_some() {
             model.memory_tools_enabled()
         } else if tool {
             selected.is_some() && ctx.allows_planner_tools() && model.hook_generation().is_some()
         } else {
-            needs_continuation(first, model)
+            needs_continuation(first, model, ctx)
         };
         let first_current = valid && current(model, plugin_tool);
         let operation = if tool {
@@ -238,6 +310,14 @@ impl Ledger {
             } else if !valid || state.subject.validate_plan(first, ctx).is_err() {
                 ToolStatus::Invalid
             } else if !first_current
+                || after.as_ref().is_some_and(|read| {
+                    read.evidence
+                        .as_ref()
+                        .is_some_and(|e| !e.current(tx, state, read.original, at))
+                        || !state
+                            .tool_allowed(tx, read.original, revision, at, deadline, model)
+                            .unwrap_or(false)
+                })
                 || !state.tool_allowed(tx, ctx, revision, at, deadline, model)?
                 || state.subject.external_profile(scope).is_none()
                 || state
@@ -259,6 +339,8 @@ impl Ledger {
                         status,
                         model_call: Box::new(call.clone()),
                     }
+                } else if retry {
+                    Stage::RequiredRetry(Box::new(call.clone()))
                 } else {
                     Stage::PlannerCall(Box::new(call.clone()))
                 },
@@ -275,7 +357,7 @@ impl Ledger {
                 }
                 return Ok((None, true));
             }
-            Ok((Some((state.revision + 1, used)), true))
+            Ok((Some((state.revision + 1, spent.saturating_add(used))), true))
         })?;
         let Some((revision, used)) = next else {
             return Ok(None);
@@ -285,10 +367,22 @@ impl Ledger {
         // new results, which carry their own evidence and authority stamp.
         let mut answer = None;
         let prepared = (|| {
-            if !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock) {
+            if !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock)
+                || initial.is_some_and(|prior| {
+                    !self.tool_current(prior, revision, false, model, deadline, clock)
+                })
+            {
                 return Err(ToolStatus::Stale);
             }
-            let evidence = if let Some(query) = &memory {
+            let started = std::time::Instant::now();
+            let evidence = if let Some(prior) = after {
+                prior.evidence
+            } else if let Some(purpose) = shared {
+                let (result, read) =
+                    self.read_shared(ctx, purpose, revision, deadline, clock, model)?;
+                answer = Some(result);
+                Some(Evidence::Shared(read))
+            } else if let Some(query) = &memory {
                 let result = self.read_memory(ctx, query, revision, deadline, clock, model)?;
                 if !self.tool_current(ctx, revision, false, model, deadline, clock)
                     || !self.tool_current(&result, revision, false, model, deadline, clock)
@@ -315,7 +409,31 @@ impl Ledger {
             } else {
                 None
             };
-            if model.replyer().is_some() {
+            if let (Some(request), Some(context), Some(name)) = (request, &answer, name.as_deref())
+            {
+                let chat = context.chat.as_ref().ok_or(ToolStatus::Invalid)?;
+                let status = chat.tool_result.as_ref().map(|r| r.text.as_str());
+                let payload = serde_json::json!({"status":status,"items":chat.recall.iter()
+                    .flat_map(|r|r.results.iter().map(|v|&v.item)).collect::<Vec<_>>(),
+                    "propositions":context.knowledge.iter().map(|s|&s.view).collect::<Vec<_>>()});
+                crate::provider::diagnostics::record_tool(
+                    name,
+                    started.elapsed().as_millis() as u64,
+                    status != Some("unavailable"),
+                    &request.arguments,
+                    &payload.to_string(),
+                );
+            }
+            if retry {
+                // The retry is a separately reserved planner call, with the
+                // same approved inputs. It cannot request a second read.
+                let mut next = ctx.clone();
+                let chat = next.chat.as_mut().ok_or(ToolStatus::Invalid)?;
+                chat.required_retry = true;
+                chat.tools.clear();
+                answer = Some(next);
+            }
+            if !tool && !retry && model.replyer().is_some() {
                 model
                     .begin_reply(first.choice.message())
                     .map_err(|_| ToolStatus::Invalid)?;
@@ -341,7 +459,7 @@ impl Ledger {
         })();
         // The second model can depend on a ticket offered by the first
         // read even when the tool itself bypasses learned ranking.
-        let original = answer.as_ref().map(|_| ctx);
+        let original = initial.or_else(|| answer.as_ref().map(|_| ctx));
         let ctx = answer.as_ref().unwrap_or(ctx);
         let current = current(model, plugin_tool);
         let reservation = self.change_in_room(
@@ -372,6 +490,9 @@ impl Ledger {
                     }
                 };
                 if evidence.as_ref().is_some_and(|entry| {
+                    if !entry.current(tx, state, original.unwrap_or(ctx), at) {
+                        return true;
+                    }
                     let Evidence::Plugin(evidence) = entry else {
                         return false;
                     };
@@ -425,8 +546,11 @@ impl Ledger {
             } else if reply
                 .model
                 .as_ref()
-                .is_none_or(|m| !same_service(call, m, model))
+                .is_none_or(|m| !same_service(call, m, model, tool || retry))
+                || (!tool && !retry && !reply.reply_to.is_default())
                 || self.snapshot()?.subject.validate_plan(reply, ctx).is_err()
+                || (retry
+                    && !matches!(&reply.choice,Choice::Reply(text) if !text.trim().is_empty()))
                 || !reply.learning.is_empty()
                 || reply.knowledge.is_some()
                 || !reply.commitments.is_empty()
@@ -441,13 +565,36 @@ impl Ledger {
         };
         if status == ToolStatus::Completed {
             let mut plan = second.expect("accepted response");
-            if !tool && matches!(plan.choice, Choice::Reply(_)) {
+            // Only the first, source-facing planner may interpret the input.
+            plan.meaning = first.meaning.take();
+            if (tool || retry) && needs_continuation(&plan, model, ctx) {
+                // A read is a request for evidence. It does not authorize
+                // speaking. Ask the same planner first, then book a writer
+                // only for a valid reply with the remaining turn budget.
+                let read = AfterRead {
+                    original: original.unwrap_or(ctx),
+                    evidence,
+                    spent: used,
+                };
+                return self.generate_stage(
+                    ctx,
+                    &mut plan,
+                    model,
+                    clock,
+                    revision,
+                    booking,
+                    deadline,
+                    Some(read),
+                );
+            }
+            if !tool && !retry && matches!(plan.choice, Choice::Reply(_)) {
                 if let Choice::Sticker { digest, .. } = &first.choice {
                     plan.choice = Choice::Sticker {
                         digest: digest.clone(),
                         text: plan.choice.message().unwrap().to_owned(),
                     };
                 }
+                plan.reply_to = std::mem::take(&mut first.reply_to);
                 plan.topic = first.topic.take();
                 plan.commitments = std::mem::take(&mut first.commitments);
                 plan.knowledge = first.knowledge.take();
@@ -491,8 +638,8 @@ impl Ledger {
     }
 }
 
-fn same_service(first: &ModelCall, second: &ModelCall, model: &impl Model) -> bool {
-    if let Some(writer) = model.replyer() {
+fn same_service(first: &ModelCall, second: &ModelCall, model: &impl Model, reading: bool) -> bool {
+    if let Some(writer) = model.replyer().filter(|_| !reading) {
         return !writer.invalidated
             && writer.target.as_ref().is_some_and(|p| {
                 p.name == second.profile

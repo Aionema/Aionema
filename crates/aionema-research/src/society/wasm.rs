@@ -6,6 +6,21 @@ use std::io::Read;
 use std::path::Path;
 use wasmi::{Config, Engine, Linker, Module, Store, StoreLimitsBuilder};
 
+/// Validate all metadata combinations and the independent synthetic relay.
+/// This packaging check performs no training or policy comparisons.
+pub fn check(path: &Path) -> LabResult<serde_json::Value> {
+    let Controller::Table {
+        decisions,
+        module_sha256,
+    } = load(path)?
+    else {
+        return Err("expected a compiled controller".into());
+    };
+    let dir = tempfile::tempdir()?;
+    let relay = super::world::Arena::relay_test(&dir.path().join("relay"))?;
+    Ok(serde_json::json!({"decisions":decisions,"module_sha256":module_sha256,"peer_relay":relay}))
+}
+
 pub fn load(path: &Path) -> LabResult<Controller> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?

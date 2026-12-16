@@ -231,17 +231,18 @@ async fn set_settings(
         // Consent is durable. A cache miss or a failed local reconstruction
         // must never be reported as a failed grant or trigger a second install.
         #[cfg(feature = "ethos5m")]
-        let replay = resume.map(|_| {
-            match app
-                .ethos
-                .bundle()
-                .map(|b| db.warm_personality(b, &scope, saved.version))
-            {
-                Some(Ok(true)) => "ready",
-                Some(Ok(false)) => "deferred",
-                _ => "failed",
-            }
-        });
+        let replay =
+            (resume.is_some() || (saved.enabled && db.snapshot()?.persona()?.ethos_seeded)).then(
+                || match app
+                    .ethos
+                    .bundle()
+                    .map(|b| db.warm_personality(b, &scope, saved.version))
+                {
+                    Some(Ok(true)) => "ready",
+                    Some(Ok(false)) => "deferred",
+                    _ => "failed",
+                },
+            );
         #[cfg(not(feature = "ethos5m"))]
         let replay: Option<&str> = None;
         app.settings()?.with_operator(&who, || {
@@ -315,18 +316,7 @@ fn plan_once(app: &App, db: &mut Ledger, scope: &Scope, id: &str) -> Result<(), 
         if initiative {
             return Err(HostError::Forbidden);
         }
-        if settings.enabled {
-            return Err(HostError::Bad(
-                "当前人格需要外部模型。未调用模拟回复，请重新绑定模型。",
-            ));
-        }
-        if scope.platform == "console" || app.local_simulation {
-            plugins::decide(app, db, id, version, LocalChat, false)?;
-        } else {
-            // Keep the accepted observation and local learning. Never deliver
-            // a simulator's message through a live adapter by default.
-            db.skip_chat_decision(scope, id, &WallClock)?;
-        }
+        db.skip_chat_decision(scope, id, &WallClock)?;
         return Ok(());
     };
     let execute = || {

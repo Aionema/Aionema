@@ -1,4 +1,16 @@
 use super::*;
+fn source_planner(h: &Host, room: &str, term: &str) -> bindings::Endpoint {
+    let model = bindings::Endpoint::scripted(
+        "ethos-fixture",
+        vec![],
+        vec![
+            json!({"choice":"silence","learn":[{"kind":"memory","label":term,"quote":term,"detail":term}]}),
+        ],
+    );
+    model.install(h, "ethos-fixture");
+    bindings::activate_initial(h, room, "ethos-fixture");
+    model
+}
 use aionema_life::ethos::{PARAMETER_COUNT, PARAMETERS};
 use sha2::{Digest, Sha256};
 
@@ -111,6 +123,7 @@ fn configured_probe_requires_current_branch_and_returns_local_scores_without_a_m
         401
     );
     assert_eq!(post_probe(&host, &url, "unknown", &body).status(), 403);
+    let _model = source_planner(&host, id, "蓝色星图");
     host.send(id, "basis", "我会把蓝色星图带到集合点", None);
     let started: Value = host
         .post(&format!("{path}/start"), json!({"experiment":"test-probe"}))
@@ -215,6 +228,7 @@ fn rejected_encoder_keeps_preencoded_ranking_available_and_separates_input_types
     assert_eq!(state["ethos_text_probe"], "invalid");
     let room = &state["rooms"][0];
     let id = room["id"].as_str().unwrap();
+    let _model = source_planner(&host, id, "蓝色星图");
     host.send(id, "basis", "我会把蓝色星图带到集合点", None);
     let path = format!("/api/rooms/{id}/research");
     let started: Value = host
@@ -262,6 +276,7 @@ fn missing_or_damaged_optional_model_keeps_the_ordinary_console_working() {
         assert_eq!(state["ethos_probe"], status);
         let room = &state["rooms"][0];
         let id = room["id"].as_str().unwrap();
+        let _model = source_planner(&host, id, "蓝色星图");
         host.send(id, "fallback", "我会把蓝色星图带到集合点", None);
         assert!(!host.catalog(id).is_empty());
         let base = format!("/api/rooms/{id}/research");
@@ -309,10 +324,9 @@ fn first_use_is_explicit_scoped_and_never_uses_an_arbitrary_url() {
     let mut request =
         json!({"life":state["life"],"version":0,"model_version":0,"enabled":true,"download":true});
     assert_eq!(host.post(&path, request.clone()).status(), 400);
+    let mock = source_planner(&host, room, "telescope");
     host.send(room, "source", "I promised to bring the telescope", None);
-    let mock = super::bindings::Endpoint::with_learning("local", vec![]);
-    mock.install(&host, "test");
-    super::bindings::activate_initial(&host, room, "test");
+    assert_eq!(mock.count(), 1);
     assert_eq!(host.post(&path, request.clone()).status(), 409);
     request["model_version"] = json!(1);
     let mut no_install = request.clone();
@@ -348,7 +362,7 @@ fn first_use_is_explicit_scoped_and_never_uses_an_arbitrary_url() {
     .unwrap();
     assert_eq!(host.post(&path, request).status(), 409);
     assert_eq!(inspect()["enabled"], false);
-    assert_eq!(mock.count(), 0);
+    assert_eq!(mock.count(), 1);
     assert!(!dir.path().join("models").exists());
 }
 

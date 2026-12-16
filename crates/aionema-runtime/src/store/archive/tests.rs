@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::fixture;
 use crate::{Choice, Context, Receipt, Sender};
 use aionema_life::{Audience, Grant};
 use aionema_memory::learning::Kind;
@@ -81,6 +82,7 @@ fn ask(db: &mut Ledger, name: &str, id: &str) {
             platform_time: None,
             text: "What do you remember about the observatory?".into(),
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Guest".into(),
                 addressed: true,
@@ -94,9 +96,31 @@ fn ask(db: &mut Ledger, name: &str, id: &str) {
 }
 struct Recall(bool);
 impl Model for Recall {
+    fn plan(&mut self, context: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+        let chat = context.chat.as_ref().unwrap();
+        if chat.tool_result.is_none() {
+            if !self.0 {
+                assert!(!serde_json::to_string(context).unwrap().contains(RAW));
+                assert!(
+                    chat.recall
+                        .as_ref()
+                        .is_none_or(|r| !r.results.iter().any(|e| e.item.summary.contains(RAW)))
+                );
+            }
+            let mut ask = fixture::plan(Choice::Silence);
+            ask.tool = crate::store::tools::memory::decode(serde_json::json!({
+                "operation":"memory.search","arguments":{"query":"synthetic quartz-sextant observatory"}
+            }));
+            return Ok(ask);
+        }
+        Ok(fixture::plan(self.decide(context)?))
+    }
     fn decide(&mut self, context: &Context) -> std::result::Result<Choice, String> {
-        let presented = serde_json::to_string(context).unwrap();
-        assert_eq!(presented.contains(RAW), self.0);
+        let recalled = context.chat.as_ref().unwrap().recall.as_ref();
+        assert_eq!(
+            recalled.is_some_and(|r| r.results.iter().any(|e| e.item.summary.contains(RAW))),
+            self.0
+        );
         Ok(if self.0 {
             Choice::Reply(RAW.into())
         } else {
@@ -120,6 +144,7 @@ fn raw_archive_stays_out_of_subject_until_verified_and_revocation_purges_derived
     let first = scope("first");
     let second = scope("second");
     let source = batch();
+    fixture::bind(&mut db, &first, &at);
     let plan = apply(&mut db, &source);
     let raw = plan.results[0].event.as_ref().unwrap();
     assert_eq!(plan.results[0].decision, Decision::Archive);
@@ -242,6 +267,13 @@ fn raw_archive_stays_out_of_subject_until_verified_and_revocation_purges_derived
     ask(&mut db, "first", "read-only-room");
     db.decide("read-only-room", &at, &mut Recall(true)).unwrap();
     assert!(
+        !db.snapshot()
+            .unwrap()
+            .trace()
+            .iter()
+            .any(|r| r.event == "read-only-room" && r.reviewed)
+    );
+    assert!(
         db.snapshot()
             .unwrap()
             .trace()
@@ -287,7 +319,7 @@ fn raw_archive_stays_out_of_subject_until_verified_and_revocation_purges_derived
     let id = Uuid::new_v4();
     let request = binding::ReviewRequest {
         id,
-        expected_version: 0,
+        expected_version: 1,
         candidate: binding::ModelRef {
             name: "test".into(),
             generation: "one".into(),

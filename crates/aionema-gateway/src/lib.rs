@@ -10,8 +10,8 @@ use aionema_runtime::store::{
     access::{Access, Mode},
 };
 use aionema_runtime::{
-    Action, ChatView, Choice, Clock, Context, EventKind, Gate, Learned, LearnedKind, LearningBasis,
-    Model, RecallTarget, Receipt, Sender,
+    Action, ChatView, Choice, Clock, Context, EventKind, Gate, Learned, LearnedKind, Model,
+    Receipt, Sender,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -99,7 +99,7 @@ pub(crate) fn create_initial_life(
     name: &str,
     conn: &rusqlite::Connection,
 ) -> Result<String, HostError> {
-    create_reviewed_life(data, name, conn, None)
+    create_life_with_profile(data, name, conn, None, None, "deployer")
 }
 
 fn create_reviewed_life(
@@ -107,6 +107,17 @@ fn create_reviewed_life(
     name: &str,
     conn: &rusqlite::Connection,
     reviewed: Option<&aionema_migration::birth::Reviewed>,
+) -> Result<String, HostError> {
+    create_life_with_profile(data, name, conn, reviewed, None, "deployer")
+}
+
+fn create_life_with_profile(
+    data: &Path,
+    name: &str,
+    conn: &rusqlite::Connection,
+    reviewed: Option<&aionema_migration::birth::Reviewed>,
+    preset: Option<aionema_runtime::store::persona::Profile>,
+    operator: &str,
 ) -> Result<String, HostError> {
     let name = life_name(name)?;
     let path = life_path(data);
@@ -132,6 +143,12 @@ fn create_reviewed_life(
         let mut ledger = Ledger::create(&draft, profile, &WallClock, Gate::Relevant)?;
         if let Some(archive) = reviewed {
             archive.install(&mut ledger, &WallClock)?;
+        } else {
+            let profile = preset.unwrap_or_else(|| aionema_runtime::store::persona::Profile {
+                evolve_preferences: true,
+                ..Default::default()
+            });
+            ledger.initialize_persona(profile, operator, &WallClock)?;
         }
         ledger.transition(Lifecycle::Active, &WallClock)?;
         ledger.sync_model_registry(&config::Settings::registry(conn)?, &WallClock)?;
@@ -179,266 +196,12 @@ pub fn initialize(data: &Path, admin_token: Option<&str>) -> Result<Option<Strin
     settings.bootstrap(admin_token)
 }
 
-fn attributed(item: &Learned, text: String, question: &str) -> String {
-    if item.basis == LearningBasis::Continued {
-        return if question.is_ascii() {
-            format!("The earlier instance's record says: {text}")
-        } else {
-            format!("旧主体的记录里写着：{text}")
-        };
-    }
-    if item.basis == LearningBasis::Inherited {
-        if question.is_ascii() {
-            format!("According to the imported record, {text}")
-        } else {
-            format!("据导入的资料，{text}")
-        }
-    } else {
-        text
-    }
-}
-
-// Some platforms fall back to the raw speaker ID when there is no display name.
-fn public_name<'a>(display: &'a str, speaker: &str) -> Option<&'a str> {
-    let name = display.trim();
-    (!name.is_empty() && name != speaker && !name.chars().any(char::is_control)).then_some(name)
-}
-
-fn speaker_record(c: &Context, item: &Learned, name: Option<&str>) -> String {
-    let text = &c.question.text;
-    let own = item.speaker == c.question.speaker;
-    let detail = &item.detail;
-    let quoted = matches!(
-        item.basis,
-        LearningBasis::Observation | LearningBasis::SelfReport
-    );
-    let reply = if text.is_ascii() {
-        let who = if own {
-            "You"
-        } else {
-            name.unwrap_or("A member of this conversation")
-        };
-        if quoted {
-            format!("{who} said “{detail}”")
-        } else {
-            let subject = if own {
-                "you"
-            } else {
-                name.unwrap_or("a member of this conversation")
-            };
-            format!("The entry for {subject} reads “{detail}”")
-        }
-    } else {
-        let who = if own {
-            "你"
-        } else {
-            name.unwrap_or("这段对话里的一位成员")
-        };
-        if quoted {
-            format!("{who}说过「{detail}」。")
-        } else {
-            format!("{who}的记录里写着「{detail}」。")
-        }
-    };
-    attributed(item, reply, text)
-}
-
-fn personal_reply(c: &Context, view: &ChatView, target: &RecallTarget) -> String {
-    let say = |en: &str, zh: &str| if c.question.text.is_ascii() { en } else { zh }.to_owned();
-    let (speaker, name) = match target {
-        RecallTarget::SelfSpeaker => (c.question.speaker.as_str(), None),
-        RecallTarget::Named { speaker, display } => {
-            (speaker.as_str(), public_name(display, speaker))
-        }
-        RecallTarget::Ambiguous => {
-            return say(
-                "Several people here share that name. Who do you mean?",
-                "这个会话里有几位同名成员。你指的是哪一位？",
-            );
-        }
-        RecallTarget::Unknown => {
-            return say(
-                "I couldn't identify that person here. Can you check their display name?",
-                "我在这个会话里没认出这位成员。可以确认一下显示名吗？",
-            );
-        }
-    };
-    // Both lists are scoped to the requested category. A miss must never fall
-    // through to unrelated room history, another speaker or shared knowledge.
-    let item = view
-        .learned
-        .iter()
-        .chain(&c.consolidated)
-        .find(|item| item.scope == c.question.scope && item.speaker == speaker);
-    match item {
-        Some(item) => speaker_record(c, item, name),
-        None if speaker == c.question.speaker => say(
-            "I don't have a matching record for you in this conversation.",
-            "这个会话里还没有你的相关记录。",
-        ),
-        None => say(
-            "I don't have a matching record for that person in this conversation.",
-            "这个会话里还没有这位成员的相关记录。",
-        ),
-    }
-}
-
-fn room_reply(c: &Context, view: &ChatView, item: &Learned, summary: String) -> String {
-    if item.kind == LearnedKind::Memory
-        && c.question.scope.audience == Audience::Group
-        && item.basis == LearningBasis::SelfReport
-    {
-        // Cite only the display attached to this statement. The short chat
-        // window cannot prove a display is unique throughout the room's history.
-        let name =
-            view.history
-                .iter()
-                .find(|line| {
-                    !line.from_subject
-                        && line.speaker == item.speaker
-                        && item.evidence.contains(&line.event)
-                })
-                .and_then(|line| public_name(&line.display, &item.speaker))
-                .filter(|name| {
-                    let key = name.to_lowercase();
-                    let shared = |id: &str, display: &str| {
-                        id != item.speaker && display.trim().to_lowercase() == key
-                    };
-                    !matches!(&c.question.kind, EventKind::Message { display, .. }
-                    if shared(&c.question.speaker, display))
-                        && !view.history.iter().any(|other| {
-                            !other.from_subject && shared(&other.speaker, &other.display)
-                        })
-                })
-                .map(|name| {
-                    if c.question.text.is_ascii() {
-                        format!("A member using the name “{name}”")
-                    } else {
-                        format!("一位当时昵称为「{name}」的群友")
-                    }
-                });
-        return speaker_record(c, item, name.as_deref());
-    }
-    attributed(item, summary, &c.question.text)
-}
-
-pub struct LocalChat;
-impl Model for LocalChat {
-    fn decide(&mut self, c: &Context) -> Result<Choice, String> {
-        let view = c.chat.as_ref().ok_or("expected conversation context")?;
-        if let Some(target) = &view.recall_target {
-            return Ok(Choice::Reply(personal_reply(c, view, target)));
-        }
-        let text = c.question.text.trim();
-        let lower = text.to_lowercase();
-        let asking = text.contains(['?', '？'])
-            || [
-                "什么意思",
-                "是什么",
-                "说过",
-                "记得",
-                "表情",
-                "口头禅",
-                "what",
-                "remember",
-                "sticker",
-            ]
-            .iter()
-            .any(|key| lower.contains(key));
-        if asking {
-            if let Some(item) = c.consolidated.first() {
-                return Ok(Choice::Reply(room_reply(
-                    c,
-                    view,
-                    item,
-                    item.detail.clone(),
-                )));
-            }
-            if (lower.contains("表情") || lower.contains("sticker"))
-                && view
-                    .learned
-                    .iter()
-                    .any(|e| e.kind == LearnedKind::Sticker && e.media.is_some())
-            {
-                let m = view
-                    .learned
-                    .iter()
-                    .filter(|e| e.kind == LearnedKind::Sticker)
-                    .find_map(|e| e.media.as_ref())
-                    .unwrap();
-                return Ok(Choice::Sticker {
-                    digest: m.digest.clone(),
-                    text: String::new(),
-                });
-            }
-            if let Some(k) = c.knowledge.first() {
-                let v = &k.view.proposition;
-                let prefix = match k.view.expression {
-                    aionema_runtime::social::Decision::Retell if text.is_ascii() => {
-                        "I heard this, but haven't verified it. "
-                    }
-                    aionema_runtime::social::Decision::Retell => "我听过这个说法，还没核实。",
-                    _ => "",
-                };
-                if !view
-                    .learned
-                    .iter()
-                    .any(|e| lower.contains(&e.label.to_lowercase()))
-                {
-                    return Ok(Choice::Reply(format!(
-                        "{prefix}{} · {}",
-                        v.topic, v.content
-                    )));
-                }
-            }
-            let preferred = if ["口头禅", "catchphrase"].iter().any(|q| lower.contains(q)) {
-                Some(LearnedKind::Expression)
-            } else if ["记得", "答应", "承诺", "说过", "remember", "promise"]
-                .iter()
-                .any(|q| lower.contains(q))
-            {
-                Some(LearnedKind::Memory)
-            } else {
-                None
-            };
-            if let Some(item) = view
-                .learned
-                .iter()
-                .find(|e| preferred == Some(e.kind))
-                .or_else(|| {
-                    view.learned.iter().find(|e| {
-                        e.kind != LearnedKind::Sticker && lower.contains(&e.label.to_lowercase())
-                    })
-                })
-                .or_else(|| {
-                    view.learned.iter().find(|e| {
-                        e.kind == LearnedKind::Memory
-                            || (e.kind == LearnedKind::Person && e.speaker == c.question.speaker)
-                    })
-                })
-            {
-                let summary = if item.label == item.detail || item.label == item.speaker {
-                    item.detail.clone()
-                } else {
-                    format!("{} · {}", item.label, item.detail)
-                };
-                return Ok(Choice::Reply(room_reply(c, view, item, summary)));
-            }
-        }
-        if view
-            .learned
-            .iter()
-            .any(|e| e.evidence.iter().any(|i| i == &c.question.id))
-        {
-            return Ok(Choice::Reply("记住了，下次在这个会话里还可以问我。".into()));
-        }
-        if ["你好", "hello", "hi"].contains(&lower.as_str()) {
-            return Ok(Choice::Reply(format!("你好，我是 {}。", view.subject_name)));
-        }
-        if asking {
-            return Ok(Choice::Reply("这件事我还没有记下来。".into()));
-        }
-        Ok(Choice::Reply("我在听。".into()))
+/// An isolated research branch has no external planning grant. Host-owned
+/// protocol commands are answered before the model interface is reached.
+struct OfflineObserver;
+impl Model for OfflineObserver {
+    fn decide(&mut self, _: &Context) -> Result<Choice, String> {
+        Ok(Choice::Silence)
     }
 }
 

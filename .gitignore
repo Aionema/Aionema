@@ -80,6 +80,10 @@
 !/crates/aionema-gateway/web/life-archive.js
 !/crates/aionema-gateway/web/life-branches.js
 !/crates/aionema-gateway/web/learning-settings.js
+!/crates/aionema-gateway/web/persona.js
+!/crates/aionema-gateway/web/research-prompts.js
+!/crates/aionema-gateway/web/logging.css
+!/crates/aionema-gateway/web/logging.js
 !/crates/aionema-gateway/web/local-models.js
 !/crates/aionema-gateway/web/memory-ranker.js
 !/crates/aionema-gateway/web/memory-ranker.css
@@ -105,6 +109,14 @@
 !/crates/aionema-gateway/tests/plugins/fixtures/build_wheels.py
 !/crates/aionema-gateway/tests/
 !/crates/aionema-gateway/tests/console.rs
+!/crates/aionema-gateway/tests/persona/
+!/crates/aionema-gateway/tests/persona/mod.rs
+!/crates/aionema-gateway/tests/group_review/
+!/crates/aionema-gateway/tests/group_review/mod.rs
+!/crates/aionema-gateway/tests/logging/
+!/crates/aionema-gateway/tests/logging/mod.rs
+!/crates/aionema-gateway/tests/attention/
+!/crates/aionema-gateway/tests/attention/mod.rs
 !/crates/aionema-gateway/tests/sources/
 !/crates/aionema-gateway/tests/sources/mod.rs
 !/crates/aionema-gateway/tests/initiative/
@@ -151,6 +163,8 @@
 !/crates/aionema-gateway/tests/maintenance/mod.rs
 !/crates/aionema-gateway/tests/platforms/
 !/crates/aionema-gateway/tests/platforms/mod.rs
+!/crates/aionema-gateway/tests/platforms/events.rs
+!/crates/aionema-gateway/tests/platforms/replies.rs
 !/crates/aionema-gateway/tests/platforms/connections.rs
 !/docs/guides/recall-policy.wat
 !/docs/guides/recall-policy.wasm

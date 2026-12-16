@@ -7,6 +7,8 @@ pub(super) struct Link<'a> {
     pub owner: &'a MemoryRecord,
     pub event: &'a MemoryRecord,
     answer: Option<&'a str>,
+    original: &'a Meaning,
+    response: &'a Meaning,
 }
 
 fn original<'a>(state: &'a Snapshot, doc: &Document) -> Option<&'a Event> {
@@ -28,10 +30,8 @@ fn original<'a>(state: &'a Snapshot, doc: &Document) -> Option<&'a Event> {
         && e.text == r.body
         && personality::ordinary_message(e)
         && !e.text.trim_start().starts_with('/')
-        && !e.text.trim_start().starts_with('>')
         && !state.subject.social.holds.contains_key(id)
-        && !state.subject.social.superseded.contains_key(id)
-        && !aionema_memory::knowledge::confidential(&e.text))
+        && !state.subject.social.superseded.contains_key(id))
     .then_some(e)
 }
 
@@ -44,7 +44,11 @@ struct ChoiceProof<'a> {
     settled: u64,
 }
 
-pub(super) fn verified<'a>(state: &'a Snapshot, docs: &'a Records) -> Vec<Link<'a>> {
+pub(super) fn verified<'a>(
+    state: &'a Snapshot,
+    docs: &'a Records,
+    meanings: &Reviews<'a>,
+) -> Vec<Link<'a>> {
     let mut sources = HashMap::new();
     let mut reactions = Vec::new();
     for doc in docs.values() {
@@ -97,12 +101,7 @@ pub(super) fn verified<'a>(state: &'a Snapshot, docs: &'a Records) -> Vec<Link<'
                 && !shared.contains(id) =>
             {
                 match choice {
-                    Choice::Reply(text)
-                        if !text.trim().is_empty()
-                            && !aionema_memory::knowledge::confidential(text) =>
-                    {
-                        proof.answer = Some(text)
-                    }
+                    Choice::Reply(text) if !text.trim().is_empty() => proof.answer = Some(text),
                     Choice::Silence | Choice::Decline | Choice::Rest => {
                         proof.settled = i as u64 + 1
                     }
@@ -134,6 +133,12 @@ pub(super) fn verified<'a>(state: &'a Snapshot, docs: &'a Records) -> Vec<Link<'
             continue;
         };
         let (Some(&(prior, owner)), Some(choice)) = (sources.get(id), choices.get(id)) else {
+            continue;
+        };
+        let Some(&original) = meanings.get(id).filter(|m| independent(m)) else {
+            continue;
+        };
+        let Some(&response) = meanings.get(e.id.as_str()).filter(|m| continuation(m)) else {
             continue;
         };
         if choice.settled == 0
@@ -175,47 +180,19 @@ pub(super) fn verified<'a>(state: &'a Snapshot, docs: &'a Records) -> Vec<Link<'
                 continue;
             }
         }
-        let text = e.text.trim().to_lowercase();
-        if text == prior.text.trim().to_lowercase()
-            || choice
-                .answer
-                .is_some_and(|answer| answer.trim().to_lowercase() == text)
-            || !seen.insert((id, text))
-        {
+        let digest = archive::sha(e.text.as_bytes());
+        if e.text == prior.text || choice.answer == Some(&e.text) || !seen.insert((id, digest)) {
             continue;
         }
         result.push(Link {
             owner,
             event,
             answer: choice.answer,
+            original,
+            response,
         });
     }
     result
-}
-
-// An explicit two-field assertion only. Ambiguous clauses, additional
-// qualifications or an unmatched key cannot be interpreted as success.
-fn fields(text: &str) -> Option<(&str, &str, &str, &str)> {
-    let mut parts = text.split([';', '；', '\n']);
-    let (a, b) = parts.next()?.split_once([':', '：'])?;
-    let (c, d) = parts.next()?.split_once([':', '：'])?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((a.trim(), b.trim(), c.trim(), d.trim()))
-}
-
-fn goal(text: &str) -> Option<(&str, u32, u32)> {
-    let (a, name, b, fraction) = fields(text)?;
-    if !(a.eq_ignore_ascii_case("goal") || a == "目标")
-        || !(b.eq_ignore_ascii_case("stage") || b == "阶段")
-        || name.is_empty()
-    {
-        return None;
-    }
-    let (step, total) = fraction.split_once('/')?;
-    let (step, total) = (step.parse().ok()?, total.parse().ok()?);
-    (step <= total && total > 0).then_some((name, step, total))
 }
 
 #[derive(Deserialize)]
@@ -226,23 +203,18 @@ struct Read {
 
 impl Link<'_> {
     pub(super) fn follow_up(&self) -> bool {
-        self.event.body.trim().ends_with(['?', '？'])
-            && self
-                .event
-                .body
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .count()
-                >= 3
+        self.response.feedback == Feedback::FollowUp
     }
 
     pub(super) fn progress(&self) -> Option<u32> {
-        let (Some((a, i, n)), Some((b, j, m))) =
-            (goal(self.owner.body.trim()), goal(self.event.body.trim()))
-        else {
-            return None;
-        };
-        (self.answer.is_some() && a == b && n == m && j > i).then_some(j)
+        let (goal, prior) = (self.original.goal.as_ref()?, self.original.progress?);
+        let current = self.response.progress?;
+        (self.answer.is_some()
+            && self.response.goal.as_ref() == Some(goal)
+            && prior.total == current.total
+            && current.step > prior.step
+            && current.step <= current.total)
+            .then_some(current.step)
     }
 
     /// Only the cited source named by the recipient, present in a confirmed
@@ -253,18 +225,12 @@ impl Link<'_> {
         state: &Snapshot,
         docs: &'a Records,
     ) -> Result<Option<&'a MemoryRecord>> {
-        let (Some(answer), Some((a, method, b, outcome))) =
-            (self.answer, fields(self.event.body.trim()))
-        else {
+        let (Some(answer), Some(method)) = (self.answer, self.response.benefit.as_deref()) else {
             return Ok(None);
         };
-        if !(a.eq_ignore_ascii_case("used") || a == "采用")
-            || !(b.eq_ignore_ascii_case("result") || b == "结果")
-            || !matches!(
-                outcome.to_ascii_lowercase().as_str(),
-                "completed" | "passed" | "resolved" | "已完成" | "已通过" | "已解决"
-            )
-            || method.chars().filter(|c| c.is_alphanumeric()).count() < 4
+        if self.response.feedback != Feedback::Helpful
+            || method.trim().is_empty()
+            || !self.event.body.contains(method)
             || !answer.contains(method)
         {
             return Ok(None);
@@ -291,9 +257,13 @@ impl Link<'_> {
             let Some(doc) = docs.get(&key).filter(|d| eligible(d, state)) else {
                 continue;
             };
-            if doc.record.body.trim() != method
+            if doc.record.body != method
                 || doc.record.evidence.len() != 1
                 || doc.record.sequence >= self.owner.sequence
+                || !state
+                    .subject
+                    .meaning(&doc.record.evidence[0].event)
+                    .is_some_and(independent)
             {
                 continue;
             }

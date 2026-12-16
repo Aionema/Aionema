@@ -1,6 +1,9 @@
 //! Both ends of every platform connection are local; no real chat account is involved.
 
 mod connections;
+mod events;
+mod replies;
+use super::bindings::{Endpoint, activate_initial};
 use super::*;
 use axum::{
     Router,
@@ -12,6 +15,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU8, Ordering},
@@ -20,6 +24,41 @@ use std::sync::{
 const BOT_TOKEN: &str = "123456:synthetic-telegram-token";
 const QQ_SECRET: &str = "synthetic-onebot-signing-secret";
 const TG_SECRET: &str = "synthetic-telegram-callback-secret";
+
+fn planner(h: &Host, room: &str, steps: Vec<Value>) -> Endpoint {
+    let model = Endpoint::scripted("platform-fixture", vec![], steps);
+    model.install(h, "platform-fixture");
+    activate_initial(h, room, "platform-fixture");
+    model
+}
+
+fn webp() -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([30, 80, 120, 255]),
+    ))
+    .write_to(&mut buf, image::ImageFormat::WebP)
+    .unwrap();
+    buf.into_inner()
+}
+
+fn sticker(label: &str, digest: &str) -> Value {
+    json!({"choice":"silence","learn":[{"kind":"sticker","label":label,"detail":label,"quote":digest}]})
+}
+
+fn assert_sticker(model: &Endpoint, digest: &str) {
+    let input = model.last_chat_context();
+    assert!(
+        input["chat"]["learned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["kind"] == "sticker" && entry["media"]["digest"] == digest),
+        "{input}"
+    );
+}
 
 #[derive(Clone)]
 struct MockApi {
@@ -53,19 +92,7 @@ async fn handler(
         log.len() as i64
     };
     if path.ends_with("fixture.webp") {
-        let mut buf = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            2,
-            2,
-            image::Rgba([30, 80, 120, 255]),
-        ))
-        .write_to(&mut buf, image::ImageFormat::WebP)
-        .unwrap();
-        return (
-            [(axum::http::header::CONTENT_TYPE, "image/webp")],
-            buf.into_inner(),
-        )
-            .into_response();
+        return ([(axum::http::header::CONTENT_TYPE, "image/webp")], webp()).into_response();
     }
     if path.ends_with("fixture.png") {
         return (
@@ -261,6 +288,22 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
         .json::<Value>()
         .unwrap();
     let r = room["id"].as_str().unwrap();
+    let png = format!("{:x}", Sha256::digest(STANDARD.decode(PNG).unwrap()));
+    h.fixed_group_planning(1);
+    let model = planner(
+        &h,
+        r,
+        vec![
+            json!({"choice":"reply","text":"已记录。","learn":[{"kind":"jargon","label":"星门",
+            "quote":"星门就是集合地点","detail":"集合地点"}]}),
+            json!({"choice":"reply","text":"星门是集合地点。"}),
+            sticker("晚安", &png),
+            json!({"choice":"sticker","digest":png,"text":""}),
+            sticker("午安", &png),
+            json!({"choice":"reply","text":"First delivery attempt"}),
+            json!({"choice":"reply","text":"Second delivery attempt"}),
+        ],
+    );
     let first = qq(
         1,
         json!([{"type":"at","data":{"qq":"42"}},{"type":"text","data":{"text":"星门就是集合地点"}}]),
@@ -283,10 +326,26 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
             .ends_with("/1001")
     );
     signed_qq(&h, first);
+    assert_eq!(model.count(), 1);
     assert_eq!(server.count("/send_group_msg"), 1);
+    assert!(
+        h.catalog(r)
+            .iter()
+            .any(|entry| entry["kind"] == "jargon" && entry["label"] == "星门")
+    );
     let follow = qq(2, json!("[CQ:reply,id=1001]星门是什么意思？"));
     let follow_res = signed_qq(&h, follow).json::<Value>().unwrap();
     assert!(follow_res["status"]["delivered"].is_string());
+    let ctx = model.last_chat_context();
+    assert_eq!(ctx["chat"]["referenced"]["event"], response["event"]);
+    assert_eq!(ctx["chat"]["referenced"]["from_subject"], true);
+    assert!(
+        ctx["chat"]["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["text"].as_str().is_some_and(|s| s.contains("集合地点")))
+    );
     let last = server.api.requests.lock().unwrap().last().unwrap().clone();
     assert!(last.2);
     assert_eq!(last.1["group_id"], 77);
@@ -306,6 +365,11 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
         "stored"
     );
     signed_qq(&h, img.clone());
+    assert_eq!(model.count(), 3);
+    assert_eq!(
+        model.last_chat_context()["question"]["kind"]["media"]["digest"],
+        png
+    );
     assert_eq!(server.count("/get_image"), 1);
     let mut unregistered = img;
     unregistered["group_id"] = json!(88);
@@ -325,6 +389,7 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
             .to_string()
             .contains("base64://")
     );
+    assert_sticker(&model, &png);
     let via_url = qq(
         40,
         json!([{"type":"text","data":{"text":"午安"}},{"type":"image","data":{"file":"from-url.image","url":format!("{}/cdn/fixture.png",server.url)}}]),
@@ -366,6 +431,7 @@ fn signed_onebot_array_and_cq_events_preserve_media_quotes_recall_and_receipts()
     let n = server.count("/send_group_msg");
     signed_qq(&h, unknown);
     assert_eq!(server.count("/send_group_msg"), n);
+    assert_eq!(model.count(), 7);
 }
 
 #[test]
@@ -456,7 +522,7 @@ fn burst_wait_keeps_both_inputs_and_sends_one_reply_to_the_telegram_topic() {
         .json::<Value>()
         .unwrap();
     let id = room["id"].as_str().unwrap();
-    let model = super::participation::external(&host, id);
+    let model = super::participation::burst_planner(&host, id, 1, 2);
     super::participation::enable_burst_wait(&host, id);
     let send = |number, text: &str| {
         let mut message = telegram_message(number);
@@ -512,10 +578,29 @@ fn telegram_secret_utf16_mentions_replies_file_downloads_and_native_stickers() {
             .status(),
         401
     );
+    let image = format!("{:x}", Sha256::digest(STANDARD.decode(PNG).unwrap()));
+    let webp = format!("{:x}", Sha256::digest(webp()));
+    h.fixed_group_planning(1);
+    let model = planner(
+        &h,
+        r,
+        vec![
+            json!({"choice":"reply","text":"Hello from Iris"}),
+            sticker("晚安", &webp),
+            json!({"choice":"sticker","digest":webp,"text":""}),
+            sticker("早安", &image),
+            json!({"choice":"sticker","digest":image,"text":""}),
+            json!({"choice":"reply","text":"One attempt"}),
+        ],
+    );
     let mut first = telegram_message(1);
     first["text"] = json!("🌙 @asterbot 你好");
     first["entities"] = json!([{"type":"mention","offset":3,"length":9}]);
     let sent = tg(&h, first.clone());
+    assert_eq!(
+        model.last_chat_context()["question"]["kind"]["addressed"],
+        true
+    );
     assert!(
         sent["status"]["delivered"]
             .as_str()
@@ -545,6 +630,11 @@ fn telegram_secret_utf16_mentions_replies_file_downloads_and_native_stickers() {
     reply["reply_to_message"] = json!({"message_id":1001,"from":{"id":123456,"is_bot":true}});
     assert!(tg(&h, reply)["status"]["delivered"].is_string());
     let last = server.api.requests.lock().unwrap().last().unwrap().clone();
+    assert_sticker(&model, &webp);
+    assert_eq!(
+        model.last_chat_context()["chat"]["referenced"]["event"],
+        sent["event"]
+    );
     assert_eq!(last.0, format!("/bot{BOT_TOKEN}/sendSticker"));
     assert_eq!(last.1["sticker"], "known-sticker");
     let mut photo = telegram_message(4);
@@ -556,6 +646,7 @@ fn telegram_secret_utf16_mentions_replies_file_downloads_and_native_stickers() {
     ask["text"] = json!("发个早安表情");
     ask["reply_to_message"] = json!({"message_id":1001,"from":{"id":123456}});
     assert!(tg(&h, ask)["status"]["delivered"].is_string());
+    assert_sticker(&model, &image);
     assert_eq!(
         server.api.requests.lock().unwrap().last().unwrap().1["photo"],
         "known-photo"
@@ -570,6 +661,7 @@ fn telegram_secret_utf16_mentions_replies_file_downloads_and_native_stickers() {
     let mut echo = first;
     echo["from"]["is_bot"] = json!(true);
     assert_eq!(tg(&h, echo)["accepted"], false);
+    assert_eq!(model.count(), 6);
 }
 
 #[test]
@@ -593,6 +685,15 @@ fn reconnect_direct_messages_forum_topics_and_suspension_stay_isolated() {
         .json::<Value>()
         .unwrap();
     let private = room["id"].as_str().unwrap();
+    let model = planner(
+        &h,
+        private,
+        vec![
+            json!({"choice":"reply","text":"已记录。","learn":[{"kind":"person","label":"海边散步",
+            "quote":"我喜欢在海边散步","detail":"海边散步","claim":{"predicate":"preference","value":"海边散步","positive":true}}]}),
+            json!({"choice":"reply","text":"Hello from this topic"}),
+        ],
+    );
     let mut dm = qq(
         7,
         json!([{"type":"text","data":{"text":"我喜欢在海边散步"}}]),
@@ -621,6 +722,10 @@ fn reconnect_direct_messages_forum_topics_and_suspension_stay_isolated() {
     let mut other = message.clone();
     other["message_thread_id"] = json!(56);
     assert_eq!(tg(&h, other)["reason"], "unregistered_scope");
+    assert_eq!(model.count(), 2);
+    let ctx = model.last_chat_context();
+    assert_eq!(ctx["question"]["scope"]["topic"], "55");
+    assert!(!ctx.to_string().contains("海边散步"));
     assert!(h.catalog(t).is_empty());
     assert!(h.catalog(private).iter().any(|e| e["kind"] == "person"));
     let life = h.info()["life"].clone();
@@ -651,6 +756,7 @@ fn reconnect_direct_messages_forum_topics_and_suspension_stay_isolated() {
         true
     );
     assert!(h.catalog(private).is_empty());
+    assert_eq!(model.count(), 2);
 }
 
 #[test]
@@ -673,6 +779,21 @@ fn same_name_recall_uses_authenticated_accounts_and_visible_platform_quotes() {
             ),
         ],
     );
+    let mut steps = Vec::new();
+    for _ in 0..2 {
+        for item in ["blue chart", "red chart"] {
+            steps.push(json!({"choice":"silence","learn":[{"kind":"memory","label":item,"quote":item,"detail":item}]}));
+        }
+        steps.extend([
+            json!({"choice":"memory","operation":"memory.search","arguments":{"person":"self","query":"chart","kind":"semantic"}}),
+            json!({"choice":"reply","text":"You promised the blue chart."}),
+            json!({"choice":"reply","text":"Two members share that name. Which one?"}),
+            json!({"choice":"memory","operation":"memory.search","arguments":{"person":"quote","query":"chart","kind":"semantic"}}),
+            json!({"choice":"reply","text":"The quoted member promised the blue chart."}),
+        ]);
+    }
+    h.fixed_group_planning(1);
+    let model = planner(&h, h.info()["rooms"][0]["id"].as_str().unwrap(), steps);
     for (platform, account, room) in [("telegram", "123456", "-77"), ("onebot", "42", "77")] {
         h.post(
             "/api/rooms",
@@ -732,17 +853,45 @@ fn same_name_recall_uses_authenticated_accounts_and_visible_platform_quotes() {
             send(63, 9, "@asterbot What did I promise?", None)["status"]["delivered"].is_string()
         );
         assert!(latest().contains("blue chart") && !latest().contains("red chart"));
+        let ctx = model.last_chat_context();
+        let evidence = ctx["chat"]["recollections"].to_string();
+        assert_eq!(ctx["chat"]["tool_result"]["operation"], "memory.search");
+        assert!(
+            evidence.contains("blue chart") && !evidence.contains("red chart"),
+            "{ctx}"
+        );
         assert!(
             send(64, 11, "@asterbot What did Mira promise?", None)["status"]["delivered"]
                 .is_string()
         );
         assert!(latest().contains("share that name") && !latest().contains("chart"));
+        let ctx = model.last_chat_context();
+        let people = ctx["chat"]["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| line["display"] == "Mira" && line["from_subject"] == false)
+            .map(|line| line["speaker"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(people.len(), 2, "{ctx}");
+        assert!(ctx["chat"]["tool_result"].is_null());
         assert!(
             send(65, 11, "@asterbot What did Mira promise?", Some(61))["status"]["delivered"]
                 .is_string()
         );
         assert!(latest().contains("blue chart") && !latest().contains("red chart"));
+        let ctx = model.last_chat_context();
+        let evidence = ctx["chat"]["recollections"].to_string();
+        assert_eq!(ctx["chat"]["tool_result"]["operation"], "memory.search");
+        assert!(
+            evidence.contains("blue chart") && !evidence.contains("red chart"),
+            "{ctx}"
+        );
+        let quoted = &ctx["chat"]["referenced"];
+        assert_eq!(quoted["from_subject"], false);
+        assert!(quoted["text"].as_str().unwrap().contains("blue chart"));
     }
+    assert_eq!(model.count(), 14);
 }
 
 #[test]
@@ -775,6 +924,7 @@ fn initiative_quotes_the_onebot_source_and_opens_a_telegram_topic_without_a_fake
     let topic = register(
         json!({"platform":"telegram","account":"123456","conversation":"-77","topic":"55"}),
     );
+    host.fixed_group_planning(1);
     let model = install(
         &host,
         &group,

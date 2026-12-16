@@ -90,10 +90,8 @@ impl Batch {
         Self::capture(c, db, DELIVERY).unwrap_or_default()
     }
 
-    pub(in crate::web) fn observed(self, app: &App, db: &Ledger, id: &str, inserted: bool) {
-        if inserted {
-            self.queue(app, db, id, None);
-        }
+    pub(in crate::web) fn observed(self, app: &App, db: &Ledger, id: &str) {
+        self.queue(app, db, id, None);
     }
 
     fn queue(self, app: &App, db: &Ledger, id: &str, status: Option<&'static str>) {
@@ -101,7 +99,7 @@ impl Batch {
             return;
         };
         let Ok(state) = db.snapshot() else { return };
-        if state.birth().life_id != life || !state.allows_chat_hooks(id) {
+        if state.birth().life_id != life || !state.allows_subscription(id) {
             return;
         }
         let Some(event) = state.event(id) else { return };

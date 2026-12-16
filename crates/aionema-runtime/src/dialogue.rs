@@ -2,7 +2,7 @@ mod thread;
 pub(crate) use thread::Transcript;
 
 use super::*;
-use aionema_memory::learning::{Basis, Observation, PersonalQuery};
+use aionema_memory::learning::{Basis, Observation};
 
 impl Subject {
     /// A wake has no new author, source text or learning proposals. Show the
@@ -45,11 +45,14 @@ impl Subject {
         }
         Context {
             question: event.clone(),
-            persona: self
-                .persona
-                .as_ref()
-                .map(|(id, p)| p.view(&event.scope.audience, id)),
+            persona: self.persona_for(event),
             chat: Some(ChatView {
+                required_retry: false,
+                instructions: self.prompt_text(),
+                aliases: self.aliases().to_vec(),
+                group_mode: None,
+                observed_at_ms: None,
+                offset_minutes: None,
                 subject_name: self.birth.profile.name.clone(),
                 room_prompt: self.room_prompt(event),
                 tools: vec![],
@@ -74,60 +77,6 @@ impl Subject {
         }
     }
 
-    /// Resolve mentions using the full visible conversation before applying
-    /// the short context window. A name is never an account identifier.
-    pub(super) fn resolve_person(
-        query: &PersonalQuery,
-        e: &Event,
-        history: &Transcript<'_>,
-    ) -> RecallTarget {
-        let EventKind::Message {
-            display, reply_to, ..
-        } = &e.kind
-        else {
-            return RecallTarget::Unknown;
-        };
-        // A quote can disambiguate a matching name, never override "I" or
-        // identify someone using another room, a hidden event or a bot reply.
-        if let Some(id) = reply_to
-            .as_ref()
-            .filter(|r| !r.to_subject)
-            .and_then(|r| r.event.as_ref())
-        {
-            if let Some((line, name)) = history.speakers().find(|(line, _)| line.id == *id) {
-                if let named @ RecallTarget::Named { .. } =
-                    query.resolve([(line.speaker.as_str(), name)])
-                {
-                    return named;
-                }
-            }
-        }
-        query.resolve(
-            history
-                .speakers()
-                .map(|(line, name)| (line.speaker.as_str(), name))
-                .chain(std::iter::once((e.speaker.as_str(), display.as_str()))),
-        )
-    }
-
-    pub(super) fn chat_invitation(&self, e: &Event, at: i64) -> bool {
-        if let Some(query) = PersonalQuery::parse(&e.text) {
-            let history = Transcript::new(self, &e.scope, Some(&e.id));
-            let target = Self::resolve_person(&query, e, &history);
-            return target.speaker(&e.speaker).is_some_and(|speaker| {
-                !self
-                    .library
-                    .personal_recall_where(&e.scope, speaker, &query, |item| {
-                        history.permits_item(item, e)
-                    })
-                    .is_empty()
-            });
-        }
-        self.library
-            .invitation(&e.scope, &e.speaker, &e.text, &e.id)
-            || self.cross_invitation(e, at)
-    }
-
     pub(super) fn withdrawn(&self, id: &str) -> bool {
         self.events
             .values()
@@ -145,7 +94,7 @@ impl Subject {
     }
 
     pub fn recall_extracts(&self, scope: &Scope, query: &str) -> Vec<Learned> {
-        self.matching_extracts(scope, query, |_| true)
+        self.extract_candidates(scope, query, |_| true)
     }
 
     pub(super) fn matching_extracts(
@@ -154,7 +103,17 @@ impl Subject {
         query: &str,
         allowed: impl Fn(&Learned) -> bool,
     ) -> Vec<Learned> {
-        let query = query.to_lowercase();
+        self.extract_candidates(scope, query, |item| {
+            item.kind != LearnedKind::Person && allowed(item)
+        })
+    }
+
+    fn extract_candidates(
+        &self,
+        scope: &Scope,
+        query: &str,
+        allowed: impl Fn(&Learned) -> bool,
+    ) -> Vec<Learned> {
         let settings = self.library.settings();
         let mut out = Vec::new();
         for row in self.extracts.iter().rev().filter(|v| v.scope == *scope) {
@@ -171,7 +130,7 @@ impl Subject {
             {
                 if allowed(&item)
                     && settings.category(item.kind).use_catalog
-                    && query.contains(&item.label.to_lowercase())
+                    && item.overlap(query) > 0
                 {
                     out.push(item);
                     if out.len() == 3 {
@@ -187,61 +146,8 @@ impl Subject {
         self.library.all(scope)
     }
 
-    pub(super) fn learn_observation(
-        &mut self,
-        e: &Event,
-        display: &str,
-        media: Option<&MediaRef>,
-        at: i64,
-    ) {
-        let prior = self
-            .trace
-            .iter()
-            .rev()
-            .filter(|t| {
-                t.stage == Stage::Observed
-                    && !t.disabled_learning.contains(&LearnedKind::Expression)
-            })
-            .filter_map(|t| self.events.get(&t.event))
-            .find(|other| {
-                other.scope == e.scope
-                    && other.speaker == e.speaker
-                    && other.text.trim() == e.text.trim()
-                    && !self.withdrawn(&other.id)
-                    && matches!(other.kind, EventKind::Message { .. })
-            });
-        let corrected = match &e.kind {
-            EventKind::Message {
-                reply_to: Some(link),
-                ..
-            } if !link.to_subject
-                && (e.text.starts_with("更正：") || e.text.starts_with("Correction: ")) =>
-            {
-                link.event.as_deref().filter(|id| {
-                    let view = Transcript::new(self, &e.scope, Some(&e.id));
-                    view.speakers()
-                        .any(|(line, _)| line.id == *id && line.speaker == e.speaker)
-                })
-            }
-            _ => None,
-        };
-        self.library.observe_with_reference(
-            &Observation {
-                scope: &e.scope,
-                event: &e.id,
-                speaker: &e.speaker,
-                display,
-                text: &e.text,
-                media,
-                at,
-                basis: Basis::Observation,
-            },
-            prior.map(|other| other.id.as_str()),
-            corrected,
-        );
-    }
-
     pub(super) fn validate_plan(&self, p: &DecisionPlan, c: &Context) -> Result<(), Error> {
+        self.validate_reply_target(p, c)?;
         if p.tool.is_some()
             && (p.model.is_none()
                 || !store::personality::ordinary_message(&c.question)
@@ -320,19 +226,67 @@ impl Subject {
         })
     }
 
+    pub(crate) fn hint_permitted(&self, e: &Event) -> bool {
+        self.event(&e.id) == Some(e)
+            && !matches!(&e.kind,EventKind::Message {interaction:Some(v),..} if v.notice())
+            && store::personality::ordinary_message(e)
+            && self.external_profile(&e.scope).is_some()
+            && self.grant(&e.scope).is_some_and(|g| g.can_send)
+            && !self.learning_paused(&e.scope)
+            && !self.withdrawn(&e.id)
+            && !self.social.holds.contains_key(&e.id)
+            && !self.social.superseded.contains_key(&e.id)
+            && self
+                .trace
+                .iter()
+                .any(|row| row.event == e.id && row.stage == Stage::Observed && !row.receive_only)
+    }
+
+    /// Resolve an incoming reply to an earlier visible message by this author.
+    /// No account identifier or earlier source comes from a model field.
+    pub(crate) fn hint_reference<'a>(&self, e: &'a Event) -> Option<&'a str> {
+        let EventKind::Message {
+            reply_to: Some(link),
+            ..
+        } = &e.kind
+        else {
+            return None;
+        };
+        if link.to_subject {
+            return None;
+        }
+        let id = link.event.as_deref()?;
+        let view = Transcript::new(self, &e.scope, Some(&e.id));
+        view.speakers()
+            .any(|(line, _)| line.id == id && line.speaker == e.speaker)
+            .then_some(id)
+    }
+
+    /// Called only after the external provider call and its bound request have
+    /// been validated. Filters may omit hints but cannot create or edit them.
     pub(super) fn apply_hints(&mut self, e: &Event, hints: &[Hint], at: i64) {
+        if hints.is_empty() || !self.hint_permitted(e) {
+            return;
+        }
         let Some(observation) = Self::hint_observation(e, at) else {
             return;
         };
-        let disabled = self
+        let corrected = self.hint_reference(e);
+        let Some(row) = self
             .trace
             .iter()
             .rev()
             .find(|t| t.stage == Stage::Observed && t.event == e.id)
-            .map(|t| t.disabled_learning.as_slice())
-            .unwrap_or_default();
-        for hint in hints.iter().take(4).filter(|h| !disabled.contains(&h.kind)) {
-            self.library.propose(&observation, hint);
+        else {
+            return;
+        };
+        for hint in hints
+            .iter()
+            .take(4)
+            .filter(|h| !row.disabled_learning.contains(&h.kind))
+        {
+            self.library
+                .propose_with_reference(&observation, hint, corrected);
         }
     }
 

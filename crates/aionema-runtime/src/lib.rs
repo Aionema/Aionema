@@ -2,6 +2,7 @@
 
 mod dialogue;
 mod event;
+pub mod meaning;
 pub mod social;
 pub use aionema_memory::learning::{
     Basis as LearningBasis, Hint, Kind as LearnedKind, Learned, MediaRef,
@@ -51,6 +52,8 @@ struct Queued {
     burst: Option<store::participation::Burst>,
     #[serde(default)]
     binding_version: i64,
+    #[serde(default)]
+    guidance_revision: [i64; 2],
     #[serde(default, skip_serializing_if = "is_zero_version")]
     learning_version: i64,
     #[serde(default, skip_serializing_if = "is_zero_version")]
@@ -120,7 +123,13 @@ pub struct Subject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     persona: Option<(String, aionema_life::persona::Persona)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<store::persona::Control>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompts: Option<store::prompts::Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     retrieval: Option<retrieval::Controller>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retrieval_schema: Option<u8>,
     memory: Memory,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     extracts: Vec<aionema_memory::reflection::IndexEntry>,
@@ -153,9 +162,12 @@ impl Subject {
             continuation: None,
             social: social::Social::default(),
             persona: None,
+            profile: None,
+            prompts: None,
             birth: Birth::register(profile, clock.now()).map_err(Error::Birth)?,
             gate,
             retrieval: None,
+            retrieval_schema: None,
             memory: Memory::default(),
             extracts: vec![],
             library: Default::default(),
@@ -235,6 +247,15 @@ impl Subject {
             Vec::new()
         };
         self.trace.push(Trace {
+            target: Default::default(),
+            reviewed: false,
+            cancelled_review: None,
+            preference: None,
+            preference_sources: Vec::new(),
+            observation_offset_minutes: None,
+            observed_group_mode: None,
+            sampling: None,
+            meaning: None,
             filters: None,
             plugin_image: None,
             offered_topics: None,
@@ -305,12 +326,23 @@ impl Subject {
             | EventKind::FollowUp { question }
             | EventKind::Withdraw { question } => question.trim().is_empty(),
             EventKind::Chat => false,
-            EventKind::Message { display, .. } => display.trim().is_empty(),
+            EventKind::Message {
+                display,
+                interaction,
+                ..
+            } => display.trim().is_empty() || interaction.as_ref().is_some_and(|v| !v.valid()),
         };
         if event.id.trim().is_empty()
             || event.speaker.trim().is_empty()
             || (event.text.trim().is_empty()
-                && !matches!(event.kind, EventKind::Message { media: Some(_), .. }))
+                && !matches!(
+                    event.kind,
+                    EventKind::Message { media: Some(_), .. }
+                        | EventKind::Message {
+                            interaction: Some(_),
+                            ..
+                        }
+                ))
             || empty_ref
         {
             return Err(Error::InvalidEvent);
@@ -348,32 +380,16 @@ impl Subject {
                 self.extracts
                     .retain(|v| v.scope != event.scope || !v.depends_on(question));
             }
-            EventKind::Message {
-                display,
-                addressed,
-                media,
-                deadline,
-                ..
-            } => {
-                let control = !store::personality::ordinary_message(&event);
-                let external = !control && self.external_profile(&event.scope).is_some();
-                let relevant = nominate
-                    && (external
-                        || (self.gate == Gate::Relevant && self.chat_invitation(&event, at)));
-                if !control && !self.learning_paused(&event.scope) {
-                    self.learn_observation(&event, display, media.as_ref(), at);
-                }
-                if nominate {
-                    let stage = if at >= *deadline {
-                        Stage::Expired
-                    } else if *addressed || control || relevant {
-                        self.pending.insert(id.clone());
-                        Stage::Nominated
-                    } else {
-                        Stage::Gated
-                    };
-                    nomination = Some((stage, vec![id.clone()]));
-                }
+            EventKind::Message { deadline, .. } if nominate => {
+                // Admission schedules a planner opportunity. Neither message
+                // wording nor a platform mention is a participation decision.
+                let stage = if at >= *deadline {
+                    Stage::Expired
+                } else {
+                    self.pending.insert(id.clone());
+                    Stage::Nominated
+                };
+                nomination = Some((stage, vec![id.clone()]));
             }
             EventKind::Statement {
                 key,
@@ -445,8 +461,10 @@ impl Subject {
             _ => None,
         };
         let lookup = self.retrieve_for(question)
-            && !(matches!(question.kind, EventKind::Message { .. })
-                && aionema_memory::long_term::temporal::skip_recommendations(&question.text));
+            && (!matches!(question.kind, EventKind::Message { .. })
+                || store::personality::ordinary_message(question)
+                    && self.external_profile(&question.scope).is_some()
+                    && !self.social.holds.contains_key(id));
         let fact = key
             .filter(|_| lookup)
             .and_then(|k| self.memory.as_of(&question.scope, k, at, at))
@@ -454,38 +472,26 @@ impl Subject {
         let dispositions = key
             .map(|key| self.character.about(&question.scope, key))
             .unwrap_or_default();
-        let personal = matches!(question.kind, EventKind::Message { .. })
-            .then(|| aionema_memory::learning::PersonalQuery::parse(&question.text))
-            .flatten();
         let transcript = matches!(question.kind, EventKind::Message { .. })
             .then(|| dialogue::Transcript::new(self, &question.scope, Some(id)));
         let permits_item = |item: &Learned| {
+            // Ordinary memory is admitted once by the versioned recall policy.
+            // Neither the legacy catalog nor consolidated copies bypass it.
+            if transcript.is_some() && item.kind == LearnedKind::Memory {
+                return false;
+            }
             transcript
                 .as_ref()
                 .is_none_or(|view| view.permits_item(item, question))
         };
         let chat = transcript.as_ref().map(|view| {
-            let recall_target = personal
-                .as_ref()
-                .map(|query| Self::resolve_person(query, question, view));
             let EventKind::Message { reply_to, .. } = &question.kind else {
                 unreachable!()
             };
             let (history, referenced, thread, topic) =
-                view.turn_context(question, reply_to.as_ref(), personal.is_some());
+                view.turn_context(question, reply_to.as_ref());
             let learned = if !lookup {
                 Vec::new()
-            } else if let Some((query, target)) = personal.as_ref().zip(recall_target.as_ref()) {
-                target
-                    .speaker(&question.speaker)
-                    .map_or_else(Vec::new, |speaker| {
-                        self.library.personal_recall_where(
-                            &question.scope,
-                            speaker,
-                            query,
-                            &permits_item,
-                        )
-                    })
             } else {
                 self.library.recall_where(
                     &question.scope,
@@ -494,7 +500,18 @@ impl Subject {
                     &permits_item,
                 )
             };
+            let observed = self
+                .trace
+                .iter()
+                .rev()
+                .find(|row| row.event == id && row.stage == Stage::Observed);
             ChatView {
+                required_retry: false,
+                instructions: self.prompt_text(),
+                aliases: self.aliases().to_vec(),
+                group_mode: observed.and_then(|r| r.observed_group_mode),
+                observed_at_ms: observed.map(|r| r.at),
+                offset_minutes: observed.and_then(|r| r.observation_offset_minutes),
                 subject_name: self.birth.profile.name.clone(),
                 room_prompt: self.room_prompt(question),
                 tools: vec![],
@@ -502,51 +519,20 @@ impl Subject {
                 recall: None,
                 commitments: self.commitment_context(question, view),
                 topic,
-                follow_up_seconds: self
-                    .trace
-                    .iter()
-                    .rev()
-                    .find(|row| row.event == id && row.stage == Stage::Observed)
-                    .and_then(|row| row.follow_up_seconds),
+                follow_up_seconds: observed.and_then(|row| row.follow_up_seconds),
                 thread,
                 pictures: Vec::new(),
                 plugin_hints: Vec::new(),
-                recall_target,
+                recall_target: None,
                 referenced,
                 history,
                 learned,
             }
         });
-        let (consolidated, knowledge) = if !lookup {
-            (Vec::new(), Vec::new())
-        } else if let Some((query, target)) = personal
-            .as_ref()
-            .zip(chat.as_ref().and_then(|c| c.recall_target.as_ref()))
-        {
-            let extracts = target
-                .speaker(&question.speaker)
-                .map_or_else(Vec::new, |speaker| {
-                    self.matching_extracts(&question.scope, &question.text, |item| {
-                        permits_item(item)
-                            && if query.kind == LearnedKind::Person {
-                                // A summary must not revive a superseded or disputed assertion.
-                                chat.as_ref()
-                                    .is_some_and(|view| view.learned.contains(item))
-                            } else {
-                                query.matches(item, speaker)
-                            }
-                    })
-                });
-            (extracts, Vec::new())
+        let consolidated = if lookup {
+            self.matching_extracts(&question.scope, &question.text, permits_item)
         } else {
-            (
-                self.matching_extracts(&question.scope, &question.text, permits_item),
-                self.consider_knowledge(question, at)
-                    .into_iter()
-                    .filter(|v| v.permit.decision.permits())
-                    .take(3)
-                    .collect(),
-            )
+            Vec::new()
         };
         let mut question = question.clone();
         if chat.as_ref().is_some_and(|view| view.referenced.is_none()) {
@@ -555,14 +541,11 @@ impl Subject {
             }
         }
         Context {
-            persona: self
-                .persona
-                .as_ref()
-                .map(|(id, p)| p.view(&question.scope.audience, id)),
-            knowledge,
+            persona: self.persona_for(&question),
+            knowledge: Vec::new(),
             consolidated,
             chat,
-            related: vec![],
+            related: self.group_following(&question),
             dispositions,
             question,
             fact,
@@ -637,6 +620,8 @@ impl Subject {
         let input_bytes = serde_json::to_vec(&context)?.len() + context.recall_bytes();
         let decision = if let Some(reply) = self.control_feedback(id) {
             DecisionPlan {
+                reply_to: Default::default(),
+                meaning: None,
                 tool: None,
                 commitments: vec![],
                 topic: None,
@@ -690,8 +675,10 @@ impl Subject {
         deadline: Option<i64>,
     ) -> Vec<CommitmentChange> {
         let DecisionPlan {
+            reply_to,
             tool: _,
-            commitments,
+            meaning,
+            mut commitments,
             topic,
             choice,
             model: model_call,
@@ -703,32 +690,51 @@ impl Subject {
             .chat
             .as_ref()
             .is_some_and(|v| v.recall_target.is_some());
-        let initiative = matches!(context.question.kind, EventKind::Initiative { .. });
-        if !initiative
+        let assessed = model_call.is_some()
+            && store::personality::ordinary_message(&context.question)
+            && self.external_profile(&context.question.scope).is_some();
+        let mut preference = None;
+        if assessed {
+            if let Some(row) = self
+                .trace
+                .iter_mut()
+                .rev()
+                .find(|row| row.event == id && row.stage == Stage::Observed)
+            {
+                row.reviewed = true;
+            }
+            let mut interpretation = meaning.and_then(|m| m.checked(&context.question));
+            // A targeted personal correction updates only that claim. It
+            // cannot supersede every other fact in the quoted turn.
+            if learning.iter().any(|hint| {
+                hint.kind == LearnedKind::Person
+                    && hint.claim.as_ref().is_some_and(|c| c.correction)
+            }) {
+                if let Some(m) = interpretation
+                    .as_mut()
+                    .filter(|v| v.link == meaning::Link::Correction)
+                {
+                    m.link = meaning::Link::Unknown;
+                    m.privacy = meaning::Privacy::Scoped;
+                }
+            }
+            preference = interpretation.as_mut().and_then(|v| v.preference.take());
+            self.social_interpret(&context.question, interpretation, at);
+        }
+        let permitted = assessed
             && !personal
             && context.knowledge.is_empty()
-            && self.control_feedback(id).is_none()
-        {
+            && self.hint_permitted(&context.question);
+        if permitted {
             if !self.learning_paused(&context.question.scope) {
                 self.apply_hints(&context.question, &learning, at);
             }
             self.save_candidate(&context.question, knowledge);
-        }
-        let mut allowed = 0;
-        let considered = if !initiative && !personal && self.retrieve_for(&context.question) {
-            self.consider_knowledge(&context.question, at)
-        } else {
-            Vec::new()
-        };
-        for mut selection in considered {
-            if selection.permit.decision.permits() {
-                allowed += 1;
-                if allowed > 3 {
-                    selection.permit.decision = social::Decision::Defer;
-                    selection.permit.reason = "turn_capacity".into();
-                }
+            if let Some(proposal) = preference {
+                self.propose_preference(&context.question, proposal);
             }
-            self.social.uses.push(selection.permit);
+        } else {
+            commitments.clear();
         }
         let personality_sources = self.personality_sources(&context.question);
         let mut evidence = context.evidence();
@@ -772,6 +778,7 @@ impl Subject {
                 Queued {
                     burst: None,
                     binding_version: self.model_version(&context.question.scope),
+                    guidance_revision: self.guidance_revision(),
                     learning_version: self.learning_version(),
                     room_generation: self.room_generation(&context.question.scope),
                     personality_version: self.personality_version(&context.question.scope),
@@ -789,6 +796,7 @@ impl Subject {
                     expected_evidence,
                     decision_cursor: self.trace.len(),
                     action: Action {
+                        reply_to: reply_to.clone(),
                         media,
                         life_id: self.birth.life_id,
                         question: id.into(),
@@ -816,10 +824,15 @@ impl Subject {
             if topic.is_some() {
                 row.offered_topics = context.chat.and_then(|chat| chat.topic);
             }
+            row.target = reply_to;
             row.topic = topic;
             row.context_evidence_count = context_evidence_count;
             row.reply_evidence = reply_evidence;
             row.catalog_inputs = catalog_inputs;
+            row.preference_sources = context
+                .persona
+                .map(|p| p.preference_sources)
+                .unwrap_or_default();
         }
         commitments
     }
@@ -831,7 +844,8 @@ impl Subject {
             .iter()
             .rev()
             .find(|row| row.event == *id && matches!(row.stage, Stage::Decision { .. }));
-        if decision.is_some_and(|row| row.outdated()) {
+        if decision.is_some_and(|row| row.outdated() || !self.preference_dependencies_current(row))
+        {
             return Some((Stage::EvidenceChanged, queued.evidence.clone()));
         }
         if !store::plugins::sources_valid(self, queued) {
@@ -839,6 +853,7 @@ impl Subject {
         }
         if self.event(id).is_none()
             || self.model_version(&queued.action.scope) != queued.binding_version
+            || self.guidance_revision() != queued.guidance_revision
             || self.learning_version() != queued.learning_version
             || (self.event(id).is_some_and(store::personality::model_turn)
                 && self.room_generation(&queued.action.scope) != queued.room_generation)
@@ -885,6 +900,16 @@ impl Subject {
             }
         }
         let mut context = self.context(id, at);
+        if decision.is_none_or(|row| row.target != queued.action.reply_to)
+            || !self.target_current(&context, &queued.action.reply_to)
+        {
+            return Some((Stage::EvidenceChanged, queued.evidence.clone()));
+        }
+        if store::personality::ordinary_message(&context.question)
+            && context.related.iter().map(|e| &e.id).ne(&queued.related)
+        {
+            return Some((Stage::EvidenceChanged, queued.evidence.clone()));
+        }
         context.related = queued
             .related
             .iter()
@@ -908,11 +933,13 @@ impl Subject {
             })
             || queued.expected_topic.as_ref()
                 != context.chat.as_ref().and_then(|c| c.topic.as_ref())
-            || context
-                .knowledge
-                .iter()
-                .map(|s| &s.permit)
-                .ne(&queued.knowledge)
+            || queued.knowledge.first().is_some_and(|first| {
+                self.consider_knowledge(&context.question, at, first.purpose)
+                    .iter()
+                    .filter(|s| s.permit.decision.permits())
+                    .map(|s| &s.permit)
+                    .ne(&queued.knowledge)
+            })
             || context.dispositions != queued.dispositions
             || queued.expected_chat.as_ref().is_some_and(|expected| {
                 context.chat.as_ref().is_none_or(|c| {

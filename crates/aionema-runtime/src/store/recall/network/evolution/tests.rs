@@ -68,6 +68,7 @@ fn msg(id: &str, text: &str, link: Option<(&str, bool)>) -> Event {
         scope: room(),
         platform_time: None,
         kind: EventKind::Message {
+            interaction: None,
             reply_to: link.map(|(parent, own)| ReplyRef {
                 event: Some(parent.into()),
                 to_subject: own,
@@ -81,13 +82,80 @@ fn msg(id: &str, text: &str, link: Option<(&str, bool)>) -> Event {
     }
 }
 
+fn assessed(link: RelationToPrior, feedback: Feedback) -> Meaning {
+    Meaning {
+        link,
+        feedback,
+        ..Default::default()
+    }
+}
+
+fn follow(feedback: Feedback) -> Meaning {
+    assessed(RelationToPrior::Continuation, feedback)
+}
+
+fn independent_claim() -> Meaning {
+    assessed(RelationToPrior::Independent, Feedback::None)
+}
+
+fn progress(link: RelationToPrior, goal: &str, step: u32, total: u32) -> Meaning {
+    Meaning {
+        goal: Some(goal.into()),
+        progress: Some(crate::meaning::Progress { step, total }),
+        ..assessed(link, Feedback::None)
+    }
+}
+
+fn benefit(method: &str) -> Meaning {
+    Meaning {
+        benefit: Some(method.into()),
+        ..follow(Feedback::Helpful)
+    }
+}
+
 struct Planner {
+    lookup: Option<String>,
+    meaning: Meaning,
     choice: Choice,
     citation: Option<RecordRef>,
     notes: Option<Notes>,
     basis: Option<personality::PersonalityBasis>,
 }
 impl Model for Planner {
+    fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+        if let Some(query) = self.lookup.take() {
+            let citation = self.citation.take().unwrap();
+            let automatic = c.chat.as_ref().unwrap().recall.as_ref().unwrap();
+            assert!(automatic.results.iter().all(|r| r.key != citation));
+            let (_, model) = self.decide_with_metadata(c)?;
+            self.citation = Some(citation);
+            return Ok(crate::DecisionPlan {
+                reply_to: Default::default(),
+                choice: Choice::Silence,
+                model,
+                meaning: Some(self.meaning.clone()),
+                tool: crate::store::tools::memory::decode(serde_json::json!({
+                    "operation":"memory.search","arguments":{"query":query}
+                })),
+                commitments: vec![],
+                topic: None,
+                knowledge: None,
+                learning: vec![],
+            });
+        }
+        let (choice, model) = self.decide_with_metadata(c)?;
+        Ok(crate::DecisionPlan {
+            reply_to: Default::default(),
+            choice,
+            model,
+            meaning: Some(self.meaning.clone()),
+            tool: None,
+            commitments: vec![],
+            topic: c.chat.as_ref().and_then(|chat| chat.topic.clone()),
+            knowledge: None,
+            learning: vec![],
+        })
+    }
     fn personality_basis(&self) -> Option<&personality::PersonalityBasis> {
         self.basis.as_ref()
     }
@@ -152,6 +220,20 @@ impl Sender for Adapter {
     }
 }
 fn turn(db: &mut Ledger, event: Event, at: i64, choice: Choice, send: bool, cite: Option<&str>) {
+    plan(db, event, at, choice, send, cite, independent_claim())
+}
+fn reaction(db: &mut Ledger, event: Event, at: i64, meaning: Meaning) {
+    plan(db, event, at, Choice::Silence, false, None, meaning)
+}
+fn plan(
+    db: &mut Ledger,
+    event: Event,
+    at: i64,
+    choice: Choice,
+    send: bool,
+    cite: Option<&str>,
+    meaning: Meaning,
+) {
     let id = event.id.clone();
     let t = Timestamp(at);
     db.observe(event, &t).unwrap();
@@ -168,6 +250,8 @@ fn turn(db: &mut Ledger, event: Event, at: i64, choice: Choice, send: bool, cite
             binding_sha256,
         });
     let mut planner = Planner {
+        lookup: None,
+        meaning,
         choice,
         citation: cite.map(projection::event_ref),
         notes: None,
@@ -234,13 +318,22 @@ fn participation_requires_an_independent_follow_up_and_preserves_the_original() 
         [&projection::event_ref("a")]
         .record
         .clone();
-    for (id, text) in [
-        ("f1", "Which trays should we use?"),
-        ("copy", "Which trays should we use?"),
-        ("cheer", "Thanks!"),
+    db.observe(
+        msg("raw", "Which trays should we use?", Some(("a", true))),
+        &Timestamp(3),
+    )
+    .unwrap();
+    assert!(inspect(&db, "a").is_empty());
+    for (id, text, meaning) in [
+        ("f1", "Tray options", follow(Feedback::FollowUp)),
+        ("copy", "Tray options", follow(Feedback::FollowUp)),
+        (
+            "cheer",
+            "Which trays should we use?",
+            follow(Feedback::None),
+        ),
     ] {
-        db.observe(msg(id, text, Some(("a", true))), &Timestamp(3))
-            .unwrap();
+        reaction(&mut db, msg(id, text, Some(("a", true))), 3, meaning);
     }
     assert_eq!(inspect(&db, "a"), ["participation"]);
     assert_eq!(
@@ -271,11 +364,12 @@ fn explicit_silence_is_a_choice_but_drafts_and_foreign_rooms_are_not() {
         false,
         None,
     );
-    db.observe(
-        msg("again", "How about tomorrow?", Some(("silent", false))),
-        &Timestamp(3),
-    )
-    .unwrap();
+    reaction(
+        &mut db,
+        msg("again", "Next month", Some(("silent", false))),
+        3,
+        follow(Feedback::FollowUp),
+    );
     assert_eq!(inspect(&db, "silent"), ["participation"]);
     turn(
         &mut db,
@@ -285,11 +379,12 @@ fn explicit_silence_is_a_choice_but_drafts_and_foreign_rooms_are_not() {
         false,
         None,
     );
-    db.observe(
-        msg("try", "Which trays?", Some(("draft", true))),
-        &Timestamp(5),
-    )
-    .unwrap();
+    reaction(
+        &mut db,
+        msg("try", "A reply", Some(("draft", true))),
+        5,
+        follow(Feedback::FollowUp),
+    );
     assert!(inspect(&db, "draft").is_empty());
     let mut separate = msg("foreign", "What time?", Some(("silent", false)));
     separate.scope = other();
@@ -310,39 +405,40 @@ fn explicit_silence_is_a_choice_but_drafts_and_foreign_rooms_are_not() {
 fn progress_requires_the_same_authenticated_project_and_an_increasing_stage() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = open(&dir);
-    turn(
+    plan(
         &mut db,
-        msg("a", "goal: seed garden; stage: 1/4", None),
+        msg("a", "One quarter of seed garden is ready.", None),
         2,
         Choice::Reply("Next phase".into()),
         true,
         None,
+        progress(RelationToPrior::Independent, "seed garden", 1, 4),
     );
-    for (id, report) in [
-        ("wrong", "goal: other; stage: 2/4"),
-        ("back", "goal: seed garden; stage: 0/4"),
-        ("scale", "goal: seed garden; stage: 2/9"),
+    for (id, text, goal, step, total) in [
+        ("wrong", "Another project", "project", 2, 4),
+        ("back", "seed garden is restarting", "seed garden", 0, 4),
+        ("scale", "new schedule for seed garden", "seed garden", 2, 9),
     ] {
-        db.observe(msg(id, report, Some(("a", true))), &Timestamp(3))
-            .unwrap();
+        reaction(
+            &mut db,
+            msg(id, text, Some(("a", true))),
+            3,
+            progress(RelationToPrior::Continuation, goal, step, total),
+        );
     }
     assert!(inspect(&db, "a").is_empty());
-    db.observe(
-        msg("stage", "goal: seed garden; stage: 2/4", Some(("a", true))),
-        &Timestamp(4),
-    )
-    .unwrap();
-    assert_eq!(inspect(&db, "a"), ["goal_progress"]);
-    db.observe(
-        msg(
-            "stage-copy",
-            "Goal: seed garden; Stage: 2/4",
-            Some(("a", true)),
-        ),
-        &Timestamp(4),
-    )
-    .unwrap();
-    assert_eq!(inspect(&db, "a"), ["goal_progress"]);
+    for (id, text) in [
+        ("stage", "Half the seed garden is ready."),
+        ("stage-copy", "The seed garden is half done."),
+    ] {
+        reaction(
+            &mut db,
+            msg(id, text, Some(("a", true))),
+            4,
+            progress(RelationToPrior::Continuation, "seed garden", 2, 4),
+        );
+        assert_eq!(inspect(&db, "a"), ["goal_progress"]);
+    }
     let life = db.snapshot().unwrap().birth().life_id;
     db.erase_evidence(life, &room(), "stage-copy", &Timestamp(4))
         .unwrap();
@@ -359,8 +455,14 @@ fn confirmed_use_needs_a_real_citation_grounded_delivery_and_explicit_outcome() 
     let dir = tempfile::tempdir().unwrap();
     let mut db = open(&dir);
     let method = "switch on the reading lamp";
-    db.observe(msg("prior", method, None), &Timestamp(2))
-        .unwrap();
+    turn(
+        &mut db,
+        msg("prior", method, None),
+        2,
+        Choice::Silence,
+        false,
+        None,
+    );
     turn(
         &mut db,
         msg(
@@ -374,36 +476,49 @@ fn confirmed_use_needs_a_real_citation_grounded_delivery_and_explicit_outcome() 
         Some("prior"),
     );
     assert!(inspect(&db, "prior").is_empty());
-    for (id, text) in [
-        ("thanks", "Thanks, that was helpful"),
-        ("wrong", "used: other method; result: passed"),
+    for (id, text, meaning) in [
+        ("thanks", "Thanks, that was helpful", follow(Feedback::None)),
+        (
+            "wrong",
+            "I applied the different setting",
+            benefit("different setting"),
+        ),
         (
             "uncertain",
-            "used: switch on the reading lamp; result: maybe",
+            "I might switch on the reading lamp",
+            follow(Feedback::None),
+        ),
+        (
+            "ambiguous",
+            "I did switch on the reading lamp",
+            Meaning {
+                benefit: Some(method.into()),
+                ..assessed(RelationToPrior::Induced, Feedback::Helpful)
+            },
         ),
     ] {
-        db.observe(msg(id, text, Some(("q", true))), &Timestamp(4))
-            .unwrap();
+        reaction(&mut db, msg(id, text, Some(("q", true))), 4, meaning);
     }
     assert!(inspect(&db, "prior").is_empty());
-    let reply = msg(
-        "used",
-        "used: switch on the reading lamp; result: resolved",
-        Some(("q", true)),
-    );
-    db.observe(reply, &Timestamp(5)).unwrap();
-    assert_eq!(inspect(&db, "prior"), ["confirmed_benefit"]);
     let life = db.snapshot().unwrap().birth().life_id;
-    db.observe(
-        msg(
-            "reported-again",
-            "used: switch on the reading lamp; result: passed",
-            Some(("q", true)),
+    for (id, text) in [
+        (
+            "used",
+            "I did switch on the reading lamp and I can see now.",
         ),
-        &Timestamp(5),
-    )
-    .unwrap();
-    assert_eq!(inspect(&db, "prior"), ["confirmed_benefit"]);
+        (
+            "reported-again",
+            "I could read after I did switch on the reading lamp.",
+        ),
+    ] {
+        reaction(
+            &mut db,
+            msg(id, text, Some(("q", true))),
+            5,
+            benefit(method),
+        );
+        assert_eq!(inspect(&db, "prior"), ["confirmed_benefit"]);
+    }
     db.erase_evidence(life, &room(), "reported-again", &Timestamp(6))
         .unwrap();
     db.erase_evidence(life, &room(), "used", &Timestamp(6))
@@ -416,8 +531,14 @@ fn no_citation_or_wrong_receipt_cannot_support_a_use_report() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = open(&dir);
     let method = "switch on the reading lamp";
-    db.observe(msg("prior", method, None), &Timestamp(2))
-        .unwrap();
+    turn(
+        &mut db,
+        msg("prior", method, None),
+        2,
+        Choice::Silence,
+        false,
+        None,
+    );
     turn(
         &mut db,
         msg(
@@ -430,15 +551,16 @@ fn no_citation_or_wrong_receipt_cannot_support_a_use_report() {
         true,
         None,
     );
-    db.observe(
+    reaction(
+        &mut db,
         msg(
             "used",
-            "used: switch on the reading lamp; result: resolved",
+            "I could read after I did switch on the reading lamp.",
             Some(("q", true)),
         ),
-        &Timestamp(4),
-    )
-    .unwrap();
+        4,
+        benefit(method),
+    );
     assert!(inspect(&db, "prior").is_empty());
     let mut wrong = msg("unrelated", "What comes next?", Some(("q", true)));
     if let EventKind::Message {
@@ -448,7 +570,7 @@ fn no_citation_or_wrong_receipt_cannot_support_a_use_report() {
     {
         link.platform_message = "other-receipt".into();
     }
-    db.observe(wrong, &Timestamp(5)).unwrap();
+    reaction(&mut db, wrong, 5, follow(Feedback::FollowUp));
     assert!(inspect(&db, "q").is_empty());
 }
 
@@ -465,15 +587,16 @@ fn repeated_follow_ups_remain_bounded() {
         None,
     );
     for i in 0..10 {
-        db.observe(
+        reaction(
+            &mut db,
             msg(
                 &format!("next-{i}"),
-                &format!("How about variety {i}?"),
+                &format!("Regarding variety {i}"),
                 Some(("a", true)),
             ),
-            &Timestamp(3 + i),
-        )
-        .unwrap();
+            3 + i,
+            follow(Feedback::FollowUp),
+        );
     }
     assert_eq!(inspect(&db, "a").len(), 8);
 }
@@ -522,11 +645,12 @@ fn past_change_requires_the_matching_opt_in_and_disappears_on_rotation() {
         true,
         None,
     );
-    db.observe(
+    reaction(
+        &mut db,
         msg("reaction", "We found the seeds", Some(("a", true))),
-        &Timestamp(4),
-    )
-    .unwrap();
+        4,
+        follow(Feedback::None),
+    );
     let state = db.snapshot().unwrap();
     let event = state
         .subject
@@ -567,23 +691,30 @@ fn past_change_requires_the_matching_opt_in_and_disappears_on_rotation() {
 fn explicit_search_can_recover_cold_records_without_refreshing_them() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = open(&dir);
-    db.observe(
-        msg("old", "switch on the reading lamp", None),
-        &Timestamp(2),
-    )
-    .unwrap();
     turn(
         &mut db,
-        msg(
-            "later",
-            "Do you remember how to switch on the reading lamp?",
-            None,
-        ),
-        300 * 86_400_000,
-        Choice::Reply("Please switch on the reading lamp.".into()),
-        true,
-        Some("old"),
+        msg("old", "switch on the reading lamp", None),
+        2,
+        Choice::Silence,
+        false,
+        None,
     );
+    let at = Timestamp(300 * 86_400_000);
+    db.observe(msg("later", "⋈", None), &at).unwrap();
+    let mut planner = Planner {
+        lookup: Some("switch on the reading lamp".into()),
+        meaning: Default::default(),
+        choice: Choice::Reply("Please switch on the reading lamp.".into()),
+        citation: Some(projection::event_ref("old")),
+        notes: None,
+        basis: None,
+    };
+    db.decide("later", &at, &mut planner).unwrap();
+    assert!(planner.lookup.is_none() && planner.citation.is_none());
+    let lease = db.acquire(300 * 86_400_000 + 1, &at).unwrap();
+    db.dispatch("later", &lease, &at, &mut Adapter(true))
+        .unwrap();
+    db.release(&lease, &at).unwrap();
     let state = db.snapshot().unwrap();
     let docs = storage::read(&db.connection, &state, &room()).unwrap();
     assert_eq!(
@@ -591,4 +722,28 @@ fn explicit_search_can_recover_cold_records_without_refreshing_them() {
         Some(policy::Stage::Archived)
     );
     assert!(inspect(&db, "old").is_empty());
+}
+
+#[test]
+fn matching_text_alone_is_never_an_independent_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(&dir);
+    let claim = Meaning {
+        confirmed: Some("green trays".into()),
+        ..independent_claim()
+    };
+    reaction(
+        &mut db,
+        msg("a", "We have green trays", None),
+        2,
+        claim.clone(),
+    );
+    let mut same = msg("b", "We have green trays", None);
+    same.speaker = "second".into();
+    reaction(&mut db, same, 3, independent_claim());
+    assert!(inspect(&db, "a").is_empty());
+    let mut supported = msg("c", "I can verify the green trays", None);
+    supported.speaker = "third".into();
+    reaction(&mut db, supported, 4, claim);
+    assert_eq!(inspect(&db, "a"), ["independent_confirmation"]);
 }

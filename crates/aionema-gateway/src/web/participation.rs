@@ -77,6 +77,7 @@ struct Record<'a> {
     anchor: Option<&'a str>,
     at: i64,
     addressed: bool,
+    mention_kind: Option<&'static str>,
     kind: &'static str,
     planner: &'static str,
     decision: Option<&'static str>,
@@ -95,6 +96,14 @@ struct Record<'a> {
     request_at: Option<i64>,
     #[serde(skip)]
     first_call: Option<(i64, Option<u64>)>,
+    #[serde(skip)]
+    review_meter: Option<(i64, Option<u64>)>,
+    #[serde(skip)]
+    retry_meter: Option<(i64, Option<u64>)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sampling: Option<aionema_runtime::store::group_planning::Sample>,
     #[serde(skip)]
     outcome_at: i64,
 }
@@ -123,8 +132,37 @@ impl Record<'_> {
                 }
                 self.request_at = Some(at);
                 if let Some(tool) = &mut self.tool {
-                    tool.calls = 2;
+                    tool.calls += 1;
                 }
+                "planning"
+            }
+            Stage::GroupReview(read) => {
+                use aionema_runtime::store::group_planning::Outcome;
+                self.planner = "external";
+                self.review =
+                    json!({"position":read.position,"size":read.size,"result":read.result,
+                    "metered_here":read.model_call.is_some()})
+                    .into();
+                if let Some(start) = self.request_at.take() {
+                    self.review_meter = Some((
+                        start,
+                        read.model_call.as_ref().and_then(|c| usage(&c.usage)),
+                    ));
+                }
+                match read.result {
+                    Outcome::Listen | Outcome::Hold => {
+                        self.decision = Some("silence");
+                        "no_decision"
+                    }
+                    Outcome::Focus => "planning",
+                    Outcome::Budget => "budget",
+                    Outcome::Stale => "changed",
+                    Outcome::Invalid | Outcome::Unavailable => "unavailable",
+                }
+            }
+            Stage::RequiredRetry(call) => {
+                self.retry_meter = Some((self.request_at.take().unwrap_or(at), usage(&call.usage)));
+                self.planner = "external";
                 "planning"
             }
             Stage::PlannerCall(call) => {
@@ -286,13 +324,12 @@ impl Record<'_> {
             }
         }
         // Charge each request on its own UTC day, including a failed continuation.
-        let first = self
-            .tool
-            .as_ref()
-            .map(|t| (t.first_at, t.first_tokens))
-            .or(self.first_call);
+        let first = self.tool.as_ref().map(|t| (t.first_at, t.first_tokens));
         for (requested, total) in first
             .into_iter()
+            .chain(self.review_meter)
+            .chain(self.retry_meter)
+            .chain(self.first_call)
             .chain(self.request_at.map(|at| (at, self.tokens)))
         {
             if day(requested) != day(now) {
@@ -406,7 +443,8 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
         records.push(Record {
             event: id,
             at: row.at,
-            addressed,
+            addressed: addressed || s.mention_kind(event).is_some(),
+            mention_kind: s.mention_kind(event),
             anchor,
             kind,
             planner: "none",
@@ -420,6 +458,10 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             filters: None,
             request_at: None,
             first_call: None,
+            review: None,
+            sampling: row.sampling,
+            review_meter: None,
+            retry_meter: None,
             outcome_at: row.at,
         });
     }
@@ -455,13 +497,16 @@ fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'
     let mut today = Today::default();
     for record in &mut records {
         record.count(&mut today, now);
-        if let Some(first) = record
-            .tool
-            .as_ref()
-            .and_then(|t| t.first_tokens)
-            .or_else(|| record.first_call.and_then(|(_, n)| n))
+        for tokens in [
+            record.retry_meter.and_then(|(_, total)| total),
+            record.review_meter.and_then(|(_, total)| total),
+            record.tool.as_ref().and_then(|t| t.first_tokens),
+            record.first_call.and_then(|(_, total)| total),
+        ]
+        .into_iter()
+        .flatten()
         {
-            record.tokens = Some(first.saturating_add(record.tokens.unwrap_or(0)));
+            record.tokens = Some(tokens.saturating_add(record.tokens.unwrap_or(0)));
         }
     }
     // Trace insertion order is authoritative, even at identical timestamps.
@@ -470,7 +515,7 @@ fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'
     (today, records)
 }
 
-fn view(app: &App, s: &Snapshot, scope: &Scope, now: i64) -> Result<Json<Value>, HostError> {
+fn view(_app: &App, s: &Snapshot, scope: &Scope, now: i64) -> Result<Json<Value>, HostError> {
     let settings = s.participation()?;
     let status = s.participation_status(scope, now)?;
     let (today, records) = history(s, scope, now);
@@ -482,10 +527,6 @@ fn view(app: &App, s: &Snapshot, scope: &Scope, now: i64) -> Result<Json<Value>,
         .is_some_and(|t| t.provider != "local")
     {
         "external"
-    } else if (scope.platform == "console" || app.local_simulation)
-        && !s.personality(scope)?.enabled
-    {
-        "local"
     } else {
         "unbound"
     };

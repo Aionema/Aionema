@@ -226,8 +226,26 @@ fn pure_visual_mapping_checks_partition_and_binds_the_original_revision() {
         )
         .is_none()
     );
+    // Privacy is enforced at the source, before projection. A detached
+    // caption cannot grant access or impose a restriction on its own.
     item.caption = "Keep this private".into();
-    assert!(memory_record(&item, &p, 2).is_none());
+    assert!(memory_record(&item, &p, 2).is_some());
+    db.receive_chat(
+        input(&scope, "hold", "private", false, Some("target")),
+        &NOW,
+    )
+    .unwrap();
+    assess(
+        &mut db,
+        "hold",
+        crate::meaning::Meaning {
+            privacy: crate::meaning::Privacy::HoldQuoted,
+            ..Default::default()
+        },
+        vec![],
+    );
+    assert!(db.lookup_picture(KEY, &scope, "target").unwrap().is_none());
+    assert_eq!(browse(&db, &scope, "", true)["total"], 0);
     item.caption.clear();
     item.digest = "invalid".into();
     assert!(memory_record(&item, &p, 2).is_none());

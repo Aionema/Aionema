@@ -49,6 +49,7 @@ impl<'a> Signals<'a> {
 }
 
 fn permitted(
+    binding: &str,
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
@@ -56,8 +57,8 @@ fn permitted(
 ) -> bool {
     let allowed = match access.status {
         Status::Unavailable | Status::Rebuilding => false,
-        Status::Newborn => events.is_empty() && reflections.is_empty(),
-        Status::Frozen => !events.is_empty(),
+        Status::Newborn => events.is_empty() && reflections.is_empty() && !seed::derived(binding),
+        Status::Frozen => !events.is_empty() || seed::derived(binding),
         Status::Controlled => !reflections.is_empty(),
     };
     allowed
@@ -76,7 +77,7 @@ pub(super) fn inspect<T>(
     access: Access<'_>,
     read: impl FnOnce(Signals<'_>) -> T,
 ) -> Result<T> {
-    if !permitted(scope, events, reflections, access) {
+    if !permitted(binding, scope, events, reflections, access) {
         return Ok(read(Signals::hidden(access)));
     }
     let (state, change, digest) = if access.status == Status::Newborn {
@@ -108,7 +109,7 @@ pub(crate) fn with_frozen_signals<T>(
     access: Access<'_>,
     read: impl FnOnce(Signals<'_>) -> T,
 ) -> Option<(Frozen, T)> {
-    if !permitted(scope, events, reflections, access) {
+    if !permitted(binding, scope, events, reflections, access) {
         return None;
     }
     let (snapshot, digest) = checked_prefix(model, binding, scope, events, reflections, bytes)?;

@@ -8,6 +8,7 @@ mod chat_roles;
 mod dense_memory;
 #[cfg(feature = "ethos5m")]
 mod ethos;
+mod group_planning;
 #[cfg(feature = "ethos5m")]
 mod hub;
 mod identity;
@@ -17,12 +18,14 @@ mod learning_settings;
 mod life_archive;
 mod local_compute;
 mod local_reranker;
+mod logging;
 mod memory_ranker;
 mod memory_workspace;
 mod model_library;
 mod model_tasks;
 mod model_tuning;
 mod participation;
+mod persona;
 mod personality;
 mod platforms;
 mod plugins;
@@ -67,6 +70,7 @@ pub struct App {
     archive_slots: Arc<tokio::sync::Semaphore>,
     serial: Arc<tokio::sync::Mutex<()>>,
     waiters: turns::Waiters,
+    inbox: turns::Inbox,
     bridge: Option<[u8; 32]>,
     local_simulation: bool,
     compute: Arc<local_compute::Monitor>,
@@ -125,6 +129,7 @@ impl App {
             archive_slots: Arc::new(tokio::sync::Semaphore::new(1)),
             serial: Default::default(),
             waiters: Default::default(),
+            inbox: Default::default(),
             platforms: Arc::new(if shadow {
                 platforms::Platforms::default()
             } else {
@@ -386,6 +391,7 @@ async fn state(
         #[cfg(not(feature = "ethos5m"))]
         let (probe, text_probe) = ("unconfigured", "unconfigured");
         Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"operator":op,"life":snapshot.birth().life_id,"name":snapshot.birth().profile.name,
+            "system_prompts_custom":snapshot.custom_system_prompts(),
             "lifecycle":snapshot.lifecycle(),"rooms":rooms_in(&snapshot)?,"profiles":profiles,
             "platforms":app.platforms.accounts(),"continuity":continuity,"ethos_probe":probe,
             "ethos_text_probe":text_probe, "local_simulation":app.local_simulation})))
@@ -395,6 +401,7 @@ async fn state(
 #[serde(deny_unknown_fields)]
 struct FirstLife {
     name: String,
+    persona: Option<aionema_runtime::store::persona::Profile>,
 }
 
 async fn create_life(
@@ -417,7 +424,15 @@ async fn create_life(
             if !app.setup_required() {
                 return Err(HostError::AlreadyCreated);
             }
-            let marker = crate::create_initial_life(&app.data, &data.name, conn)?;
+            let profile = data.persona.map(persona::profile).transpose()?;
+            let marker = crate::create_life_with_profile(
+                &app.data,
+                &data.name,
+                conn,
+                None,
+                profile,
+                &who.operator,
+            )?;
             app.instance_marker
                 .set(marker)
                 .map_err(|_| HostError::AlreadyCreated)?;
@@ -730,6 +745,17 @@ fn plan_chat(
     scope: &Scope,
     id: &str,
 ) -> Result<aionema_runtime::store::Snapshot, HostError> {
+    logging::around(ledger, scope, &[id.to_owned()], |ledger| {
+        plan_bound_chat(app, ledger, scope, id)
+    })
+}
+
+fn plan_bound_chat(
+    app: &App,
+    ledger: &mut Ledger,
+    scope: &Scope,
+    id: &str,
+) -> Result<Snapshot, HostError> {
     let state = ledger.snapshot()?;
     if !state.needs_plan(id) {
         return Ok(state);
@@ -760,7 +786,7 @@ fn plan_chat(
             }
             ledger.decide_with_binding(id, Some(version), &WallClock, &mut Source)?;
         } else {
-            ledger.decide_with_binding(id, Some(version), &WallClock, &mut LocalChat)?;
+            ledger.decide_with_binding(id, Some(version), &WallClock, &mut OfflineObserver)?;
         }
     } else if let Some((plugin, name, _)) = state
         .event(id)
@@ -825,7 +851,8 @@ async fn send(
     Route(room): Route<String>,
     Json(x): Json<SendMessage>,
 ) -> Result<Json<Value>, HostError> {
-    turns::run(app, None, move |app, _| {
+    let origin = turns::Origin::Console(who.operator.clone(), who.login.clone());
+    turns::run(app, Some(room.clone()), origin, move |app, prior| {
         let mut ledger = app.ledger()?;
         // A tab can retain a pending text while another tab signs in.
         // A stale composer must not submit it under the new identity.
@@ -840,6 +867,9 @@ async fn send(
         }
         let scope = resolve_state(&state, &room)?;
         let access = state.source_access(&scope)?;
+        if sources::skip(access, prior).is_some() && access.mode == Mode::Active {
+            return Err(StoreError::Stale.into());
+        }
         if x.expected_source_version
             .is_some_and(|version| version != access.version)
         {
@@ -860,6 +890,7 @@ async fn send(
         }
         let id = event_id(&scope, &x.id)?;
         let input = ChatInput {
+            interaction: None,
             platform_fingerprint: None,
             reply_to: threads::quote(&ledger, &scope, &id, x.reply_to)?,
             platform_media: None,
@@ -872,20 +903,12 @@ async fn send(
             platform_time: None,
             attachment: decode(x.attachment)?,
         };
-        // Bind only the first accepted local observation to this account generation.
-        // Release the settings transaction before a provider or delivery can run.
-        let listeners = plugins::Batch::incoming(app, &ledger);
-        let inserted =
-            app.settings()?.with_branch_operator(&who, |identity| {
-                Ok(ledger.receive_owned_chat_at_version(
-                    identity,
-                    input,
-                    access.version,
-                    &WallClock,
-                )?)
-            })?;
-        listeners.observed(app, &ledger, &id, inserted);
-        turns::plan(app, &mut ledger, scope, id, turns::Target::Console(who))
+        Ok(turns::Step::receive(
+            ledger,
+            input,
+            access,
+            turns::Target::Console(who),
+        ))
     })
     .await
 }
@@ -1001,56 +1024,50 @@ async fn ingress(
     Json(x): Json<BridgeMessage>,
 ) -> Result<Json<Value>, HostError> {
     bridge_auth(&app, &h)?;
-    turns::run(app, Some(x.room.clone()), move |app, prior| {
-        let mut ledger = app.ledger()?;
-        let state = ledger.snapshot()?;
-        let scope = resolve_state(&state, &x.room)?;
-        if scope.platform != "bridge" {
-            return Err(HostError::Forbidden);
-        }
-        let access = state.source_access(&scope)?;
-        if let Some(result) = sources::skip(access, prior) {
-            return Ok(result);
-        }
-        drop(state);
-        let id = event_id(&scope, &x.id)?;
-        let source_request = matches!(x.text.trim(), "/source" | "/源码");
-        let reply_to = threads::quote(&ledger, &scope, &id, x.reply_to)?;
-        let addressed = x.addressed
-            || scope.audience == Audience::Direct
-            || source_request
-            || reply_to.as_ref().is_some_and(|link| link.to_subject);
-        let listeners = if access.mode == Mode::Active {
-            plugins::Batch::incoming(app, &ledger)
-        } else {
-            plugins::Batch::default()
-        };
-        let inserted = ledger.receive_chat_at_version(
-            ChatInput {
-                platform_fingerprint: None,
-                reply_to,
-                platform_media: None,
-                id: id.clone(),
-                scope: scope.clone(),
-                speaker: x.speaker,
-                display: x.display,
-                text: x.text,
-                addressed,
-                platform_time: x.platform_time,
-                attachment: decode(x.attachment)?,
-            },
-            access.version,
-            &WallClock,
-        );
-        let inserted = match inserted {
-            Err(StoreError::Stale) => {
-                return Ok(turns::Step::Complete(sources::ignored("source_changed")));
+    turns::run(
+        app,
+        Some(x.room.clone()),
+        turns::Origin::Bridge,
+        move |app, prior| {
+            let ledger = app.ledger()?;
+            let state = ledger.snapshot()?;
+            let scope = resolve_state(&state, &x.room)?;
+            if scope.platform != "bridge" {
+                return Err(HostError::Forbidden);
             }
-            other => other?,
-        };
-        listeners.observed(app, &ledger, &id, inserted);
-        turns::plan(app, &mut ledger, scope, id, turns::Target::Bridge)
-    })
+            let access = state.source_access(&scope)?;
+            if let Some(result) = sources::skip(access, prior) {
+                return Ok(result);
+            }
+            drop(state);
+            let id = event_id(&scope, &x.id)?;
+            let source_request = matches!(x.text.trim(), "/source" | "/源码");
+            let reply_to = threads::quote(&ledger, &scope, &id, x.reply_to)?;
+            let addressed = x.addressed
+                || scope.audience == Audience::Direct
+                || source_request
+                || reply_to.as_ref().is_some_and(|link| link.to_subject);
+            Ok(turns::Step::receive(
+                ledger,
+                ChatInput {
+                    interaction: None,
+                    platform_fingerprint: None,
+                    reply_to,
+                    platform_media: None,
+                    id,
+                    scope,
+                    speaker: x.speaker,
+                    display: x.display,
+                    text: x.text,
+                    addressed,
+                    platform_time: x.platform_time,
+                    attachment: decode(x.attachment)?,
+                },
+                access,
+                turns::Target::Bridge,
+            ))
+        },
+    )
     .await
 }
 #[derive(Deserialize)]
@@ -1168,7 +1185,9 @@ pub fn router(app: App) -> Router {
             .merge(dense_memory::routes())
             .merge(personality::routes())
             .merge(identity::routes())
+            .merge(persona::routes())
             .merge(local_compute::routes())
+            .merge(logging::routes())
             .merge(plugins::routes())
             .merge(reflection::routes())
             .merge(social::routes())
@@ -1558,6 +1577,42 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/memory-inspection.js"),
+                )
+            }),
+        )
+        .route(
+            "/logging.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/logging.js"),
+                )
+            }),
+        )
+        .route(
+            "/logging.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/logging.css"),
+                )
+            }),
+        )
+        .route(
+            "/research-prompts.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/research-prompts.js"),
+                )
+            }),
+        )
+        .route(
+            "/persona.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/persona.js"),
                 )
             }),
         )

@@ -54,6 +54,10 @@
 !crates/aionema-gateway/web/life-archive.js
 !crates/aionema-gateway/web/life-branches.js
 !crates/aionema-gateway/web/learning-settings.js
+!crates/aionema-gateway/web/persona.js
+!crates/aionema-gateway/web/research-prompts.js
+!crates/aionema-gateway/web/logging.css
+!crates/aionema-gateway/web/logging.js
 !crates/aionema-gateway/web/memory-inspection.js
 !crates/aionema-gateway/web/participation.js
 !crates/aionema-gateway/web/participation.css

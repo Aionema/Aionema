@@ -129,6 +129,7 @@ impl Ledger {
                 .cloned()
                 .unwrap_or_else(|| policy::Lifecycle::new(&d.record));
             let stage = l
+                .adjusted(state.subject.library.settings().preferences)
                 .at(&d.record, now, |x| docs.get(x).map(|d| &d.record))
                 .ok()
                 .map(|a| a.stage);

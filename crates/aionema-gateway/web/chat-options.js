@@ -15,9 +15,11 @@ window.chatOptions = (() => {
     disabled: t("停收停发", "Paused"),
   };
   const modes = {
-    open: t("允许自动回复", "Allow automatic replies"),
-    addressed: t("仅被点名或引用时回复", "Only when addressed or quoted"),
-    silent: t("暂停自动回复", "Mute automatic replies"),
+    open: t("自主参与", "Join at discretion"),
+    addressed: t("只在被提及时自主决定", "Decide only when mentioned"),
+    required: t("提及必回，平时自主参与", "Always reply to mentions, otherwise decide"),
+    required_only: t("只回提及，提及必回", "Always reply to mentions only"),
+    silent: t("只观察", "Observe only"),
   };
   const blank = () => ({
     alias: "", pinned: false, prompt: "", history_limit: null, mode: null, interval_seconds: null,
@@ -162,17 +164,18 @@ window.chatOptions = (() => {
     prompt.placeholder = t("例如，讨论项目时先给出结论，再列出下一步。", "For project discussions, start with the conclusion and list the next steps.");
     s.count = el("span", undefined, "chat-options-count small");
     prompt.parentElement.querySelector("label").append(s.count);
-    numberField(s, section, "history_limit", t("近期上下文（条）", "Recent context (lines)"), 12, historySize);
+    numberField(s, section, "history_limit", t("近期上下文（条）", "Recent context (lines)"), 128, historySize);
     section.append(el("p", t(
       "留空跟随主体。填 0 可在规划时省略近期消息和引用链，原有记录仍保留。",
       "Leave blank to follow the Life. Zero omits recent messages and quoted threads during planning. Existing records stay intact.",
     ), "small"));
   }
   function replies(s, section) {
-    const mode = field(s, section, "mode", t("参与方式", "Participation"), "select");
+    const mode = field(s, section, "mode", t("参与方式", "Participation"), "select",
+      s.group ? $("participation-mentions-note").textContent : "");
     mode.append(new Option(t("跟随主体 · ", "Inherit · ") + modes[s.data.defaults.mode], ""));
     for (const [value, label] of Object.entries(modes))
-      if (value !== "addressed" || s.group) mode.append(new Option(label, value));
+      if (s.group || value === "open" || value === "silent") mode.append(new Option(label, value));
     const grid = el("div", undefined, "chat-option-pair");
     numberField(s, grid, "burst_wait_ms", t("等待后续消息（毫秒）", "Follow-up wait (ms)"), 3000, milliseconds);
     numberField(s, grid, "interval_seconds", s.group
@@ -182,8 +185,8 @@ window.chatOptions = (() => {
     if (s.group)
       numberField(s, section, "group_daily_limit", t("每日主动接话上限", "Daily unprompted reply limit"), 10000, quota);
     section.append(el("p", s.group ? t(
-      "留空跟随主体，填 0 关闭该限制。被点名或被引用时跳过间隔和次数上限。各话题合计，按 UTC 日期计数。",
-      "Leave blank to inherit. Zero removes that limit. Mentions and quotes bypass the interval and daily cap. Counts span topics and reset at midnight UTC.",
+      "留空跟随主体，填 0 关闭该限制。被提及时跳过间隔和次数上限。各话题合计，按 UTC 日期计数。",
+      "Leave blank to inherit. Zero removes that limit. Mentions bypass the interval and daily cap. Counts span topics and reset at midnight UTC.",
     ) : t("留空跟随主体，填 0 关闭等待或间隔。", "Leave blank to inherit. Zero turns off the wait or interval."), "small"));
     const quiet = field(s, section, "quiet_mode", t("安静时段", "Quiet hours"), "select");
     quiet.append(new Option(t("跟随主体 · ", "Inherit · ") + quietText(s.data.defaults.quiet), "inherit"),
@@ -198,7 +201,7 @@ window.chatOptions = (() => {
     custom.append(times);
     field(s, custom, "offset", t("固定时区", "Fixed UTC offset"), "select",
       t("按固定时差计算，不随夏令时变化。", "This UTC offset stays fixed through daylight saving changes."));
-    if (s.group) field(s, custom, "mentions", t("安静时段内允许回复点名和引用", "Allow replies to mentions and quotes during quiet hours"), "checkbox");
+    if (s.group) field(s, custom, "mentions", t("安静时段内允许回复提及", "Allow replies to mentions during quiet hours"), "checkbox");
     s.chart = el("div", undefined, "chat-options-timeline");
     section.append(custom, s.chart, el("p", t(
       "节奏限制自动发言。模型仍可规划并产生费用，显式命令另行处理。",
@@ -269,7 +272,7 @@ window.chatOptions = (() => {
     for (const label of ["00", "06", "12", "18", "24"]) ticks.append(el("span", label));
     box.append(track, ticks);
     if (s.group && quiet.allow_mentions)
-      box.append(el("p", t("点名和引用不受此时段限制。", "Mentions and quotes bypass this time window."), "small"));
+      box.append(el("p", t("提及不受此时段限制。", "Mentions bypass this time window."), "small"));
   }
   function populate(s, options) {
     const f = s.fields;
@@ -325,6 +328,8 @@ window.chatOptions = (() => {
       rows.append(row);
     };
     add(t("上下文", "Context"), historySize(current.history_limit), options.history_limit == null);
+    if (options.history_limit != null)
+      add(t("全局默认上下文", "Default context"), historySize(defaults.history_limit), true);
     add(t("参与方式", "Participation"), modes[current.mode], !options.mode);
     add(t("等待", "Wait"), milliseconds(current.burst_wait_ms), options.burst_wait_ms == null);
     add(t("间隔", "Interval"), seconds(current.interval_seconds), options.interval_seconds == null);

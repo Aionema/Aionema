@@ -160,12 +160,18 @@ impl Chain<'_> {
                     }
                 })
                 .collect::<Vec<_>>();
-            let result = self.invoke(revision, owner, c, "", &roles, None)?;
-            // Removing even a non-anchor can change the meaning of a thread.
-            if !result.omit.is_empty() {
+            // The SDK accepts 64 role positions per call. Translate each
+            // page back to the original window before applying omissions.
+            let mut omit = Vec::new();
+            for offset in (0..roles.len().max(1)).step_by(64) {
+                let slice = &roles[offset..roles.len().min(offset + 64)];
+                let result = self.invoke(revision, owner, c, "", slice, None)?;
+                omit.extend(result.omit.into_iter().map(|i| offset + i));
+            }
+            if !omit.is_empty() {
                 chat.topic = None;
             }
-            for index in result.omit.into_iter().rev() {
+            for index in omit.into_iter().rev() {
                 let omitted = chat.history.remove(index);
                 let points_to_omitted = |link: &aionema_runtime::LineRef| {
                     link.from_subject == omitted.from_subject && link.event == omitted.event
@@ -348,6 +354,11 @@ impl<M: Model> Model for Planner<'_, M> {
             return Err(ToolStatus::Stale);
         }
         let answer = input.chat.as_ref().ok_or(ToolStatus::Stale)?;
+        self.prepared
+            .get_mut()
+            .ok_or(ToolStatus::Stale)?
+            .knowledge
+            .clone_from(&input.knowledge);
         let cached = self
             .prepared
             .get_mut()
@@ -398,28 +409,34 @@ impl<M: Model> Model for Planner<'_, M> {
             (runner::Storage::new(), vec![], vec![])
         };
         self.chain.check(revision).map_err(|_| ToolStatus::Stale)?;
-        let out = self
-            .chain
-            .run(
-                revision,
-                owner,
-                &storage,
-                runner::Invocation {
-                    services: None,
-                    candidates: None,
-                    kind: "tool",
-                    name: &tool.name,
-                    arguments: Some(&request.arguments),
-                    text: "",
-                    roles: &[],
-                    group_id: None,
-                    event: None,
-                },
-            )
-            .map_err(|error| match error {
-                HostError::Store(StoreError::Stale) => ToolStatus::Stale,
-                _ => ToolStatus::Failed,
-            })?;
+        let started = std::time::Instant::now();
+        let response = self.chain.run(
+            revision,
+            owner,
+            &storage,
+            runner::Invocation {
+                services: None,
+                candidates: None,
+                kind: "tool",
+                name: &tool.name,
+                arguments: Some(&request.arguments),
+                text: "",
+                roles: &[],
+                group_id: None,
+                event: None,
+            },
+        );
+        aionema_runtime::provider::diagnostics::record_tool(
+            &format!("{}.{}", tool.plugin, tool.name),
+            started.elapsed().as_millis() as u64,
+            response.is_ok(),
+            &request.arguments,
+            response.as_ref().map_or("", |v| v.text.as_str()),
+        );
+        let out = response.map_err(|error| match error {
+            HostError::Store(StoreError::Stale) => ToolStatus::Stale,
+            _ => ToolStatus::Failed,
+        })?;
         let evidence = ToolEvidence {
             plugin: tool.plugin.clone(),
             name: tool.name.clone(),
@@ -461,14 +478,29 @@ impl<M: Model> Model for Planner<'_, M> {
     }
     fn token_quote(&self, input: &Context) -> Result<TokenQuote, String> {
         self.prepare(input)?;
-        self.model
-            .token_quote(self.prepared.get().expect("prepared"))
+        let cached = self.prepared.get().expect("prepared");
+        if input.chat.as_ref().is_some_and(|c| c.required_retry) {
+            let mut view = cached.clone();
+            if let Some(chat) = view.chat.as_mut() {
+                chat.required_retry = true;
+                chat.tools.clear();
+            }
+            self.model.token_quote(&view)
+        } else {
+            self.model.token_quote(cached)
+        }
     }
     fn decide(&mut self, input: &Context) -> Result<Choice, String> {
         self.plan(input).map(|p| p.choice)
     }
     fn plan(&mut self, input: &Context) -> Result<DecisionPlan, String> {
         let revision = self.prepare(input)?;
+        if input.chat.as_ref().is_some_and(|c| c.required_retry) {
+            if let Some(chat) = self.prepared.get_mut().and_then(|c| c.chat.as_mut()) {
+                chat.required_retry = true;
+                chat.tools.clear();
+            }
+        }
         let prepared = self.prepared.get().expect("prepared");
         let mut plan = self.model.plan(prepared)?;
         if plan.tool.is_some() {
@@ -497,6 +529,12 @@ impl<M: Model> Model for Planner<'_, M> {
             {
                 plan.choice = Choice::Silence;
             }
+        }
+        if plan.meaning.as_ref().is_some_and(|m| m.privacy.private()) {
+            plan.learning.clear();
+            plan.knowledge = None;
+            plan.commitments.clear();
+            return Ok(plan);
         }
         // Filter proposals while they still belong to the planner. Text hooks
         // run only on the final answer and never see the intermediate draft.

@@ -35,7 +35,7 @@ fn pin() -> ModelRef {
     ModelRef {
         name: "original".into(),
         generation: "fixture-1".into(),
-        provider: "local".into(),
+        provider: "synthetic".into(),
         model: "reference".into(),
     }
 }
@@ -48,6 +48,7 @@ fn event(id: &str, room: &Scope) -> Event {
         platform_time: Some(2),
         text: "where?".into(),
         kind: EventKind::Message {
+            interaction: None,
             reply_to: None,
             display: "Operator".into(),
             addressed: true,
@@ -60,6 +61,12 @@ struct Reply;
 impl Model for Reply {
     fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
         Ok(Choice::Reply("visible".into()))
+    }
+    fn decide_with_metadata(
+        &mut self,
+        c: &Context,
+    ) -> std::result::Result<(Choice, Option<ModelCall>), String> {
+        Ok((self.decide(c)?, Some(crate::store::fixture::call(&pin()))))
     }
 }
 struct Interleave {
@@ -87,7 +94,7 @@ impl Model for Interleave {
             self.decide(c)?,
             Some(ModelCall {
                 profile: "original".into(),
-                provider: "local".into(),
+                provider: "synthetic".into(),
                 requested_model: "reference".into(),
                 returned_model: None,
                 template: "test".into(),
@@ -258,6 +265,13 @@ fn a_research_login_cannot_change_the_selection_via_another_conversation() {
     let mut claim = event("profile", &room);
     claim.text = "I like orchids".into();
     db.observe(claim, &now).unwrap();
+    crate::store::fixture::learn(
+        &mut db,
+        "profile",
+        &now,
+        crate::LearnedKind::Person,
+        "orchids",
+    );
     db.enable_editor(&who, &room, "branch-only", 100, &now)
         .unwrap();
     assert!(
@@ -317,6 +331,13 @@ fn a_new_catalog_version_during_shadow_inference_prevents_commit_and_activation(
             let mut revised = event("definition-2", &self.scope);
             revised.text = "moonstep means a dusk walk".into();
             self.peer.observe(revised, &Timestamp(4)).unwrap();
+            crate::store::fixture::learn(
+                &mut self.peer,
+                "definition-2",
+                &Timestamp(4),
+                crate::LearnedKind::Jargon,
+                "moonstep",
+            );
             Ok((
                 StudyChoice::Decline,
                 ModelCall {
@@ -346,7 +367,15 @@ fn a_new_catalog_version_during_shadow_inference_prevents_commit_and_activation(
     let s = scope("alpha");
     let mut first = event("definition-1", &s);
     first.text = "moonstep means a night walk".into();
+    crate::store::fixture::bind(&mut db, &s, &Timestamp(2));
     db.observe(first, &Timestamp(2)).unwrap();
+    crate::store::fixture::learn(
+        &mut db,
+        "definition-1",
+        &Timestamp(2),
+        crate::LearnedKind::Jargon,
+        "moonstep",
+    );
     let pick = db
         .snapshot()
         .unwrap()
@@ -367,7 +396,7 @@ fn a_new_catalog_version_during_shadow_inference_prevents_commit_and_activation(
         &s,
         ReviewRequest {
             id,
-            expected_version: 0,
+            expected_version: 1,
             candidate: pin(),
             objects: vec![pick],
             prompts: std::array::from_fn(|i| format!("prompt {i}")),
@@ -400,7 +429,7 @@ fn a_new_catalog_version_during_shadow_inference_prevents_commit_and_activation(
             .unwrap()
             .is_none()
     );
-    assert_eq!(db.snapshot().unwrap().model_binding(&s).unwrap().version, 0);
+    assert_eq!(db.snapshot().unwrap().model_binding(&s).unwrap().version, 1);
 }
 
 #[test]

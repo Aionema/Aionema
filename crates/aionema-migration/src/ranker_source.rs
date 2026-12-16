@@ -45,6 +45,9 @@ pub struct Group {
     pub max_items: u8,
     pub query: String,
     pub query_ref: String,
+    /// Explicit, source-anchored annotations from this query's own turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub query_entities: Vec<String>,
     pub events: Vec<Event>,
     pub relations: Vec<Edge>,
     pub supervision: Supervision,

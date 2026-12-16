@@ -16,6 +16,8 @@ pub enum GroupMode {
     #[default]
     Open,
     Addressed,
+    Required,
+    RequiredOnly,
     Silent,
 }
 
@@ -28,6 +30,15 @@ pub struct Quiet {
     pub offset_minutes: i16,
     pub groups_only: bool,
     pub allow_mentions: bool,
+}
+
+impl GroupMode {
+    pub fn requires_reply(self) -> bool {
+        matches!(self, Self::Required | Self::RequiredOnly)
+    }
+    pub fn only_when_addressed(self) -> bool {
+        matches!(self, Self::Addressed | Self::RequiredOnly)
+    }
 }
 
 /// Zero disables the corresponding interval or daily limit.
@@ -146,6 +157,7 @@ impl Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Rules {
     blocked: Option<Reason>,
+    require_reply: bool,
     burst_wait_ms: u32,
     interval_ms: i64,
     limit: u32,
@@ -170,7 +182,9 @@ impl Policy {
         let blocked = match (self.group_mode, kind) {
             (_, Kind::Direct) => None,
             (GroupMode::Silent, _) => Some(Reason::GroupSilent),
-            (GroupMode::Addressed, Kind::Group) => Some(Reason::MentionsOnly),
+            (GroupMode::Addressed | GroupMode::RequiredOnly, Kind::Group) => {
+                Some(Reason::MentionsOnly)
+            }
             _ => None,
         };
         let (seconds, limit) = match kind {
@@ -180,6 +194,7 @@ impl Policy {
         };
         Rules {
             blocked,
+            require_reply: kind != Kind::Direct && self.group_mode.requires_reply(),
             burst_wait_ms: self.burst_wait_ms,
             interval_ms: i64::from(seconds) * 1_000,
             limit,
@@ -233,6 +248,40 @@ impl Control {
 }
 
 impl Snapshot {
+    /// Platform addressing is authenticated at ingress. Only the admitted
+    /// planner can classify a name used in natural speech.
+    pub fn mention_kind(&self, event: &Event) -> Option<&'static str> {
+        if event.scope.audience != Audience::Group || !personality::ordinary_message(event) {
+            return None;
+        }
+        let EventKind::Message {
+            addressed,
+            reply_to,
+            ..
+        } = &event.kind
+        else {
+            return None;
+        };
+        if reply_to.as_ref().is_some_and(|r| r.to_subject) {
+            return Some("quote");
+        }
+        if *addressed {
+            return Some("platform");
+        }
+        self.subject
+            .meaning(&event.id)?
+            .mention
+            .as_ref()
+            .map(|_| "name")
+    }
+
+    fn participation_kind(&self, event: &Event) -> Option<Kind> {
+        match Kind::of(event)? {
+            Kind::Group if self.mention_kind(event).is_some() => Some(Kind::Mention),
+            other => Some(other),
+        }
+    }
+
     fn room_rules(&self, scope: &Scope, kind: Kind) -> Rules {
         let effective = self.room_policy(scope);
         let mut rules = Policy {
@@ -342,7 +391,10 @@ impl Snapshot {
                     continue;
                 };
                 if filter.is_none_or(|scope| conversation(&event.scope) == conversation(scope))
-                    && matches!(Kind::of(event), Some(Kind::Group | Kind::Direct))
+                    && matches!(
+                        self.participation_kind(event),
+                        Some(Kind::Group | Kind::Direct)
+                    )
                 {
                     pending.insert(row.event.as_str(), (&event.scope, row.at));
                 }
@@ -474,7 +526,7 @@ impl Snapshot {
         }
         let id = queued.action.question.as_str();
         let event = self.event(id)?;
-        let kind = Kind::of(event)?;
+        let kind = self.participation_kind(event)?;
         let rules = self.room_rules(&event.scope, kind);
         let scope = &event.scope;
         let usage = if rules.limit > 0 || rules.interval_ms > 0 {

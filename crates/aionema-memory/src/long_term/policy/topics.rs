@@ -22,94 +22,11 @@ pub struct Gate {
 }
 
 pub(super) fn cooling(last: Option<i64>, now: i64, policy: &Policy) -> bool {
-    let cooldown = policy.cooldown_ms.filter(|n| *n >= 0).unwrap_or(600_000);
+    let cooldown = policy
+        .cooldown_ms
+        .filter(|n| *n >= 0)
+        .unwrap_or_else(|| policy.preferences.cooldown_ms());
     last.is_some_and(|t| t > now || now.saturating_sub(t) < cooldown)
-}
-
-pub(in crate::long_term) fn declined(query: &str) -> bool {
-    let q = query
-        .to_lowercase()
-        .replace('’', "'")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let compact = q.replace(' ', "");
-    [
-        "别提",
-        "不想再听",
-        "别再聊",
-        "不想再聊",
-        "不想再谈",
-        "别再问",
-        "别再提",
-        "不要再提",
-        "不要提",
-        "不想再提",
-        "不想提",
-        "不想再说",
-        "不聊这个",
-        "别聊这个",
-        "不想聊",
-        "不要再聊",
-        "不愿提",
-        "别再说",
-        "别告诉别人",
-    ]
-    .iter()
-    .any(|s| compact.contains(s))
-        || [
-            "don't mention",
-            "do not discuss",
-            "don't discuss",
-            "never mention",
-            "stop bringing",
-            "not bring this up",
-            "do not mention",
-            "don't bring",
-            "do not bring",
-            "stop mentioning",
-            "stop talking about",
-            "don't want to talk",
-            "do not want to talk",
-            "never bring",
-            "keep this private",
-            "drop the subject",
-            "forget about it",
-        ]
-        .iter()
-        .any(|s| q.contains(s))
-}
-
-fn query_cue(query: &str) -> u16 {
-    let compact: String = query
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if matches!(
-        compact.as_str(),
-        "" | "ok"
-            | "yes"
-            | "no"
-            | "hello"
-            | "hi"
-            | "thanks"
-            | "thankyou"
-            | "好的"
-            | "行"
-            | "你好"
-            | "谢谢"
-            | "嗯嗯"
-            | "哈哈"
-    ) {
-        return 0;
-    }
-    match compact.chars().count() {
-        0..=1 => 0,
-        2..=4 => 4500,
-        5..=12 => 5800,
-        _ => 6500,
-    }
 }
 
 /// A cheap pre-search gate. It cannot confer permission or create a wake-up.
@@ -126,7 +43,10 @@ pub fn trigger(request: &RecallRequest, policy: &Policy, now_ms: i64) -> Gate {
             EmptyReason::Unavailable
         });
     }
-    if policy.declined || declined(&request.query) {
+    if !policy.preferences.valid() {
+        return stop(EmptyReason::Unavailable);
+    }
+    if policy.declined {
         return stop(EmptyReason::Declined);
     }
     if policy.identity_ambiguous
@@ -134,11 +54,19 @@ pub fn trigger(request: &RecallRequest, policy: &Policy, now_ms: i64) -> Gate {
     {
         return stop(EmptyReason::UncertainIdentity);
     }
+    // A user-configured zero association budget leaves the read-only menu
+    // available. A real refusal still suppresses the tool itself.
+    if request.trigger != Trigger::Explicit && policy.preferences.recall_limit == 0 {
+        return stop(EmptyReason::Budget);
+    }
     if request.trigger == Trigger::Spontaneous && !policy.spontaneous_allowed {
         return stop(EmptyReason::Unavailable);
     }
     let explicit = request.trigger == Trigger::Explicit;
-    let mut ranked = BTreeMap::new();
+    // Explicit references retain planner order. No lexical, recency or
+    // inferred speaker heuristic decides which subject the requester means.
+    let mut topics = Vec::new();
+    let mut recall = 0;
     let mut cooled = false;
     for cue in &policy.topics {
         if !identifier(&cue.key)
@@ -152,36 +80,38 @@ pub fn trigger(request: &RecallRequest, policy: &Policy, now_ms: i64) -> Gate {
             cooled = true;
             continue;
         }
-        let score = (u32::from(cue.specificity) * 5
+        let score = ((u32::from(cue.specificity) * 5
             + u32::from(cue.continuity) * 3
             + u32::from(cue.salience) * 2)
-            / 10
-            + u32::from(cue.quoted) * 1800
-            + u32::from(cue.changed) * 1000;
-        let old = ranked.entry(cue.key.clone()).or_insert(0_u16);
-        *old = (*old).max(score.min(10000) as u16);
+            / 10) as u16;
+        if !explicit && score < 3500 {
+            continue;
+        }
+        if !topics.contains(&cue.key) {
+            topics.push(cue.key.clone());
+        }
+        recall = recall.max(score);
+        if topics.len() == 3 {
+            break;
+        }
     }
-    let mut ranked: Vec<_> = ranked
-        .into_iter()
-        .filter(|(_, score)| *score >= 3500)
-        .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    ranked.truncate(3);
-    let recall = if explicit {
-        10000
-    } else if let Some((_, score)) = ranked.first() {
-        *score
-    } else if policy.topics.is_empty() && request.trigger == Trigger::Implicit {
-        query_cue(&request.query)
-    } else {
-        0
-    };
-    let threshold = if request.trigger == Trigger::Spontaneous {
-        7000
-    } else {
-        4000
-    };
-    if recall < threshold {
+    if explicit {
+        recall = 10000;
+    } else if request.trigger == Trigger::Implicit && policy.topics.is_empty() {
+        // Admit the local retrieval pass, including the empty alternative.
+        // Its measured relevance is supplied by the actual channels.
+        return Gate {
+            recall: 0,
+            topics,
+            empty: None,
+        };
+    } else if recall
+        < if request.trigger == Trigger::Spontaneous {
+            7000
+        } else {
+            4000
+        }
+    {
         return Gate {
             recall,
             ..stop(if cooled {
@@ -193,7 +123,7 @@ pub fn trigger(request: &RecallRequest, policy: &Policy, now_ms: i64) -> Gate {
     }
     Gate {
         recall,
-        topics: ranked.into_iter().map(|(key, _)| key).collect(),
+        topics,
         empty: None,
     }
 }

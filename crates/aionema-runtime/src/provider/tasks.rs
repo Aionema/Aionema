@@ -174,7 +174,11 @@ impl ApiModel {
         let endpoint = self.profile.task_endpoint(task)?;
         let body = self.profile.task_request(input)?;
         let start = Instant::now();
-        let response = self.post(endpoint, &body)?;
+        let role = match task {
+            ModelTask::Vision => "vision",
+            ModelTask::TextEmbedding | ModelTask::ImageEmbedding => "embedding",
+        };
+        let response = self.post(role, endpoint, &body)?;
         let latency_ms = start.elapsed().as_millis() as u64;
         if !response["error"].is_null() {
             return Err(ProviderError::Response("task service reported an error"));

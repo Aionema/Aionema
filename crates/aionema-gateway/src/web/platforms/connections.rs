@@ -315,6 +315,7 @@ impl Slot {
 #[derive(Default)]
 pub(in crate::web) struct Platforms {
     slots: Mutex<[Slot; 2]>,
+    pub(super) qq_events: Mutex<events::State>,
     edits: [tokio::sync::Mutex<()>; 2],
 }
 impl Platforms {
@@ -479,12 +480,20 @@ impl App {
     pub fn start_connections(&self) -> Result<ConnectionGuard, HostError> {
         if !self.shadow && !self.setup_required() {
             let life = self.ledger()?.snapshot()?.birth().life_id;
-            let stored = self.settings()?.with_plugin_host(|c| {
-                Ok([
-                    (Kind::Onebot, Stored::read(c, life, Kind::Onebot)?),
-                    (Kind::Telegram, Stored::read(c, life, Kind::Telegram)?),
-                ])
+            let (stored, controls) = self.settings()?.with_plugin_host(|c| {
+                Ok((
+                    [
+                        (Kind::Onebot, Stored::read(c, life, Kind::Onebot)?),
+                        (Kind::Telegram, Stored::read(c, life, Kind::Telegram)?),
+                    ],
+                    events::State::load(c, life)?,
+                ))
             })?;
+            *self
+                .platforms
+                .qq_events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = controls;
             for (kind, config) in stored {
                 self.platforms.install(self, life, kind, config, None);
             }
@@ -526,8 +535,15 @@ fn owner<T>(
 
 fn view(app: &App, s: &Snapshot) -> Json<Value> {
     let items = [Kind::Onebot, Kind::Telegram].map(|kind| {
-        app.platforms
-            .slot(kind, |slot| slot.public(kind, s.grants()))
+        let mut item = app
+            .platforms
+            .slot(kind, |slot| slot.public(kind, s.grants()));
+        if kind == Kind::Onebot {
+            if let Some(account) = item["account"].as_str() {
+                item["event_policy"] = json!(app.platforms.policy(account));
+            }
+        }
+        item
     });
     Json(json!({"life":s.birth().life_id,"items":items}))
 }
@@ -609,8 +625,49 @@ async fn change(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventChange {
+    life: LifeId,
+    account: String,
+    version: i64,
+    revision: i64,
+    events: events::Switches,
+}
+
+async fn change_events(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(data): Json<EventChange>,
+) -> Result<Json<Value>, HostError> {
+    let platform = app.platforms.clone();
+    let kind = Kind::Onebot;
+    let _turn = platform.edits[kind.index()].lock().await;
+    blocking(move || {
+        let saved = owner(&app, &who, |c, s| {
+            if s.birth().life_id != data.life
+                || Stored::read(c, data.life, kind)?.version != data.version
+                || !app.platforms.slot(kind, |slot| {
+                    slot.saved.version == data.version
+                        && slot
+                            .route
+                            .as_ref()
+                            .is_some_and(|route| route.ready() && route.account() == data.account)
+                })
+            {
+                return Err(StoreError::Stale.into());
+            }
+            events::update(c, data.life, &data.account, data.revision, data.events)
+        })?;
+        app.platforms.publish(data.account, saved);
+        owner(&app, &who, |_, s| Ok(view(&app, s)))
+    })
+    .await
+}
+
 pub(in crate::web) fn controls() -> Router<App> {
     Router::new()
         .route("/api/connections", get(list))
         .route("/api/connections/{kind}", post(change))
+        .route("/api/connections/onebot/events", post(change_events))
 }

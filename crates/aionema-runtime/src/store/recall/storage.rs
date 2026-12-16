@@ -48,6 +48,19 @@ pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()
     if version <= 27 {
         network::prepare(tx)?;
     }
+    Ok(())
+}
+
+/// Replace derived lexical indexes and pre-planner semantic projections.
+/// Never replay an incoming utterance through an external service. Keep
+/// authoritative history, grants, operator settings and accounting intact.
+pub(in crate::store) fn renew_planner_projections(tx: &Transaction<'_>) -> Result<()> {
+    records::clear(tx)?;
+    tx.execute_batch(
+        "DELETE FROM lm_views; DELETE FROM personality_cache; DELETE FROM personality_trials;",
+    )?;
+    capacity::clear(tx)?;
+    sparse::reset(tx)?;
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM life)", [], |r| {
         r.get::<_, bool>(0)
     })? {
@@ -350,6 +363,7 @@ pub(super) fn read(
                 .cloned()
                 .unwrap_or_else(|| policy::Lifecycle::new(&d.record));
             let stage = l
+                .adjusted(state.subject.library.settings().preferences)
                 .at(&d.record, state.committed_at, |k| {
                     docs.get(k).map(|d| &d.record)
                 })

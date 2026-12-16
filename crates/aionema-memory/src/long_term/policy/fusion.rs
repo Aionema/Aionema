@@ -294,6 +294,48 @@ fn personality_limit(request: &RecallRequest, record: &MemoryRecord, protected: 
     }
 }
 
+fn corroborations(record: &MemoryRecord, signal: &Signal, visible: &Records<'_>, at: i64) -> usize {
+    if record.kind != MemoryKind::Semantic
+        || record.provenance != Provenance::Inference
+        || record.claimant.is_none()
+        || record.status != Status::Current
+        || record.valid.is_none_or(|period| !period.contains(at))
+    {
+        return 0;
+    }
+    let mut speakers = BTreeSet::new();
+    for key in &signal.formation_sources {
+        let Some(next) = visible.get(key) else {
+            continue;
+        };
+        let [source] = next.evidence.as_slice() else {
+            continue;
+        };
+        if next.sequence > record.sequence
+            && next.status == Status::Current
+            && next.known.from >= record.known.from
+            && next.key.id != record.key.id
+            && matches!(
+                next.provenance,
+                Provenance::Observation | Provenance::Inference
+            )
+            && next.known.contains(at)
+            && next.valid.is_some_and(|p| p.contains(at))
+            && next.parents.is_empty()
+            && source.direction == Direction::Incoming
+            && source.amendment.is_none()
+            && source.media_sha256.is_none()
+            && record.evidence.iter().all(|e| e.event != source.event)
+            && next.claimant != record.claimant
+        {
+            if let Some(person) = &next.claimant {
+                speakers.insert(person);
+            }
+        }
+    }
+    speakers.len()
+}
+
 fn score(
     record: &MemoryRecord,
     visible: &Records<'_>,
@@ -328,10 +370,24 @@ fn score(
         .lifecycle
         .as_ref()
         .unwrap_or(&initial)
+        .adjusted(if explicit {
+            Default::default()
+        } else {
+            policy.preferences
+        })
         .at(record, request.known_at, |key| visible.get(key).copied())
         .map_err(|_| Exclusion::Unavailable)?;
     s.accessibility = access.accessibility;
     s.stage = Some(access.stage);
+    if !explicit
+        && !s.protected
+        && !policy.preferences.learned(access.independent_events)
+        && !policy
+            .preferences
+            .learned(corroborations(record, signal, visible, request.known_at))
+    {
+        return Err(Exclusion::Forming);
+    }
     if !explicit && access.stage == Stage::Archived && !s.protected {
         return Err(Exclusion::Archived);
     }

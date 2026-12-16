@@ -46,6 +46,7 @@ fn call(stage: &Stage) -> Option<&ModelCall> {
     match stage {
         Stage::ToolCall { model_call, .. }
         | Stage::PlannerCall(model_call)
+        | Stage::RequiredRetry(model_call)
         | Stage::Decision {
             model_call: Some(model_call),
             ..
@@ -126,7 +127,7 @@ pub(super) fn record(
         .filter(|r| r.event == id)
         .filter_map(|r| call(&r.stage));
     if notes.is_empty()
-        || notes.len() > 2
+        || notes.len() > 4
         || notes
             .iter()
             .any(|r| r.event != id || r.scope != *scope || calls.next() != Some(&r.call))
@@ -246,10 +247,15 @@ impl Ledger {
     /// The caller holds the deployment settings lock while refreshing this
     /// exact set of hook grants. Rows with no plugin dependency are untouched.
     pub fn retire_turn_hooks(&self, generation: Option<&str>) -> Result<()> {
-        self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        let removed = tx.execute(
             "DELETE FROM operator_turns WHERE hooks IS NOT NULL AND hooks IS NOT ?1",
             [generation],
         )?;
+        if removed > 0 {
+            diagnostics::invalidate(&tx)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

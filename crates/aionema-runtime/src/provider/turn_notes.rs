@@ -250,7 +250,7 @@ impl ApiModel {
         let mut detail = extract(self.profile.provider, response, &protected);
         detail.tool = shape(ctx);
         if let Ok(mut notes) = self.notes.lock() {
-            if notes.0.len() >= 2
+            if notes.0.len() >= 3
                 || notes
                     .0
                     .first()

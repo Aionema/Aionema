@@ -40,23 +40,28 @@ fn source() -> Group {
         max_items: 4,
         query: "What about the garden plants?".into(),
         query_ref: "room/query".into(),
+        query_entities: vec![],
         events,
         relations: vec![],
         supervision: Supervision::default(),
     }
 }
 
-fn semantic(text: &str) -> Result<Vec<f32>> {
-    assert_ne!(text, "private context");
-    let mut v = vec![0.; 384];
-    v[usize::from(text.contains("plant"))] = 1.;
-    Ok(v)
+fn vectors() -> impl FnMut(&str) -> Result<Vec<f32>> {
+    // One query, then two candidate rows. The context-only row has no vector.
+    let mut indices = [1, 0, 1].into_iter();
+    move |text| {
+        assert_ne!(text, "private context");
+        let mut v = vec![0.; 384];
+        v[indices.next().expect("unexpected embedding request")] = 1.;
+        Ok(v)
+    }
 }
 
 #[test]
 fn labels_and_answer_keys_never_enter_retrieval_or_features() {
     let mut g = source();
-    let (a, audit) = project::group(&g, None, semantic).unwrap();
+    let (a, audit) = project::group(&g, None, vectors()).unwrap();
     assert_eq!(a.candidate_ids, ["e1", "e0"]);
     assert_eq!(a.input.valid.len(), 8);
     assert_eq!(a.input.f[0][1], 1.);
@@ -81,12 +86,12 @@ fn labels_and_answer_keys_never_enter_retrieval_or_features() {
             ..Default::default()
         },
     );
-    let (b, _) = project::group(&g, None, semantic).unwrap();
+    let (b, _) = project::group(&g, None, vectors()).unwrap();
     assert_eq!(original, serde_json::to_value(&b.input).unwrap());
     assert_eq!(b.supervision.labels["e0"].p, None);
     assert_eq!(b.supervision.outcome, "answerable");
     g.budget = 1;
-    let (c, _) = project::group(&g, None, semantic).unwrap();
+    let (c, _) = project::group(&g, None, vectors()).unwrap();
     assert_eq!(c.supervision.outcome, "miss");
     assert!(c.supervision.slots.is_empty() && c.supervision.acceptable.is_empty());
 }
@@ -112,7 +117,7 @@ fn shard_counts_and_hashes_cover_the_exact_bytes_including_line_endings() {
     let name = "bucket-8-train.jsonl";
     let mut file = Sink::new(dir.path(), name.into()).unwrap();
     let g = source();
-    let (a, _) = project::group(&g, None, semantic).unwrap();
+    let (a, _) = project::group(&g, None, vectors()).unwrap();
     file.append(&a).unwrap();
     let saved = file.finish().unwrap();
     let bytes = fs::read(dir.path().join(name)).unwrap();
@@ -124,4 +129,20 @@ fn shard_counts_and_hashes_cover_the_exact_bytes_including_line_endings() {
     assert_eq!(data["candidate_ids"].as_array().unwrap().len(), 2);
     assert_eq!(data["input"]["valid"].as_array().unwrap().len(), 8);
     assert!(data.get("query").is_none());
+}
+
+#[test]
+fn shared_words_alone_never_set_query_entity_bits() {
+    let mut g = source();
+    g.events[1].entities = vec!["plants".into()];
+    let (a, pa) = project::group(&g, None, vectors()).unwrap();
+    assert!(a.input.entities.iter().flatten().all(|bit| !bit));
+    g.query_entities = vec!["plants".into()];
+    let (b, pb) = project::group(&g, None, vectors()).unwrap();
+    assert_ne!(pa["prefix_sha256"], pb["prefix_sha256"]);
+    let selected = b.candidate_ids.iter().position(|v| v == "e1").unwrap();
+    assert!(b.input.entities[selected][0]);
+    assert_eq!(b.input.entities.iter().flatten().filter(|v| **v).count(), 1);
+    g.query_entities.push("absent".into());
+    assert!(project::group(&g, None, vectors()).is_err());
 }

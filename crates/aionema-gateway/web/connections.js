@@ -174,7 +174,7 @@ window.platformConnections = (() => {
     if (["save", "connect", "forget"].includes(action)) return showDetail(s, d.platform);
     if (action) d.version = item.version;
     if (item.version !== d.version) {
-      if (!d.dirty && !d.fields.token.value) return showDetail(s, d.platform);
+      if (!d.dirty && !d.eventsDirty && !d.fields.token.value) return showDetail(s, d.platform);
       markStale(s, d);
     }
     updateStatus(s, d);
@@ -476,6 +476,60 @@ window.platformConnections = (() => {
     }
     d.rooms.append(list);
   }
+  const qqEvents = {
+    poke: t("戳一戳", "Pokes"),
+    recall: t("消息撤回通知", "Message withdrawal notices"),
+    face: t("普通 QQ 表情", "QQ faces in messages"),
+    reaction: t("消息表态与取消", "Reactions and removals"),
+    mute: t("群内禁言与解禁通知", "Group mute and unmute notices"),
+  };
+  function updateEvents(s, d, item) {
+    if (!d.eventPanel) return;
+    const policy = item.event_policy;
+    const ready = item.account && policy && ["online", "callback"].includes(item.status);
+    const key = JSON.stringify([item.account, policy?.revision]);
+    if (d.eventKey === key) {
+      if (d.eventControls) d.eventControls.disabled = !ready;
+      return;
+    }
+    if (d.eventsDirty) return markStale(s, d);
+    d.eventKey = key;
+    d.eventControls = null;
+    const title = t("QQ 事件转发", "QQ event forwarding");
+    d.eventPanel.replaceChildren(el("h3", title));
+    if (!item.account || !policy) {
+      d.eventPanel.append(el("p", t("连接并确认 QQ 账号后可单独设置。", "Connect a QQ account to configure its events."), "small"));
+      return;
+    }
+    const fields = d.eventControls = el("fieldset");
+    fields.disabled = !ready;
+    fields.append(el("legend", title, "sr"));
+    d.eventInputs = {};
+    for (const [kind, name] of Object.entries(qqEvents)) {
+      const row = el("label", undefined, "connection-clear");
+      const input = d.eventInputs[kind] = el("input");
+      input.type = "checkbox";
+      input.id = "connection-event-" + kind;
+      input.checked = policy.events[kind] === true;
+      row.append(input, name);
+      fields.append(row);
+    }
+    const save = control(t("保存事件设置", "Save event settings"), "events", () => submit(s, d, "events"));
+    save.disabled = true;
+    fields.onchange = () => {
+      d.eventsDirty = Object.keys(qqEvents).some((name) => d.eventInputs[name].checked !== policy.events[name]);
+      save.disabled = !d.eventsDirty;
+      notice(d.action);
+    };
+    fields.append(save);
+    d.eventPanel.append(el("p", t(
+      "仅对账号 " + item.account + " 的已授权会话生效。勾选后，规划模型可感知这些事件。",
+      "Allow the planner to see these events in authorized chats for account " + item.account + ".",
+    ), "small"), fields, el("p", t(
+      "关闭表情转发仍保留文字。已撤回的原文始终停止使用。本账号被禁言时暂停向该群发送消息。",
+      "Turning off faces keeps the text. Withdrawn content stays excluded. A muted account cannot send to that group.",
+    ), "small"));
+  }
   function updateStatus(s, d) {
     const item = s.items[d.platform];
     const format = (at) => at == null ? "—" : new Date(at).toLocaleString(uiLocale());
@@ -501,6 +555,7 @@ window.platformConnections = (() => {
     d.runtime.hidden = item.origin !== "console";
     d.disconnect.hidden = !item.enabled;
     updateRooms(s, d, item);
+    updateEvents(s, d, item);
   }
   function setBusy(s, value) {
     s.busy = value;
@@ -511,6 +566,7 @@ window.platformConnections = (() => {
     if (!d) return;
     d.group.disabled = value || d.stale;
     d.runtime.inert = d.rooms.inert = value || d.stale;
+    if (d.eventPanel) d.eventPanel.inert = value || d.stale;
     if (d.remove) d.remove.inert = value || d.stale;
   }
   function markStale(s, d) {
@@ -582,6 +638,10 @@ window.platformConnections = (() => {
     const side = el("div", undefined, "connection-side");
     d.rooms = el("section", undefined, "connection-panel connection-rooms");
     d.form = editorForm(s, d, item);
+    if (platform === "onebot") {
+      d.eventPanel = el("section", undefined, "connection-panel connection-event-panel");
+      side.append(d.eventPanel);
+    }
     side.append(d.rooms);
     if (item.origin === "console") {
       d.remove = forgetPanel(s, d);
@@ -595,6 +655,7 @@ window.platformConnections = (() => {
   }
 
   const saved = {
+    events: t("已更新当前 QQ 账号的事件设置。", "Event settings saved for this QQ account."),
     save: t("设置已保存，连接已停用。", "Settings saved. Connection disabled."),
     connect: t("设置已保存，已请求连接。", "Settings saved. Connection requested."),
     reconnect: t("已请求使用保存的设置重新连接。", "Reconnecting with the saved settings."),
@@ -606,8 +667,15 @@ window.platformConnections = (() => {
     const item = s.items[d.platform];
     if (item.version !== d.version) return markStale(s, d);
     const editing = ["test", "connect", "save"].includes(action);
-    if (!editing && (item.origin !== "console" || (action === "disconnect" && !item.enabled))) return;
-    const body = { life: s.life, version: d.version, action };
+    const events = action === "events";
+    if (!events && !editing && (item.origin !== "console" || (action === "disconnect" && !item.enabled))) return;
+    let body = { life: s.life, version: d.version, action };
+    if (events) {
+      if (!d.eventsDirty || !item.event_policy || d.eventControls.disabled) return;
+      if (d.eventKey !== JSON.stringify([item.account, item.event_policy.revision])) return markStale(s, d);
+      body = { life: s.life, version: d.version, account: item.account, revision: item.event_policy.revision,
+        events: Object.fromEntries(Object.keys(qqEvents).map((name) => [name, d.eventInputs[name].checked])) };
+    }
     if (editing) {
       if (!d.form.reportValidity()) return;
       try { body.config = readConfig(d); }
@@ -622,13 +690,15 @@ window.platformConnections = (() => {
     notice(output, action === "test" ? t("正在测试连接…", "Testing connection…") : t("正在处理…", "Working…"));
     setBusy(s, true);
     try {
-      const response = await request("/api/connections/" + d.platform, "POST", body, controller.signal);
+      const route = events ? "onebot/events" : d.platform;
+      const response = await request("/api/connections/" + route, "POST", body, controller.signal);
       const data = await response.json();
       if (!current(s) || s.editor !== d || s.controller !== controller) return;
       if (action === "test") {
         notice(d.result, [t("测试成功", "Test passed"), accountLabel(data), implementation(data.implementation)].filter(Boolean).join(" · "));
         d.result.focus();
       } else {
+        if (events) d.eventsDirty = false;
         accept(s, data, action);
         if (current(s)) {
           notice(s.editor.action, saved[action]);

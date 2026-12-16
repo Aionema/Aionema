@@ -1,6 +1,12 @@
 //! Exercise ordinary evidence assembly before any chat model is called.
 use super::*;
+mod replies;
+mod topics;
 use aionema_life::{Audience, Grant};
+use aionema_memory::learning::{
+    PersonalQuery,
+    claims::{PersonFact, Predicate},
+};
 use aionema_memory::reflection::{IndexEntry, SourceVersion};
 
 struct Time(i64);
@@ -42,6 +48,7 @@ fn message(id: &str, speaker: &str, name: &str, text: &str, reply: Option<(&str,
         platform_time: None,
         text: text.into(),
         kind: EventKind::Message {
+            interaction: None,
             display: name.into(),
             addressed: true,
             media: None,
@@ -66,9 +73,126 @@ fn say(s: &mut Subject, id: &str, speaker: &str, name: &str, text: &str, reply: 
     .unwrap();
 }
 
+fn planned_subject() -> Subject {
+    let mut s = subject();
+    s.model_binding = Some(store::binding::ModelBinding {
+        version: 1,
+        target: Some(store::binding::ModelRef {
+            name: "fixture".into(),
+            provider: "synthetic".into(),
+            model: "test".into(),
+            generation: "one".into(),
+        }),
+    });
+    s
+}
+
+struct Suggest(Hint);
+impl Model for Suggest {
+    fn decide(&mut self, _: &Context) -> Result<Choice, String> {
+        Ok(Choice::Silence)
+    }
+    fn plan(&mut self, _: &Context) -> Result<DecisionPlan, String> {
+        Ok(DecisionPlan {
+            reply_to: Default::default(),
+            meaning: None,
+            tool: None,
+            commitments: vec![],
+            topic: None,
+            knowledge: None,
+            choice: Choice::Silence,
+            learning: vec![self.0.clone()],
+            model: Some(ModelCall {
+                profile: "fixture".into(),
+                provider: "synthetic".into(),
+                requested_model: "test".into(),
+                returned_model: None,
+                template: "fixture".into(),
+                max_output_tokens: 32,
+                temperature: None,
+                reasoning_effort: None,
+                usage: TokenUsage::default(),
+            }),
+        })
+    }
+}
+
+/// Each call supplies a semantic decision explicitly. The source supplies
+/// only the verifiable quote, never the category or predicate.
+fn learn(s: &mut Subject, id: &str, kind: LearnedKind, value: &str, claim: Option<PersonFact>) {
+    let quote = s.event(id).unwrap().text.clone();
+    let mut planner = Suggest(Hint {
+        kind,
+        label: value.into(),
+        detail: quote.clone(),
+        quote,
+        claim,
+    });
+    s.decide(id, &now(s), &mut planner).unwrap();
+    assert!(matches!(
+        s.trace().last().unwrap().stage,
+        Stage::Decision {
+            model_call: Some(_),
+            ..
+        }
+    ));
+}
+fn person(s: &mut Subject, id: &str, predicate: Predicate, value: &str, correction: bool) {
+    learn(
+        s,
+        id,
+        LearnedKind::Person,
+        value,
+        Some(PersonFact {
+            predicate,
+            value: value.into(),
+            positive: true,
+            third_party: false,
+            correction,
+        }),
+    );
+}
+fn selected(
+    s: &Subject,
+    id: &str,
+    target: RecallTarget,
+    kind: LearnedKind,
+    predicate: Option<Predicate>,
+) -> Vec<Learned> {
+    let e = s.event(id).unwrap();
+    let Some(speaker) = target.speaker(&e.speaker) else {
+        return vec![];
+    };
+    let history = Transcript::new(s, &e.scope, Some(id));
+    s.library.personal_recall_where(
+        &e.scope,
+        speaker,
+        &PersonalQuery {
+            kind,
+            predicate,
+            positive: Some(true),
+        },
+        |v| history.permits_item(v, e),
+    )
+}
+
+fn quoted_target(chat: &ChatView) -> RecallTarget {
+    let Some(line) = chat
+        .referenced
+        .as_ref()
+        .filter(|v| !v.from_subject && !v.quote_unavailable)
+    else {
+        return RecallTarget::Unknown;
+    };
+    RecallTarget::Named {
+        speaker: line.speaker.clone(),
+        display: line.display.clone(),
+    }
+}
+
 #[test]
 fn the_speaker_filter_precedes_the_history_and_catalog_budgets() {
-    let mut s = subject();
+    let mut s = planned_subject();
     say(
         &mut s,
         "first",
@@ -77,6 +201,7 @@ fn the_speaker_filter_precedes_the_history_and_catalog_budgets() {
         "I promised to bring the blue chart",
         None,
     );
+    learn(&mut s, "first", LearnedKind::Memory, "blue chart", None);
     for n in 0..15 {
         say(
             &mut s,
@@ -84,6 +209,13 @@ fn the_speaker_filter_precedes_the_history_and_catalog_budgets() {
             "b",
             "Sam",
             &format!("I promised to bring map {n}"),
+            None,
+        );
+        learn(
+            &mut s,
+            &format!("new-{n}"),
+            LearnedKind::Memory,
+            &format!("map {n}"),
             None,
         );
     }
@@ -96,22 +228,42 @@ fn the_speaker_filter_precedes_the_history_and_catalog_budgets() {
         Some("new-12"),
     );
     let view = s.context("self", 100).chat.unwrap();
-    assert_eq!(view.recall_target, Some(RecallTarget::SelfSpeaker));
+    assert!(view.recall_target.is_none());
+    let mine = selected(
+        &s,
+        "self",
+        RecallTarget::SelfSpeaker,
+        LearnedKind::Memory,
+        None,
+    );
     assert_eq!(view.history.len(), 1);
     assert_eq!(view.history[0].event, "new-12");
     assert!(view.history.iter().all(|l| l.speaker == "b"));
-    assert_eq!(view.learned.len(), 1);
-    assert_eq!(view.learned[0].evidence, ["first"]);
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].evidence, ["first"]);
     assert_eq!(view.referenced.unwrap().speaker, "b");
 
     say(&mut s, "unclear", "c", "Rae", "What did Sam promise?", None);
     let ambiguous = s.context("unclear", 100);
     assert!(ambiguous.knowledge.is_empty() && ambiguous.consolidated.is_empty());
     let chat = ambiguous.chat.unwrap();
-    assert_eq!(chat.recall_target, Some(RecallTarget::Ambiguous));
-    assert_eq!(chat.history.len(), 12);
-    assert!(chat.thread.is_none());
-    assert!(chat.learned.is_empty());
+    assert!(chat.recall_target.is_none());
+    // Resolve against all admitted speakers even when the displayed
+    // context is narrowed to one thread.
+    let unfiltered = Transcript::new(&s, &scope(), Some("unclear")).context(None);
+    assert_eq!(unfiltered.0.len(), 12);
+    assert!(unfiltered.2.is_none());
+    assert!(chat.referenced.is_none());
+    assert!(
+        selected(
+            &s,
+            "unclear",
+            RecallTarget::Ambiguous,
+            LearnedKind::Memory,
+            None
+        )
+        .is_empty()
+    );
     say(
         &mut s,
         "quoted",
@@ -121,8 +273,12 @@ fn the_speaker_filter_precedes_the_history_and_catalog_budgets() {
         Some("first"),
     );
     let quoted = s.context("quoted", 100).chat.unwrap();
-    assert!(matches!(quoted.recall_target,Some(RecallTarget::Named{speaker,..}) if speaker=="a"));
-    assert_eq!(quoted.learned[0].evidence, ["first"]);
+    let target = quoted_target(&quoted);
+    assert_eq!(target.speaker("c"), Some("a"));
+    assert_eq!(
+        selected(&s, "quoted", target, LearnedKind::Memory, None)[0].evidence,
+        ["first"]
+    );
 
     say(
         &mut s,
@@ -133,18 +289,28 @@ fn the_speaker_filter_precedes_the_history_and_catalog_budgets() {
         Some("missing"),
     );
     let missing = s.context("invalid-quote", 100).chat.unwrap();
-    assert_eq!(missing.recall_target, Some(RecallTarget::Ambiguous));
-    assert!(missing.learned.is_empty());
+    assert_eq!(quoted_target(&missing), RecallTarget::Unknown);
+    assert!(
+        selected(
+            &s,
+            "invalid-quote",
+            quoted_target(&missing),
+            LearnedKind::Memory,
+            None
+        )
+        .is_empty()
+    );
 }
 
 #[test]
 fn reflected_profiles_cannot_override_a_name_collision_or_other_speaker() {
-    let mut s = subject();
-    for (id, speaker, text) in [
-        ("profile-a", "a", "我喜欢读书"),
-        ("profile-b", "b", "我喜欢画画"),
+    let mut s = planned_subject();
+    for (id, speaker, text, value) in [
+        ("profile-a", "a", "我喜欢读书", "读书"),
+        ("profile-b", "b", "我喜欢画画", "画画"),
     ] {
         say(&mut s, id, speaker, "小星", text, None);
+        person(&mut s, id, Predicate::Preference, value, false);
     }
     let people = s.learned(&scope());
     let row = IndexEntry {
@@ -169,13 +335,29 @@ fn reflected_profiles_cannot_override_a_name_collision_or_other_speaker() {
     assert!(vague.chat.unwrap().learned.is_empty());
     say(&mut s, "reply", "c", "小林", q, Some("profile-b"));
     let reply = s.context("reply", 100);
-    assert_eq!(reply.consolidated.len(), 1);
-    assert_eq!(reply.consolidated[0].speaker, "b");
-    assert_eq!(reply.chat.unwrap().learned, reply.consolidated);
+    assert!(reply.consolidated.is_empty());
+    let target = quoted_target(reply.chat.as_ref().unwrap());
+    let selected_items = selected(
+        &s,
+        "reply",
+        target,
+        LearnedKind::Person,
+        Some(Predicate::Preference),
+    );
+    let sources = s.extract_candidates(&scope(), q, |v| selected_items.contains(v));
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].speaker, "b");
+    assert_eq!(selected_items, sources);
 
     say(&mut s, "self", "a", "小星", "我喜欢什么", None);
-    let own = s.context("self", 100);
-    assert_eq!(own.chat.unwrap().learned[0].detail, "我喜欢读书");
+    let own = selected(
+        &s,
+        "self",
+        RecallTarget::SelfSpeaker,
+        LearnedKind::Person,
+        Some(Predicate::Preference),
+    );
+    assert_eq!(own[0].detail, "我喜欢读书");
     assert_eq!(s.learned(&scope()).len(), 2);
 }
 
@@ -183,6 +365,9 @@ struct Fixed;
 impl Model for Fixed {
     fn decide(&mut self, _: &Context) -> Result<Choice, String> {
         Ok(Choice::Reply("At dusk.".into()))
+    }
+    fn plan(&mut self, c: &Context) -> Result<DecisionPlan, String> {
+        Ok(store::fixture::plan(self.decide(c)?))
     }
 }
 impl Sender for Fixed {
@@ -233,7 +418,7 @@ fn unavailable(s: &Subject, id: &str) {
 
 #[test]
 fn explicit_quotes_follow_deliveries_and_same_root_branches_across_interruptions() {
-    let mut s = subject();
+    let mut s = planned_subject();
     say(&mut s, "root", "a", "Sam", "When shall we meet?", None);
     answer(&mut s, "root");
     say(&mut s, "other", "a", "Sam", "Parallel topic", None);
@@ -275,7 +460,7 @@ fn explicit_quotes_follow_deliveries_and_same_root_branches_across_interruptions
 
 #[test]
 fn late_receipts_and_unresolved_references_never_reconnect_older_turns() {
-    let mut s = subject();
+    let mut s = planned_subject();
     say(&mut s, "root", "a", "Sam", "Question", None);
     s.decide("root", &now(&s), &mut Fixed).unwrap();
     quote(&mut s, "early", "root", true);
@@ -333,7 +518,7 @@ fn bounded_windows_prioritize_ancestry_and_keep_the_review_anchor() {
 
 #[test]
 fn losing_an_answer_invalidates_a_queued_reply_even_when_the_member_id_survives() {
-    let mut s = subject();
+    let mut s = planned_subject();
     say(&mut s, "question", "a", "Sam", "Where?", None);
     answer(&mut s, "question");
     quote(&mut s, "pending", "question", false);
@@ -363,14 +548,8 @@ fn losing_an_answer_invalidates_a_queued_reply_even_when_the_member_id_survives(
 
 #[test]
 fn personality_dependencies_do_not_grant_access_to_a_shared_answer_or_hide_a_local_one() {
-    let mut s = subject();
-    let mut foreign = message(
-        "elsewhere",
-        "a",
-        "Sam",
-        "Moonbell means invented-cobalt-tide.",
-        None,
-    );
+    let mut s = planned_subject();
+    let mut foreign = message("elsewhere", "a", "Sam", "invented-cobalt-tide", None);
     foreign.scope.audience = Audience::Direct;
     s.grants = Some(vec![
         Grant {
@@ -391,8 +570,23 @@ fn personality_dependencies_do_not_grant_access_to_a_shared_answer_or_hide_a_loc
         "What does Moonbell mean?",
         None,
     );
-    assert_eq!(s.context("shared", now(&s).0).knowledge.len(), 1);
+    // No earlier text may trigger automatic sharing. A pre-existing
+    // recorded cross-source use still fences its delivered answer.
+    assert!(s.context("shared", now(&s).0).knowledge.is_empty());
     answer(&mut s, "shared");
+    s.social.uses.push(crate::social::Use {
+        request: "shared".into(),
+        source: "elsewhere".into(),
+        version: 1,
+        target: scope(),
+        purpose: aionema_memory::knowledge::Purpose::Answer,
+        expires_at: i64::MAX,
+        decision: crate::social::Decision::Retell,
+        reason: "historical use".into(),
+        mode: crate::social::Mode::StrictConsent,
+        evidence: vec!["elsewhere".into()],
+    });
+    assert_eq!(s.social.uses.len(), 1);
     say(&mut s, "local", "a", "Sam", "When shall we meet?", None);
     answer(&mut s, "local");
     // Match record_choice's extra state dependencies without a live encoder.
@@ -431,7 +625,9 @@ fn local_receipt_checks_reject_stale_targets_but_allow_idempotent_retries() {
     )
     .unwrap();
     db.transition(Lifecycle::Active, &at).unwrap();
+    store::fixture::bind(&mut db, &scope(), &at);
     let chat = |id: &str, text: &str, reply: Option<(&str, bool)>| ChatInput {
+        interaction: None,
         platform_fingerprint: None,
         platform_media: None,
         scope: scope(),
@@ -523,14 +719,9 @@ fn corrections_and_retractions_remove_descendants_without_hiding_a_replacement()
     let mut s = subject();
     say(&mut s, "old", "a", "Sam", "I like red", None);
     quote(&mut s, "old-quote", "old", false);
-    say(
-        &mut s,
-        "fixed",
-        "a",
-        "Sam",
-        "Correction: I like blue",
-        Some("old"),
-    );
+    say(&mut s, "fixed", "a", "Sam", "blue", Some("old"));
+    // Replay the host's accepted replacement without inferring one from wording.
+    s.social.superseded.insert("old".into(), "fixed".into());
     quote(&mut s, "obsolete", "old-quote", false);
     unavailable(&s, "obsolete");
     quote(&mut s, "current", "fixed", false);
@@ -549,7 +740,7 @@ fn corrections_and_retractions_remove_descendants_without_hiding_a_replacement()
 
 #[test]
 fn source_review_keeps_picture_receipts_separate_from_personality_dependencies() {
-    let mut s = subject();
+    let mut s = planned_subject();
     say(&mut s, "state", "a", "Sam", "Earlier conversation", None);
     let mut image = message("picture", "a", "Sam", "Earlier image", None);
     if let EventKind::Message { media, .. } = &mut image.kind {
@@ -595,7 +786,7 @@ fn source_review_keeps_picture_receipts_separate_from_personality_dependencies()
 
 #[test]
 fn withdrawn_quote_descendants_do_not_consume_catalog_or_reflection_slots() {
-    let mut s = subject();
+    let mut s = planned_subject();
     say(
         &mut s,
         "old-promise",
@@ -610,6 +801,20 @@ fn withdrawn_quote_descendants_do_not_consume_catalog_or_reflection_slots() {
         "a",
         "Sam",
         "sundial means the noon meeting",
+        None,
+    );
+    learn(
+        &mut s,
+        "old-promise",
+        LearnedKind::Memory,
+        "blue chart",
+        None,
+    );
+    learn(
+        &mut s,
+        "old-definition",
+        LearnedKind::Jargon,
+        "sundial",
         None,
     );
     say(&mut s, "root", "a", "Sam", "A separate discussion", None);
@@ -629,6 +834,20 @@ fn withdrawn_quote_descendants_do_not_consume_catalog_or_reflection_slots() {
             "Sam",
             &format!("marker-{n} means a temporary waypoint"),
             Some("root"),
+        );
+        learn(
+            &mut s,
+            &format!("promise-{n}"),
+            LearnedKind::Memory,
+            &format!("map {n}"),
+            None,
+        );
+        learn(
+            &mut s,
+            &format!("definition-{n}"),
+            LearnedKind::Jargon,
+            &format!("marker-{n}"),
+            None,
         );
     }
     let mut definitions: Vec<_> = s
@@ -666,21 +885,36 @@ fn withdrawn_quote_descendants_do_not_consume_catalog_or_reflection_slots() {
         "What did I promise?",
         None,
     );
-    let personal = s.context("ask-promise", now(&s).0).chat.unwrap();
-    assert_eq!(personal.learned.len(), 1);
-    assert_eq!(personal.learned[0].evidence, ["old-promise"]);
+    let personal = selected(
+        &s,
+        "ask-promise",
+        RecallTarget::SelfSpeaker,
+        LearnedKind::Memory,
+        None,
+    );
+    assert_eq!(personal.len(), 1);
+    assert_eq!(personal[0].evidence, ["old-promise"]);
 
     let query = "Explain sundial and marker-0, marker-1, marker-2, marker-3, marker-4, marker-5?";
     say(&mut s, "ask-definitions", "a", "Sam", query, None);
     let catalog = s.context("ask-definitions", now(&s).0);
     assert_eq!(catalog.consolidated.len(), 1);
     assert_eq!(catalog.consolidated[0].evidence, ["old-definition"]);
-    assert_eq!(catalog.chat.unwrap().learned, catalog.consolidated);
+    assert_eq!(
+        catalog
+            .chat
+            .unwrap()
+            .learned
+            .into_iter()
+            .filter(|v| v.kind == LearnedKind::Jargon)
+            .collect::<Vec<_>>(),
+        catalog.consolidated
+    );
 }
 
 #[test]
 fn same_display_names_cannot_steer_a_speakers_own_follow_up() {
-    let mut s = subject();
+    let mut s = planned_subject();
     say(
         &mut s,
         "gate",
@@ -689,9 +923,9 @@ fn same_display_names_cannot_steer_a_speakers_own_follow_up() {
         "北坡观测站的入口在哪里？",
         None,
     );
-    answer(&mut s, "gate");
+    topics::delivered(&mut s, "gate");
     say(&mut s, "music", "202", "Mira", "乐队排练改到礼堂。", None);
-    answer(&mut s, "music");
+    topics::delivered(&mut s, "music");
     say(
         &mut s,
         "back",
@@ -702,20 +936,38 @@ fn same_display_names_cannot_steer_a_speakers_own_follow_up() {
     );
     let chat = s.context("back", now(&s).0).chat.unwrap();
     let topic = chat.topic.unwrap();
-    assert_eq!(topic.resolution, TopicResolution::Suggested);
+    assert_eq!(topic.resolution, TopicResolution::Ambiguous);
     assert_eq!(
-        topic.candidates[0],
-        TopicCandidate {
-            anchor: anchor("gate", false),
-            basis: TopicBasis::Speaker
-        }
+        topic.candidates,
+        [topics::recent("music", true), topics::recent("gate", true)]
     );
-    assert_eq!(identities(&chat.history), [("gate", false), ("gate", true)]);
+    assert_eq!(
+        identities(&chat.history),
+        [
+            ("gate", false),
+            ("gate", true),
+            ("music", false),
+            ("music", true)
+        ]
+    );
     assert!(chat.thread.is_none() && chat.referenced.is_none());
-    s.decide("back", &now(&s), &mut Fixed).unwrap();
+    let mut planner = topics::Planner(topics::Pick::Position(2), Choice::Reply("At dusk.".into()));
+    s.decide("back", &now(&s), &mut planner).unwrap();
     let request = s.trace.last().unwrap();
-    assert_eq!(request.evidence, ["back", "gate"]);
-    assert_eq!(request.reply_evidence, ["gate"]);
+    assert_eq!(request.evidence, ["back", "gate", "music"]);
+    assert_eq!(request.reply_evidence, ["gate", "music"]);
+    assert_eq!(
+        request.topic.as_ref().unwrap().candidates,
+        [topics::recent("gate", true)]
+    );
+    let chosen = Transcript::new(&s, &scope(), None)
+        .selected_follow_up("back")
+        .unwrap()
+        .0;
+    assert_eq!(
+        identities(&chosen),
+        [("gate", false), ("gate", true), ("back", false)]
+    );
     let mut old = message("recall", "101", "Mira", "recalled", None);
     old.kind = EventKind::Withdraw {
         question: "gate".into(),
@@ -749,9 +1001,10 @@ fn corrections_commands_and_direct_chats_never_create_inferred_quotes() {
         "new",
         "a",
         "Sam",
-        "Correction: The northern telescope opens Friday.",
+        "The northern telescope opens Friday.",
         Some("old"),
     );
+    s.social.superseded.insert("old".into(), "new".into());
     say(
         &mut s,
         "music",
@@ -771,8 +1024,8 @@ fn corrections_commands_and_direct_chats_never_create_inferred_quotes() {
     let c = s.context("return", now(&s).0);
     let chat = c.chat.as_ref().unwrap();
     assert_eq!(
-        chat.topic.as_ref().unwrap().candidates[0].anchor,
-        anchor("new", false)
+        chat.topic.as_ref().unwrap().candidates,
+        [topics::recent("music", false), topics::recent("new", false)]
     );
     assert!(!serde_json::to_string(&c).unwrap().contains("Tuesday"));
     say(
@@ -819,6 +1072,8 @@ fn corrections_commands_and_direct_chats_never_create_inferred_quotes() {
     assert!(
         s.validate_plan(
             &DecisionPlan {
+                reply_to: Default::default(),
+                meaning: None,
                 tool: None,
                 commitments: vec![],
                 choice: Choice::Silence,
@@ -835,36 +1090,66 @@ fn corrections_commands_and_direct_chats_never_create_inferred_quotes() {
 
 #[test]
 fn personal_questions_select_attributes_before_limiting_and_never_join_names() {
-    let mut s = subject();
-    say(&mut s, "tea", "a", "Sam", "我喜欢桂花乌龙", None);
-    say(&mut s, "home", "a", "Sam", "我住在乌得勒支", None);
-    say(&mut s, "skill", "a", "Sam", "我擅长修相机", None);
-    say(&mut s, "other", "b", "Sam", "我喜欢红茶", None);
-    for n in 0..8 {
-        say(
-            &mut s,
-            &format!("hobby-{n}"),
+    let mut s = planned_subject();
+    for (id, author, text, predicate, value) in [
+        (
+            "tea",
             "a",
-            "Sam",
-            &format!("I enjoy hobby {n}"),
-            None,
-        );
+            "我喜欢桂花乌龙",
+            Predicate::Preference,
+            "桂花乌龙",
+        ),
+        (
+            "home",
+            "a",
+            "我住在乌得勒支",
+            Predicate::Residence,
+            "乌得勒支",
+        ),
+        ("skill", "a", "我擅长修相机", Predicate::Skill, "修相机"),
+        ("other", "b", "我喜欢红茶", Predicate::Preference, "红茶"),
+    ] {
+        say(&mut s, id, author, "Sam", text, None);
+        person(&mut s, id, predicate, value, false);
     }
-    for (id, text, source) in [
-        ("where", "我住在哪里？", "home"),
-        ("skill-q", "What am I good at?", "skill"),
-        ("tea-q", "我喜欢什么茶？", "tea"),
+    for n in 0..8 {
+        let id = format!("hobby-{n}");
+        let value = format!("hobby {n}");
+        say(&mut s, &id, "a", "Sam", &value, None);
+        person(&mut s, &id, Predicate::Opinion, &value, false);
+    }
+    for (id, text, predicate, source) in [
+        ("where", "我住在哪里？", Predicate::Residence, "home"),
+        ("skill-q", "What am I good at?", Predicate::Skill, "skill"),
+        ("tea-q", "我喜欢什么茶？", Predicate::Preference, "tea"),
     ] {
         say(&mut s, id, "a", "Sam", text, None);
         let chat = s.context(id, now(&s).0).chat.unwrap();
-        assert_eq!(chat.recall_target, Some(RecallTarget::SelfSpeaker));
-        assert_eq!(chat.learned.len(), 1);
-        assert_eq!(chat.learned[0].evidence, [source]);
+        assert!(chat.recall_target.is_none());
+        let items = selected(
+            &s,
+            id,
+            RecallTarget::SelfSpeaker,
+            LearnedKind::Person,
+            Some(predicate),
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].evidence, [source]);
     }
     say(&mut s, "named", "c", "Rae", "Sam喜欢什么茶？", None);
     let chat = s.context("named", now(&s).0).chat.unwrap();
-    assert_eq!(chat.recall_target, Some(RecallTarget::Ambiguous));
+    assert!(chat.recall_target.is_none());
     assert!(chat.learned.is_empty());
+    assert!(
+        selected(
+            &s,
+            "named",
+            RecallTarget::Ambiguous,
+            LearnedKind::Person,
+            None
+        )
+        .is_empty()
+    );
     say(
         &mut s,
         "quoted",
@@ -874,49 +1159,67 @@ fn personal_questions_select_attributes_before_limiting_and_never_join_names() {
         Some("home"),
     );
     let chat = s.context("quoted", now(&s).0).chat.unwrap();
-    assert_eq!(chat.learned.len(), 1);
-    assert_eq!(chat.learned[0].evidence, ["tea"]);
-    say(
-        &mut s,
-        "hold",
-        "a",
-        "Sam",
-        "Please keep this private.",
-        Some("tea"),
+    let items = selected(
+        &s,
+        "quoted",
+        quoted_target(&chat),
+        LearnedKind::Person,
+        Some(Predicate::Preference),
     );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].evidence, ["tea"]);
+    // The host retains an explicit privacy decision, independent of wording.
+    s.social.holds.insert("tea".into(), String::new());
     say(&mut s, "later", "a", "Sam", "我喜欢什么茶？", None);
     let later = s.context("later", now(&s).0);
     assert!(later.chat.unwrap().learned.is_empty());
     assert!(later.consolidated.is_empty());
-    assert!(!s.chat_invitation(s.event("later").unwrap(), now(&s).0));
+    assert!(
+        selected(
+            &s,
+            "later",
+            RecallTarget::SelfSpeaker,
+            LearnedKind::Person,
+            Some(Predicate::Preference)
+        )
+        .is_empty()
+    );
 }
 
 #[test]
 fn an_authenticated_correction_replaces_only_the_quoted_preference() {
-    let mut s = subject();
-    say(&mut s, "first", "a", "Sam", "I like red", None);
-    say(&mut s, "second", "a", "Sam", "I like green", None);
-    say(
-        &mut s,
-        "fix",
-        "a",
-        "Sam",
-        "Correction: I like blue",
-        Some("first"),
-    );
+    let mut s = planned_subject();
+    say(&mut s, "first", "a", "Sam", "red", None);
+    person(&mut s, "first", Predicate::Preference, "red", false);
+    say(&mut s, "second", "a", "Sam", "green", None);
+    person(&mut s, "second", Predicate::Preference, "green", false);
+    say(&mut s, "fix", "a", "Sam", "blue", Some("first"));
+    person(&mut s, "fix", Predicate::Preference, "blue", true);
     say(&mut s, "which", "a", "Sam", "What do I like?", None);
-    let chat = s.context("which", now(&s).0).chat.unwrap();
-    assert_eq!(chat.learned.len(), 2);
-    assert_eq!(chat.learned[0].evidence, ["fix"]);
-    assert_eq!(chat.learned[0].version, 2);
-    assert_eq!(chat.learned[1].evidence, ["second"]);
+    let items = selected(
+        &s,
+        "which",
+        RecallTarget::SelfSpeaker,
+        LearnedKind::Person,
+        Some(Predicate::Preference),
+    );
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].evidence, ["fix"]);
+    assert_eq!(items[0].version, 2);
+    assert_eq!(items[1].evidence, ["second"]);
     let mut recall = message("withdraw", "a", "Sam", "withdraw", None);
     recall.kind = EventKind::Withdraw {
         question: "fix".into(),
     };
     s.observe(recall, &now(&s)).unwrap();
     say(&mut s, "again", "a", "Sam", "What do I like?", None);
-    let chat = s.context("again", now(&s).0).chat.unwrap();
-    assert_eq!(chat.learned.len(), 1);
-    assert_eq!(chat.learned[0].evidence, ["second"]);
+    let items = selected(
+        &s,
+        "again",
+        RecallTarget::SelfSpeaker,
+        LearnedKind::Person,
+        Some(Predicate::Preference),
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].evidence, ["second"]);
 }

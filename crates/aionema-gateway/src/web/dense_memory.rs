@@ -126,6 +126,7 @@ pub(super) fn query(app: &App, db: &Ledger, scope: &Scope, id: &str) -> Option<d
     let slot = app.dense_slots.clone().try_acquire_owned().ok()?;
     let (send, recv) = mpsc::sync_channel(1);
     let (app, scope, id) = (app.clone(), scope.clone(), id.to_owned());
+    let log = aionema_runtime::provider::diagnostics::collector();
     std::thread::Builder::new()
         .name("aionema-text-memory".into())
         .spawn(move || {
@@ -139,7 +140,7 @@ pub(super) fn query(app: &App, db: &Ledger, scope: &Scope, id: &str) -> Option<d
                     None => Ok(None),
                 }
             };
-            let _ = send.send(run(Work::Question(&id)).ok().flatten());
+            let _ = send.send(log.run(|| run(Work::Question(&id))).ok().flatten());
             let _ = run(Work::Recent);
         })
         .ok()?;

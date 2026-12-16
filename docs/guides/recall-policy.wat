@@ -1,4 +1,4 @@
-;; Feature bit 2 signals a request for recall. Return a retrieval proposal.
+;; Feature bit 2 indicates a structured reply reference. Return a retrieval proposal.
 (module
   (func (export "aionema_retrieve_v1") (param $features i32) (result i32)
     local.get $features

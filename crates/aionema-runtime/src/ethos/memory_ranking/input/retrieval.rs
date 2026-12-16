@@ -5,7 +5,7 @@ use crate::store::recall::sparse;
 use aionema_life::{Audience, Birth, BirthProfile, Grant, Scope, recall_features::Measurements};
 use aionema_memory::long_term::{
     CONTRACT, Direction, EvidenceRef, MemoryKind, MemoryRecord, Operation, Partition, Period,
-    Provenance, Recollection, RecordRef, Status, policy, temporal,
+    Provenance, Recollection, RecordRef, Status, policy,
 };
 
 pub struct Pool<'a> {
@@ -89,7 +89,7 @@ fn lexical(
         sparse::upsert(&tx, row)?;
         keys.insert(row.key.clone());
     }
-    sparse::search(&tx, partition, query, &keys, MAX_CANDIDATES)
+    sparse::search_text(&tx, partition, query, &keys, MAX_CANDIDATES)
 }
 
 fn order(rows: &[Candidate], scores: impl Iterator<Item = (usize, f64)>) -> Vec<usize> {
@@ -142,14 +142,9 @@ pub fn retrieve(
         "duplicate or future offline evidence",
     )?;
     let mut channels: [Option<Vec<usize>>; 7] = Default::default();
-    let lower = pool.query.to_lowercase();
-    channels[0] = Some(order(
-        rows,
-        pool.texts.iter().enumerate().filter_map(|(i, text)| {
-            let text = text.trim().to_lowercase();
-            (text.chars().count() >= 2 && lower.contains(&text)).then_some((i, text.len() as f64))
-        }),
-    ));
+    // A text-only pool provides neither a verified quote/ticket nor a
+    // structured time constraint. Leave those lanes unknown, even when the
+    // literal text of a candidate occurs in the query.
     let hits = lexical(&part, &records, pool.query)
         .map_err(|_| Error::Invalid("offline lexical retrieval failed"))?;
     channels[1] = Some(hits.iter().map(|hit| ids[&hit.key.id]).collect());
@@ -223,15 +218,6 @@ pub fn retrieve(
             }
         }
     }
-    let intent = pool.now_ms.map(|now| temporal::parse(pool.query, now, 0));
-    if let Some(time) = intent.as_ref().filter(|t| t.has_time()) {
-        channels[5] = Some(
-            temporal::hits(time, &records, MAX_CANDIDATES)
-                .iter()
-                .map(|h| ids[&h.key.id])
-                .collect(),
-        );
-    }
     // Text-only packages have no multimodal channel. Keep unknown measurements
     // masked even when the remaining channels were searched successfully.
     let mut ranks = vec![[None; 7]; rows.len()];
@@ -262,11 +248,7 @@ pub fn retrieve(
             same_target: None,
             same_topic: None,
             quoted_ancestor: false,
-            time_match: intent
-                .as_ref()
-                .and_then(|v| v.valid)
-                .zip(c.valid_at)
-                .map(|(period, at)| period.contains(at)),
+            time_match: None,
             participated: false,
             shared: false,
             open_goal: false,
@@ -294,9 +276,6 @@ pub fn retrieve(
             }
         }
         c.features = f;
-        if f[0].is_some_and(|v| v > 0.) || f[10].is_some() {
-            c.cap = 0.;
-        }
         let item = Recollection {
             ticket: 16,
             kind: records[i].kind,

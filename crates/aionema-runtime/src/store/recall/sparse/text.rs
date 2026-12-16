@@ -9,70 +9,36 @@ fn han(c: char) -> bool {
         | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
 }
 
-fn negation(term: &str) -> bool {
-    matches!(
-        term,
-        "wnot" | "wnever" | "wno" | "wwithout" | "w不" | "w没" | "w無" | "w无" | "w未" | "w别"
-    )
-}
-
 #[derive(Default)]
 struct Tokens {
-    entries: Vec<(String, bool)>,
-    remaining: usize,
+    entries: Vec<String>,
 }
 
 impl Tokens {
-    fn word(&mut self, word: &str, window: usize) {
-        // Bound the size of a single tokenizer input without indexing prefixes.
+    fn word(&mut self, word: &str) {
+        // A bounded lexical token. No stemming or interpretation.
         let key = if word.len() > 128 {
             format!("h{:x}", Sha256::digest(word))
         } else {
             format!("w{word}")
         };
-        if matches!(word, "but" | "however" | "yet" | "但" | "却") {
-            self.remaining = 0;
-        }
-        let marker = negation(&key);
-        self.entries.push((key, !marker && self.remaining > 0));
-        self.remaining = if marker {
-            window
-        } else {
-            self.remaining.saturating_sub(1)
-        };
+        self.entries.push(key);
     }
 
     fn latin(&mut self, part: &str) {
         let cleaned = part.trim_end_matches('.');
-        let dotted = cleaned.contains('.')
+        if cleaned.contains('.')
             && cleaned
                 .split('.')
-                .all(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic());
-        if dotted {
-            self.word(&cleaned.replace('.', ""), 3);
+                .all(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic())
+        {
+            self.word(&cleaned.replace('.', ""));
             return;
         }
         for word in part.split('.') {
-            if !word.is_empty() {
-                let stem = match word {
-                    "can't" | "cannot" => Some("can"),
-                    "won't" => Some("will"),
-                    _ => word.strip_suffix("n't"),
-                };
-                if let Some(stem) = stem {
-                    if !stem.is_empty() {
-                        self.word(stem, 3);
-                    }
-                    self.word("not", 3);
-                } else {
-                    let bare = word.replace('\'', "");
-                    if !bare.is_empty() {
-                        self.word(&bare, 3);
-                    }
-                }
-            }
-            if word.is_empty() {
-                self.remaining = 0;
+            let bare = word.replace('\'', "");
+            if !bare.is_empty() {
+                self.word(&bare);
             }
         }
     }
@@ -84,11 +50,9 @@ impl Tokens {
         while let Some(c) = chars.next() {
             if han(c) {
                 if let Some(last) = previous {
-                    tokens
-                        .entries
-                        .push((format!("b{last}{c}"), tokens.remaining > 0));
+                    tokens.entries.push(format!("b{last}{c}"));
                 }
-                tokens.word(&c.to_string(), 6);
+                tokens.word(&c.to_string());
                 previous = Some(c);
                 continue;
             }
@@ -105,8 +69,6 @@ impl Tokens {
                     }
                 }
                 tokens.latin(&part);
-            } else if matches!(c, ',' | ';' | '!' | '?' | '。' | '！' | '？' | '，' | '；') {
-                tokens.remaining = 0;
             }
         }
         tokens
@@ -115,14 +77,13 @@ impl Tokens {
     fn words(&self) -> impl Iterator<Item = &str> {
         self.entries
             .iter()
-            .filter(|(word, _)| !word.starts_with('b'))
-            .map(|(word, _)| word.as_str())
+            .filter(|word| !word.starts_with('b'))
+            .map(String::as_str)
     }
 }
 
 /// Keep lexical positions together for phrase checks. A separator prevents
-/// matches spanning title/body or two different account keys. Polarity tags
-/// are auxiliary and do not inflate document lengths or term frequencies.
+/// matches spanning title/body or two different account keys.
 pub(in crate::store::recall) fn document<'a>(
     fields: impl Iterator<Item = &'a String>,
 ) -> (String, usize) {
@@ -136,13 +97,8 @@ pub(in crate::store::recall) fn document<'a>(
             stream.push(' ');
         }
         stream.push_str("| ");
-        for (word, negative) in tokens.entries {
+        for word in tokens.entries {
             if word.starts_with('b') {
-                stream.push_str(&word);
-                stream.push(' ');
-            }
-            if negative {
-                stream.push('n');
                 stream.push_str(&word);
                 stream.push(' ');
             }
@@ -154,7 +110,7 @@ pub(in crate::store::recall) fn document<'a>(
 
 #[derive(Default)]
 pub(in crate::store::recall) struct Query {
-    pub terms: Vec<(String, bool)>,
+    pub terms: Vec<String>,
     phrases: Vec<(String, bool)>,
 }
 
@@ -170,6 +126,17 @@ fn closing(c: char) -> Option<char> {
 
 impl Query {
     pub(in crate::store::recall) fn parse(text: &str) -> Result<Self> {
+        if text.len() > 65536 {
+            return Err(StoreError::Budget("lexical query is too long"));
+        }
+        let mut query = Self::default();
+        query.tokenize(text);
+        Ok(query)
+    }
+
+    // Only the explicit operator search API interprets query syntax. Text
+    // from a chat or a planner request goes through parse() above.
+    pub(super) fn operator(text: &str) -> Result<Self> {
         if text.len() > 65536 {
             return Err(StoreError::Budget("lexical query is too long"));
         }
@@ -208,35 +175,38 @@ impl Query {
                 positive.push(' ');
             }
         }
-        let tokens = Tokens::parse(&positive);
+        query.tokenize(&positive);
+        Ok(query)
+    }
+
+    fn tokenize(&mut self, text: &str) {
+        let tokens = Tokens::parse(text);
         let mut seen = BTreeSet::new();
-        let only_markers = tokens.entries.iter().all(|(word, _)| negation(word));
         // A lone character is a valid query. Inside a longer Chinese word it
         // is not an independent alternative: 乌 in 乌得勒支 cannot match 乌龙.
         let mut previous_pair = false;
         let mut terms = tokens.entries.into_iter().peekable();
-        while let Some((word, negative)) = terms.next() {
+        while let Some(word) = terms.next() {
             let pair = word.starts_with('b');
-            let component = !pair
-                && (previous_pair || terms.peek().is_some_and(|(next, _)| next.starts_with('b')));
+            let component =
+                !pair && (previous_pair || terms.peek().is_some_and(|next| next.starts_with('b')));
             previous_pair = pair;
             if component {
                 continue;
             }
-            if (only_markers || !negation(&word)) && seen.insert(word.clone()) {
-                query.terms.push((word, negative));
-                if query.terms.len() == 128 {
+            if seen.insert(word.clone()) {
+                self.terms.push(word);
+                if self.terms.len() == 128 {
                     break;
                 }
             }
         }
-        Ok(query)
     }
 
     pub(super) fn expression(&self) -> String {
         self.terms
             .iter()
-            .map(|(word, _)| format!("\"{word}\""))
+            .map(|word| format!("\"{word}\""))
             .collect::<Vec<_>>()
             .join(" OR ")
     }

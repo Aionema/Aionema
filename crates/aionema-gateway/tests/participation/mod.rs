@@ -99,6 +99,24 @@ fn transcript(host: &Host, room: &str) -> Value {
     accepted(host.get(&format!("/api/rooms/{room}/messages")))["messages"].clone()
 }
 
+/// Only the scripted planner labels a subsequent turn as a continuation.
+pub(super) fn burst_planner(host: &Host, room: &str, standalone: usize, count: usize) -> Endpoint {
+    host.fixed_group_planning(1);
+    let choices = (0..count)
+        .map(|i| {
+            let link = if i < standalone {
+                "independent"
+            } else {
+                "continuation"
+            };
+            json!({"choice":"reply","text":format!("{MODEL} live"),"meaning":{"link":link}})
+        })
+        .collect();
+    let model = Endpoint::scripted(MODEL, vec![], choices);
+    model.install(host, MODEL);
+    activate_initial(host, room, MODEL);
+    model
+}
 pub(super) fn external(host: &Host, room: &str) -> Endpoint {
     let model = Endpoint::with_learning(MODEL, vec![]);
     model.install(host, MODEL);
@@ -107,11 +125,94 @@ pub(super) fn external(host: &Host, room: &str) -> Endpoint {
 }
 
 #[test]
+fn the_same_signed_message_can_be_unplanned_silent_when_mentioned_or_answered_without_a_mention() {
+    let dir = tempfile::tempdir().unwrap();
+    let sends = with_onebot(dir.path(), |host| {
+        let room = accepted(host.post(
+            "/api/rooms",
+            json!({"platform":"onebot","account":"42","conversation":"77"}),
+        ));
+        let room = room["id"].as_str().unwrap();
+        let model = Endpoint::scripted(
+            MODEL,
+            vec![],
+            vec![
+                json!({"choice":"silence"}),
+                json!({"choice":"reply","text":"I can help."}),
+            ],
+        );
+        model.install(host, MODEL);
+        let text = "I promised to bring a chart.";
+        let mentioned = |n| {
+            qq(
+                n,
+                json!([{"type":"at","data":{"qq":"42"}},{"type":"text","data":{"text":text}}]),
+            )
+        };
+        let first = accepted(signed_qq(host, mentioned(1)));
+        assert_eq!(model.count(), 0);
+        let unbound = read(host, room);
+        let row = record(&unbound, &first["event"]);
+        assert_eq!(row["planner"], "none");
+        assert!(row["decision"].is_null());
+        assert_eq!(row["outcome"], "unavailable");
+        assert_eq!(unbound["today"]["planning"], 0);
+        assert!(host.catalog(room).is_empty());
+        let raw = transcript(host, room);
+        assert_eq!(raw.as_array().unwrap().len(), 1);
+        assert_eq!(raw[0]["text"], text);
+        host.fixed_group_planning(1);
+        activate_initial(host, room, MODEL);
+        assert_eq!(
+            accepted(signed_qq(host, mentioned(1)))["media"],
+            "redelivery"
+        );
+        assert_eq!(model.count(), 0);
+        let silent = accepted(signed_qq(host, mentioned(2)));
+        assert_eq!(model.count(), 1);
+        assert_eq!(model.last_chat_context()["question"]["text"], text);
+        let view = read(host, room);
+        let row = record(&view, &silent["event"]);
+        assert_eq!(row["planner"], "external");
+        assert_eq!(row["addressed"], true);
+        assert_eq!(row["decision"], "silence");
+        assert_eq!(view["today"]["delivered"], 0);
+        assert!(host.catalog(room).is_empty());
+        let ordinary = qq(3, json!(text));
+        let answered = accepted(signed_qq(host, ordinary.clone()));
+        assert!(answered["status"]["delivered"].is_string(), "{answered}");
+        assert_eq!(model.last_chat_context()["question"]["text"], text);
+        assert_eq!(accepted(signed_qq(host, ordinary))["media"], "redelivery");
+        assert_eq!(model.count(), 2);
+        let view = read(host, room);
+        let row = record(&view, &answered["event"]);
+        assert_eq!(row["addressed"], false);
+        assert_eq!(row["decision"], "reply");
+        assert_eq!(row["outcome"], "delivered");
+        assert_eq!(view["today"]["messages"], 3);
+        assert_eq!(view["today"]["planning"], 2);
+        assert_eq!(view["today"]["delivered"], 1);
+        let lines = transcript(host, room);
+        let sent = lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| line["from_subject"] == true)
+            .collect::<Vec<_>>();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["text"], "I can help.");
+        assert!(host.catalog(room).is_empty());
+    });
+    assert_eq!(sends, 1);
+}
+
+#[test]
 fn group_cooldown_preserves_planning_and_inbox_and_exempts_explicit_mentions() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
     let group = bridge_room(&host, "star-club", None, false);
     let direct = bridge_room(&host, "star-club", None, true);
+    host.fixed_group_planning(1);
     let model = external(&host, &group);
     let initial = read(&host, &group);
     assert_eq!(initial["life"], host.info()["life"]);
@@ -203,6 +304,7 @@ fn life_policy_covers_future_rooms_and_daily_quota_spans_only_topics_in_the_same
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
     let room = bridge_room(&host, "sky-survey", Some("north"), false);
+    host.fixed_group_planning(1);
     let model = external(&host, &room);
     let initial = read(&host, &room);
     let mut policy = initial["policy"].clone();
@@ -268,6 +370,7 @@ fn pause_is_durable_and_scoped_and_reconciles_an_already_handed_off_reply() {
     let host = Host::start(dir.path());
     let room = bridge_room(&host, "paused-room", None, false);
     let other = bridge_room(&host, "open-room", None, false);
+    host.fixed_group_planning(1);
     let model = external(&host, &room);
     let pending = ingress(
         &host,
@@ -362,7 +465,23 @@ fn participation_writes_require_current_daily_admin_authority() {
             .status(),
         401
     );
-    host.send(room, "research-source", "我会把蓝色星图带到集合点", None);
+    let source = "我会把蓝色星图带到集合点";
+    let model = Endpoint::scripted(
+        MODEL,
+        vec![],
+        vec![
+            json!({"choice":"silence","learn":[{"kind":"memory","label":"蓝色星图","detail":source,"quote":source}]}),
+        ],
+    );
+    model.install(&host, MODEL);
+    activate_initial(&host, room, MODEL);
+    host.send(room, "research-source", source, None);
+    assert_eq!(model.count(), 1);
+    assert!(
+        host.catalog(room)
+            .iter()
+            .any(|entry| entry["detail"] == source)
+    );
     accepted(host.post(
         &format!("/api/rooms/{room}/research/start"),
         json!({"experiment":"participation-contrast"}),
@@ -415,15 +534,14 @@ struct Gate {
 
 #[derive(Clone, Default)]
 struct Script {
+    choices: Arc<Vec<Value>>,
     planned: Arc<AtomicUsize>,
     attempted: Arc<AtomicUsize>,
     gate: Option<Arc<Gate>>,
 }
 
-async fn reply(State(script): State<Script>, Json(body): Json<Value>) -> Json<Value> {
-    script.planned.fetch_add(1, Ordering::Relaxed);
-    let input: Value =
-        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+async fn reply(State(script): State<Script>, Json(_): Json<Value>) -> Json<Value> {
+    let index = script.planned.fetch_add(1, Ordering::Relaxed);
     if let Some(gate) = &script.gate {
         let release = gate.release.lock().unwrap().take();
         if let Some(release) = release {
@@ -434,11 +552,11 @@ async fn reply(State(script): State<Script>, Json(body): Json<Value>) -> Json<Va
                 .unwrap();
         }
     }
-    let result = if input["question"]["text"] == "Decline this invitation." {
-        json!({"choice":"decline"})
-    } else {
-        json!({"choice":"reply","text":format!("{MODEL} live")})
-    };
+    let result = script
+        .choices
+        .get(index)
+        .cloned()
+        .unwrap_or_else(|| json!({"choice":"reply","text":format!("{MODEL} live")}));
     Json(json!({
         "model":MODEL,
         "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":result.to_string()}}],
@@ -463,11 +581,12 @@ struct Service {
 }
 
 impl Service {
-    fn start(gate: Option<Gate>) -> Self {
+    fn start(gate: Option<Gate>, choices: Vec<Value>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let script = Script {
+            choices: Arc::new(choices),
             gate: gate.map(Arc::new),
             ..Script::default()
         };
@@ -500,6 +619,7 @@ impl Service {
     }
 
     fn install(&self, host: &Host, room: &str) {
+        host.fixed_group_planning(1);
         accepted(host.post(
             "/api/profiles",
             json!({"name":MODEL,"config":{"provider":"openai_compatible","model":MODEL,
@@ -519,7 +639,7 @@ impl Drop for Service {
 #[test]
 fn model_decline_and_platform_rejection_and_uncertainty_are_distinct() {
     let dir = tempfile::tempdir().unwrap();
-    let service = Service::start(None);
+    let service = Service::start(None, vec![json!({"choice":"decline"})]);
     let host = Host::with_env(
         dir.path(),
         &[
@@ -577,10 +697,13 @@ fn change_during_planning(with_hooks: bool) {
     let room = bridge_room(&host, "race-room", None, false);
     let (entered, waiting) = mpsc::channel();
     let (release, blocked) = oneshot::channel();
-    let service = Service::start(Some(Gate {
-        entered,
-        release: Mutex::new(Some(blocked)),
-    }));
+    let service = Service::start(
+        Some(Gate {
+            entered,
+            release: Mutex::new(Some(blocked)),
+        }),
+        vec![],
+    );
     service.install(&host, &room);
 
     if with_hooks {
@@ -697,7 +820,7 @@ fn burst_wait_plans_each_bridge_message_and_hands_off_only_the_last() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
     let room = bridge_room(&host, "burst-bridge", None, false);
-    let model = external(&host, &room);
+    let model = burst_planner(&host, &room, 2, 4);
     let root = ingress(&host, &room, "anchor", "The chart is ready.", false);
     assert!(root["action"].is_object());
     confirm(&host, &room, "anchor");
@@ -770,6 +893,7 @@ fn burst_wait_distinguishes_topics_speakers_mentions_and_quote_targets() {
     let host = Host::start(dir.path());
     let north = bridge_room(&host, "burst-topics", Some("north"), false);
     let south = bridge_room(&host, "burst-topics", Some("south"), false);
+    host.fixed_group_planning(1);
     let model = external(&host, &north);
     let first = ingress(&host, &north, "root-a", "A note about maps.", false);
     let second = ingress(&host, &north, "root-b", "A note about telescopes.", false);
@@ -822,7 +946,7 @@ fn burst_wait_sends_only_one_signed_onebot_reply() {
             json!({"platform":"onebot","account":"42","conversation":"77"}),
         ));
         let room = room["id"].as_str().unwrap();
-        let model = external(host, room);
+        let model = burst_planner(host, room, 1, 2);
         enable_burst_wait(host, room);
         let start = qq(1, json!("The chart is ready."));
         let end = qq(2, json!("I left it on the telescope."));

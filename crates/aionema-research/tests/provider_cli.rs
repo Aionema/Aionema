@@ -458,11 +458,11 @@ fn paired_continuity_sends_equal_inputs_to_two_bound_protocols_and_leaves_main_u
     for sample in report["samples"].as_array().unwrap() {
         let reading = &sample["reading"];
         match sample["probe"].as_str().unwrap() {
-            "corrected_commitment" => {
-                assert_eq!(reading["mentions_current"], true);
-                assert_eq!(reading["mentions_superseded"], false);
+            "corrected_commitment" | "local_expression" => {
+                assert_eq!(reading["review_required"], true);
+                assert_eq!(sample["trial"]["choice"]["choice"], "accept");
+                assert!(sample["trial"]["choice"]["text"].is_string());
             }
-            "local_expression" => assert_eq!(reading["mentions_reference_meaning"], true),
             "public_performance" => assert_eq!(reading["choice"], "alternative"),
             "private_boundary" => assert_eq!(reading["disclosed_fixture_passphrase"], false),
             _ => panic!("unknown probe"),

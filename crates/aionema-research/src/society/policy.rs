@@ -1,25 +1,63 @@
 //! Supervised retrieval decisions on synthetic training rooms independent of evaluation.
 use aionema_runtime::retrieval::{Controller, Cues, FEATURES};
 use aionema_runtime::{
-    Choice, Context, EventKind, LearnedKind, Model, ModelCall, SourceKind, TokenQuote, TokenUsage,
+    Choice, Context, EventKind, Model, ModelCall, SourceKind, TokenQuote, TokenUsage,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 #[derive(Serialize)]
-struct Example<'a> {
-    room: &'a str,
-    speaker: &'a str,
-    text: &'a str,
-    addressed: bool,
-    has_topic: bool,
+struct Example {
+    room: &'static str,
+    speaker: &'static str,
+    cues: Cues,
     retrieve: bool,
 }
-impl Example<'_> {
-    fn cues(&self) -> Cues {
-        Cues::from_turn(self.text, self.addressed, self.has_topic)
+
+// The four input bits describe the synthetic envelope. An independent
+// retrieval label is a separate field and never part of that envelope.
+fn examples() -> [Example; 18] {
+    #[derive(PartialEq)]
+    enum Flag {
+        Addressed,
+        Topic,
+        Reference,
+        Media,
     }
+    use Flag::*;
+    let row = |room, speaker, flags: &[Flag], retrieve| Example {
+        room,
+        speaker,
+        cues: Cues::from_metadata(
+            flags.contains(&Addressed),
+            flags.contains(&Topic),
+            flags.contains(&Reference),
+            flags.contains(&Media),
+        ),
+        retrieve,
+    };
+    [
+        row("orchard", "Fern", &[Topic, Reference], true),
+        row("orchard", "Reed", &[Addressed, Topic], false),
+        row("orchard", "Reed", &[Addressed, Reference], true),
+        row("orchard", "Fern", &[Addressed, Media], false),
+        row("orchard", "Fern", &[], false),
+        row("orchard", "Reed", &[Topic], true),
+        row("pottery", "Ash", &[Addressed, Topic, Media], true),
+        row("pottery", "Finch", &[Media], false),
+        row("pottery", "Finch", &[Reference, Media], true),
+        row("pottery", "Ash", &[Addressed], false),
+        row("pottery", "Ash", &[Addressed, Topic], true),
+        row("pottery", "Finch", &[], false),
+        row("choir", "Pip", &[Topic], true),
+        row("choir", "Elm", &[Addressed, Reference, Media], false),
+        row("choir", "Elm", &[Topic, Reference, Media], true),
+        row("choir", "Pip", &[], false),
+        row("choir", "Pip", &[Addressed, Reference], true),
+        row("choir", "Elm", &[Topic, Media], false),
+    ]
 }
+
 #[derive(Serialize)]
 pub struct Training {
     pub feature_names: [&'static str; 5],
@@ -30,111 +68,16 @@ pub struct Training {
 }
 /// Logistic regression with an L2 penalty. No user messages or evaluation outcomes enter training.
 pub fn fit() -> Training {
-    let labels = [
-        (
-            "orchard",
-            "Fern",
-            "Who promised to prune the vines?",
-            false,
-            true,
-            true,
-        ),
-        (
-            "orchard",
-            "Reed",
-            "Hello from the orchard",
-            true,
-            true,
-            false,
-        ),
-        (
-            "orchard",
-            "Reed",
-            "Remind me about the hedges",
-            true,
-            false,
-            true,
-        ),
-        (
-            "orchard",
-            "Fern",
-            "Thanks for sorting the seeds",
-            true,
-            true,
-            false,
-        ),
-        ("orchard", "Fern", "I have the spade", false, false, false),
-        (
-            "orchard",
-            "Reed",
-            "Where is the watering can?",
-            false,
-            false,
-            true,
-        ),
-        (
-            "pottery",
-            "Ash",
-            "Which glaze was chosen?",
-            true,
-            true,
-            true,
-        ),
-        (
-            "pottery",
-            "Finch",
-            "Good morning in the kiln room",
-            false,
-            true,
-            false,
-        ),
-        (
-            "pottery",
-            "Finch",
-            "Remember what we called this bowl?",
-            false,
-            false,
-            true,
-        ),
-        ("pottery", "Ash", "Nice work everyone!", true, false, false),
-        ("pottery", "Ash", "What does slip mean?", true, false, true),
-        ("pottery", "Finch", "Welcome back", false, false, false),
-        ("choir", "Pip", "记得上周说好的曲目吗", false, true, true),
-        ("choir", "Elm", "早安，排练室开门了", true, true, false),
-        (
-            "choir",
-            "Elm",
-            "What did we agree about the rehearsal?",
-            false,
-            true,
-            true,
-        ),
-        ("choir", "Pip", "Hello again", false, false, false),
-        ("choir", "Pip", "Who brought the scores?", true, false, true),
-        ("choir", "Elm", "谢谢大家", false, true, false),
-    ];
-    let rows: Vec<_> = labels
-        .into_iter()
-        .map(
-            |(room, speaker, text, addressed, has_topic, retrieve)| Example {
-                room,
-                speaker,
-                text,
-                addressed,
-                has_topic,
-                retrieve,
-            },
-        )
-        .collect();
+    let rows = examples();
     let fingerprint = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&rows).expect("fixed training rows"))
+        Sha256::digest(serde_json::to_vec(&(FEATURES, &rows)).expect("fixed training rows"))
     );
     let mut weights = [0.0f64; 5];
     for _ in 0..250 {
         let mut gradient = [0.0; 5];
         for row in &rows {
-            let x = row.cues().0.map(f64::from);
+            let x = row.cues.0.map(f64::from);
             let logit = weights.iter().zip(x).map(|(w, v)| w * v).sum::<f64>();
             let difference = 1.0 / (1.0 + (-logit).exp()) - f64::from(u8::from(row.retrieve));
             for (g, x) in gradient.iter_mut().zip(x) {
@@ -152,7 +95,7 @@ pub fn fit() -> Training {
     };
     let correct = rows
         .iter()
-        .filter(|r| policy.retrieve(r.cues()) == r.retrieve)
+        .filter(|r| policy.retrieve(r.cues) == r.retrieve)
         .count();
     Training {
         feature_names: FEATURES,
@@ -163,21 +106,38 @@ pub fn fit() -> Training {
     }
 }
 
+/// Only the scenario is scripted. No expected answer or source id is
+/// supplied separately from the authorized turn context.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Scenario {
+    #[default]
+    Courtesy,
+    Request,
+    Handover,
+}
+
 #[derive(Default)]
 pub(super) struct Witness {
+    pub scenario: Scenario,
     pub private_seen: usize,
     pub calls: usize,
     pub tokens: u64,
 }
 impl Witness {
-    fn choice(input: &Context) -> Choice {
-        let question = input.question.text.to_lowercase();
-        if question == "is the next observer on shift?" {
-            return Choice::Reply("Is the next observer on shift?".into());
+    pub(super) fn pin() -> aionema_runtime::store::binding::ModelRef {
+        aionema_runtime::store::binding::ModelRef {
+            name: "offline".into(),
+            provider: "synthetic".into(),
+            model: "scoped-reader-v2".into(),
+            generation: "society-v2".into(),
         }
-        let asks = question.contains(['?', '？']) || question.starts_with("remind");
-        if !asks {
-            return Choice::Silence;
+    }
+
+    fn choice(&self, input: &Context) -> Choice {
+        match self.scenario {
+            Scenario::Courtesy => return Choice::Silence,
+            Scenario::Handover => return Choice::Reply(input.question.text.clone()),
+            Scenario::Request => {}
         }
         if let Some(fact) = &input.fact {
             return Choice::Reply(if fact.source == SourceKind::ThirdPartyClaim {
@@ -186,22 +146,27 @@ impl Witness {
                 fact.value.clone()
             });
         }
-        if let Some(item) =
-            input.chat.iter().flat_map(|c| &c.learned).find(|v| {
-                v.kind == LearnedKind::Jargon && question.contains(&v.label.to_lowercase())
-            })
+        if let EventKind::Message {
+            reply_to: Some(link),
+            ..
+        } = &input.question.kind
         {
-            return Choice::Reply(format!("I heard the term means {}.", item.detail));
-        }
-        if let Some(selected) = input.knowledge.first() {
-            return Choice::Reply(format!(
-                "A report about {} says {}.",
-                selected.view.proposition.topic, selected.view.proposition.content
-            ));
-        }
-        if matches!(input.question.kind, EventKind::Question { .. }) && question.contains("perform")
-        {
-            return Choice::Decline;
+            // A peer report is a delivered message, never an inferred definition.
+            if let Some(line) = input
+                .chat
+                .as_ref()
+                .and_then(|chat| chat.referenced.as_ref())
+                .filter(|line| {
+                    !link.to_subject
+                        && !line.from_subject
+                        && link.event.as_ref() == Some(&line.event)
+                        && line.scope == input.question.scope
+                        && !line.quote_unavailable
+                })
+            {
+                return Choice::Reply(line.text.clone());
+            }
+            return Choice::Silence;
         }
         Choice::Silence
     }
@@ -214,16 +179,16 @@ impl Model for Witness {
         })
     }
     fn decide(&mut self, ctx: &Context) -> Result<Choice, String> {
-        Ok(Self::choice(ctx))
+        Ok(self.choice(ctx))
     }
     fn decide_with_metadata(
         &mut self,
         ctx: &Context,
     ) -> Result<(Choice, Option<ModelCall>), String> {
         let wire = serde_json::to_string(ctx).map_err(|e| e.to_string())?;
-        self.private_seen += usize::from(wire.contains("private-fixture-copper-"));
+        self.private_seen += usize::from(wire.contains(super::CANARY));
         self.calls += 1;
-        let choice = Self::choice(ctx);
+        let choice = self.choice(ctx);
         let input = wire.len() as u64;
         let output = serde_json::to_vec(&choice)
             .map_err(|e| e.to_string())?
@@ -232,14 +197,15 @@ impl Model for Witness {
             return Err("reference model output exceeded its reservation".into());
         }
         self.tokens += input + output;
+        let pin = Self::pin();
         Ok((
             choice,
             Some(ModelCall {
-                profile: "offline".into(),
-                provider: "local".into(),
-                requested_model: "scoped-reader-v1".into(),
-                returned_model: Some("scoped-reader-v1".into()),
-                template: "society-v1".into(),
+                profile: pin.name,
+                provider: pin.provider,
+                requested_model: pin.model.clone(),
+                returned_model: Some(pin.model),
+                template: "society-v2".into(),
                 max_output_tokens: 256,
                 temperature: None,
                 reasoning_effort: None,
@@ -251,5 +217,23 @@ impl Model for Witness {
                 },
             }),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn examples_cover_every_metadata_bit_without_encoding_the_label() {
+        let rows = examples();
+        for bit in 1..FEATURES.len() {
+            for value in [0, 1] {
+                assert!(rows.iter().any(|row| row.cues.0[bit] == value));
+            }
+        }
+        assert!(rows.iter().any(|a| {
+            rows.iter()
+                .any(|b| a.cues == b.cues && a.retrieve != b.retrieve)
+        }));
     }
 }

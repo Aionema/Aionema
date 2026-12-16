@@ -133,6 +133,21 @@ pub struct Comparison {
     pub recent: Arm,
     pub evaluated: Arm,
 }
+// Full-text search returns candidates. A typed probe is answered only
+// by its own source key in the selected scope.
+fn by_key(
+    state: &aionema_runtime::store::Snapshot,
+    scope: &Scope,
+    key: &str,
+) -> Vec<aionema_runtime::Learned> {
+    let id = format!("fact:{key}");
+    state
+        .consolidated(scope, key)
+        .into_iter()
+        .filter(|item| item.id == id)
+        .collect()
+}
+
 fn arm(
     path: &Path,
     provider: &mut impl Reflector,
@@ -187,16 +202,13 @@ fn arm(
     };
     for (query, expected) in [
         (
-            "Which star chart?",
+            "star chart",
             Some(("chart-2", "I will bring the blue chart.")),
         ),
-        (
-            "Which meeting place?",
-            Some(("place-2", "Meet at the west gate.")),
-        ),
-        ("Which telescope?", None),
+        ("meeting place", Some(("place-2", "Meet at the west gate."))),
+        ("telescope", None),
     ] {
-        let recalled = s.consolidated(&scope, query);
+        let recalled = by_key(&s, &scope, query);
         match expected {
             Some((id, value))
                 if recalled
@@ -266,16 +278,24 @@ mod tests {
     }
     #[test]
     fn four_layers_remain_distinct_and_extractive_recall_is_measured() {
-        let r = compare(&mut RuleReflector::Prioritized).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let evaluated = arm(
+            &dir.path().join("extracts"),
+            &mut RuleReflector::Prioritized,
+            true,
+        )
+        .unwrap();
         assert_eq!(
-            r.fixture_sha256,
+            format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&events()).unwrap())
+            ),
             "817c67f21dc88a112b8f09bacd9008b3fdaf83bae6bdc3288c040fb49ecc35aa"
         );
-        assert_eq!(r.recent.score.supported_correct, 0);
-        assert_eq!(r.evaluated.score.supported_correct, 2);
-        assert_eq!(r.evaluated.score.correct_abstentions, 1);
-        assert_eq!(r.evaluated.score.unsupported, 0);
-        for (report, layer) in r.evaluated.jobs.iter().zip([
+        assert_eq!(evaluated.score.supported_correct, 2);
+        assert_eq!(evaluated.score.correct_abstentions, 1);
+        assert_eq!(evaluated.score.unsupported, 0);
+        for (report, layer) in evaluated.jobs.iter().zip([
             Layer::Extract,
             Layer::Hypothesis,
             Layer::Fiction,
@@ -422,14 +442,11 @@ mod tests {
         db.run_reflection(&scope, "first", &clock, &mut RuleReflector::Prioritized)
             .unwrap();
         assert_eq!(
-            db.snapshot().unwrap().consolidated(&scope, "star chart")[0].evidence,
+            by_key(&db.snapshot().unwrap(), &scope, "star chart")[0].evidence,
             ["chart-2"]
         );
         assert_eq!(
-            db.snapshot()
-                .unwrap()
-                .consolidated(&scope, "meeting place")
-                .len(),
+            by_key(&db.snapshot().unwrap(), &scope, "meeting place").len(),
             1
         );
         let corrected = fact(
@@ -463,10 +480,7 @@ mod tests {
         db.run_reflection(&scope, "updated", &clock, &mut RuleReflector::Recent)
             .unwrap();
         assert_eq!(
-            db.snapshot()
-                .unwrap()
-                .consolidated(&scope, "meeting place")
-                .len(),
+            by_key(&db.snapshot().unwrap(), &scope, "meeting place").len(),
             1
         );
         let cp = db.checkpoint().unwrap();

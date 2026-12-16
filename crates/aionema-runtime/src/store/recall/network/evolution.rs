@@ -2,6 +2,7 @@
 //! observation is required even for an authenticated choice or delivery.
 //! No retrieval, model self-assessment or reaction can change fact confidence.
 use super::*;
+use crate::meaning::{Feedback, Link as RelationToPrior, Meaning};
 use policy::{Lifecycle as Curve, Reason};
 
 mod replies;
@@ -46,19 +47,44 @@ fn eligible(doc: &Document, state: &Snapshot) -> bool {
         })
 }
 
-fn confirmations(state: &Snapshot, docs: &Records) -> Curves {
+type Reviews<'a> = BTreeMap<&'a str, &'a Meaning>;
+
+fn independent(m: &Meaning) -> bool {
+    m.link == RelationToPrior::Independent && m.feedback == Feedback::None
+}
+
+fn continuation(m: &Meaning) -> bool {
+    m.link == RelationToPrior::Continuation
+        && !matches!(m.feedback, Feedback::Counter | Feedback::BrokenPromise)
+}
+
+fn confirmations(state: &Snapshot, docs: &Records, meanings: &Reviews<'_>) -> Curves {
     let mut groups: BTreeMap<_, Vec<&MemoryRecord>> = BTreeMap::new();
     for doc in docs.values().filter(|d| eligible(d, state)) {
         let r = &doc.record;
-        if r.evidence.len() == 1 {
-            groups
-                .entry((
-                    r.kind,
-                    r.title.trim().to_lowercase(),
-                    r.body.trim().to_lowercase(),
-                ))
-                .or_default()
-                .push(r);
+        let [evidence] = r.evidence.as_slice() else {
+            continue;
+        };
+        let Some(m) = meanings
+            .get(evidence.event.as_str())
+            .filter(|m| independent(m))
+        else {
+            continue;
+        };
+        let Some(confirmed) = m.confirmed.as_deref() else {
+            continue;
+        };
+        let Some(event) = state.event(&evidence.event) else {
+            continue;
+        };
+        // Equal user-authored text is not an assertion of corroboration.
+        // Match only the planner's independently verified source excerpts.
+        if matches!(event.kind, crate::EventKind::Message { reply_to: None, .. })
+            && !confirmed.is_empty()
+            && event.text.contains(confirmed)
+            && r.body.contains(confirmed)
+        {
+            groups.entry((r.kind, confirmed)).or_default().push(r);
         }
     }
     let mut result = Curves::new();
@@ -107,9 +133,10 @@ pub(super) fn write(
     let p: Partition = serde_json::from_str(key)?;
     let mut curves = Curves::new();
     if enabled(state, &p) {
-        curves = confirmations(state, docs);
+        let meanings = state.subject.meanings();
+        curves = confirmations(state, docs, &meanings);
         let mut milestones = BTreeMap::new();
-        for link in replies::verified(state, docs) {
+        for link in replies::verified(state, docs, &meanings) {
             let reason = if let Some(step) = link.progress() {
                 let previous = milestones.entry(&link.owner.key).or_insert(0);
                 if step <= *previous {
@@ -171,11 +198,34 @@ pub(in crate::store::recall) fn active_lifecycles(
     {
         return Ok(Curves::new());
     }
+    let meanings = state.subject.meanings();
     let mut curves = lifecycles(db, p)?;
     curves.retain(|key, curve| {
+        let Some(primary) = docs
+            .get(key)
+            .filter(|d| eligible(d, state))
+            .and_then(|d| d.record.evidence.first())
+            .and_then(|e| meanings.get(e.event.as_str()))
+            .filter(|m| independent(m))
+        else {
+            return false;
+        };
         curve.retain(|k, e| {
-            docs.get(k)
-                .is_some_and(|d| eligible(d, state) && d.record.evidence.contains(e))
+            docs.get(k).is_some_and(|d| {
+                eligible(d, state)
+                    && d.record.evidence.contains(e)
+                    && meanings
+                        .get(d.record.evidence[0].event.as_str())
+                        .is_some_and(|m| {
+                            if d.record.evidence.len() == 1 {
+                                independent(m)
+                                    && m.confirmed.is_some()
+                                    && m.confirmed == primary.confirmed
+                            } else {
+                                continuation(m)
+                            }
+                        })
+            })
         });
         docs.get(key).is_some_and(|d| eligible(d, state))
             && curve.supporting_records().next().is_some()
@@ -188,17 +238,16 @@ pub(in crate::store::recall) fn active_lifecycles(
     let outcome_reported = docs.values().any(|d| {
         d.origin == Origin::Message
             && d.record.evidence.len() == 2
-            && (d.record.body.trim().starts_with("采用")
-                || d.record
-                    .body
-                    .trim()
-                    .get(..4)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("used")))
+            && meanings
+                .get(d.record.evidence[0].event.as_str())
+                .is_some_and(|m| {
+                    continuation(m) && m.feedback == Feedback::Helpful && m.benefit.is_some()
+                })
     });
     if authorized.is_none() && !outcome_reported {
         return Ok(curves);
     }
-    let links = replies::verified(state, docs);
+    let links = replies::verified(state, docs, &meanings);
     let mut credited = BTreeSet::new();
     for link in links {
         if let Some(record) = link.benefit(db, state, docs).ok().flatten() {

@@ -43,7 +43,10 @@ impl Model for Native {
             assert!(chat.tools.is_empty() && chat.tool_result.is_none());
             assert!(memory::menu(ctx).contains(&"memory.search"));
         } else {
-            assert_eq!(self.writing, self.writer.is_some());
+            assert!(
+                !self.writing,
+                "Only the planner can decide to speak after a memory read"
+            );
             let marker = chat.tool_result.as_ref().unwrap();
             assert!(memory::valid_answer(ctx, marker));
             assert!(memory::menu(ctx).is_empty() && chat.tools.is_empty());
@@ -57,6 +60,8 @@ impl Model for Native {
         });
         let (input, output) = if first { (4, 2) } else { (11, 3) };
         Ok(DecisionPlan {
+            reply_to: Default::default(),
+            meaning: None,
             choice: Choice::Silence,
             tool,
             model: Some(ModelCall {
@@ -175,7 +180,7 @@ fn an_empty_read_can_end_in_silence_with_or_without_a_pinned_writer() {
             let state = run_native(budget, split, false);
             assert!(state.trace().iter().any(|r| matches!(&r.stage,
                 Stage::Decision { choice:Choice::Silence, model_call:Some(call), .. }
-                if call.profile == if split { "writer" } else { "fixture" })));
+                if call.profile == "fixture")));
         }
     }
 }

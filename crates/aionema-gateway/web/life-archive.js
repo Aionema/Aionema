@@ -8,7 +8,9 @@ window.lifeArchivePage = (() => {
     restore = $("life-archive-restore"),
     download = $("life-archive-export"),
     includePersonality = $("life-archive-personality"),
-    message = $("life-archive-status");
+    message = $("life-archive-status"),
+    personaTab = $("life-persona-tab"),
+    backupTab = $("life-backup-tab");
   const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
   let generation = 0,
     selection = 0,
@@ -37,6 +39,7 @@ window.lifeArchivePage = (() => {
     return "";
   }
   function controls() {
+    personaTab.disabled = pending;
     download.disabled = pending;
     includePersonality.disabled = pending || !!store.continuity;
     file.disabled = pending || !!store.continuity;
@@ -59,7 +62,12 @@ window.lifeArchivePage = (() => {
     close();
   }
   document.addEventListener("aionema-session-ended", clearSession);
+  window.addEventListener("pagehide", clearSession);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) open();
+  });
   function close() {
+    window.lifePersona.close();
     shown = false;
     selection++;
     file.value = "";
@@ -316,6 +324,19 @@ window.lifeArchivePage = (() => {
     }
   }
 
+  function showPanel(backup) {
+    if (!validSession(generation) || !shown || (!backup && (pending || store.continuity))) return;
+    personaTab.setAttribute("aria-pressed", String(!backup));
+    backupTab.setAttribute("aria-pressed", String(backup));
+    $("life-persona").hidden = backup;
+    $("life-backup").hidden = !backup;
+    if (!backup) window.lifePersona.open();
+    else if (restored && !store.continuity && !pending && !$("life-archive-result").firstChild)
+      showResult();
+  }
+  personaTab.onclick = () => showPanel(false);
+  backupTab.onclick = () => showPanel(true);
+
   function open() {
     if ($("workspace").hidden || store.view !== "life-archive" || page.hidden) return;
     if (!validSession(generation)) clearSession();
@@ -330,10 +351,11 @@ window.lifeArchivePage = (() => {
     if (!pending) note("");
     controls();
     $("life-archive-title").focus();
-    if (restored && !store.continuity && !pending) showResult();
+    $("life-archive-nav").hidden = !!store.continuity;
+    showPanel(!!store.continuity || pending || !!restored);
   }
   download.onclick = async () => {
-    if (pending || !visible(generation)) return;
+    if (pending || $("life-backup").hidden || !visible(generation)) return;
     const n = generation,
       include = includePersonality.checked && !store.continuity;
     pending = true;
@@ -382,7 +404,7 @@ window.lifeArchivePage = (() => {
     }
   };
   file.onchange = () => {
-    if (!visible(generation) || store.continuity || pending) return;
+    if ($("life-backup").hidden || !visible(generation) || store.continuity || pending) return;
     const chosen = file.files[0];
     if (chosen) {
       selection++;
@@ -395,7 +417,7 @@ window.lifeArchivePage = (() => {
   $("life-archive-form").onsubmit = async (e) => {
     e.preventDefault();
     const chosen = file.files[0];
-    if (pending || !chosen || fileError(chosen) || store.continuity || !visible(generation))
+    if (pending || $("life-backup").hidden || !chosen || fileError(chosen) || store.continuity || !visible(generation))
       return;
     const n = generation;
     selection++;
@@ -439,5 +461,5 @@ window.lifeArchivePage = (() => {
       }
     }
   };
-  return { open, close };
+  return { open, close, reset: clearSession };
 })();

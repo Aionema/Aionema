@@ -126,35 +126,10 @@ pub(crate) fn legacy() -> Social {
     }
 }
 fn original_proposition(e: &Event) -> Option<Proposition> {
-    let text = e
-        .text
-        .strip_prefix("Correction: ")
-        .or_else(|| e.text.strip_prefix("更正："))
-        .unwrap_or(&e.text);
-    Proposition::from_text(text).or_else(|| match &e.kind {
-        EventKind::Statement { key, .. } if !knowledge::confidential(text) => {
-            Proposition::from_parts(key, text)
-        }
-        _ => None,
-    })
-}
-fn standalone_hold(text: &str) -> bool {
-    [
-        "请保密",
-        "保密",
-        "别告诉别人",
-        "不要告诉别人",
-        "keep this private",
-        "please keep this private",
-        "don't share this",
-        "keep this between us",
-    ]
-    .contains(
-        &text
-            .trim_matches(|c: char| c.is_whitespace() || "。.!！".contains(c))
-            .to_lowercase()
-            .as_str(),
-    )
+    let EventKind::Statement { key, .. } = &e.kind else {
+        return None;
+    };
+    Proposition::from_parts(key, &e.text)
 }
 impl Subject {
     /// Recheck model-extracted propositions and source-room controls when accepting an archive.
@@ -175,11 +150,6 @@ impl Subject {
         })
     }
 
-    pub(crate) fn cross_invitation(&self, e: &Event, at: i64) -> bool {
-        self.consider_knowledge(e, at)
-            .iter()
-            .any(|v| v.permit.decision.permits())
-    }
     pub fn knowledge<'a>(&'a self, e: &'a Event) -> Option<Knowledge<'a>> {
         let (kind, media, version) = match &e.kind {
             EventKind::Message { media, .. } => (None, media.as_ref(), 1),
@@ -210,11 +180,6 @@ impl Subject {
                 cursor = parent;
             }
         }
-        let text = e
-            .text
-            .strip_prefix("Correction: ")
-            .or_else(|| e.text.strip_prefix("更正："))
-            .unwrap_or(&e.text);
         let proposition = self
             .social
             .candidates
@@ -229,13 +194,16 @@ impl Subject {
             scope: &e.scope,
             speaker: Actor::member(&e.scope, &e.speaker),
             text: &e.text,
-            basis: Kind::classify(text, kind),
+            basis: kind
+                .map(Kind::from)
+                .or_else(|| self.meaning(&e.id).and_then(|v| v.source))
+                .unwrap_or(Kind::Observation),
             version,
             media,
             proposition,
             can_predict: matches!(e.kind, EventKind::Message { .. })
                 && self.control_feedback(&e.id).is_none(),
-            confidential: self.social.holds.contains_key(&e.id) || knowledge::confidential(&e.text),
+            confidential: self.social.holds.contains_key(&e.id),
             withdrawn: self.withdrawn(&e.id),
             superseded,
         })
@@ -273,7 +241,6 @@ impl Subject {
                 || referenced.scope != e.scope
                 || self.withdrawn(&referenced.id)
                 || self.social.holds.contains_key(&referenced.id)
-                || knowledge::confidential(&referenced.text)
                 || self.control_feedback(&referenced.id).is_some()
                 || (link.to_subject && self.used_elsewhere(&referenced.id))
             {
@@ -303,9 +270,7 @@ impl Subject {
                     .flat_map(|t| &t.evidence)
                     .any(|id| {
                         self.social.holds.contains_key(id)
-                            || self
-                                .event(id)
-                                .is_some_and(|v| knowledge::confidential(&v.text))
+                            || self.social.superseded.contains_key(id)
                     })
             {
                 return false;
@@ -321,6 +286,46 @@ impl Subject {
             .any(|u| u.request == id && u.decision.permits())
     }
 
+    pub(crate) fn verified_topic(&self, event: &Event, topic: &str) -> bool {
+        self.social
+            .candidates
+            .get(&event.id)
+            .is_some_and(|p| p.topic == topic && p.grounded_in(&event.text))
+    }
+
+    /// New public topics must already be approved impersonal knowledge.
+    /// A preference score can cross rooms, the source quote cannot.
+    pub(crate) fn general_preference_allowed(&self, event: &Event, topic: &str) -> bool {
+        if self.knowledge_mode(&event.scope) != Mode::Autonomous
+            || self
+                .social
+                .permissions
+                .iter()
+                .any(|v| v.source == event.id && !v.allowed)
+            || !self.verified_topic(event, topic)
+            || !self.eligible_source(event, None)
+            || !self.meaning(&event.id).is_some_and(|m| {
+                m.privacy == meaning::Privacy::General
+                    && m.link == meaning::Link::Independent
+                    && matches!(m.source, Some(Kind::Claim | Kind::Observation))
+            })
+        {
+            return false;
+        }
+        let text = topic.to_lowercase();
+        let appears = |id: &str| !id.trim().is_empty() && text.contains(&id.trim().to_lowercase());
+        !appears(&event.scope.account)
+            && !appears(&event.scope.conversation)
+            && !self
+                .events
+                .values()
+                .filter(|v| v.scope == event.scope)
+                .any(|v| {
+                    appears(&v.speaker)
+                        || matches!(&v.kind, EventKind::Message{display,..} if appears(display))
+                })
+    }
+
     fn judge(
         &self,
         e: &Event,
@@ -329,9 +334,9 @@ impl Subject {
         p: &Proposition,
         at: i64,
         until: i64,
+        purpose: Purpose,
     ) -> Use {
         let mode = self.knowledge_mode(&e.scope);
-        let purpose = Purpose::for_query(&q.text);
         let mut u = Use {
             request: q.id.clone(),
             source: e.id.clone(),
@@ -344,6 +349,18 @@ impl Subject {
             mode,
             evidence: vec![e.id.clone()],
         };
+        if matches!(e.kind, EventKind::Message { .. })
+            && self.meaning(&e.id).is_none_or(|m| {
+                m.privacy != meaning::Privacy::General
+                    || !matches!(
+                        m.link,
+                        meaning::Link::Independent | meaning::Link::Correction
+                    )
+                    || m.source.is_none()
+            })
+        {
+            return u;
+        }
         if k.withdrawn
             || k.superseded
             || k.confidential
@@ -374,13 +391,13 @@ impl Subject {
             u.reason = "unsettled_interpretation".into();
             return u;
         }
-        // Personal wording or a known source identity belongs to the source room.
+        // Withhold known source identifiers even if a model proposed disclosure.
         let fields = format!("{} {}", p.topic, p.content).to_lowercase();
         let identity = |id: &str| {
             let id = id.trim().to_lowercase();
             id.chars().count() >= 2 && fields.contains(&id)
         };
-        if knowledge::personal(&fields) || identity(&e.speaker) || identity(&e.scope.conversation)
+        if identity(&e.speaker) || identity(&e.scope.conversation)
             || self.events.values().filter(|v|v.scope==e.scope).any(|v|matches!(&v.kind, EventKind::Message{display,..} if identity(display)||identity(&v.speaker))) {
             return u;
         }
@@ -424,29 +441,21 @@ impl Subject {
         }
         u
     }
-    pub(crate) fn consider_knowledge(&self, q: &Event, at: i64) -> Vec<Selection> {
-        if !matches!(q.kind, EventKind::Message { .. })
-            || q.text.trim_start().starts_with('/')
+    /// Only invoked for a first-party planner request or for revalidation
+    /// of that exact request. No unsolicited destination lookup at ingress.
+    pub(crate) fn consider_knowledge(
+        &self,
+        q: &Event,
+        at: i64,
+        purpose: Purpose,
+    ) -> Vec<Selection> {
+        if !store::personality::ordinary_message(q)
+            || self.external_profile(&q.scope).is_none()
             || !self.grant(&q.scope).is_some_and(|g| g.can_send)
-        {
-            return vec![];
-        }
-        let lower = q.text.to_lowercase();
-        if !q.text.contains(['?', '？'])
-            && ![
-                "what",
-                "where",
-                "when",
-                "谁",
-                "哪里",
-                "几点",
-                "是什么",
-                "解释",
-                "什么意思",
-                "请问",
-            ]
-            .iter()
-            .any(|s| lower.contains(s))
+            || self.social.holds.contains_key(&q.id)
+            || self.social.superseded.contains_key(&q.id)
+            || !self.retrieve_for(q)
+            || !self.library.settings().memory.use_catalog
         {
             return vec![];
         }
@@ -477,14 +486,14 @@ impl Subject {
                 .social
                 .candidates
                 .get(&e.id)
-                .filter(|p| p.relevant(&q.text))
+                .filter(|p| p.affinity(&q.text) > 0)
             else {
                 continue;
             };
             let Some(k) = self.knowledge(e) else {
                 continue;
             };
-            let permit = self.judge(e, &k, q, p, at, until);
+            let permit = self.judge(e, &k, q, p, at, until, purpose);
             let expression = permit.decision;
             out.push(Selection {
                 permit,
@@ -494,10 +503,14 @@ impl Subject {
                     expression,
                 },
             });
-            if out.len() == 24 {
-                break;
-            }
         }
+        out.sort_by_cached_key(|s| {
+            std::cmp::Reverse((
+                s.permit.decision.permits(),
+                s.view.proposition.affinity(&q.text),
+            ))
+        });
+        out.truncate(24);
         let disagreements: Vec<_> = out
             .iter()
             .filter(|s| s.permit.decision.permits())
@@ -518,10 +531,24 @@ impl Subject {
                 }
             }
         }
+        let mut used = 0;
+        for s in &mut out {
+            if s.permit.decision.permits() {
+                used += 1;
+                if used > 3 {
+                    s.permit.decision = Decision::Defer;
+                    s.permit.reason = "turn_capacity".into();
+                    s.view.expression = Decision::Defer;
+                }
+            }
+        }
         out
     }
 
     pub(crate) fn save_candidate(&mut self, e: &Event, c: Option<knowledge::Candidate>) {
+        if self.meaning(&e.id).is_none_or(|m| m.source.is_none()) {
+            return;
+        }
         if let Some(p) = c.and_then(|v| Proposition::from_candidate(v, &e.text)) {
             self.social.candidates.insert(e.id.clone(), p);
         }
@@ -530,14 +557,28 @@ impl Subject {
 
 impl Social {
     pub(crate) fn erase(&mut self, ids: &BTreeSet<String>) {
-        self.permissions
-            .retain(|v| !ids.contains(&v.source) && !ids.contains(&v.issued_by));
+        self.erase_dependencies(ids, ids);
+    }
+
+    pub(crate) fn erase_dependencies(&mut self, roots: &BTreeSet<String>, ids: &BTreeSet<String>) {
+        self.permissions.retain(|v| {
+            !roots.contains(&v.source)
+                && !roots.contains(&v.issued_by)
+                && (!v.allowed || (!ids.contains(&v.source) && !ids.contains(&v.issued_by)))
+        });
         self.holds.retain(|id, evidence| {
             if ids.contains(evidence) {
                 evidence.clear();
             }
-            !ids.contains(id)
+            !roots.contains(id)
         });
+        // Do not turn a retired statement back into a live one when its
+        // replacement lost the decision that attested the correction.
+        for (old, new) in &self.superseded {
+            if !roots.contains(old) && (ids.contains(old) || ids.contains(new)) {
+                self.holds.entry(old.clone()).or_default();
+            }
+        }
         self.superseded
             .retain(|a, b| !ids.contains(a) && !ids.contains(b));
         self.candidates.retain(|k, _| !ids.contains(k));

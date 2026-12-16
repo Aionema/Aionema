@@ -206,6 +206,12 @@ fn sources(
 ) -> Result<BTreeMap<String, Source>> {
     let mut out = BTreeMap::new();
     let allowed = Sources::new(&state.subject);
+    let reviewed = state
+        .trace()
+        .iter()
+        .filter(|row| row.reviewed)
+        .map(|row| row.event.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
     'record: for r in records {
         if r.partition != *part
             || r.validate().is_err()
@@ -218,8 +224,6 @@ fn sources(
                     | Provenance::VisualDescription
                     | Provenance::SubjectDecision
             )
-            || aionema_memory::knowledge::confidential(&r.title)
-            || aionema_memory::knowledge::confidential(&r.body)
         {
             continue;
         }
@@ -236,6 +240,7 @@ fn sources(
                     | Direction::Revision
             ) || e.media_sha256.is_some()
                 || event.scope != part.scope
+                || !reviewed.contains(e.event.as_str())
                 || !matches!(event.kind, EventKind::Message { media: None, .. })
                 || !allowed.valid(event)
             {

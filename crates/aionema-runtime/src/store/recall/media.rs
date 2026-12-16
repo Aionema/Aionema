@@ -20,12 +20,6 @@ pub fn memory_record(
     {
         return None;
     }
-    let indexed = item.picture.index_text();
-    if aionema_memory::knowledge::confidential(&item.caption)
-        || aionema_memory::knowledge::confidential(&indexed)
-    {
-        return None;
-    }
     let key = RecordRef {
         id: format!(
             "picture-{}",

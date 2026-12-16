@@ -31,6 +31,10 @@ pub(super) fn migrate_pages(tx: &Transaction<'_>) -> Result<()> {
 
 #[cfg(feature = "ethos5m")]
 mod pages;
+#[cfg(feature = "ethos5m")]
+mod pending;
+#[cfg(feature = "ethos5m")]
+pub(super) use pending::{Pending, settle};
 
 #[cfg(feature = "ethos5m")]
 pub(super) use pages::{load_checkpoint, save_checkpoint};
@@ -63,11 +67,15 @@ pub(super) fn retire(
                 .optional()?;
             if let Some((id, count)) = previous {
                 let rows = state.subject.life_rows(None);
-                if count < 1
-                    || rows
-                        .get((count - 1) as usize)
-                        .is_none_or(|(e, _)| e.id != id)
-                {
+                let matches = if count == 0 {
+                    id.is_empty()
+                } else {
+                    usize::try_from(count)
+                        .ok()
+                        .and_then(|n| rows.get(n - 1))
+                        .is_some_and(|(e, _)| e.id == id)
+                };
+                if !matches {
                     tx.execute("DELETE FROM personality_cache", [])?;
                 }
             }
@@ -110,6 +118,18 @@ pub struct PersonalityView {
 }
 
 #[cfg(feature = "ethos5m")]
+impl Snapshot {
+    /// Prefix-only binding. Never substitute it for the model asset fingerprint.
+    pub(in crate::store) fn initial_persona(
+        &self,
+        binding: &str,
+    ) -> Result<crate::ethos::daily::identity::Seed> {
+        crate::ethos::daily::identity::Seed::new(binding, self.subject.persona_seed().as_deref())
+            .map_err(|_| Error::Model("invalid initial persona".into()).into())
+    }
+}
+
+#[cfg(feature = "ethos5m")]
 impl Ledger {
     /// Warm a newly authorized, restored trajectory without scheduling a
     /// decision or repeating a delivery. A concurrent change discards the cache.
@@ -125,7 +145,6 @@ impl Ledger {
         if settings.version != expected_version
             || settings.binding_sha256.as_ref() != Some(&bundle.descriptor.binding_sha256)
             || state.subject.external_profile(scope).is_none()
-            || settings.observations == 0
         {
             return Ok(false);
         }
@@ -135,13 +154,25 @@ impl Ledger {
             .into_iter()
             .map(personality::PersonalityEvent::from_observation)
             .collect();
-        let Some(last) = events.last() else {
+        let initial = state.initial_persona(&bundle.descriptor.binding_sha256)?;
+        if events.is_empty() && !initial.present() {
             return Ok(false);
-        };
+        }
+        let last = events.last().map_or("", |e| e.id.as_str());
         let frames = state.identity_frames(&events)?;
-        let payload = crate::ethos::daily::identity::advance(bundle, scope, &events, &frames, None)
-            .map_err(|_| Error::Model("人格状态重放失败，原观察仍保留。".into()))?
-            .checkpoint;
+        if let Some(cache) = load_checkpoint(&self.connection, &settings, &events)? {
+            if crate::ethos::daily::identity::cached_signal(
+                bundle, scope, &events, &frames, &cache, &initial,
+            )
+            .is_some()
+            {
+                return Ok(self.snapshot()?.revision() == state.revision());
+            }
+        }
+        let payload =
+            crate::ethos::daily::identity::advance(bundle, scope, &events, &frames, None, &initial)
+                .map_err(|_| Error::Model("人格状态重放失败，原观察仍保留。".into()))?
+                .checkpoint;
         if payload.is_empty() {
             return Ok(false);
         }
@@ -152,7 +183,7 @@ impl Ledger {
         if current.birth().life_id != settings.life || current.revision() != state.revision() {
             return Ok(false);
         }
-        save_checkpoint(&tx, &settings, &last.id, events.len(), &payload)?;
+        save_checkpoint(&tx, &settings, last, events.len(), &payload)?;
         tx.commit()?;
         Ok(true)
     }
@@ -190,7 +221,8 @@ impl Ledger {
             observations: settings.observations,
             readout: None,
         };
-        if settings.observations == 0 {
+        let initial = state.initial_persona(binding)?;
+        if settings.observations == 0 && !initial.present() {
             return Ok(view);
         }
         let events: Vec<_> = state
@@ -206,10 +238,11 @@ impl Ledger {
                 &events,
                 &state.identity_frames(&events)?,
                 &bytes,
+                &initial,
             ) {
                 view.readout = Some(ObservationReadout {
                     observations: events.len(),
-                    at: events.last().ok_or(StoreError::Stale)?.at,
+                    at: events.last().map_or(state.birth().at, |e| e.at),
                     affect,
                     change,
                 });
@@ -227,6 +260,7 @@ impl Ledger {
         id: &str,
         expected_revision: i64,
     ) -> Result<(personality::PersonalityBasis, crate::ethos::daily::Readout)> {
+        self.pending_personality = None;
         let state = self.snapshot()?;
         let settings = state.personality(scope)?;
         let binding = &bundle.descriptor.binding_sha256;
@@ -239,7 +273,7 @@ impl Ledger {
         }
         let events = state.personality_events(scope, id)?;
         let frames = state.identity_frames(&events)?;
-        let life = settings.life.to_string();
+        let initial = state.initial_persona(binding)?;
         let current = if state
             .event(id)
             .is_some_and(|event| matches!(event.kind, crate::EventKind::Initiative { .. }))
@@ -251,6 +285,7 @@ impl Ledger {
                 &events,
                 &frames,
                 cache.as_deref(),
+                &initial,
             )
             .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?
         } else {
@@ -259,7 +294,7 @@ impl Ledger {
         let (signal, checkpoint) = if let Some(signal) = current {
             (signal, None)
         } else {
-            let (_, prefix) = events.split_last().ok_or(StoreError::Stale)?;
+            let prefix = events.split_last().map_or(&[][..], |(_, prefix)| prefix);
             let old = pages::load_prefix(&self.connection, &settings, prefix)?;
             let advanced = crate::ethos::daily::identity::advance(
                 bundle,
@@ -267,9 +302,13 @@ impl Ledger {
                 &events,
                 &frames,
                 old.as_deref(),
+                &initial,
             )
             .map_err(|_| Error::Model("人格状态计算失败，未请求外部模型。".into()))?;
-            (advanced.readout, Some(advanced.checkpoint))
+            (
+                advanced.readout,
+                Some((advanced.checkpoint, advanced.prefix)),
+            )
         };
         // Never keep a derivative of a one-turn confidential observation.
         // Another connection can revoke permission while the encoder works.
@@ -284,22 +323,6 @@ impl Ledger {
         {
             return Err(StoreError::Stale);
         }
-        // A confidential turn cannot replace the last valid checkpoint.
-        // retire() already removed it if the hold affected an earlier source.
-        if let Some(checkpoint) =
-            checkpoint.filter(|_| !state.subject.social.holds.contains_key(id))
-        {
-            if checkpoint.is_empty() {
-                tx.execute("DELETE FROM personality_cache WHERE life=?1", [&life])?;
-            } else {
-                let last = events.last().ok_or(StoreError::Stale)?;
-                save_checkpoint(&tx, &settings, &last.id, events.len(), &checkpoint)?;
-                if last.id == id && !state.subject.social.holds.contains_key(&last.id) {
-                    let _ = recall::rank_policy::remember(&tx, &state, last, signal.change);
-                }
-            }
-        }
-        tx.commit()?;
         let basis = personality::PersonalityBasis {
             life: settings.life,
             scope: scope.clone(),
@@ -308,6 +331,28 @@ impl Ledger {
             version: settings.version,
             binding_sha256: binding.clone(),
         };
+        // The current message is tentative until a metered decision commits.
+        // An initiative can only repair a prefix that was already approved.
+        let mut pending = None;
+        if let Some((checkpoint, prefix)) = checkpoint.filter(|(checkpoint, _)| {
+            !checkpoint.is_empty() && !live.subject.social.holds.contains_key(id)
+        }) {
+            if events.last().is_some_and(|e| e.id == id) {
+                pending = Some(Pending::new(
+                    &tx,
+                    &live,
+                    &basis,
+                    checkpoint,
+                    prefix,
+                    signal.change,
+                ));
+            } else {
+                let last = events.last().map_or("", |e| e.id.as_str());
+                save_checkpoint(&tx, &settings, last, events.len(), &checkpoint)?;
+            }
+        }
+        tx.commit()?;
+        self.pending_personality = pending;
         Ok((basis, signal))
     }
 }
@@ -361,7 +406,8 @@ impl Ledger {
         let (frozen, signals) = if let Some(basis) = basis {
             let settings = state.personality(scope)?;
             let events = state.personality_events(scope, id)?;
-            if events.last().is_none_or(|last| {
+            let initial = state.initial_persona(&basis.binding_sha256)?;
+            if events.last().map_or(!initial.present(), |last| {
                 !state.trace()[..=watermark]
                     .iter()
                     .any(|row| row.event == last.id && row.stage == crate::Stage::Observed)
@@ -371,7 +417,8 @@ impl Ledger {
             use crate::ethos::daily::identity as neural;
             let frames = state.identity_frames(&events)?;
             let access = if model.is_some() {
-                let lease = state.signal_access(&settings, &bundle, scope, &events, &frames)?;
+                let lease =
+                    state.signal_access(&settings, &bundle, scope, &events, &frames, Some(id))?;
                 if !matches!(
                     lease.status,
                     neural::Status::Frozen | neural::Status::Controlled
@@ -382,17 +429,31 @@ impl Ledger {
             } else {
                 None
             };
-            let Some(bytes) = load_checkpoint(&tx, &settings, &events)? else {
-                return Ok(None);
+            let saved_head;
+            let bytes = if events.last().is_some_and(|event| event.id == id) {
+                let Some(candidate) = self
+                    .pending_personality
+                    .as_ref()
+                    .and_then(|p| p.for_ranking(basis))
+                else {
+                    return Ok(None);
+                };
+                candidate
+            } else {
+                saved_head = load_checkpoint(&tx, &settings, &events)?;
+                let Some(head) = saved_head.as_deref() else {
+                    return Ok(None);
+                };
+                head
             };
             let model = bundle.core.model();
             if let Some(lease) = access {
                 let Some((cache, Some(value))) = neural::with_frozen_signals(
-                    (model, &basis.binding_sha256),
+                    (model, initial.binding()),
                     scope,
                     &events,
                     &frames,
-                    &bytes,
+                    bytes,
                     lease,
                     |signal| input::State::from_signals(&signal).ok(),
                 ) else {
@@ -402,11 +463,11 @@ impl Ledger {
             } else {
                 let Some(cache) = neural::frozen_ranking(
                     model,
-                    &basis.binding_sha256,
+                    initial.binding(),
                     scope,
                     &events,
                     &frames,
-                    &bytes,
+                    bytes,
                     false,
                 ) else {
                     return Ok(None);

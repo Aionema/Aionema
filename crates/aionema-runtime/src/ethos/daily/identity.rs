@@ -64,6 +64,7 @@ impl Receipt {
 }
 
 pub(crate) struct Outcome {
+    pub prefix: [u8; 32],
     pub readout: Readout,
     pub checkpoint: Checkpoint,
     /// Computed reflections only. Replayed receipts never imply fresh charges.
@@ -118,7 +119,7 @@ fn sequence<'a>(
 
 /// Observation-only prefixes keep their original v3 bytes. In v4 every
 /// reflection is bound to an exact insertion point, including equal-time ties.
-fn prefix(
+pub(crate) fn prefix(
     binding: &str,
     scope: &Scope,
     events: &[PersonalityEvent],
@@ -152,16 +153,20 @@ fn finalize_prefix(mut sha: Sha256, reflections: &[Reflection]) -> Result<[u8; 3
     Ok(sha.finalize().into())
 }
 
+mod seed;
+pub(crate) use seed::Seed;
+
 pub(crate) fn advance(
     bundle: &Bundle,
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
     previous: Option<&Checkpoint>,
+    initial: &Seed,
 ) -> Result<Outcome> {
-    compute(
+    seeded(
         (bundle.core.model(), &bundle.projection),
-        &bundle.descriptor.binding_sha256,
+        initial,
         scope,
         events,
         reflections,
@@ -170,8 +175,9 @@ pub(crate) fn advance(
     )
 }
 
+#[cfg(test)]
 pub(super) fn compute(
-    (model, projection): (&Ethos5M, &MemoryProjection),
+    model: (&Ethos5M, &MemoryProjection),
     binding: &str,
     scope: &Scope,
     events: &[PersonalityEvent],
@@ -179,21 +185,42 @@ pub(super) fn compute(
     previous: Option<&Checkpoint>,
     encode: impl FnMut(&str) -> Result<Vec<f32>>,
 ) -> Result<Outcome> {
+    seeded(
+        model,
+        &Seed::new(binding, None)?,
+        scope,
+        events,
+        reflections,
+        previous,
+        encode,
+    )
+}
+
+fn seeded(
+    (model, projection): (&Ethos5M, &MemoryProjection),
+    initial: &Seed,
+    scope: &Scope,
+    events: &[PersonalityEvent],
+    reflections: &[Reflection],
+    previous: Option<&Checkpoint>,
+    mut encode: impl FnMut(&str) -> Result<Vec<f32>>,
+) -> Result<Outcome> {
+    let binding = initial.binding();
     let frames = sequence(model, scope, events, reflections)?;
     let count = frames.len();
     // Frame count is an untrusted hint. Hash the approved observations
     // once, then finalize separate grants for the old and new prefixes.
-    let n = previous
+    let resume = previous
         .and_then(Checkpoint::frames)
-        .filter(|n| *n < count)
-        .unwrap_or(0);
+        .filter(|&n| (n > 0 && n < count) || (n == 0 && initial.present()));
+    let n = resume.unwrap_or(0);
     let ordinary = frames[..n]
         .iter()
         .filter(|s| matches!(s, Source::Observation(_)))
         .count();
     let approved = &events[..ordinary];
     let mut sha = prefix_hash(binding, scope, approved)?;
-    let prior = previous.filter(|_| n > 0).and_then(|bytes| {
+    let prior = previous.filter(|_| resume.is_some()).and_then(|bytes| {
         let grants = &reflections[..n - ordinary];
         let digest = finalize_prefix(sha.clone(), grants).ok()?;
         let checked = bytes.decode(model, approved, grants, &digest)?;
@@ -203,17 +230,30 @@ pub(super) fn compute(
         hash_event(&mut sha, event);
     }
     let reusable = previous.filter(|_| prior.is_some());
-    let (readout, snapshot, transitions) = run_frames(
-        model,
-        projection,
-        scope,
-        events.len(),
-        frames.iter().copied(),
-        prior,
-        encode,
-    )?;
+    let prior = match prior {
+        None if initial.present() => {
+            Some((0, initial.snapshot(model, projection, scope, &mut encode)?))
+        }
+        _ => prior,
+    };
+    let (readout, snapshot, transitions) = if count == 0 {
+        let (_, snapshot) = prior.ok_or(Error::Invalid("missing personality observations"))?;
+        let readout = summarize(model, &snapshot.state, 0, snapshot.change, 0)?;
+        (readout, snapshot, vec![])
+    } else {
+        run_frames(
+            model,
+            projection,
+            scope,
+            events.len(),
+            frames.iter().copied(),
+            prior,
+            encode,
+        )?
+    };
     let digest = finalize_prefix(sha, reflections)?;
     Ok(Outcome {
+        prefix: digest,
         readout,
         checkpoint: Checkpoint::encode(
             &snapshot,
@@ -254,7 +294,7 @@ fn checked_prefix(
     reflections: &[Reflection],
     bytes: &Checkpoint,
 ) -> Option<(Snapshot, [u8; 32])> {
-    if events.is_empty() {
+    if events.is_empty() && !seed::derived(binding) {
         return None;
     }
     sequence(model, scope, events, reflections).ok()?;
@@ -271,13 +311,14 @@ pub(crate) fn current_readout(
     events: &[PersonalityEvent],
     reflections: &[Reflection],
     bytes: Option<&Checkpoint>,
+    initial: &Seed,
 ) -> Result<Option<Readout>> {
     let model = bundle.core.model();
-    if events.is_empty() && reflections.is_empty() {
+    if events.is_empty() && reflections.is_empty() && !initial.present() {
         require(scope.is_complete(), "incomplete personality scope")?;
         return summarize(model, &State::initial(), 0, [0.; 8], 0).map(Some);
     }
-    let binding = &bundle.descriptor.binding_sha256;
+    let binding = initial.binding();
     let Some(s) = bytes.and_then(|b| checked(model, binding, scope, events, reflections, b)) else {
         return Ok(None);
     };
@@ -290,8 +331,9 @@ pub(crate) fn cached_signal(
     events: &[PersonalityEvent],
     reflections: &[Reflection],
     bytes: &Checkpoint,
+    initial: &Seed,
 ) -> Option<([f32; 8], [f32; 8])> {
-    let out = current_readout(bundle, scope, events, reflections, Some(bytes)).ok()??;
+    let out = current_readout(bundle, scope, events, reflections, Some(bytes), initial).ok()??;
     Some((out.affect, out.change))
 }
 
@@ -315,7 +357,7 @@ pub(crate) use signals::{Access, Signals, Status, with_frozen_signals};
 /// read lease through the callback. A stale or missing checkpoint masks all
 /// descendants, including z and affect. No fallback replay occurs here.
 pub(crate) fn with_signals<T>(
-    bundle: &Bundle,
+    (bundle, initial): (&Bundle, &Seed),
     scope: &Scope,
     events: &[PersonalityEvent],
     reflections: &[Reflection],
@@ -324,7 +366,7 @@ pub(crate) fn with_signals<T>(
     read: impl FnOnce(Signals<'_>) -> T,
 ) -> Result<T> {
     signals::inspect(
-        (bundle.core.model(), &bundle.descriptor.binding_sha256),
+        (bundle.core.model(), initial.binding()),
         scope,
         events,
         reflections,

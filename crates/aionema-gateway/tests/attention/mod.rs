@@ -1,0 +1,223 @@
+//! End-to-end evidence for group admission and an explicitly requested reply.
+//! Every model disposition comes from a script in call order.
+use super::*;
+
+fn get(r: Response) -> Value {
+    let code = r.status();
+    let value = r.json::<Value>().unwrap();
+    assert!(code.is_success(), "{code} {value}");
+    value
+}
+fn add(h: &Host, name: &str, direct: bool) -> String {
+    get(h.post(
+        "/api/rooms",
+        json!({"platform":"bridge","account":"sky","conversation":name,"direct":direct}),
+    ))["id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+pub(super) fn sample(h: &Host, min: u8, max: u8, low: u8, high: u8, wait: u16) {
+    let endpoint = "/api/learning-settings";
+    let mut row = get(h.get(endpoint));
+    row["settings"]["group_planning"] = json!({"min_messages":min,"max_messages":max,"min_probability":low,"max_probability":high,
+        "wait_ms":wait,"recent_messages":3,"preview_chars":384});
+    get(h.post(
+        endpoint,
+        json!({"version":row["version"],"settings":row["settings"]}),
+    ));
+}
+fn mode(h: &Host, room: &str, s: &str) {
+    let path = format!("/api/rooms/{room}/participation");
+    let mut v = get(h.get(&path));
+    v["policy"]["group_mode"] = json!(s);
+    get(h.post(
+        &path,
+        json!({"action":"configure","life":v["life"],"version":v["version"],"policy":v["policy"]}),
+    ));
+}
+fn event(h: &Host, room: &str, id: &str, text: &str, addressed: bool) -> Value {
+    h.bridge("/gateway/messages",json!({"id":id,"text":text,"room":room,"addressed":addressed,"speaker":"001","display":"Pat"}))
+}
+fn record(h: &Host, room: &str, id: &Value) -> Value {
+    get(h.get(&format!("/api/rooms/{room}/participation")))["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| &r["event"] == id)
+        .unwrap()
+        .clone()
+}
+fn bind(h: &Host, room: &str, steps: Vec<Value>) -> bindings::Endpoint {
+    let model = bindings::Endpoint::scripted("attention", vec![], steps);
+    model.install(h, "attention");
+    bindings::activate_initial(h, room, "attention");
+    model
+}
+fn mention(h: &Host) {
+    let mut p = get(h.get("/api/persona"));
+    p["profile"]["aliases"] = json!(["小星", "Nova"]);
+    get(h.post(
+        "/api/persona",
+        json!({"life":p["life"],"version":p["version"],"profile":p["profile"]}),
+    ));
+}
+
+#[test]
+fn no_tokens_for_unselected_text_but_real_mentions_and_direct_chats_keep_their_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = add(&h, "music", false);
+    let private = add(&h, "private", true);
+    let planner = bind(
+        &h,
+        &group,
+        vec![
+            json!({"choice":"silence"}),
+            json!({"choice":"reply","text":"Here."}),
+        ],
+    );
+    sample(&h, 1, 1, 0, 0, 0);
+    let text = "后来呢？";
+    let ignored = event(&h, &group, "ignored", text, false);
+    assert!(ignored["action"].is_null());
+    assert_eq!(planner.count(), 0);
+    let r = record(&h, &group, &ignored["event"]);
+    assert_eq!(r["sampling"]["probability"], 0);
+    assert_eq!(r["sampling"]["selected"], false);
+    let trace = get(h.get(&format!(
+        "/api/rooms/{group}/turn-trace?event=chat/{group}/ignored"
+    )));
+    assert_eq!(trace["steps"][0]["sampling"], r["sampling"]);
+    assert_eq!(trace["steps"][0]["status"], "gated");
+    assert_eq!(trace["steps"].as_array().unwrap().len(), 1);
+    assert!(h.catalog(&group).is_empty());
+    assert!(
+        get(h.get(&format!("/api/rooms/{group}/messages")))["messages"]
+            .to_string()
+            .contains(text)
+    );
+    let heard = event(&h, &group, "heard", text, true);
+    assert_eq!(planner.count(), 1);
+    assert!(heard["action"].is_null());
+    assert_eq!(
+        record(&h, &group, &heard["event"])["sampling"]["priority"],
+        true
+    );
+    let dm = event(&h, &private, "dm", text, false);
+    assert_eq!(dm["action"]["text"], "Here.");
+    assert_eq!(planner.count(), 2);
+    assert!(event(&h, &group, "ignored", text, false)["action"].is_null());
+    assert_eq!(planner.count(), 2);
+}
+
+#[test]
+fn explicit_name_call_and_a_quotation_of_the_same_text_have_opposite_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = add(&h, "music", false);
+    mention(&h);
+    let planner = bind(
+        &h,
+        &group,
+        vec![
+            json!({"choice":"reply","text":"Not a call"}),
+            json!({"choice":"silence","mention":"Nova"}),
+            json!({"choice":"reply","text":"Here."}),
+            json!({"choice":"reply","text":"platform"}),
+            json!({"choice":"reply","text":"hallucinated","mention":"absent"}),
+        ],
+    );
+    sample(&h, 1, 1, 0, 0, 0);
+    mode(&h, &group, "required_only");
+    let a = event(&h, &group, "reference", "Nova", false);
+    assert!(a["action"].is_null());
+    assert_eq!(planner.count(), 1);
+    let b = event(&h, &group, "address", "Nova", false);
+    assert_eq!(b["action"]["text"], "Here.");
+    assert_eq!(planner.count(), 3);
+    assert_eq!(
+        input_at(&planner, 1)["chat"]["aliases"],
+        json!(["小星", "Nova"])
+    );
+    assert_eq!(input_at(&planner, 1)["chat"]["group_mode"], "required_only");
+    assert_eq!(record(&h, &group, &b["event"])["mention_kind"], "name");
+    assert_eq!(
+        event(&h, &group, "tag", "…", true)["action"]["text"],
+        "platform"
+    );
+    assert!(event(&h, &group, "invented", "Nova", false)["action"].is_null());
+    assert_eq!(planner.count(), 5);
+}
+
+#[test]
+fn a_planner_suggestion_affects_only_the_next_batch_and_obeys_the_owner_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let room = add(&h, "one", false);
+    let p = bind(
+        &h,
+        &room,
+        vec![
+            json!({"choice":"silence","meaning":{"next_attention":0}}),
+            json!({"choice":"silence","meaning":{"next_attention":0}}),
+            json!({"choice":"silence"}),
+        ],
+    );
+    sample(&h, 1, 1, 0, 100, 0);
+    event(&h, &room, "a", "Read me", true);
+    let b = event(&h, &room, "b", "Read me", false);
+    let decision = record(&h, &room, &b["event"]);
+    assert_eq!(decision["sampling"]["suggested"], true);
+    assert_eq!(decision["sampling"]["probability"], 0);
+    assert_eq!(p.count(), 1);
+    event(&h, &room, "c", "Read me", true);
+    sample(&h, 1, 1, 100, 100, 0);
+    let d = event(&h, &room, "d", "Read me", false);
+    assert_eq!(p.count(), 3);
+    assert_eq!(
+        record(&h, &room, &d["event"])["sampling"]["probability"],
+        100
+    );
+}
+
+#[test]
+fn at_most_one_retry_for_a_required_mention_and_never_a_canned_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = add(&h, "music", false);
+    let planner = bind(
+        &h,
+        &group,
+        vec![json!({"choice":"silence"}), json!({"choice":"silence"})],
+    );
+    sample(&h, 1, 1, 0, 0, 0);
+    mode(&h, &group, "required");
+    let ignored = event(&h, &group, "direct", "…", true);
+    assert!(ignored["action"].is_null());
+    assert_eq!(planner.count(), 2);
+    let log = get(h.get(&format!("/api/rooms/{group}/participation")));
+    assert_eq!(log["today"]["planning"], 2);
+    assert_eq!(log["today"]["known_tokens"], 32);
+    assert_eq!(log["records"][0]["sampling"]["priority"], true);
+    assert!(event(&h, &group, "direct", "…", true)["action"].is_null());
+    assert_eq!(planner.count(), 2);
+}
+
+#[test]
+fn a_partial_batch_starts_one_full_plan_when_its_deadline_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let room = add(&h, "solo", false);
+    let planner = bind(&h, &room, vec![json!({"choice":"silence"})]);
+    sample(&h, 5, 5, 100, 100, 80);
+    let start = std::time::Instant::now();
+    let response = event(&h, &room, "solo", "One", false);
+    assert!(start.elapsed() >= Duration::from_millis(80));
+    assert_eq!(planner.count(), 1);
+    assert_eq!(input_at(&planner, 0)["question"]["id"], response["event"]);
+    let log = record(&h, &room, &response["event"]);
+    assert_eq!(log["sampling"]["size"], 1);
+    assert_eq!(log["sampling"]["probability"], 100);
+    assert!(log["review"].is_null());
+}

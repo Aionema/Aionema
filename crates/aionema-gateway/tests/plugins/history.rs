@@ -16,9 +16,24 @@ fn preview_uses_only_samples_and_live_recap_keeps_text_within_the_source() {
     let room = info["rooms"][0]["id"].as_str().unwrap();
     let other = accepted(host.post("/api/rooms", json!({"conversation":"Mira","direct":true})));
     host.send(other["id"].as_str().unwrap(), "other", "other-chat", None);
+    let model = Endpoint::scripted(
+        "sky",
+        vec![],
+        vec![
+            json!({"choice":"reply","text":"Hello from the planner."}),
+            json!({"choice":"silence","meaning":{"privacy":"hold"}}),
+            json!("An exchange of greetings."),
+        ],
+    );
+    model.install(&host, "sky");
+    activate_initial(&host, room, "sky");
     let initial = host.send(room, "opening", "Hello", None);
     let greeting = initial["decision"]["reply"].as_str().unwrap();
-    host.send(room, "private", "Keep this private: hidden-marker", None);
+    host.send(room, "private", "hidden-marker", None);
+    assert_eq!(
+        model.last_chat_context()["question"]["text"],
+        "hidden-marker"
+    );
     host.send(room, "control", "/source", None);
     let package = native_example("catchup");
     let item = || accepted(host.get("/api/plugins?q=demo.catchup"))["items"][0].clone();
@@ -26,9 +41,7 @@ fn preview_uses_only_samples_and_live_recap_keeps_text_within_the_source() {
     for op in ["install", "enable"] {
         assert_eq!(host.post(MANAGE, action(&item(), op)).status(), 204);
     }
-    let model = Endpoint::scripted("sky", vec![], vec![json!("An exchange of greetings.")]);
-    model.install(&host, "sky");
-    activate_initial(&host, room, "sky");
+
     let mut trial = count(&item());
     trial["name"] = json!("catchup");
     trial["kind"] = json!("command");
@@ -41,14 +54,14 @@ fn preview_uses_only_samples_and_live_recap_keeps_text_within_the_source() {
     );
     trial["history"][0]["role"] = json!("system");
     assert_eq!(host.post(INVOKE, trial).status(), 400);
-    assert_eq!(model.count(), 0);
+    assert_eq!(model.count(), 2);
     for _ in 0..2 {
         let reply = host.send(room, "summary", "/catchup", None);
         assert_eq!(reply["decision"]["reply"], "An exchange of greetings.");
     }
-    assert_eq!(model.count(), 1);
+    assert_eq!(model.count(), 3);
     assert_eq!(
-        model.request(0)["messages"][1]["content"],
+        model.request(2)["messages"][1]["content"],
         format!("user: Hello\nassistant: {greeting}")
     );
     let report = accepted(host.get(&format!("/api/rooms/{room}/participation")));
@@ -69,11 +82,13 @@ fn preview_uses_only_samples_and_live_recap_keeps_text_within_the_source() {
         .unwrap();
     assert!(erase.status.success());
     let after = host.send(room, "empty", "/catchup", None);
+    // Removing an earlier observation must not release a later held line.
+    assert_eq!(model.count(), 3);
     assert_eq!(after["decision"], "silence");
     assert!(
         !after["messages"]
             .to_string()
             .contains("An exchange of greetings.")
     );
-    assert_eq!(model.count(), 1);
+    assert_eq!(model.count(), 3);
 }

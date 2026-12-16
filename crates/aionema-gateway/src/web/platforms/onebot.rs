@@ -1,4 +1,5 @@
 use super::*;
+mod notices;
 use hmac::{Hmac, Mac};
 
 pub(super) struct Onebot {
@@ -120,14 +121,6 @@ impl Onebot {
             topic: None,
         })
     }
-    pub(super) fn is_recall(e: &Value) -> bool {
-        e["post_type"] == "notice"
-            && matches!(
-                e["notice_type"].as_str(),
-                Some("group_recall" | "friend_recall")
-            )
-    }
-
     pub fn recall(&self, app: &App, e: Value) -> Result<Json<Value>, HostError> {
         if number(&e["self_id"])? != self.account {
             return Err(HostError::Forbidden);
@@ -136,11 +129,8 @@ impl Onebot {
         if !app.platforms.current(&scope, self.id) {
             return Err(StoreError::Stale.into());
         }
-        if !app.platforms.current(&scope, self.id) {
-            return Err(StoreError::Stale.into());
-        }
         let mut ledger = app.ledger()?;
-        let remote = number(&e["message_id"])?;
+        let remote = number(e.get("message_id").unwrap_or(&e["msg_id"]))?;
         let target = event_id(&scope, &remote)?;
         let snap = ledger.snapshot()?;
         let Some(original) = snap.event(&target).filter(|v| v.scope == scope) else {
@@ -151,7 +141,7 @@ impl Onebot {
         if number(&e["user_id"])? != original.speaker {
             return Err(HostError::Forbidden);
         }
-        ledger.recall_chat(
+        let changed = ledger.recall_chat(
             aionema_runtime::Event {
                 version: 1,
                 id: format!("recall/{target}"),
@@ -163,13 +153,16 @@ impl Onebot {
             },
             &WallClock,
         )?;
-        Ok(Json(json!({"accepted":true,"recalled":true})))
+        Ok(Json(
+            json!({"accepted":true,"recalled":true,"duplicate":!changed}),
+        ))
     }
     pub fn handle(
         &self,
         app: &App,
         e: Value,
         prior: sources::Arrival,
+        policy: events::Policy,
     ) -> Result<turns::Step, HostError> {
         if number(&e["self_id"])? != self.account {
             return Err(HostError::Forbidden);
@@ -193,9 +186,17 @@ impl Onebot {
             _ => return Err(HostError::Bad("invalid OneBot message segments")),
         };
         let (mut text, mut addressed, mut reply, mut image) = (String::new(), false, None, None);
+        let mut faces = Vec::new();
         for seg in segments {
             let data = &seg["data"];
             match seg["type"].as_str() {
+                Some("face" | "qqface") => {
+                    if faces.len() < 32 {
+                        if let Ok(face) = notices::face(data) {
+                            faces.push(face);
+                        }
+                    }
+                }
                 Some("text") => text.push_str(data["text"].as_str().unwrap_or("")),
                 Some("at") if number(&data["qq"]).ok().as_deref() == Some(&self.account) => {
                     addressed = true
@@ -210,7 +211,7 @@ impl Onebot {
                 _ => {}
             }
         }
-        if addressed && text.trim().is_empty() && image.is_none() {
+        if addressed && text.trim().is_empty() && image.is_none() && faces.is_empty() {
             text = format!("@{}", self.account);
         }
         let display = e["sender"]["card"]
@@ -237,7 +238,15 @@ impl Onebot {
                 addressed,
                 reply,
                 image,
+                interaction: (!faces.is_empty()).then_some(Interaction {
+                    kind: InteractionKind::Face,
+                    target: None,
+                    subject_target: false,
+                    duration_seconds: None,
+                    emojis: faces,
+                }),
             },
+            policy,
         )
     }
 }

@@ -251,6 +251,7 @@ async fn birth_backup_cancel_expiry_and_blank_creation_preserve_the_first_winner
         State(app.clone()),
         Extension(who.clone()),
         Json(FirstLife {
+            persona: None,
             name: "Blank".into(),
         }),
     )

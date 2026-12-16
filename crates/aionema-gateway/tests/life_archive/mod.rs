@@ -1,5 +1,18 @@
 //! Exercise file-only continuity through distinct loopback console processes.
 use super::*;
+fn reviewed(h: &Host, room: &str, labels: &[&str]) -> bindings::Endpoint {
+    let choices = labels
+        .iter()
+        .map(|value| {
+            json!({"choice":"silence",
+        "learn":[{"kind":"memory","label":value,"quote":value,"detail":value}]})
+        })
+        .collect();
+    let planner = bindings::Endpoint::scripted("archive-fixture", vec![], choices);
+    planner.install(h, "archive-fixture");
+    bindings::activate_initial(h, room, "archive-fixture");
+    planner
+}
 use aionema_migration::lifebundle::{Manifest, inspect_bytes};
 
 const EXPORT: &str = "/api/life-archive/export";
@@ -86,6 +99,7 @@ fn one_download_restores_into_an_independent_directory_and_preserves_room_bounda
         .unwrap();
     let private = direct["id"].as_str().unwrap();
     assert_ne!(private, group);
+    let service = reviewed(&source, group, &[PUBLIC, PRIVATE]);
     source.send(
         group,
         "shared",
@@ -188,10 +202,19 @@ fn one_download_restores_into_an_independent_directory_and_preserves_room_bounda
     assert_eq!(again["directory"], result["directory"]);
     assert!(!dir.join("recovered").exists());
     let reply = reopened.send(private, "recall", "你记得我答应过什么？", None);
+    // A portable archive carries the approved records, never the active model grant.
+    assert!(reply["decision"]["reply"].is_null());
+    assert_eq!(service.count(), 2);
     assert!(
-        reply["decision"]["reply"]
-            .as_str()
+        reply["messages"]
+            .as_array()
             .unwrap()
+            .iter()
+            .any(|row| row["text"] == "你记得我答应过什么？")
+    );
+    assert!(
+        json!(reopened.catalog(private))
+            .to_string()
             .contains(PRIVATE)
     );
     assert!(!reply.to_string().contains(PUBLIC));
@@ -203,6 +226,11 @@ fn newer_file_advances_only_an_untouched_copy_even_after_browsing_and_restarts()
     let source = Host::start(old.path());
     let state = source.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
+    let source_planner = reviewed(
+        &source,
+        room,
+        &["星图", "纸船", "远端金钟", "远端金钟", "远端金钟"],
+    );
     source.send(room, "a", "我会把星图带到会场", None);
     let (base, first) = download(&source);
     source.send(room, "b", "我会把纸船带到会场", None);
@@ -240,7 +268,10 @@ fn newer_file_advances_only_an_untouched_copy_even_after_browsing_and_restarts()
     );
 
     let local = Host::start(Path::new(advanced["directory"].as_str().unwrap()));
-    local.send(room, "local", "我会把本地银铃带到会场", None);
+    let raw = local.send(room, "local", "我会把本地银铃带到会场", None);
+    assert!(raw["decision"]["reply"].is_null());
+    assert_eq!(source_planner.count(), 5);
+    assert!(!json!(local.catalog(room)).to_string().contains("本地银铃"));
     let local_state = read(&local, &summary(&life));
     assert!(local_state["revision"].as_i64().unwrap() < last.archive.revision);
     let current = restore(&local, &third, "preserved");
@@ -251,7 +282,11 @@ fn newer_file_advances_only_an_untouched_copy_even_after_browsing_and_restarts()
     assert_eq!(kept["current"], false);
     assert_eq!(kept["revision"], local_state["revision"]);
     let catalog = read(&host, &endpoint).to_string();
-    assert!(catalog.contains("本地银铃"));
+    assert!(catalog.contains("纸船"));
+    let local = Host::start(Path::new(advanced["directory"].as_str().unwrap()));
+    let history = read(&local, &format!("/api/rooms/{room}/messages"));
+    assert!(history.to_string().contains("本地银铃"));
+    assert!(!history.to_string().contains("远端金钟"));
     assert!(!catalog.contains("远端金钟"));
 }
 
@@ -339,6 +374,7 @@ fn restored_reads_and_writes_never_follow_directory_ledger_or_sidecar_links() {
     let source = Host::start(source_dir.path());
     let state = source.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
+    let _service = reviewed(&source, room, &["琥珀月历", "金钟"]);
     source.send(room, "m", "我会把琥珀月历带到会场", None);
     let (manifest, data) = download(&source);
     source.send(room, "later", "我会把金钟带到会场", None);

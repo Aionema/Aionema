@@ -590,7 +590,7 @@ impl Ledger {
                 item.media = Some(m.clone());
             }
             item.label = edit.label.trim().into();
-            item.detail = edit.detail.trim().into();
+            item.set_editor_detail(edit.detail.trim().to_owned());
             item.basis = Basis::ResearchEdit;
             item.at = at;
             item.version = item.version.checked_add(1).ok_or(StoreError::Format)?;

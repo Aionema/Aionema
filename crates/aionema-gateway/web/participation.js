@@ -50,7 +50,7 @@
   const reasons = {
     paused: uiText("本会话已暂停", "Paused for this chat"),
     group_silent: uiText("只观察", "Observe only"),
-    mentions_only: uiText("仅被点名时回复", "Replies when addressed"),
+    mentions_only: uiText("仅回应提及", "Mentions only"),
     quiet_hours: uiText("免打扰时段", "Quiet hours"),
     cooldown: uiText("等待回复间隔", "Waiting for reply interval"),
     daily_limit: uiText("已达群聊每日上限", "Group daily limit reached"),
@@ -117,7 +117,6 @@
   };
   const planners = {
     external: uiText("外部规划", "External planning"),
-    local: uiText("本地规划", "Local planning"),
   };
   const toolStatuses = {
     invalid: uiText("请求无效", "Invalid request"),
@@ -412,13 +411,13 @@
     availability.classList.toggle("limited", store.lifecycle !== "active" || !!status.reason || unbound || off);
     const facts = [
       fact(uiText("评估对象", "Applies to"), group
-        ? uiText("群内普通未点名消息", "Ordinary group messages without a mention")
+        ? uiText("群内未被提及的普通消息", "Ordinary group messages without a mention")
         : uiText("普通私聊消息", "Ordinary direct messages")),
       fact(uiText("状态读取于", "Read at"), timestamp.format(saved.now)),
     ];
     facts.push(fact(uiText("规划方式", "Planning mode"), off ? uiText("不规划", "Off") : unbound
       ? uiText("待绑定规划模型", "No planner assigned")
-      : saved.planning_mode === "local" ? uiText("本机模拟", "Local simulation") : planners.external));
+      : planners.external));
     if (paused) facts.push(fact(uiText("本会话暂停至", "Chat paused until"), timestamp.format(status.paused_until)));
     if (status.quiet_now) facts.push(fact(uiText("免打扰", "Quiet hours"), uiText("时段内", "In effect")));
     if (status.last_reply_at != null)
@@ -438,6 +437,16 @@
       : uiText("当前生效 · 版本 ", "Active · Version ") + count.format(saved.version);
   }
 
+  const mentions = {
+    platform: uiText("平台 @ 提及", "Platform @mention"),
+    quote: uiText("直接引用主体", "Direct reply to this Life"),
+    name: uiText("名字或别名提及", "Name or alias"),
+  };
+  function mentionLabel(record) {
+    if (Object.hasOwn(mentions, record.mention_kind)) return mentions[record.mention_kind];
+    return record.addressed ? uiText("已被提及", "Mentioned") : uiText("未被提及", "Not mentioned");
+  }
+
   function drawRecords() {
     const { saved, room } = current;
     const facts = Object.entries(totals).map(([key, label]) =>
@@ -454,17 +463,25 @@
       const heading = el("div", undefined, "participation-record-heading");
       const when = el("time", timestamp.format(record.at), "meta");
       when.dateTime = new Date(record.at).toISOString();
-      heading.append(el("strong", outcomes[record.outcome] ?? uiText("状态更新", "Status update")), when);
+      const skipped = record.sampling?.selected === false;
+      const title = skipped ? uiText("未送审", "Not sampled") : outcomes[record.outcome];
+      heading.append(el("strong", title ?? uiText("状态更新", "Status update")), when);
       summary.append(heading);
-      const mention = record.kind === "chat" && room.scope.audience === "group"
-        ? record.addressed ? uiText("已被点名", "Addressed") : uiText("未被点名", "Unaddressed")
+      const mention = !skipped && record.kind === "chat" && room.scope.audience === "group"
+        ? mentionLabel(record)
         : "";
+      const review = window.turnTrace.reviewSummary(record.review);
+      const tokens = record.tokens != null && (!review || record.review.metered_here || record.review.result === "focus")
+        ? (review ? uiText("本条合计 ", "Entry total ") : "") + count.format(record.tokens) + " tokens" : "";
       const metadata = [
-        kinds[record.kind], mention, planners[record.planner], decisions[record.decision],
+        kinds[record.kind], mention, !skipped && planners[record.planner], decisions[record.decision],
         (Object.hasOwn(initiativeKinds, record.kind) ? initiativeReasons : reasons)[record.reason],
-        record.tokens != null ? count.format(record.tokens) + " tokens" : "",
+        tokens,
       ].filter(Boolean);
       if (metadata.length) summary.append(el("p", metadata.join(" · "), "meta"));
+      const sampling = window.turnTrace.samplingSummary(record.sampling);
+      if (sampling) summary.append(el("p", sampling, "meta"));
+      if (review) summary.append(el("p", review, "meta participation-review"));
       if (record.filters) {
         const parts = [];
         for (const [key, label] of [["recall", uiText("检索", "Recall")], ["learning", uiText("学习提案", "Proposals")]]) {

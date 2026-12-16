@@ -7,7 +7,10 @@ fn supports(item: &Learned) -> bool {
         (
             LearnedKind::Expression | LearnedKind::Jargon | LearnedKind::Sticker,
             LearningBasis::Observation
-        ) | (LearnedKind::Memory, LearningBasis::SelfReport)
+        ) | (
+            LearnedKind::Memory,
+            LearningBasis::SelfReport | LearningBasis::Inference
+        ) | (LearnedKind::Sticker, LearningBasis::Inference)
     ) && (item.kind == LearnedKind::Sticker) == item.media.is_some()
 }
 
@@ -56,9 +59,13 @@ pub(super) fn allowed(
         };
         if event.scope != *scope
             || event.speaker != item.speaker
-            || event.text.trim_start().starts_with('/')
-            || event.text.starts_with("Correction: ")
-            || event.text.starts_with("更正：")
+            || !crate::store::personality::ordinary_message(event)
+            || !s.trace().iter().any(|row| row.event==*id && row.stage==Stage::Observed
+                && row.reviewed && !row.receive_only && !row.disabled_learning.contains(&item.kind))
+            // A proposed memory is eligible only as its original quotation.
+            // A proposed sticker inherits only the actual scoped attachment.
+            || (item.kind!=LearnedKind::Sticker && (item.detail.trim().is_empty()
+                || !item.detail.contains(&item.label) || !event.text.contains(&item.detail)))
             || s.social.superseded.values().any(|next| next == id)
             || s.knowledge(event)
                 .is_none_or(|k| k.withdrawn || k.confidential || k.superseded)

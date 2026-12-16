@@ -30,40 +30,58 @@ pub(super) fn exchange<T>(
     work: impl FnOnce() -> T,
 ) -> (T, String, Value) {
     thread::scope(|s| {
-        let worker=s.spawn(||{
-            let until=Instant::now()+Duration::from_secs(5);
-            let mut socket=loop {
-                match listener.accept() {
-                    Ok((socket,_))=>break socket,
-                    Err(e) if e.kind()==std::io::ErrorKind::WouldBlock && Instant::now()<until=>thread::sleep(Duration::from_millis(5)),
-                    _=>panic!("missing loopback request"),
-                }
-            };
-            socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-            let mut reader=BufReader::new(&socket);
-            let mut raw=String::new();
-            let mut n=0;
-            for line in reader.by_ref().lines(){
-                let line=line.unwrap();
-                if line.is_empty(){break;}
-                if let Some((header,value))=line.split_once(':'){
-                    if header.eq_ignore_ascii_case("content-length"){n=value.trim().parse().unwrap();}
-                }
-                raw.push_str(&line);
-                raw.push('\n');
-            }
-            let mut bytes=vec![0;n];
-            reader.read_exact(&mut bytes).unwrap();
-            let request=if n==0{Value::Null}else{serde_json::from_slice(&bytes).unwrap()};
-            let reply=body.to_string();
-            write!(socket,"HTTP/1.1 {status}\r\n{headers}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",reply.len()).unwrap();
-            (raw,request)
-        });
+        let worker = s.spawn(|| respond(listener, status, headers, &body));
         let result = work();
         let (headers, request) = worker.join().unwrap();
         (result, headers, request)
     })
+}
+pub(super) fn respond(
+    listener: &TcpListener,
+    status: &str,
+    headers: &str,
+    body: &Value,
+) -> (String, Value) {
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(5))
+            }
+            _ => panic!("missing loopback request"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(&socket);
+    let mut raw = String::new();
+    let mut n = 0;
+    for line in reader.by_ref().lines() {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((header, value)) = line.split_once(':') {
+            if header.eq_ignore_ascii_case("content-length") {
+                n = value.trim().parse().unwrap();
+            }
+        }
+        raw.push_str(&line);
+        raw.push('\n');
+    }
+    let mut bytes = vec![0; n];
+    reader.read_exact(&mut bytes).unwrap();
+    let request = if n == 0 {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let reply = body.to_string();
+    write!(socket,"HTTP/1.1 {status}\r\n{headers}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",reply.len()).unwrap();
+    (raw, request)
 }
 fn provider(h: &Host, url: &str, kind: &str) -> Value {
     let view=accepted(h.post(PROVIDER,json!({"life":h.info()["life"],"name":kind,"provider":kind,

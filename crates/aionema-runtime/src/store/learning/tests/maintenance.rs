@@ -53,21 +53,40 @@ fn maintenance_edits_all_five_categories_without_creating_a_checkpoint_or_branch
     );
     no_copy(&db);
     // New messages and daily controls stay available during live maintenance.
-    for (id, text) in [
-        ("j", "Skyglass means violet tide."),
-        ("e", "My catchphrase is moonstep"),
-        ("p", "I like trails"),
-        ("m", "I will bring the map"),
+    for (id, text, proposal) in [
+        (
+            "j",
+            "Skyglass means violet tide.",
+            excerpt(Kind::Jargon, "Skyglass", "Skyglass means violet tide."),
+        ),
+        (
+            "e",
+            "My catchphrase is moonstep",
+            hint(Kind::Expression, "moonstep"),
+        ),
+        ("p", "I like trails", attribute("trails")),
+        ("m", "I will bring the map", hint(Kind::Memory, "the map")),
     ] {
         chat(&mut db, &sc, id, text, None);
+        propose(&mut db, id, vec![proposal]);
     }
     chat(&mut db, &sc, "s", "comet", Some(picture()));
+    let media = sticker(&db, "s");
+    propose(&mut db, "s", vec![media]);
     chat(
         &mut db,
         &private,
         "elsewhere",
         "Skyglass means blue waves.",
         None,
+    );
+    propose(
+        &mut db,
+        "elsewhere",
+        vec![Hint {
+            detail: "blue waves".into(),
+            ..hint(Kind::Jargon, "Skyglass")
+        }],
     );
     let old = db.editor_catalog(&operator(), &sc, &NOW).unwrap();
     assert_eq!(old.len(), 5);
@@ -160,6 +179,15 @@ fn maintenance_checks_the_exact_login_scope_source_grant_and_deadline() {
     let sc = room(Audience::Group);
     let private = room(Audience::Direct);
     chat(&mut db, &sc, "word", "Skyglass means violet tide.", None);
+    propose(
+        &mut db,
+        "word",
+        vec![excerpt(
+            Kind::Jargon,
+            "Skyglass",
+            "Skyglass means violet tide.",
+        )],
+    );
     let who = live(&mut db, &sc);
     let item = db.editor_catalog(&who, &sc, &NOW).unwrap().remove(0);
     for forged in [
@@ -237,6 +265,15 @@ fn maintenance_replaces_daily_recall_and_retires_dependent_refs_and_stale_delive
     let mut db = open(&dir.path().join("life"));
     let sc = room(Audience::Group);
     chat(&mut db, &sc, "word", "Skyglass means violet tide.", None);
+    propose(
+        &mut db,
+        "word",
+        vec![excerpt(
+            Kind::Jargon,
+            "Skyglass",
+            "Skyglass means violet tide.",
+        )],
+    );
     let item = db.snapshot().unwrap().catalog(&sc).remove(0);
     db.queue_reflection(
         &sc,

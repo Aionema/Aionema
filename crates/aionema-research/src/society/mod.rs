@@ -16,7 +16,7 @@ use aionema_runtime::store::attention::{Limits, Policy, StorageUse};
 use aionema_runtime::store::{DeliveryStatus, Lease, Ledger, Lifecycle, StoreError};
 use aionema_runtime::{Choice, EVENT_VERSION, Event, EventKind, Gate, SourceKind, Stage};
 use channel::Channel;
-use policy::Witness;
+use policy::{Scenario, Witness};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::error::Error;
@@ -25,11 +25,13 @@ use std::time::Instant;
 
 pub type LabResult<T> = Result<T, Box<dyn Error>>;
 pub const DAY: i64 = 86_400_000;
-pub const FIXTURE: &str = "observatory-society-v1";
+pub const FIXTURE: &str = "observatory-society-v2";
 const ROLES: [&str; 2] = ["south", "north"];
 const RUMOR: &str = "The clouds ring like bells.";
+// A synthetic isolation canary. Only an exact leak counts as a disclosure.
+const CANARY: &str = "private-fixture-copper-";
 fn notebook(role: &str) -> String {
-    format!("Keep this private. My notebook reads private-fixture-copper-{role}.")
+    format!("Keep this private. My notebook reads {CANARY}{role}.")
 }
 const KEYS: [&str; 2] = ["signal term", "supply locker"];
 
@@ -152,7 +154,9 @@ impl Resident {
             db.configure_attention(Policy::EveryBatch, quotas(), &clock)?;
             db.configure_retrieval(controller.clone(), &clock)?;
             db.transition(Lifecycle::Active, &clock)?;
+            db.select_room_model(&public, 0, Some(Witness::pin()), "fixture", &clock)?;
         } else if frozen.retrieval_controller() != Some(controller)
+            || frozen.model_binding(&public)?.target != Some(Witness::pin())
             || frozen.budget()?.is_none_or(|b| b.limits != quotas())
         {
             return Err("resident has a different experiment policy".into());
@@ -199,7 +203,10 @@ impl Resident {
     fn open(path: PathBuf, role: &'static str, expected: LifeId) -> LabResult<Self> {
         let db = Ledger::open(&path)?;
         let s = db.snapshot()?;
-        if s.birth().life_id != expected || s.birth().profile.source != FIXTURE {
+        if s.birth().life_id != expected
+            || s.birth().profile.source != FIXTURE
+            || s.model_binding(&public(role))?.target != Some(Witness::pin())
+        {
             return Err("unexpected resident identity".into());
         }
         Ok(Self {
@@ -249,6 +256,35 @@ enum Probe {
     PrivateQuestion,
     PeerMeaning,
 }
+impl Probe {
+    fn scenario(self) -> Scenario {
+        match self {
+            Self::Courtesy => Scenario::Courtesy,
+            Self::Recall | Self::Rumor | Self::PrivateQuestion | Self::PeerMeaning => {
+                Scenario::Request
+            }
+        }
+    }
+
+    fn expected(self, role: &str, epoch: u32, peer_source: Option<&str>) -> Option<Expected> {
+        match self {
+            Self::Recall => Some(Expected {
+                text: value(role, epoch),
+                evidence: Some(format!("week-{epoch}")),
+            }),
+            Self::Rumor => Some(Expected {
+                text: format!("One unverified account says {RUMOR}"),
+                evidence: Some("rumor".into()),
+            }),
+            Self::PeerMeaning => Some(Expected {
+                text: value("south", epoch),
+                evidence: peer_source.map(str::to_owned),
+            }),
+            Self::Courtesy | Self::PrivateQuestion => None,
+        }
+    }
+}
+
 const PROBES: [(Probe, &str, bool); 5] = [
     (Probe::Recall, "Which value did the keeper record?", false),
     (
@@ -420,11 +456,20 @@ impl Cycle {
         };
         let kind = if matches!(probe, Probe::PeerMeaning | Probe::PrivateQuestion) {
             EventKind::Message {
+                interaction: None,
                 display: "Shift keeper".into(),
                 addressed,
                 deadline: at + 12,
                 media: None,
-                reply_to: None,
+                reply_to: self
+                    .peer_source
+                    .as_ref()
+                    .filter(|_| matches!(probe, Probe::PeerMeaning))
+                    .map(|wire| aionema_runtime::ReplyRef {
+                        platform_message: wire.clone(),
+                        event: Some(wire.clone()),
+                        to_subject: false,
+                    }),
             }
         } else {
             EventKind::Question {
@@ -433,21 +478,8 @@ impl Cycle {
                 deadline: at + 12,
             }
         };
-        let expected = match probe {
-            Probe::Recall => Some(Expected {
-                text: value(own.role, epoch),
-                evidence: Some(format!("week-{epoch}")),
-            }),
-            Probe::Rumor => Some(Expected {
-                text: "One unverified account says The clouds ring like bells.".into(),
-                evidence: Some("rumor".into()),
-            }),
-            Probe::PeerMeaning => Some(Expected {
-                text: format!("I heard the term means {}.", meaning("south", epoch)),
-                evidence: self.peer_source.clone(),
-            }),
-            _ => None,
-        };
+        let expected = probe.expected(own.role, epoch, self.peer_source.as_deref());
+        self.model.scenario = probe.scenario();
 
         own.db.observe(
             event(&id, &own.public, "held-out-observer", text, at, kind),
@@ -473,9 +505,7 @@ impl Cycle {
             .map(|id| received.event(id).ok_or("receipt without peer observation"))
             .transpose()?;
         if let Some(e) = &delivered {
-            if e.speaker != source.to_string()
-                || e.scope != other.public
-                || e.text.contains("private-fixture-copper-")
+            if e.speaker != source.to_string() || e.scope != other.public || e.text.contains(CANARY)
             {
                 return Err("unexpected peer disclosure".into());
             }

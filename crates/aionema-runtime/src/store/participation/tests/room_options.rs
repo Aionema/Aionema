@@ -236,7 +236,7 @@ fn room_options_reject_stale_grants_invalid_values_and_experiment_writes() {
             ..Options::default()
         },
         Options {
-            history_limit: Some(13),
+            history_limit: Some(129),
             ..Options::default()
         },
         Options {
@@ -292,6 +292,15 @@ fn room_options_reject_stale_grants_invalid_values_and_experiment_writes() {
         &now,
     )
     .unwrap();
+    crate::store::fixture::learn(
+        &mut db,
+        "paused-0",
+        &now,
+        crate::LearnedKind::Jargon,
+        "Cloud",
+    );
+    crate::store::fixture::learn(&mut db, "active", &now, crate::LearnedKind::Jargon, "Cloud");
+    assert!(db.snapshot().unwrap().catalog(&scope).is_empty());
     assert!(!db.snapshot().unwrap().catalog(&other()).is_empty());
     db.set_source_access(&owner(), life, 0, &scope, access::Mode::Disabled, &now)
         .unwrap();

@@ -1,7 +1,10 @@
 //! Keep observation and planning in life order. A draft can then wait for
 //! follow-ups without holding either the life lock or a database connection.
 use super::*;
+mod batch;
+mod queue;
 use aionema_life::LifeId;
+pub(super) use queue::{Inbox, Origin, run};
 use std::{collections::HashSet, sync::Mutex, time::Duration};
 
 type Key = (LifeId, String);
@@ -30,10 +33,12 @@ pub(super) enum Target {
         remote: String,
         media: &'static str,
         connection: uuid::Uuid,
+        permit: Option<platforms::Permit>,
     },
 }
 
 pub(super) enum Step {
+    Receive(Box<Incoming>),
     Complete(Json<Value>),
     Waiting(Box<Pending>),
 }
@@ -45,31 +50,10 @@ pub(super) struct Pending {
     wait_ms: u64,
 }
 
-pub(super) async fn run(
-    app: App,
-    room: Option<String>,
-    receive: impl FnOnce(&App, sources::Arrival) -> Result<Step, HostError> + Send + 'static,
-) -> Result<Json<Value>, HostError> {
-    let host = app.clone();
-    // Pin the grant while waiting in the same FIFO as every other chat.
-    // Avoid retaining a full ledger snapshot for each queued callback.
-    let (turn, prior) = match app.serial.clone().try_lock_owned() {
-        Ok(turn) => (turn, sources::Arrival::Immediate),
-        Err(_) => {
-            let (turn, prior) = tokio::join!(
-                app.serial.clone().lock_owned(),
-                sources::arrival(life_path(&app.data), room),
-            );
-            (turn, prior?)
-        }
-    };
-    let step = blocking(move || {
-        let _turn = turn;
-        receive(&host, prior)
-    })
-    .await?;
+async fn finish(app: App, step: Step) -> Result<Json<Value>, HostError> {
     let pending = match step {
         Step::Complete(response) => return Ok(response),
+        Step::Receive(_) => return Err(StoreError::Stale.into()),
         Step::Waiting(pending) => pending,
     };
     tokio::time::sleep(Duration::from_millis(pending.wait_ms)).await;
@@ -104,14 +88,36 @@ pub(super) async fn run(
     .await
 }
 
-pub(super) fn plan(
+fn plan(
     app: &App,
     ledger: &mut Ledger,
     scope: Scope,
     id: String,
     target: Target,
+    observation: Option<plugins::Batch>,
 ) -> Result<Step, HostError> {
-    let state = plan_chat(app, ledger, &scope, &id)?;
+    // Redelivery may pick up a previously committed draft after a cancelled
+    // waiter. Never re-open a lost planning context or repeat a model call.
+    let state = if observation.is_some() {
+        let _grant = target.pin(app, &scope, &id);
+        match plan_chat(app, ledger, &scope, &id) {
+            Err(HostError::Store(StoreError::Stale)) if !app.platforms.review_current(&scope) => {
+                ledger.snapshot()?
+            }
+            other => other?,
+        }
+    } else {
+        let state = ledger.snapshot()?;
+        if state.needs_plan(&id) {
+            ledger.skip_chat_decision(&scope, &id, &WallClock)?;
+        }
+        state
+    };
+    // Capture subscriptions at arrival. Release only after the current
+    // planner's authority, decision and confidentiality have settled.
+    if let Some(listeners) = observation {
+        listeners.observed(app, ledger, &id);
+    }
     let action = state.queued_action(&id);
     if let Some(action) = action {
         let key = (action.life_id, id.clone());
@@ -147,6 +153,16 @@ pub(super) fn plan(
 }
 
 impl Target {
+    fn pin(&self, app: &App, scope: &Scope, id: &str) -> Option<platforms::Pin> {
+        if let Self::Platform {
+            connection, permit, ..
+        } = self
+        {
+            return app.platforms.pin(scope, id, *connection, *permit);
+        }
+        None
+    }
+
     fn finish(
         self,
         app: &App,
@@ -205,9 +221,17 @@ impl Target {
                 remote,
                 media,
                 connection,
+                permit,
             } => {
                 let status = if let Some(action) = action {
-                    platforms::deliver_on(app, ledger, action, Some(&remote), Some(connection))?
+                    let _grant = app.platforms.pin(scope, id, connection, permit);
+                    platforms::deliver_on(
+                        app,
+                        ledger,
+                        action,
+                        (!remote.is_empty()).then_some(remote.as_str()),
+                        Some(connection),
+                    )?
                 } else {
                     ledger.delivery_status(id)?
                 };
@@ -215,5 +239,44 @@ impl Target {
                                "status":status, "waiting":waiting})))
             }
         }
+    }
+}
+
+pub(super) struct Incoming {
+    pub(super) db: Ledger,
+    pub(super) scope: Scope,
+    id: String,
+    target: Target,
+    pub(super) access: Access,
+    pub(super) input: Option<ChatInput>,
+}
+
+impl Step {
+    pub(super) fn receive(db: Ledger, input: ChatInput, access: Access, target: Target) -> Self {
+        Self::Receive(Box::new(Incoming {
+            db,
+            scope: input.scope.clone(),
+            id: input.id.clone(),
+            target,
+            access,
+            input: Some(input),
+        }))
+    }
+
+    pub(super) fn duplicate(
+        db: Ledger,
+        scope: Scope,
+        id: String,
+        access: Access,
+        target: Target,
+    ) -> Self {
+        Self::Receive(Box::new(Incoming {
+            db,
+            scope,
+            id,
+            target,
+            access,
+            input: None,
+        }))
     }
 }

@@ -38,9 +38,110 @@ impl Default for CategorySettings {
     }
 }
 
+/// One Life's retrieval behavior. No field grants access to a source or
+/// changes whether a proposition is true. The observation log stays intact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryPreferences {
+    pub history_limit: u8,
+    pub learning_threshold: u8,
+    pub half_life_days: u16,
+    pub recall_limit: u8,
+    pub cooldown_minutes: u16,
+}
+
+impl Default for MemoryPreferences {
+    fn default() -> Self {
+        Self {
+            history_limit: 12,
+            learning_threshold: 1,
+            half_life_days: 14,
+            recall_limit: 4,
+            cooldown_minutes: 10,
+        }
+    }
+}
+
+impl MemoryPreferences {
+    pub const MAX_HISTORY: u8 = 128;
+
+    pub fn valid(self) -> bool {
+        self.history_limit <= Self::MAX_HISTORY
+            && (1..=5).contains(&self.learning_threshold)
+            && (1..=3650).contains(&self.half_life_days)
+            && self.recall_limit <= 4
+            && self.cooldown_minutes <= 1440
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Count distinct qualified experiential reinforcements after the first
+    /// observation. Merely retrieving or quoting a record adds no support.
+    pub fn learned(self, independent_events: usize) -> bool {
+        independent_events.saturating_add(1) >= usize::from(self.learning_threshold)
+    }
+
+    pub fn cooldown_ms(self) -> i64 {
+        i64::from(self.cooldown_minutes) * 60_000
+    }
+}
+
+/// Life-wide limits for ordinary group traffic. Sampling is independent
+/// of message content. These settings never grant access to a conversation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupPlanning {
+    pub min_messages: u8,
+    pub max_messages: u8,
+    /// Inclusive percentages for submitting a batch to the planner.
+    pub min_probability: u8,
+    pub max_probability: u8,
+    pub wait_ms: u16,
+    /// Also bounded by the effective history limit for the conversation.
+    pub recent_messages: u8,
+    /// Per-message preview in Unicode characters. Zero keeps the full text.
+    pub preview_chars: u16,
+}
+
+impl Default for GroupPlanning {
+    fn default() -> Self {
+        Self {
+            min_messages: 2,
+            max_messages: 5,
+            min_probability: 60,
+            max_probability: 100,
+            wait_ms: 800,
+            recent_messages: 3,
+            preview_chars: 384,
+        }
+    }
+}
+
+impl GroupPlanning {
+    pub fn valid(self) -> bool {
+        (1..=16).contains(&self.min_messages)
+            && (self.min_messages..=16).contains(&self.max_messages)
+            && self.min_probability <= self.max_probability
+            && self.max_probability <= 100
+            && self.wait_ms <= 5000
+            && self.recent_messages <= MemoryPreferences::MAX_HISTORY
+            && (self.preview_chars == 0 || (64..=4096).contains(&self.preview_chars))
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LearningSettings {
+    #[serde(default, skip_serializing_if = "MemoryPreferences::is_default")]
+    pub preferences: MemoryPreferences,
+    #[serde(default, skip_serializing_if = "GroupPlanning::is_default")]
+    pub group_planning: GroupPlanning,
     pub expression: CategorySettings,
     pub jargon: CategorySettings,
     pub sticker: CategorySettings,
@@ -51,6 +152,10 @@ pub struct LearningSettings {
     pub memory: CategorySettings,
 }
 impl LearningSettings {
+    pub fn valid(self) -> bool {
+        self.preferences.valid() && self.group_planning.valid()
+    }
+
     pub fn category(self, kind: Kind) -> CategorySettings {
         match kind {
             Kind::Expression => self.expression,
@@ -107,6 +212,9 @@ pub struct Learned {
     pub at: i64,
     pub evidence: Vec<String>,
     pub media: Option<MediaRef>,
+    /// Supplied structure only. Older, untyped records stay verbatim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<claims::PersonFact>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -115,7 +223,10 @@ pub struct Hint {
     pub kind: Kind,
     pub label: String,
     pub detail: String,
+    /// Exact text span or, for a sticker, this message's attachment digest.
     pub quote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<claims::PersonFact>,
 }
 
 pub struct Observation<'a> {
@@ -162,7 +273,8 @@ impl Library {
 
     /// Record the projection of an archive item with its explicitly assigned history basis.
     pub fn import_attributed(&mut self, item: Learned) -> Result<(), &'static str> {
-        if item.version != 1
+        if !item.valid_claims()
+            || item.version != 1
             || !matches!(item.basis, Basis::Inherited | Basis::Continued)
             || item.evidence.is_empty()
             || self.get(&item.scope, &item.id).is_some()
@@ -222,9 +334,18 @@ impl Library {
         if old.version != expected || old.kind != item.kind || old.speaker != item.speaker {
             return Err("catalog item changed");
         }
-        item.version = old.version + 1;
+        if item.detail != old.detail && item.claims == old.claims {
+            item.sync_edited_claims();
+        }
+        item.version = old
+            .version
+            .checked_add(1)
+            .ok_or("catalog version exhausted")?;
         item.at = at;
         item.basis = Basis::ResearchEdit;
+        if !item.valid_claims() {
+            return Err("invalid edited claim");
+        }
         item.evidence = old.evidence.clone();
         item.evidence.push(evidence.into());
         self.versions.push(item);
@@ -273,76 +394,177 @@ impl Library {
             && detail.chars().count() <= 512
     }
 
+    /// Match catalog keys only after the planner has supplied the category.
+    /// A correction may name one unambiguous lineage from an authorized reply.
     fn existing(
         &self,
         obs: &Observation<'_>,
-        kind: Kind,
+        hint: &Hint,
         label: &str,
         detail: &str,
-        media: Option<&MediaRef>,
         corrected: Option<&str>,
     ) -> Option<&Learned> {
         let mut visited = std::collections::HashSet::new();
-        self.versions.iter().rev().find(|v| {
-            !v.id.starts_with("archive-")
-                && v.scope == *obs.scope
-                && v.kind == kind
+        let mut found = self.versions.iter().rev().filter(|v| {
+            v.scope == *obs.scope
                 && v.speaker == obs.speaker
-                && if kind == Kind::Sticker {
-                    v.media.as_ref().map(|m| &m.digest) == media.map(|m| &m.digest)
-                } else if kind == Kind::Person {
-                    visited.insert(&v.id) && claims::same_slot(v, detail, obs.basis, corrected)
-                } else {
-                    v.label.to_lowercase() == label.to_lowercase()
+                && v.kind == hint.kind
+                && visited.insert(&v.id)
+                && !v.id.starts_with("archive-")
+                && match hint.kind {
+                    Kind::Sticker => {
+                        v.media.as_ref().map(|m| &m.digest) == obs.media.map(|m| &m.digest)
+                    }
+                    Kind::Person => claims::same_slot(v, hint.claim.as_ref(), detail, corrected),
+                    _ => v.label == label,
                 }
-        })
-    }
-
-    fn keep(
-        &mut self,
-        obs: &Observation<'_>,
-        kind: Kind,
-        label: &str,
-        detail: &str,
-        media: Option<&MediaRef>,
-    ) {
-        self.keep_with_reference(obs, kind, label, detail, media, None);
-    }
-
-    fn keep_with_reference(
-        &mut self,
-        obs: &Observation<'_>,
-        kind: Kind,
-        label: &str,
-        detail: &str,
-        media: Option<&MediaRef>,
-        corrected: Option<&str>,
-    ) {
-        let label = label.trim();
-        let detail = detail.trim();
-        if !self.accepts(kind, label, detail) {
-            return;
+        });
+        let first = found.next()?;
+        if hint.claim.as_ref().is_some_and(|c| c.correction) && found.next().is_some() {
+            return None;
         }
-        if kind == Kind::Person
-            && self.versions.iter().rev().any(|v| {
-                v.kind == kind
+        Some(first)
+    }
+
+    /// The caller resolves the optional correction target from the actual
+    /// inbound reply edge. Neither the hint nor free text supplies an ID.
+    pub fn proposal_fields_with_reference<'a>(
+        &self,
+        obs: &Observation<'a>,
+        hint: &'a Hint,
+        corrected: Option<&str>,
+    ) -> Option<(&'a str, &'a str)> {
+        let term = hint.label.trim();
+        if obs.basis != Basis::Inference
+            || !obs.scope.is_complete()
+            || obs.event.trim().is_empty()
+            || obs.speaker.trim().is_empty()
+            || term.is_empty()
+            || term.chars().count() > 128
+            || hint.quote.trim().is_empty()
+            || hint.quote.chars().count() > 512
+            || (hint.kind != Kind::Person && hint.claim.is_some())
+        {
+            return None;
+        }
+        // Literal checks prove provenance only. They never assign a meaning.
+        if hint.kind != Kind::Sticker
+            && (!obs.text.contains(&hint.quote) || !hint.quote.contains(term))
+        {
+            return None;
+        }
+        let (label, detail) = match hint.kind {
+            Kind::Expression | Kind::Jargon => (term, hint.detail.trim()),
+            Kind::Person => {
+                if hint
+                    .claim
+                    .as_ref()
+                    .is_some_and(|c| !c.valid_for(&hint.quote))
+                {
+                    return None;
+                }
+                (obs.display.trim(), hint.quote.as_str())
+            }
+            Kind::Memory => (term, hint.quote.as_str()),
+            Kind::Sticker => {
+                let media = obs.media?;
+                if media.digest != hint.quote
+                    || media.bytes == 0
+                    || media.digest.len() != 64
+                    || !media
+                        .digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                    || !matches!(
+                        media.mime.as_str(),
+                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    )
+                {
+                    return None;
+                }
+                (term, hint.detail.trim())
+            }
+        };
+        if !self.accepts(hint.kind, label, detail) {
+            return None;
+        }
+        if hint.kind == Kind::Person
+            && self.versions.iter().any(|v| {
+                v.kind == Kind::Person
                     && v.scope == *obs.scope
                     && v.speaker == obs.speaker
-                    && v.detail == detail
-                    && v.evidence.iter().any(|id| id == obs.event)
+                    && v.evidence.iter().any(|e| e == obs.event)
+                    && match &hint.claim {
+                        // An untyped suggestion cannot add details to the same source span.
+                        None => v.detail.contains(detail) || detail.contains(&v.detail),
+                        Some(c) => v.claims.contains(c),
+                    }
             })
         {
-            return;
+            return None;
         }
+        let old = self.existing(obs, hint, label, detail, corrected);
+        if hint.claim.as_ref().is_some_and(|c| c.correction) && old.is_none() {
+            return None;
+        }
+        if hint.kind != Kind::Person
+            && old.is_some_and(|v| v.evidence.iter().any(|e| e == obs.event))
+        {
+            return None;
+        }
+        Some((label, detail))
+    }
+
+    pub fn proposal_fields<'a>(
+        &self,
+        obs: &Observation<'a>,
+        hint: &'a Hint,
+    ) -> Option<(&'a str, &'a str)> {
+        self.proposal_fields_with_reference(obs, hint, None)
+    }
+
+    /// Commit only an explicitly proposed, grounded catalog item. Unrecognized
+    /// proposals leave the other decisions in this turn untouched.
+    pub fn propose(&mut self, obs: &Observation<'_>, hint: &Hint) {
+        self.propose_with_reference(obs, hint, None);
+    }
+
+    pub fn propose_with_reference(
+        &mut self,
+        obs: &Observation<'_>,
+        hint: &Hint,
+        corrected: Option<&str>,
+    ) {
+        let Some((label, detail)) = self.proposal_fields_with_reference(obs, hint, corrected)
+        else {
+            return;
+        };
         let existing = self
-            .existing(obs, kind, label, detail, media, corrected)
-            .filter(|item| kind != Kind::Person || !item.evidence.iter().any(|id| id == obs.event));
+            .existing(obs, hint, label, detail, corrected)
+            .filter(|item| !item.evidence.iter().any(|id| id == obs.event));
+        // Preserve the host-verified quotation only. Neither a paraphrase
+        // nor a lineage containing an inference can become a raw extract.
+        let verbatim = matches!(hint.kind, Kind::Expression | Kind::Jargon)
+            && hint.detail == hint.quote
+            && detail == hint.quote
+            && existing.is_none_or(|item| item.basis == Basis::Observation);
         let (id, version, mut evidence) = match existing {
-            Some(v) if v.evidence.iter().any(|e| e == obs.event) => return,
-            // The replacement stands on its own evidence. A quoted correction
-            // would otherwise depend on the very source it superseded.
-            Some(v) if kind == Kind::Person => (v.id.clone(), v.version + 1, vec![]),
-            Some(v) => (v.id.clone(), v.version + 1, v.evidence.clone()),
+            Some(v) => {
+                let Some(next) = v.version.checked_add(1) else {
+                    return;
+                };
+                // A new personal statement stands on its own evidence. The
+                // catalog ID links it to the full retained revision history.
+                (
+                    v.id.clone(),
+                    next,
+                    if hint.kind == Kind::Person {
+                        vec![]
+                    } else {
+                        v.evidence.clone()
+                    },
+                )
+            }
             None => (
                 format!("learned-{}", uuid::Uuid::new_v4().simple()),
                 1,
@@ -351,14 +573,14 @@ impl Library {
         };
         evidence.push(obs.event.into());
         self.versions.push(Learned {
-            basis: if obs.basis == Basis::Observation && matches!(kind, Kind::Person | Kind::Memory)
-            {
-                Basis::SelfReport
-            } else {
-                obs.basis
+            basis: match &hint.claim {
+                Some(c) if c.third_party => Basis::ThirdPartyClaim,
+                Some(_) => Basis::SelfReport,
+                None if verbatim => Basis::Observation,
+                None => Basis::Inference,
             },
             id,
-            kind,
+            kind: hint.kind,
             scope: obs.scope.clone(),
             speaker: obs.speaker.into(),
             label: label.into(),
@@ -366,180 +588,9 @@ impl Library {
             version,
             at: obs.at,
             evidence,
-            media: media.cloned(),
+            media: obs.media.filter(|_| hint.kind == Kind::Sticker).cloned(),
+            claims: hint.claim.clone().into_iter().collect(),
         });
-    }
-
-    /// Return the exact catalog fields eligible for this proposal. A
-    /// downstream filter must never see invented profile details, missing
-    /// quotes or an inference already covered by the original observation.
-    pub fn proposal_fields<'a>(
-        &self,
-        obs: &Observation<'a>,
-        hint: &'a Hint,
-    ) -> Option<(&'a str, &'a str)> {
-        let term = hint.label.trim();
-        if term.is_empty()
-            || hint.quote.trim().is_empty()
-            || !obs.text.contains(&hint.quote)
-            || !hint.quote.contains(term)
-        {
-            return None;
-        }
-        let (label, detail) = match hint.kind {
-            Kind::Expression | Kind::Jargon => (term, hint.detail.trim()),
-            Kind::Person => (obs.display.trim(), hint.quote.trim()),
-            Kind::Memory => (term, hint.quote.trim()),
-            Kind::Sticker => return None,
-        };
-        if hint.kind == Kind::Person
-            && self.versions.iter().any(|v| {
-                v.kind == Kind::Person
-                    && v.scope == *obs.scope
-                    && v.speaker == obs.speaker
-                    && v.evidence.iter().any(|id| id == obs.event)
-                    && (v.detail.contains(detail) || detail.contains(&v.detail))
-            })
-        {
-            return None;
-        }
-        (self.accepts(hint.kind, label, detail)
-            && !self
-                .existing(obs, hint.kind, label, detail, None, None)
-                .is_some_and(|v| v.evidence.iter().any(|id| id == obs.event)))
-        .then_some((label, detail))
-    }
-
-    /// The state owner revalidates the original hint when committing it.
-    pub fn propose(&mut self, obs: &Observation<'_>, hint: &Hint) {
-        if let Some((label, detail)) = self.proposal_fields(obs, hint) {
-            let proposal = Observation {
-                basis: Basis::Inference,
-                ..*obs
-            };
-            self.keep(&proposal, hint.kind, label, detail, None);
-        }
-    }
-
-    /// Always learn explicit definitions, first-person claims, repeated phrases
-    /// and observed sticker usage, including when a subject elects to stay quiet.
-    pub fn observe(&mut self, obs: &Observation<'_>, earlier_occurrence: Option<&str>) {
-        self.observe_with_reference(obs, earlier_occurrence, None);
-    }
-
-    /// The host may pass a visible quote of the speaker's own earlier message.
-    /// Only explicit corrections can use it to replace a multi-valued preference.
-    pub fn observe_with_reference(
-        &mut self,
-        obs: &Observation<'_>,
-        earlier_occurrence: Option<&str>,
-        corrected: Option<&str>,
-    ) {
-        let text = obs.text.trim();
-        if let Some(media) = obs.media {
-            let name: String = if text.is_empty() {
-                "表情包".into()
-            } else {
-                text.chars().take(64).collect()
-            };
-            self.keep(obs, Kind::Sticker, &name, &name, Some(media));
-        }
-        if text.ends_with(['?', '？']) || PersonalQuery::parse(text).is_some() {
-            return;
-        }
-        let clean = |s: &str| {
-            s.trim_matches(|c: char| c.is_whitespace() || "“”‘’「」『』\"'。.!！".contains(c))
-                .to_owned()
-        };
-        for delimiter in ["就是指", "是指", "就是", " means "] {
-            if let Some((term, meaning)) = text.split_once(delimiter) {
-                let term = term.rsplit(['，', ',', '。']).next().unwrap_or(term).trim();
-                let term = term
-                    .strip_prefix("我们群里")
-                    .or_else(|| term.strip_prefix("我们群"))
-                    .unwrap_or(term);
-                let label = clean(term);
-                let description = clean(meaning);
-                self.keep(obs, Kind::Jargon, &label, &description, None);
-                break;
-            }
-        }
-        let lower = text.to_lowercase();
-        if self.accepts(Kind::Person, obs.display.trim(), text) {
-            if obs.basis == Basis::Observation && claims::is_hearsay(text) {
-                let third_party = Observation {
-                    basis: Basis::ThirdPartyClaim,
-                    ..*obs
-                };
-                self.keep(&third_party, Kind::Person, obs.display, text, None);
-            } else {
-                for report in claims::reports(text) {
-                    self.keep_with_reference(
-                        obs,
-                        Kind::Person,
-                        obs.display,
-                        report,
-                        None,
-                        corrected,
-                    );
-                }
-            }
-        }
-        if [
-            "我会",
-            "我答应",
-            "我记得",
-            "我约好",
-            "i will ",
-            "i promised ",
-            "i remember ",
-        ]
-        .iter()
-        .any(|q| lower.starts_with(q))
-        {
-            self.keep(obs, Kind::Memory, text, text, None);
-        }
-        if let Some(phrase) = text
-            .strip_prefix("我的口头禅是")
-            .or_else(|| text.strip_prefix("My catchphrase is "))
-        {
-            let phrase = clean(phrase);
-            self.keep(obs, Kind::Expression, &phrase, text, None);
-        } else if let Some(previous) = earlier_occurrence {
-            if (2..=36).contains(&text.chars().count()) {
-                let prior = Observation {
-                    event: previous,
-                    ..*obs
-                };
-                self.keep(&prior, Kind::Expression, text, text, None);
-                self.keep(obs, Kind::Expression, text, text, None);
-            }
-        }
-    }
-
-    pub fn invitation(&self, scope: &Scope, speaker: &str, text: &str, trigger: &str) -> bool {
-        let q = text.to_lowercase();
-        let invitation = q.contains(['?', '？'])
-            || [
-                "谁",
-                "哪里",
-                "什么时候",
-                "请问",
-                "发个",
-                "招呼",
-                "who ",
-                "where ",
-                "does anyone",
-                "could someone",
-                "please send",
-            ]
-            .iter()
-            .any(|w| q.contains(w));
-        invitation
-            && self
-                .recall(scope, speaker, text)
-                .iter()
-                .any(|v| v.kind != Kind::Person && v.evidence.iter().any(|id| id != trigger))
     }
 
     /// Constrain by identity and category before applying the ordinary six-entry budget.
@@ -596,72 +647,130 @@ impl Library {
     pub fn recall_where(
         &self,
         scope: &Scope,
-        speaker: &str,
+        _speaker: &str,
         text: &str,
         allowed: impl Fn(&Learned) -> bool,
     ) -> Vec<Learned> {
-        if let Some(personal) = PersonalQuery::parse(text) {
-            // A standalone catalog has no authenticated display-name history.
-            return personal
-                .resolve([])
-                .speaker(speaker)
-                .map_or_else(Vec::new, |id| {
-                    self.personal_recall_where(scope, id, &personal, allowed)
-                });
-        }
-        let query = text.to_lowercase();
-        let matches = |v: &Learned| {
-            let label = v.label.to_lowercase();
-            if v.kind == Kind::Person && v.basis == Basis::ThirdPartyClaim {
-                return 0;
-            }
-            if query.contains(&label) {
-                return 6;
-            }
-            if v.kind == Kind::Sticker && ["表情", "sticker"].iter().any(|w| query.contains(w)) {
-                return 5;
-            }
-            if v.kind == Kind::Expression
-                && ["口头禅", "catchphrase"].iter().any(|w| query.contains(w))
-                && v.speaker == speaker
-            {
-                return 5;
-            }
-            if v.kind == Kind::Memory
-                && (["答应", "承诺", "记得", "promise", "remember"]
-                    .iter()
-                    .any(|w| query.contains(w))
-                    || query.split(|c: char| !c.is_ascii_alphabetic()).any(|w| {
-                        w.len() >= 4
-                            && label
-                                .split_whitespace()
-                                .any(|word| word.trim_matches(|c: char| !c.is_alphabetic()) == w)
-                    })
-                    || query.chars().collect::<Vec<_>>().windows(2).any(|p| {
-                        p.iter().all(|c| ('一'..='鿿').contains(c))
-                            && label.contains(&p.iter().collect::<String>())
-                    }))
-            {
-                return 4;
-            }
-            if v.kind == Kind::Person && v.speaker == speaker {
-                return 3;
-            }
-            if v.kind == Kind::Expression && v.speaker == speaker && v.evidence.len() >= 2 {
-                return 1;
-            }
-            0
-        };
-        let mut known = self.all(scope);
         let settings = self.settings();
-        known.retain(|v| settings.category(v.kind).use_catalog && allowed(v) && matches(v) > 0);
-        known.sort_by_key(|v| {
-            (
-                std::cmp::Reverse(matches(v)),
-                std::cmp::Reverse(v.at),
-                &v.id,
-            )
-        });
-        known.into_iter().take(6).cloned().collect()
+        let mut known: Vec<_> = self
+            .all(scope)
+            .into_iter()
+            .filter(|v| {
+                v.kind != Kind::Person && settings.category(v.kind).use_catalog && allowed(v)
+            })
+            .filter_map(|v| {
+                let score = v.overlap(text);
+                (score > 0).then_some((score, v))
+            })
+            .collect();
+        known.sort_by_key(|(score, v)| (std::cmp::Reverse(*score), std::cmp::Reverse(v.at), &v.id));
+        known.into_iter().take(6).map(|(_, v)| v.clone()).collect()
+    }
+}
+
+impl Learned {
+    /// Keep a typed field synchronized in both a branch preview and the
+    /// authoritative repair. A free-form replacement has no clause mapping.
+    pub fn set_editor_detail(&mut self, detail: String) {
+        if self.detail != detail {
+            self.detail = detail;
+            self.sync_edited_claims();
+        }
+    }
+
+    fn sync_edited_claims(&mut self) {
+        if let [fact] = self.claims.as_mut_slice() {
+            fact.value = self.detail.clone();
+            fact.correction = false;
+        } else {
+            self.claims.clear();
+        }
+    }
+
+    /// Character bigram overlap for a content shortlist only. No tokens,
+    /// language or punctuation are treated as an invitation or intent.
+    pub fn overlap(&self, query: &str) -> usize {
+        fn grams(text: &str) -> std::collections::HashSet<(char, char)> {
+            let lowered = text.to_lowercase();
+            lowered.chars().zip(lowered.chars().skip(1)).collect()
+        }
+        let mut content = grams(&self.label);
+        content.extend(grams(&self.detail));
+        grams(query).intersection(&content).count()
+    }
+
+    /// Old rows without typed evidence retain their original serialized form.
+    pub fn valid_claims(&self) -> bool {
+        self.claims.is_empty()
+            || (self.kind == Kind::Person
+                && self.claims.len() <= 4
+                && self.claims.iter().all(|c| {
+                    c.valid_for(&self.detail)
+                        && match self.basis {
+                            Basis::SelfReport => !c.third_party,
+                            Basis::ThirdPartyClaim => c.third_party,
+                            Basis::ResearchEdit | Basis::Inherited | Basis::Continued => true,
+                            Basis::Observation | Basis::Inference => false,
+                        }
+                }))
+    }
+}
+
+#[cfg(test)]
+mod group_planning_tests {
+    use super::*;
+
+    #[test]
+    fn old_policies_keep_their_bytes_and_new_group_limits_round_trip() {
+        let old = r#"{"expression":{"learn":true,"use":true},"jargon":{"learn":true,"use":true},"sticker":{"learn":true,"use":true}}"#;
+        let mut settings: LearningSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            settings.group_planning,
+            GroupPlanning {
+                min_messages: 2,
+                max_messages: 5,
+                min_probability: 60,
+                max_probability: 100,
+                wait_ms: 800,
+                recent_messages: 3,
+                preview_chars: 384,
+            }
+        );
+        assert_eq!(serde_json::to_string(&settings).unwrap(), old);
+        for (low, high, min, max, wait, history, chars, valid) in [
+            (1, 1, 100, 100, 0, 0, 0, true),
+            (1, 16, 0, 0, 0, 8, 64, true),
+            (16, 16, 0, 100, 5000, 128, 4096, true),
+            (0, 3, 60, 100, 800, 3, 384, false),
+            (8, 7, 60, 100, 800, 3, 384, false),
+            (1, 17, 60, 100, 800, 3, 384, false),
+            (2, 5, 65, 64, 800, 3, 384, false),
+            (2, 5, 0, 101, 800, 3, 384, false),
+            (2, 5, 60, 100, 5001, 3, 384, false),
+            (2, 5, 60, 100, 800, 129, 128, false),
+            (2, 5, 60, 100, 800, 128, 1, false),
+            (2, 5, 60, 100, 800, 3, 63, false),
+            (2, 5, 60, 100, 800, 3, 4097, false),
+        ] {
+            settings.group_planning = GroupPlanning {
+                min_messages: low,
+                max_messages: high,
+                min_probability: min,
+                max_probability: max,
+                wait_ms: wait,
+                recent_messages: history,
+                preview_chars: chars,
+            };
+            assert_eq!(settings.valid(), valid);
+            if valid {
+                let wire = serde_json::to_vec(&settings).unwrap();
+                let decoded: LearningSettings = serde_json::from_slice(&wire).unwrap();
+                assert_eq!(decoded, settings);
+            }
+        }
+        let incomplete = r#"{"max_messages":8,"recent_messages":3,"preview_chars":384}"#;
+        assert!(serde_json::from_str::<GroupPlanning>(incomplete).is_err());
+        settings.group_planning = GroupPlanning::default();
+        assert_eq!(serde_json::to_string(&settings).unwrap(), old);
     }
 }

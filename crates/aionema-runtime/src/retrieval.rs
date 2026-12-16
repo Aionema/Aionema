@@ -3,55 +3,26 @@
 use crate::{Event, EventKind, Subject};
 use serde::{Deserialize, Serialize};
 
+pub const METADATA_SCHEMA: u8 = 2;
+
 pub const FEATURES: [&str; 5] = [
     "bias",
     "addressed",
     "has_topic",
-    "recall_language",
-    "social_language",
+    "has_reference",
+    "has_media",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Cues(pub [i16; 5]);
 impl Cues {
-    pub fn from_turn(text: &str, addressed: bool, has_topic: bool) -> Self {
-        let q = text.to_lowercase();
-        let has = |words: &[&str]| words.iter().any(|w| q.contains(w));
-        let recall = has(&[
-            "remember",
-            "recall",
-            "which",
-            "where",
-            "who",
-            "when",
-            "what did",
-            "what does",
-            "remind",
-            "记得",
-            "记住",
-            "哪里",
-            "哪个",
-            "什么意思",
-            "谁",
-        ]);
-        let social = has(&[
-            "hello",
-            "thanks",
-            "good morning",
-            "good night",
-            "welcome",
-            "nice work",
-            "你好",
-            "谢谢",
-            "早安",
-            "晚安",
-        ]);
+    pub fn from_metadata(addressed: bool, has_topic: bool, reference: bool, media: bool) -> Self {
         Self([
             1,
             i16::from(addressed),
             i16::from(has_topic),
-            i16::from(recall),
-            i16::from(social),
+            i16::from(reference),
+            i16::from(media),
         ])
     }
     pub fn for_event(e: &Event) -> Self {
@@ -60,7 +31,15 @@ impl Cues {
             EventKind::Message { addressed, .. } => (*addressed, e.scope.topic.is_some()),
             _ => (false, e.scope.topic.is_some()),
         };
-        Self::from_turn(&e.text, addressed, topic)
+        let reference = matches!(
+            e.kind,
+            EventKind::Message {
+                reply_to: Some(_),
+                ..
+            } | EventKind::FollowUp { .. }
+        );
+        let media = matches!(e.kind, EventKind::Message { media: Some(_), .. });
+        Self::from_metadata(addressed, topic, reference, media)
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -102,6 +81,7 @@ impl Subject {
     pub(crate) fn retrieve_for(&self, question: &Event) -> bool {
         self.retrieval
             .as_ref()
+            .filter(|_| self.retrieval_schema == Some(METADATA_SCHEMA))
             .is_none_or(|p| p.retrieve(Cues::for_event(question)))
     }
 }

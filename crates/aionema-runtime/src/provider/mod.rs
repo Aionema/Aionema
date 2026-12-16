@@ -1,12 +1,14 @@
 //! Named HTTP model providers. Each binding authorizes one service for exact conversation scopes.
 
 pub mod chat_roles;
+pub mod diagnostics;
+pub mod group_review;
 #[cfg(feature = "ethos5m")]
 mod personality;
 pub mod plugin;
 pub mod tasks;
 pub mod turn_notes;
-mod wire;
+pub(crate) mod wire;
 
 use crate::store::study::{StudyChoice, StudyInput, StudyModel};
 use crate::{
@@ -434,6 +436,9 @@ impl ApiModel {
                 }
                 if !c.tools.is_empty() || c.tool_result.is_some() {
                     let allowed = match c.tool_result.as_ref() {
+                        Some(r) if crate::store::tools::shared::is_shared(r) => {
+                            crate::store::tools::shared::valid_answer(context, r)
+                        }
                         Some(r) if crate::store::tools::memory::is_native(r) => {
                             crate::store::tools::memory::valid_answer(context, r)
                         }
@@ -531,6 +536,13 @@ impl ApiModel {
             return Err(ProviderError::Scope);
         }
         let (template, instructions) = wire::template(context);
+        let role;
+        let instructions = if let Some(chat) = &context.chat {
+            role = format!("{}\n\n{instructions}", chat.instructions.planner());
+            role.as_str()
+        } else {
+            instructions
+        };
         let threaded;
         let (template, instructions) = if initiative {
             threaded = format!("{instructions}\n\n{}", wire::INITIATIVE_RULES);
@@ -676,29 +688,48 @@ impl ApiModel {
             &data,
             Some(context),
         )?;
-        let (mut choice, mut learning, mut knowledge, topic, mut commitments, tool) =
-            if let Some(chat) = context
-                .chat
-                .as_ref()
-                .filter(|_| !matches!(context.question.kind, EventKind::Initiative { .. }))
-            {
-                match wire::chat_candidate(&answer, chat.topic.as_ref()) {
-                    Ok(choice) => choice,
-                    // Discard a malformed continuation without losing a valid
-                    // provider usage report or treating it as chosen silence.
-                    Err(_) if chat.tool_result.is_some() => (
-                        Choice::Silence,
-                        vec![],
-                        None,
-                        None,
-                        vec![],
-                        Some(crate::ToolRequest::invalid()),
-                    ),
-                    Err(e) => return Err(e),
-                }
-            } else {
-                (wire::candidate(&answer)?, vec![], None, None, vec![], None)
-            };
+        let (
+            mut choice,
+            mut learning,
+            mut knowledge,
+            topic,
+            mut commitments,
+            mut tool,
+            mut meaning,
+            target,
+        ) = if let Some(chat) = context
+            .chat
+            .as_ref()
+            .filter(|_| !matches!(context.question.kind, EventKind::Initiative { .. }))
+        {
+            match wire::chat_candidate(&answer, chat.topic.as_ref()) {
+                Ok(choice) => choice,
+                // Discard a malformed continuation without losing a valid
+                // provider usage report or treating it as chosen silence.
+                Err(_) if chat.tool_result.is_some() => (
+                    Choice::Silence,
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    Some(crate::ToolRequest::invalid()),
+                    None,
+                    None,
+                ),
+                Err(e) => return Err(e),
+            }
+        } else {
+            (
+                wire::candidate(&answer)?,
+                vec![],
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                None,
+            )
+        };
         if context
             .chat
             .as_ref()
@@ -713,12 +744,36 @@ impl ApiModel {
         {
             learning.clear();
             knowledge = None;
+            meaning = None;
             commitments.clear();
             if matches!(choice, Choice::Sticker { .. }) {
                 choice = Choice::Silence;
             }
         }
+        if context
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.required_retry)
+        {
+            learning.clear();
+            knowledge = None;
+            commitments.clear();
+            meaning = None;
+        }
+        if meaning.as_ref().is_some_and(|m| m.privacy.private()) {
+            learning.clear();
+            knowledge = None;
+            commitments.clear();
+            if tool.take().is_some() {
+                choice = Choice::Silence;
+            }
+        }
+        let reply_to = crate::ReplyTarget::resolve(context, target)
+            .filter(|target| target.is_default() || (choice.message().is_some() && tool.is_none()))
+            .ok_or(ProviderError::Response("invalid reply target"))?;
         Ok(DecisionPlan {
+            reply_to,
+            meaning,
             tool,
             commitments,
             choice,
@@ -743,7 +798,12 @@ impl ApiModel {
         let body =
             self.profile
                 .turn_request(instructions, data, turn.is_some_and(|c| c.chat.is_some()));
-        let response = self.post(self.endpoint.clone(), &body)?;
+        let role = match (turn, template) {
+            (Some(_), "conversation-replyer-v1") => "replyer",
+            (Some(_), _) => "planner",
+            _ => "other",
+        };
+        let response = self.post(role, self.endpoint.clone(), &body)?;
         let mut result = self.profile.decode(&self.label, template, &response)?;
         if let Some(ctx) = turn {
             let cited = turn_notes::citations(ctx, &mut result.0);
@@ -800,7 +860,8 @@ impl ApiModel {
                         .into(),
                 ),
             };
-            self.post(url, &body).map_err(|e| e.to_string())?[field]
+            self.post("token_count", url, &body)
+                .map_err(|e| e.to_string())?[field]
                 .as_u64()
                 .ok_or("provider omitted input token count")?
         };
@@ -810,7 +871,24 @@ impl ApiModel {
         })
     }
 
-    fn post(&self, url: Url, body: &serde_json::Value) -> Result<serde_json::Value, ProviderError> {
+    fn post(
+        &self,
+        role: &'static str,
+        url: Url,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, ProviderError> {
+        let mut exchange = diagnostics::Exchange::start();
+        let result = self.send_json(url, body, &mut exchange);
+        exchange.finish(self, role, body, &result);
+        result
+    }
+
+    fn send_json(
+        &self,
+        url: Url,
+        body: &serde_json::Value,
+        exchange: &mut diagnostics::Exchange,
+    ) -> Result<serde_json::Value, ProviderError> {
         let mut request = self.client.post(url).json(body);
         if let Some((name, value)) = &self.auth {
             request = request.header(name, value);
@@ -823,7 +901,9 @@ impl ApiModel {
             }
         })?;
         let status = response.status();
+        exchange.status = Some(status.as_u16());
         if !status.is_success() {
+            exchange.error_body(response);
             return Err(ProviderError::Http(status.as_u16()));
         }
         const LIMIT: u64 = 4 * 1024 * 1024;
@@ -841,9 +921,10 @@ impl ApiModel {
         if bytes.len() as u64 > LIMIT {
             return Err(ProviderError::TooLarge);
         }
-        let response = serde_json::from_slice(&bytes)
-            .map_err(|_| ProviderError::Response("expected a JSON response"))?;
-        Ok(response)
+        serde_json::from_slice(&bytes).map_err(|_| {
+            exchange.invalid_body(bytes);
+            ProviderError::Response("expected a JSON response")
+        })
     }
 }
 
@@ -887,7 +968,7 @@ impl Model for ApiModel {
                 .map_err(|e| e.to_string())?;
             return writer.model.quote_payload(
                 &input.question.scope,
-                chat_roles::WRITE,
+                &chat_roles::writer_instructions(input),
                 &data,
                 true,
             );

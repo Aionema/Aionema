@@ -162,6 +162,7 @@ impl Sender for Never {
 }
 fn input(scope: &Scope, id: &str) -> chat::ChatInput {
     chat::ChatInput {
+        interaction: None,
         platform_fingerprint: None,
         platform_media: None,
         scope: scope.clone(),
@@ -569,13 +570,15 @@ fn a_repair_lock_blocks_the_claim_and_keeps_only_an_unexpired_time_hint() {
     let (mut db, life, _) = open(&dir.path().join("life"), false);
     enable(&mut db, life);
     let scope = room("first");
-    plan(
-        &mut db,
-        &scope,
-        "Moonbell means morning tide.",
-        1,
-        Choice::Wait,
-    );
+    let id = "Moonbell means morning tide.";
+    db.receive_chat(input(&scope, id), &Timestamp(1)).unwrap();
+    let mut decision = crate::store::fixture::plan(Choice::Wait);
+    decision.learning.push(crate::store::fixture::quote(
+        crate::LearnedKind::Jargon,
+        "Moonbell",
+        id,
+    ));
+    crate::store::fixture::decide(&mut db, id, &Timestamp(1), decision);
     let at = Timestamp(2);
     let row = db.snapshot().unwrap().catalog(&scope).pop().unwrap();
     let mut who = owner();
@@ -952,11 +955,91 @@ mod commitments {
         db.decide(id, &now, &mut Change(changes)).unwrap();
     }
 
-    fn add(item: &str, when: &str) -> CommitmentChange {
+    fn add(item: &str, when: &str, seconds: u32) -> CommitmentChange {
         Add {
             item: item.into(),
             when: Some(when.into()),
+            after_seconds: Some(seconds),
+            due_at_ms: None,
         }
+    }
+
+    #[test]
+    fn only_a_planner_change_with_a_grounded_future_time_can_schedule_a_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _, _) = start(dir.path(), false);
+        let scope = room("first");
+        let text = "I will pack the tent in 2 seconds.";
+        record(&mut db, "no-change", text, 1, vec![]);
+        assert!(view(&db, &scope, 1).commitments.is_empty());
+        record(
+            &mut db,
+            "no-time",
+            text,
+            2,
+            vec![Add {
+                item: "pack the tent".into(),
+                when: Some("in 2 seconds".into()),
+                after_seconds: None,
+                due_at_ms: None,
+            }],
+        );
+        let shown = view(&db, &scope, 2);
+        assert!(shown.candidate.is_none());
+        assert_eq!(shown.commitments[0].status, CommitmentStatus::Unscheduled);
+        let mut msg = input(&scope, "change");
+        msg.text = "Δ ★".into();
+        db.receive_chat(msg, &Timestamp(100)).unwrap();
+        db.decide(
+            "change",
+            &Timestamp(700),
+            &mut Change(vec![Reschedule {
+                target: 1,
+                when: Some("★".into()),
+                after_seconds: Some(2),
+                due_at_ms: None,
+            }]),
+        )
+        .unwrap();
+        // Ignore both the platform timestamp and time spent planning.
+        assert_eq!(view(&db, &scope, 700).candidate.unwrap().due_at, 2100);
+        record(
+            &mut db,
+            "ambiguous",
+            "Δ ★",
+            701,
+            vec![Reschedule {
+                target: 1,
+                when: Some("★".into()),
+                after_seconds: Some(2),
+                due_at_ms: Some(2701),
+            }],
+        );
+        assert_eq!(
+            view(&db, &scope, 701).commitments[0].status,
+            CommitmentStatus::Unscheduled
+        );
+        assert!(claim(&mut db, &scope, 2100).is_none());
+    }
+
+    #[test]
+    fn legacy_times_without_a_source_span_cannot_wake_even_after_deserialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _, _) = start(dir.path(), false);
+        let scope = room("first");
+        record(&mut db, "origin", "★ pack", 1, vec![add("pack", "★", 1)]);
+        let mut snapshot = db.snapshot().unwrap();
+        let pointer = &mut snapshot.initiative.permissions[0].items[0].pointer;
+        let mut encoded = serde_json::to_value(&*pointer).unwrap();
+        assert_eq!(encoded["when_span"], serde_json::json!([0, 3]));
+        encoded.as_object_mut().unwrap().remove("when_span");
+        *pointer = serde_json::from_value(encoded).unwrap();
+        let items = snapshot.scheduled_items(&scope, 1001);
+        assert_eq!(items[0].commitment.item, "pack");
+        assert_eq!(items[0].status, CommitmentStatus::Unscheduled);
+        assert_eq!(items[0].commitment.due_at, None);
+        assert_eq!(items[0].expires_at, None);
+        assert!(items[0].candidate().is_none());
     }
 
     #[test]
@@ -970,7 +1053,7 @@ mod commitments {
                 "source",
                 "我会2秒后买票，2秒后寄星图。",
                 1,
-                vec![add("买票", "2秒后"), add("寄星图", "2秒后")],
+                vec![add("买票", "2秒后", 2), add("寄星图", "2秒后", 2)],
             );
             assert_eq!(view(&db, &scope, 2).commitments.len(), 2);
             assert!(claim(&mut db, &scope, 1001).is_none(), "no generic wait");
@@ -1011,9 +1094,19 @@ mod commitments {
             "I will pack the tent tomorrow at 9am and bring tea later.",
             1,
             vec![
-                add("pack the tent", "tomorrow at 9am"),
-                add("bring tea", "in 1 second"),
-                add("buy ice", "tomorrow at 9am"),
+                Add {
+                    item: "pack the tent".into(),
+                    when: Some("tomorrow at 9am".into()),
+                    after_seconds: None,
+                    due_at_ms: Some(DAY + 8 * 3_600_000),
+                },
+                add("bring tea", "in 1 second", 1),
+                Add {
+                    item: "buy ice".into(),
+                    when: Some("tomorrow at 9am".into()),
+                    after_seconds: None,
+                    due_at_ms: Some(DAY + 8 * 3_600_000),
+                },
                 Cancel { target: 999 },
             ],
         );
@@ -1029,6 +1122,8 @@ mod commitments {
             vec![Reschedule {
                 target: 1,
                 when: Some("in 2 seconds".into()),
+                after_seconds: Some(2),
+                due_at_ms: None,
             }],
         );
         assert!(matches!(
@@ -1044,6 +1139,8 @@ mod commitments {
             vec![Reschedule {
                 target: 1,
                 when: None,
+                after_seconds: None,
+                due_at_ms: None,
             }],
         );
         assert!(
@@ -1066,7 +1163,7 @@ mod commitments {
                 "original",
                 "我会3秒后买票",
                 1,
-                vec![add("买票", "3秒后")],
+                vec![add("买票", "3秒后", 3)],
             );
             record(
                 &mut db,
@@ -1076,6 +1173,8 @@ mod commitments {
                 vec![Reschedule {
                     target: 1,
                     when: Some("1秒后".into()),
+                    after_seconds: Some(1),
+                    due_at_ms: None,
                 }],
             );
             let id = claim(&mut db, &scope, 1002).unwrap();
@@ -1124,6 +1223,8 @@ mod commitments {
                     vec![Reschedule {
                         target: 1,
                         when: Some("2秒后".into()),
+                        after_seconds: Some(2),
+                        due_at_ms: None,
                     }],
                 ),
             }
@@ -1180,7 +1281,7 @@ mod commitments {
                 "source",
                 "我会1秒后买票。",
                 1,
-                vec![add("买票", "1秒后")],
+                vec![add("买票", "1秒后", 1)],
             );
             let id = claim(&mut db, &room("first"), 1001).unwrap();
             let mut model = Revoke(Ledger::open(dir.path().join("life")).unwrap(), life);
@@ -1218,7 +1319,7 @@ mod commitments {
                 "source",
                 "我会1秒后买票。",
                 1,
-                vec![add("买票", "1秒后")],
+                vec![add("买票", "1秒后", 1)],
             );
             let key = view(&db, &room("first"), 2).commitments.remove(0).key;
             let mut model = Dismiss(Ledger::open(dir.path().join("life")).unwrap(), life, key);
@@ -1245,7 +1346,7 @@ mod commitments {
         db.decide(
             "我会2秒后买票",
             &now,
-            &mut Change(vec![add("买票", "2秒后")]),
+            &mut Change(vec![add("买票", "2秒后", 2)]),
         )
         .unwrap();
         assert!(view(&db, &scope, 2).commitments.is_empty());
@@ -1254,7 +1355,7 @@ mod commitments {
             "live",
             "我会2秒后寄星图。",
             3,
-            vec![add("寄星图", "2秒后")],
+            vec![add("寄星图", "2秒后", 2)],
         );
         assert!(view(&db, &room("second"), 4).commitments.is_empty());
         db.pause_replies(&owner(), life, &scope, 0, 1, &Timestamp(5))

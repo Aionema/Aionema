@@ -128,7 +128,9 @@ impl Request {
     }
 
     pub(crate) fn run(self) -> Result<(String, ModelCall), ProviderError> {
-        let reply = self.model.post(self.model.endpoint.clone(), &self.body)?;
+        let reply = self
+            .model
+            .post("other", self.model.endpoint.clone(), &self.body)?;
         self.model
             .profile
             .decode(&self.model.label, "plugin-generate-v1", &reply)

@@ -311,9 +311,9 @@ fn commitments_wake_independently_after_rescheduling_and_restart() {
         room,
         vec![
             json!({"choice":"silence","commitments":[
-                {"action":"add","item":"寄星图","when":"2秒后"},
-                {"action":"add","item":"借望远镜","when":"60秒后"}]}),
-            json!({"choice":"silence","commitments":[{"action":"reschedule","target":2,"when":"3秒后"}]}),
+                {"action":"add","item":"寄星图","when":"2秒后","after_seconds":2},
+                {"action":"add","item":"借望远镜","when":"60秒后","after_seconds":60}]}),
+            json!({"choice":"silence","commitments":[{"action":"reschedule","target":2,"when":"3秒后","after_seconds":3}]}),
             json!({"choice":"silence"}),
             json!({"choice":"reply","text":"星图寄了吗？"}),
             json!({"choice":"silence"}),
@@ -324,6 +324,8 @@ fn commitments_wake_independently_after_rescheduling_and_restart() {
     assert_eq!(model.last_chat_context()["chat"]["commitments"], json!([]));
     let moved = member(&host, room, "move", "01", "借望远镜改到3秒后。");
     let context = model.last_chat_context();
+    let move_clock = context["chat"]["observed_at_ms"].as_i64().unwrap();
+    assert_eq!(context["chat"]["offset_minutes"], 60);
     assert_eq!(context["chat"]["commitments"][0]["item"], "寄星图");
     assert_eq!(context["chat"]["commitments"][1]["item"], "借望远镜");
     member(&host, room, "aside", "02", "今天的云真好看。");
@@ -353,6 +355,7 @@ fn commitments_wake_independently_after_rescheduling_and_restart() {
     let transcript = lines(&host, room);
     assert_eq!(transcript.as_array().unwrap().len(), 4);
     let changed_at = transcript[1]["at"].as_i64().unwrap();
+    assert_eq!(move_clock, changed_at);
     assert_eq!(telescope["due_at"], changed_at + 3_000);
     assert_eq!(telescope["expires_at"], changed_at + 63_000);
     assert_eq!(transcript[3]["reply_to"]["event"], origin);
@@ -384,8 +387,8 @@ fn namesakes_only_edit_their_own_commitments_and_an_operator_can_dismiss_by_key(
         vec![
             json!({"choice":"silence","commitments":[{"action":"add","item":"订车票"}]}),
             json!({"choice":"silence","commitments":[
-                {"action":"add","item":"买胶卷","when":"60秒后"},
-                {"action":"add","item":"充电"}]}),
+                {"action":"add","item":"买胶卷","when":"60秒后","after_seconds":60},
+                {"action":"add","item":"充电","when":"晚些时候"}]}),
             json!({"choice":"silence","commitments":[{"action":"cancel","target":1}]}),
             json!({"choice":"silence","commitments":[{"action":"complete","target":1}]}),
         ],

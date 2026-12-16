@@ -2,10 +2,7 @@
 //! borrowed from the same ledger head. The projection never learns from itself.
 use super::*;
 use crate::{Choice, EventKind, Learned, Receipt, SourceKind, Stage, Trace, dialogue::Transcript};
-use aionema_memory::{
-    knowledge,
-    learning::claims::{self, ClaimContext},
-};
+use aionema_memory::learning::claims::{self, ClaimContext};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Input<'a> = (&'a Event, &'a Trace, u64);
@@ -146,23 +143,9 @@ impl<'a> Sources<'a> {
             if !matches!(item.basis, crate::LearningBasis::ResearchEdit) {
                 context.valid_from = e.platform_time.or(context.valid_from);
             }
-            if let EventKind::Message {
-                reply_to: Some(link),
-                ..
-            } = &e.kind
-            {
-                if item.basis == crate::LearningBasis::ThirdPartyClaim && !link.to_subject {
-                    // A mention alone is not proof of identity. Bind only an
-                    // explicit, authenticated reply addressed to its author.
-                    if e.text.starts_with("你") || e.text.to_ascii_lowercase().starts_with("you ")
-                    {
-                        context.subject = link
-                            .event
-                            .as_deref()
-                            .and_then(|id| self.rows.get(id))
-                            .map(|(p, _, _)| p.speaker.clone());
-                    }
-                }
+            // A reply identifies a message, never the subject of a claim.
+            if item.basis == crate::LearningBasis::ThirdPartyClaim {
+                context.subject = None;
             }
             context
         })
@@ -333,7 +316,6 @@ impl<'a> Sources<'a> {
             if covered.contains(&event.id)
                 || row.disabled_learning.contains(&LearnedKind::Memory)
                 || event.text.trim().is_empty()
-                || event.text.trim_start().starts_with('/')
             {
                 continue;
             }
@@ -480,10 +462,7 @@ impl<'a> Sources<'a> {
                             }) {
                                 continue;
                             }
-                            let Some(text) = choice
-                                .message()
-                                .filter(|x| !x.is_empty() && !knowledge::confidential(x))
-                            else {
+                            let Some(text) = choice.message().filter(|x| !x.is_empty()) else {
                                 continue;
                             };
                             text
@@ -543,10 +522,7 @@ impl<'a> Sources<'a> {
 }
 
 fn add(records: &mut BTreeMap<RecordRef, Document>, doc: Document) {
-    if doc.record.validate().is_ok()
-        && !knowledge::confidential(&doc.record.body)
-        && !knowledge::confidential(&doc.record.title)
-    {
+    if doc.record.validate().is_ok() {
         records.insert(doc.record.key.clone(), doc);
     }
 }

@@ -53,7 +53,17 @@ fn telegram_connections_verify_the_bot_and_resume_polling_at_the_persisted_curso
     assert_eq!(server.count("/deleteWebhook"), 0);
     server.api.mode.store(0, Ordering::SeqCst);
     let registration = json!({"platform":"telegram","account":"123456","conversation":"-77"});
-    assert!(host.post("/api/rooms", registration).status().is_success());
+    let r = host
+        .post("/api/rooms", registration)
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    let model = planner(
+        &host,
+        r["id"].as_str().unwrap(),
+        vec![json!({"choice":"reply","text":"Iris connected"})],
+    );
     let response = change(&host, kind, "connect", 0, config.clone());
     assert_eq!(response.status(), 200);
     assert!(!response.text().unwrap().contains(BOT_TOKEN));
@@ -92,6 +102,8 @@ fn telegram_connections_verify_the_bot_and_resume_polling_at_the_persisted_curso
         .1
         .clone();
     assert_eq!(last["offset"], 78);
+    assert_eq!(model.count(), 1);
+    assert_eq!(model.last_chat_context()["question"]["text"], "Hello");
     assert_eq!(
         change(&host, kind, "disconnect", 1, Value::Null).status(),
         200
@@ -120,6 +132,11 @@ fn websocket_clients_register_the_authenticated_account_and_snowluma_verifies_th
             .unwrap()
             .json::<Value>()
             .unwrap();
+        let model = planner(
+            &host,
+            registration["id"].as_str().unwrap(),
+            vec![json!({"choice":"reply","text":"Iris connected"})],
+        );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
         let (end, done) = std::sync::mpsc::channel();
@@ -200,6 +217,13 @@ fn websocket_clients_register_the_authenticated_account_and_snowluma_verifies_th
             "delivered"
         };
         until(|| host.get(&path).json::<Value>().unwrap()["today"][field] == 1);
+        assert_eq!(model.count(), 1);
+        assert!(
+            !model
+                .last_chat_context()
+                .to_string()
+                .contains("unregistered private text")
+        );
         let state = load(&host, "onebot");
         assert_eq!(state["implementation"], detected);
         assert_eq!(state["pending"][0]["conversation"], "123");

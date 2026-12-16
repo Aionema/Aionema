@@ -120,7 +120,8 @@ impl Source {
                     Sample::Image(bytes)
                 }
                 "embed" => {
-                    let Some(item) = db.lookup_picture(&self.generation, &self.scope, &self.id)?
+                    let Some(item) =
+                        db.planning_picture(&self.generation, &self.scope, &self.id, &WallClock)?
                     else {
                         return Ok(None);
                     };
@@ -267,11 +268,12 @@ impl Source {
         {
             let source = self.clone();
             let (tx, rx) = mpsc::sync_channel(1);
+            let log = aionema_runtime::provider::diagnostics::collector();
             let worker = std::thread::Builder::new()
                 .name("aionema-vision".into())
                 .spawn(move || {
                     let _slot = slot;
-                    let _ = tx.send(source.run(digest, semantic));
+                    let _ = tx.send(log.run(|| source.run(digest, semantic)));
                 });
             if worker.is_ok() {
                 let ms = if image { 3500 } else { 900 };
@@ -316,11 +318,20 @@ impl VisualPlanner {
                     return Err(StoreError::Stale.into());
                 }
                 for picture in &self.pictures {
-                    let live = db.lookup_picture(
-                        &self.source.generation,
-                        &self.source.scope,
-                        &picture.event,
-                    )?;
+                    let live = if picture.event == self.source.id {
+                        db.planning_picture(
+                            &self.source.generation,
+                            &self.source.scope,
+                            &picture.event,
+                            &WallClock,
+                        )?
+                    } else {
+                        db.lookup_picture(
+                            &self.source.generation,
+                            &self.source.scope,
+                            &picture.event,
+                        )?
+                    };
                     if live.is_none_or(|item| !item.same_observation(picture)) {
                         return Err(StoreError::Stale.into());
                     }

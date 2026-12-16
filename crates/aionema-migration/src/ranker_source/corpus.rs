@@ -252,6 +252,7 @@ impl Shard {
             max_items: 4,
             query: String::new(),
             query_ref: String::new(),
+            query_entities: vec![],
             events: vec![],
             relations: vec![],
             supervision: Supervision::default(),
@@ -271,34 +272,22 @@ impl Shard {
             .iter()
             .enumerate()
             .skip(1)
-            .rfind(|(_, turn)| {
+            .rfind(|(i, turn)| {
+                // The unlabelled format alternates speaker 0 and speaker 1.
+                // Select the final speaker-0 turn and withhold the answer.
                 if cross {
                     turn.role.as_deref() == Some("usr")
                 } else {
-                    turn.text.contains(['?', '？'])
+                    i % 2 == 0
                 }
             })
-            .map_or(rows.len() - 1, |(i, _)| i);
+            .map(|(i, _)| i);
+        let Some(query) = query else { return Ok(()) };
         for (i, turn) in rows.into_iter().take(query + 1).enumerate() {
             let at = i as i64 + 1;
             let source_ref = format!("{}/messages/{i}", g.scope);
-            if i == query {
-                g.watermark = at;
-                g.query = turn.text;
-                g.query_ref = source_ref;
-                break;
-            }
-            let speaker = if cross {
-                match turn.role.as_deref() {
-                    Some("usr") => "speaker-0",
-                    Some("sys") => "speaker-1",
-                    _ => return Err(bad("unknown speaker role")),
-                }
-            } else if i % 2 == 0 {
-                "speaker-0"
-            } else {
-                "speaker-1"
-            };
+            // The archive supplies these annotations. A missing annotation
+            // stays absent even if another turn uses the same wording.
             let visible: BTreeSet<_> = turn
                 .attrs
                 .iter()
@@ -316,6 +305,24 @@ impl Shard {
                 .filter(|name| !name.trim().is_empty() && turn.text.contains(name))
                 .map(str::to_string)
                 .collect();
+            if i == query {
+                g.watermark = at;
+                g.query_entities = visible.into_iter().collect();
+                g.query = turn.text;
+                g.query_ref = source_ref;
+                break;
+            }
+            let speaker = if cross {
+                match turn.role.as_deref() {
+                    Some("usr") => "speaker-0",
+                    Some("sys") => "speaker-1",
+                    _ => return Err(bad("unknown speaker role")),
+                }
+            } else if i % 2 == 0 {
+                "speaker-0"
+            } else {
+                "speaker-1"
+            };
             let fact = turn.attrs.iter().find_map(|attr| {
                 let name = attr.get("name")?.as_str()?;
                 let key = attr.get("attrname")?.as_str()?;

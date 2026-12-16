@@ -147,7 +147,7 @@ async fn message(
             life,
             &turn,
             &WallClock,
-            &mut LocalChat,
+            &mut OfflineObserver,
         )?))
     })
     .await

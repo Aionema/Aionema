@@ -118,28 +118,12 @@ fn view(
         Some(scope) => state.learning_settings(scope)?.settings,
         None => LearningSettings::default(),
     };
-    let personality = sample
-        .map(|scope| state.personality(scope))
-        .transpose()?
-        .is_some_and(|p| p.enabled);
-    let planner = |local: bool| {
-        if external {
-            "external"
-        } else if local && !personality {
-            "local"
-        } else {
-            "unbound"
-        }
-    };
+    let planner = if external { "external" } else { "unbound" };
     let mut sources = Vec::new();
     for (grant, status) in state.participation_overview(now)? {
         let scope = &grant.scope;
         let access = state.source_access(scope)?;
-        let route = if grant.can_send {
-            planner(scope.platform == "console" || app.local_simulation)
-        } else {
-            "off"
-        };
+        let route = if grant.can_send { planner } else { "off" };
         let totals = usage.remove(scope).unwrap_or_default().overview()?;
         sources.push(json!({
             "id":room_id(scope), "scope":scope, "mode":access.mode, "version":access.version,
@@ -153,7 +137,7 @@ fn view(
     }
     Ok(Json(json!({
         "life":state.birth().life_id,"operator":who.operator,"lifecycle":state.lifecycle(),
-        "now":now, "planner":planner(app.local_simulation), "learning":learning_settings::controls(learning),
+        "now":now, "planner":planner, "learning":learning_settings::controls(learning),
         "today":today.overview()?, "budgets":{
             "initiative":{"used":used,"limit":limit,"enabled":enabled},
             "visual":visual, "strict":strict.map(|s|s.limits)

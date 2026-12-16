@@ -4,6 +4,7 @@ use super::{
     *,
 };
 use aionema_life::LifeId;
+use futures_util::{StreamExt, stream::FuturesOrdered};
 use rusqlite::{OptionalExtension, params};
 use tokio::sync::{mpsc, watch};
 
@@ -207,8 +208,7 @@ async fn onebot_loop(
                     return "offline"
                 }
                 if !matches!(event["post_type"].as_str(),Some("message"|"notice")){continue}
-                let a=app.clone();let d=driver.clone();
-                events.spawn(async move{let _=incoming_qq(a,d,event).await;});
+                events.spawn(incoming_qq(app.clone(),driver.clone(),event));
             }
         }
     }
@@ -237,6 +237,30 @@ async fn cursor(
     })).await
 }
 
+// Validate the full cursor sequence before queuing any side effects.
+fn page(updates: Vec<Value>, offset: i64) -> Result<Vec<(i64, Value)>, Cause> {
+    if updates.len() > 25 {
+        return Err("protocol");
+    }
+    let mut page = Vec::with_capacity(updates.len());
+    let mut floor = offset;
+    for update in updates {
+        let id = update["update_id"]
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .ok_or("protocol")?;
+        if id < offset {
+            continue;
+        }
+        if id < floor {
+            return Err("protocol");
+        }
+        floor = id.checked_add(1).ok_or("protocol")?;
+        page.push((floor, update));
+    }
+    Ok(page)
+}
+
 async fn poll(
     app: &App,
     life: LifeId,
@@ -261,35 +285,20 @@ async fn poll(
         let Value::Array(updates) = data else {
             return Err("protocol");
         };
-        if updates.len() > 25 {
-            return Err("protocol");
+        let page = page(updates, offset)?;
+        let mut pending = FuturesOrdered::new();
+        // Queue the complete bounded page before waiting on any response.
+        // Burst timers can finish out of order. Acknowledge only a contiguous
+        // successful prefix, leaving failed work available for redelivery.
+        for (next, update) in page {
+            let request = incoming_tg(app.clone(), driver.clone(), update);
+            pending.push_back(async move { (next, request.await) });
         }
-        for update in updates {
-            let id = update["update_id"]
-                .as_i64()
-                .filter(|n| *n >= 0)
-                .ok_or("protocol")?;
-            if id < offset {
-                continue;
-            }
-            // Advance after handling. Platform message IDs make retries idempotent.
-            match incoming_tg(app.clone(), driver.clone(), update).await {
-                Err(
-                    HostError::Io(_)
-                    | HostError::Database(_)
-                    | HostError::Store(StoreError::Sql(_) | StoreError::Io(_)),
-                ) => return Err("polling"),
-                _ => {}
-            }
-            offset = cursor(
-                app,
-                life,
-                &driver,
-                c,
-                Some(id.checked_add(1).ok_or("protocol")?),
-            )
-            .await
-            .map_err(|_| "polling")?;
+        while let Some((next, result)) = pending.next().await {
+            let _ = result.map_err(|_| "polling")?;
+            offset = cursor(app, life, &driver, c, Some(next))
+                .await
+                .map_err(|_| "polling")?;
         }
         tokio::time::sleep_until(at + Duration::from_millis(150)).await;
     }
@@ -341,5 +350,27 @@ pub(super) async fn worker(
             return;
         }
         tokio::select! {_=stop.changed()=>return, _=tokio::time::sleep(Duration::from_secs(config.reconnect_seconds))=>{}}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cursor_page_is_checked_before_admission() {
+        let updates = |ids: &[i64]| ids.iter().map(|id| json!({"update_id":id})).collect();
+        let accepted = page(updates(&[1, 3, 7]), 3).unwrap();
+        assert_eq!(
+            accepted
+                .into_iter()
+                .map(|(next, _)| next)
+                .collect::<Vec<_>>(),
+            [4, 8]
+        );
+        for bad in [&[-1][..], &[4, 3], &[4, 4], &[i64::MAX]] {
+            assert!(page(updates(bad), 0).is_err());
+        }
+        assert!(page(vec![json!({})], 0).is_err());
+        assert!(page(updates(&(0..26).collect::<Vec<_>>()), 0).is_err());
     }
 }

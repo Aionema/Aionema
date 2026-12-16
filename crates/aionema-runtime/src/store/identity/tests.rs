@@ -198,6 +198,7 @@ fn message(id: &str, text: &str, link: Option<&str>) -> Event {
         text: text.into(),
         platform_time: None,
         kind: EventKind::Message {
+            interaction: None,
             reply_to: link.map(|id| crate::ReplyRef {
                 event: Some(id.to_owned()),
                 platform_message: format!("msg-{id}"),

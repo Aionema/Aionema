@@ -10,6 +10,7 @@ const ID: &str = "question";
 
 fn input() -> chat::ChatInput {
     chat::ChatInput {
+        interaction: None,
         scope: Scope {
             platform: "console".into(),
             account: "local".into(),
@@ -136,6 +137,8 @@ impl Model for Planner {
             }
         });
         Ok(DecisionPlan {
+            reply_to: Default::default(),
+            meaning: None,
             choice: if tool.is_some() {
                 Choice::Silence
             } else if first {

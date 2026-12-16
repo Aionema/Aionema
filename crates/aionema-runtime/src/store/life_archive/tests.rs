@@ -1,12 +1,18 @@
 //! Portable native archives use only synthetic events and simulated delivery.
 use super::*;
 use crate::{Action, Choice, Context, EventKind, Receipt, Sender, SourceKind, Stage, social::Mode};
+use crate::{
+    DecisionPlan, LearnedKind,
+    meaning::{Link, Privacy},
+    store::fixture,
+};
 use RestoreStatus::*;
 use aionema_life::{
     Audience,
     character::{Dimension, TraitKey},
 };
 use tables::Cell::{Integer, Text};
+mod cancelled_review;
 
 fn room(audience: Audience) -> Scope {
     Scope {
@@ -53,6 +59,7 @@ fn msg(scope: &Scope, id: &str, text: &str) -> Event {
         platform_time: Some(3),
         text: text.into(),
         kind: EventKind::Message {
+            interaction: None,
             reply_to: None,
             display: "Alex".into(),
             addressed: true,
@@ -63,6 +70,9 @@ fn msg(scope: &Scope, id: &str, text: &str) -> Event {
 }
 struct Reply;
 impl Model for Reply {
+    fn plan(&mut self, c: &Context) -> std::result::Result<DecisionPlan, String> {
+        Ok(fixture::plan(self.decide(c)?))
+    }
     fn decide(&mut self, c: &Context) -> std::result::Result<Choice, String> {
         assert!(c.knowledge.is_empty());
         Ok(Choice::Reply("synthetic response".into()))
@@ -95,8 +105,10 @@ fn restored_picture_receipts_require_a_new_grant_and_an_explicit_batch() {
         .write_to(&mut bytes, image::ImageFormat::Png)
         .unwrap();
     let now = Timestamp(10);
+    fixture::bind(&mut db, &scope, &now);
     db.receive_chat(
         chat::ChatInput {
+            interaction: None,
             id: "image".into(),
             scope: scope.clone(),
             display: "Alex".into(),
@@ -112,6 +124,7 @@ fn restored_picture_receipts_require_a_new_grant_and_an_explicit_batch() {
         &now,
     )
     .unwrap();
+    fixture::decide(&mut db, "image", &now, fixture::plan(Choice::Silence));
     db.reset_visual(Some("old-grant"), &now).unwrap();
     let spec = |key: &str| visual::rebuild::GrantSpec {
         generation: key.into(),
@@ -166,6 +179,7 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
     let direct = room(Audience::Direct);
     let group = room(Audience::Group);
     let at = Timestamp(5);
+    fixture::bind(&mut db, &group, &at);
     let old = db.acquire(99, &at).unwrap();
     db.sharing_mode(&direct, Mode::StrictConsent, &at).unwrap();
     db.observe(
@@ -173,6 +187,14 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
         &at,
     )
     .unwrap();
+    fixture::claim(
+        &mut db,
+        "private",
+        &at,
+        "Moonbell",
+        "invented-cobalt-tide",
+        Link::Independent,
+    );
     let allow = format!(
         "/knowledge allow private {} explain",
         crate::social::room_key(&group)
@@ -180,8 +202,17 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
     db.observe(msg(&direct, "allow", &allow), &at).unwrap();
     db.observe(msg(&direct, "secret", "Lantern means violet-shore."), &at)
         .unwrap();
-    db.observe(msg(&direct, "hold", "keep this private"), &at)
+    fixture::claim(
+        &mut db,
+        "secret",
+        &at,
+        "Lantern",
+        "violet-shore",
+        Link::Independent,
+    );
+    db.observe(msg(&direct, "hold", "Keep this here."), &at)
         .unwrap();
+    fixture::hold(&mut db, "hold", &at, Privacy::HoldPrevious);
     db.observe(msg(&group, "public", "An ordinary group message."), &at)
         .unwrap();
     db.decide("public", &at, &mut Reply).unwrap();
@@ -190,19 +221,6 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
         &old,
         &at,
         &mut Delivery(Receipt::Delivered("simulated-1".into())),
-    )
-    .unwrap();
-    db.select_room_model(
-        &bridge(),
-        0,
-        Some(binding::ModelRef {
-            name: "profile".into(),
-            generation: "one".into(),
-            provider: "local".into(),
-            model: "test".into(),
-        }),
-        "admin",
-        &at,
     )
     .unwrap();
     db.observe(msg(&bridge(), "external", "Ordinary external history"), &at)
@@ -293,6 +311,20 @@ fn restores_both_audiences_without_live_authority_or_queued_actions() {
     copy.observe(msg(&group, "again", "What does Lantern mean?"), &at)
         .unwrap();
     copy.decide("again", &at, &mut Reply).unwrap();
+    let local = copy.snapshot().unwrap();
+    assert!(local.global_model_binding().target.is_none());
+    for id in ["ask", "again"] {
+        assert!(local.event(id).is_some());
+        assert!(!local.needs_plan(id));
+        assert!(local.queued_action(id).is_none());
+        assert!(
+            local
+                .trace()
+                .iter()
+                .any(|r| r.event == id && r.stage == Stage::DecisionUnavailable)
+        );
+        assert!(!local.trace().iter().any(|r| r.event == id && r.reviewed));
+    }
 }
 
 #[test]
@@ -301,6 +333,7 @@ fn withdrawal_removes_content_indexes_and_checkpoints_without_touching_source() 
     let mut db = start(&dir.path().join("source"));
     let scope = room(Audience::Direct);
     let at = Timestamp(5);
+    fixture::bind(&mut db, &scope, &at);
     let keep = db.checkpoint().unwrap();
     let m = msg(
         &scope,
@@ -308,6 +341,13 @@ fn withdrawal_removes_content_indexes_and_checkpoints_without_touching_source() 
         "I promised to bring synthetic-fuchsia-clock.",
     );
     db.observe(m.clone(), &at).unwrap();
+    fixture::learn(
+        &mut db,
+        "old",
+        &at,
+        LearnedKind::Expression,
+        "synthetic-fuchsia-clock",
+    );
     let report = db.consolidate_if_changed(&scope, &at).unwrap().unwrap();
     let checkpoint = db.checkpoint().unwrap();
     let before = roundtrip(&db, &dir.path().join("copy-before"));
@@ -462,6 +502,7 @@ fn pending_delivery_and_local_work_fence_replacement_even_at_the_same_revision()
     let mut db = start(&dir.path().join("source"));
     let scope = room(Audience::Group);
     let at = Timestamp(8);
+    fixture::bind(&mut db, &scope, &at);
     let lease = db.acquire(99, &at).unwrap();
     db.observe(msg(&scope, "question", "What is Moonbell?"), &at)
         .unwrap();
@@ -576,8 +617,10 @@ fn local_reflection_tombstone_and_schema_edits_are_never_overwritten() {
     let mut db = start(&dir.path().join("source"));
     let scope = room(Audience::Group);
     let at = Timestamp(9);
+    fixture::bind(&mut db, &scope, &at);
     db.observe(msg(&scope, "known", "I promised to bring a notebook."), &at)
         .unwrap();
+    fixture::learn(&mut db, "known", &at, LearnedKind::Memory, "notebook");
     let first = db.export_life_archive().unwrap();
     db.observe(msg(&scope, "newer", "newer"), &at).unwrap();
     let later = db.export_life_archive().unwrap();
@@ -610,6 +653,17 @@ fn local_reflection_tombstone_and_schema_edits_are_never_overwritten() {
 fn scoped_erasure_removes_reply_derivatives_and_cannot_be_undone_by_an_incomplete_successor() {
     struct Read;
     impl Model for Read {
+        fn plan(&mut self, c: &Context) -> std::result::Result<DecisionPlan, String> {
+            let mut decision = fixture::plan(Choice::Silence);
+            if c.chat.as_ref().unwrap().tool_result.is_none() {
+                assert!(c.knowledge.is_empty());
+                decision.tool =
+                    crate::store::tools::shared::decode(serde_json::json!({"purpose":"explain"}));
+            } else {
+                decision.choice = self.decide(c)?;
+            }
+            Ok(decision)
+        }
         fn decide(&mut self, c: &Context) -> std::result::Result<Choice, String> {
             assert_eq!(c.knowledge.len(), 1);
             Ok(Choice::Reply(
@@ -623,15 +677,32 @@ fn scoped_erasure_removes_reply_derivatives_and_cannot_be_undone_by_an_incomplet
     let direct = room(Audience::Direct);
     let group = room(Audience::Group);
     let at = Timestamp(9);
+    fixture::bind(&mut db, &group, &at);
     let lease = db.acquire(99, &at).unwrap();
     db.observe(
         msg(&direct, "original", "Moonbell means invented-cobalt-tide."),
         &at,
     )
     .unwrap();
+    fixture::claim(
+        &mut db,
+        "original",
+        &at,
+        "Moonbell",
+        "invented-cobalt-tide",
+        Link::Independent,
+    );
     db.observe(msg(&group, "request", "What does Moonbell mean?"), &at)
         .unwrap();
     db.decide("request", &at, &mut Read).unwrap();
+    let planned = db.snapshot().unwrap();
+    assert_eq!(
+        planned.queued_action("request").unwrap().text,
+        "invented-cobalt-tide"
+    );
+    assert!(planned.trace().iter().any(|row| row.event == "request"
+        && matches!(row.stage, Stage::Decision { .. })
+        && row.evidence.iter().any(|v| v == "original")));
     db.dispatch(
         "request",
         &lease,
@@ -683,14 +754,27 @@ fn topic_clues_round_trip_without_turning_guesses_into_quotes_or_surviving_erasu
     let mut db = start(&dir.path().join("life"));
     let at = Timestamp(20);
     let group = room(Audience::Group);
+    fixture::bind(&mut db, &group, &at);
     let lease = db.acquire(200, &at).unwrap();
-    for (id, text) in [
-        ("start", "The meridian telescope is in the dome."),
-        ("other", "Rehearsal moved to the auditorium."),
-        ("back", "Is the meridian telescope available?"),
+    for (id, text, pick) in [
+        ("start", "The meridian telescope is in the dome.", None),
+        ("other", "Rehearsal moved to the auditorium.", None),
+        ("back", "Is it available?", Some(2usize)),
     ] {
         db.observe(msg(&group, id, text), &at).unwrap();
-        db.decide(id, &at, &mut Reply).unwrap();
+        let mut plan = fixture::plan(Choice::Reply("synthetic response".into()));
+        if let Some(position) = pick {
+            let state = db.snapshot().unwrap();
+            let c = state.subject.context(id, at.0);
+            let offered = c.chat.unwrap().topic.unwrap();
+            assert_eq!(offered.candidates.len(), 2);
+            assert_eq!(offered.resolution, crate::TopicResolution::Ambiguous);
+            plan.topic = Some(crate::TopicView {
+                resolution: crate::TopicResolution::Selected,
+                candidates: vec![offered.candidates[position - 1].clone()],
+            });
+        }
+        fixture::decide(&mut db, id, &at, plan);
         db.dispatch(
             id,
             &lease,
@@ -711,7 +795,8 @@ fn topic_clues_round_trip_without_turning_guesses_into_quotes_or_surviving_erasu
     let revived = line(&source);
     assert!(revived.reply_to.is_none());
     let topic = revived.topic.unwrap();
-    assert_eq!(topic.resolution, crate::TopicResolution::Suggested);
+    assert_eq!(topic.resolution, crate::TopicResolution::Selected);
+    assert!(topic.candidates[0].anchor.from_subject);
     assert_eq!(topic.candidates[0].anchor.event, "start");
     let mut forged = db.export_life_archive().unwrap();
     let hint = forged
@@ -721,9 +806,8 @@ fn topic_clues_round_trip_without_turning_guesses_into_quotes_or_surviving_erasu
         .iter_mut()
         .find_map(|r| r.topic.as_mut())
         .unwrap();
-    hint.candidates[0].anchor.from_subject = true;
-    // Both sides of the original event were visible. Only the member
-    // line was offered, so changing the side alone must fail.
+    hint.candidates[0].anchor.from_subject = false;
+    // Both sides were visible. Only the delivered answer was offered.
     assert_eq!(hint.candidates[0].anchor.event, "start");
     assert!(forged.validated().is_err());
     restored

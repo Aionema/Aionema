@@ -7,6 +7,8 @@ use aionema_memory::learning::{Hint, Learned, MediaRef};
 use aionema_memory::{Fact, SourceKind};
 use serde::{Deserialize, Serialize};
 
+mod target;
+pub use target::ReplyTarget;
 mod tool;
 pub use tool::*;
 
@@ -65,6 +67,8 @@ pub enum EventKind {
     },
     Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        interaction: Option<Interaction>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<ReplyRef>,
         display: String,
         addressed: bool,
@@ -109,6 +113,52 @@ pub trait Clock {
 pub enum Gate {
     MentionsOnly,
     Relevant,
+}
+
+/// Platform actions have their own typed payload. A reaction is attached
+/// to an earlier message, unlike a face segment inside a new message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionKind {
+    Poke,
+    Recall,
+    Face,
+    Reaction,
+    Mute,
+    Unmute,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reaction {
+    pub id: String,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Interaction {
+    pub kind: InteractionKind,
+    pub target: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub emojis: Vec<Reaction>,
+    pub subject_target: bool,
+}
+impl Interaction {
+    pub fn valid(&self) -> bool {
+        let number =
+            |id: &str| (1..=32).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_digit());
+        self.target.as_deref().is_none_or(number)
+            && self.emojis.len() <= 32
+            && self.emojis.iter().all(|e| number(&e.id))
+            && matches!(self.kind, InteractionKind::Reaction | InteractionKind::Face)
+                != self.emojis.is_empty()
+            && (self.duration_seconds.is_none()
+                || matches!(self.kind, InteractionKind::Mute | InteractionKind::Unmute))
+    }
+    pub fn notice(&self) -> bool {
+        self.kind != InteractionKind::Face
+    }
 }
 
 /// A member's message and its delivered answer share an event id.
@@ -188,6 +238,8 @@ impl TopicView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DialogueLine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<Interaction>,
     pub event: String,
     /// Operator-only view of the original decision, filtered at read time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +278,20 @@ pub struct ThreadView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatView {
+    /// Host-only role instructions. Never serialize them into user messages.
+    #[serde(skip)]
+    pub instructions: crate::store::prompts::Instructions,
+    #[serde(skip)]
+    pub required_retry: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_mode: Option<crate::store::participation::GroupMode>,
+    /// Time of the authenticated observation and the configured scheduling zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_minutes: Option<i16>,
     /// Host-only, transient retrieval and authorization proofs.
     #[serde(skip)]
     pub recall: Option<crate::store::recall::TurnRecall>,
@@ -309,7 +375,6 @@ impl Context {
                 .as_ref()
                 .is_some_and(|c| c.recall_target.is_none())
             && self.knowledge.is_empty()
-            && !aionema_memory::knowledge::confidential(&self.question.text)
     }
 
     /// Keep direction separate from event-level erasure dependencies.
@@ -420,13 +485,30 @@ pub struct Commitment {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CommitmentChange {
-    Add { item: String, when: Option<String> },
-    Reschedule { target: usize, when: Option<String> },
-    Complete { target: usize },
-    Cancel { target: usize },
+    Add {
+        item: String,
+        when: Option<String>,
+        after_seconds: Option<u32>,
+        due_at_ms: Option<i64>,
+    },
+    Reschedule {
+        target: usize,
+        when: Option<String>,
+        after_seconds: Option<u32>,
+        due_at_ms: Option<i64>,
+    },
+    Complete {
+        target: usize,
+    },
+    Cancel {
+        target: usize,
+    },
 }
 
 pub struct DecisionPlan {
+    pub reply_to: ReplyTarget,
+    /// A source-grounded interpretation from the first planner only.
+    pub meaning: Option<crate::meaning::Meaning>,
     /// An intermediate choice. Only a live ledger may continue the call.
     pub tool: Option<ToolRequest>,
     pub commitments: Vec<CommitmentChange>,
@@ -571,9 +653,11 @@ pub trait Model {
     fn plan(&mut self, input: &Context) -> Result<DecisionPlan, String> {
         let (choice, model) = self.decide_with_metadata(input)?;
         Ok(DecisionPlan {
+            reply_to: Default::default(),
+            meaning: None,
             tool: None,
             commitments: vec![],
-            topic: input.chat.as_ref().and_then(|chat| chat.topic.clone()),
+            topic: None,
             choice,
             model,
             learning: vec![],
@@ -590,6 +674,8 @@ pub trait Model {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
+    #[serde(default, skip_serializing_if = "ReplyTarget::is_default")]
+    pub reply_to: ReplyTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaRef>,
     pub life_id: LifeId,
@@ -634,8 +720,12 @@ pub enum Stage {
     Cancelled,
     /// An external model attempt was claimed. No response is implied.
     ModelRequested,
+    /// Compact backlog decision. Only one event carries the batch usage.
+    GroupReview(Box<crate::store::group_planning::Review>),
     /// The planner chose an ordinary reply. The draft stays in process.
     PlannerCall(Box<ModelCall>),
+    /// A named/explicit address requires text under this Life's policy.
+    RequiredRetry(Box<ModelCall>),
     /// The authorized second model could not produce a usable answer.
     ReplyStopped(ToolStatus),
     /// First generation of a tool turn. No arguments or result text are stored.
@@ -688,6 +778,30 @@ pub enum Stage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trace {
+    /// The planner's explicit reply target, retained with its decision.
+    #[serde(default, skip_serializing_if = "ReplyTarget::is_default")]
+    pub target: ReplyTarget,
+    /// A metered, authorized planner decision was committed for this observation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) reviewed: bool,
+    /// Original call metadata retained when a portable archive removes an
+    /// unsent draft. It proves no delivery and confers no runtime authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cancelled_review: Option<Box<ModelCall>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) preference: Option<crate::store::persona::Experience>,
+    /// Supporting inputs for a global score, separate from readable evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) preference_sources: Vec<String>,
+    /// Verified annotations on the original observation. Absent for raw-only events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) meaning: Option<crate::meaning::Meaning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observation_offset_minutes: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_group_mode: Option<crate::store::participation::GroupMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<crate::store::group_planning::Sample>,
     pub at: i64,
     pub event: String,
     #[serde(flatten)]
@@ -755,6 +869,18 @@ pub struct Trace {
 }
 
 impl Trace {
+    /// An admitted interpretation can outlive an unsent reply. Delivery and
+    /// action history must still check the actual stage and any receipt.
+    pub(crate) fn metered_review(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Decision {
+                model_call: Some(_),
+                ..
+            }
+        ) || (self.stage == Stage::Cancelled && self.cancelled_review.is_some())
+    }
+
     pub(crate) fn outdated(&self) -> bool {
         self.outdated_picture || self.outdated_catalog
     }

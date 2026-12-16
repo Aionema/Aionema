@@ -23,64 +23,14 @@ fn valid_text(value: &str, limit: usize) -> bool {
             .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
-fn diagnostic(text: &str) -> bool {
-    let value = text.trim().to_ascii_lowercase();
-    matches!(
-        value.as_str(),
-        "error" | "unknown" | "n/a" | "no image" | "null" | "undefined"
-    ) || [
-        "error:",
-        "error ",
-        "http ",
-        "http/",
-        "bad request",
-        "unauthorized",
-        "internal server error",
-        "service unavailable",
-        "request failed",
-        "invalid api key",
-        "i can't see",
-        "i cannot see",
-        "i can't view",
-        "i cannot view",
-        "i'm unable to",
-        "错误：",
-        "错误:",
-        "抱歉",
-        "无法识别图片",
-        "无法查看图片",
-        "服务不可用",
-    ]
-    .iter()
-    .any(|prefix| value.starts_with(prefix))
-}
-
 impl Picture {
-    /// Accept one complete observation or a legacy plain caption. Broken JSON,
-    /// other JSON shapes and extra action fields cannot become fallback captions.
+    /// An API response must implement the advertised structured schema.
+    /// No sentence or language identifies an error or a valid observation.
     pub fn parse(raw: &str) -> Result<Self, ProviderError> {
         if !valid_text(raw, 8192) {
             return Err(INVALID);
         }
-        let text = raw.trim();
-        let picture = if text.starts_with('{') {
-            serde_json::from_str::<Self>(text).map_err(|_| INVALID)?
-        } else {
-            if text.starts_with(['[', '"', '<', '\u{feff}'])
-                || text.contains(['{', '}'])
-                || text.contains("```")
-                || serde_json::from_str::<serde_json::Value>(text).is_ok()
-            {
-                return Err(INVALID);
-            }
-            Self {
-                description: text.to_owned(),
-                ocr: String::new(),
-                category: "unknown".to_owned(),
-                tags: vec![],
-                uncertain: vec![],
-            }
-        };
+        let picture = serde_json::from_str::<Self>(raw).map_err(|_| INVALID)?;
         picture.validate()?;
         Ok(picture)
     }
@@ -91,7 +41,6 @@ impl Picture {
             self.category.as_str(),
             "photo" | "screenshot" | "sticker" | "document" | "illustration" | "other" | "unknown"
         ) || !valid_text(&self.description, 1536)
-            || diagnostic(&self.description)
             || (!self.ocr.is_empty() && !valid_text(&self.ocr, 3072))
             || self.tags.len() > 12
             || self.tags.iter().any(|tag| !valid_text(tag, 64))

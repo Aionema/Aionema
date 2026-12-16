@@ -1,6 +1,7 @@
 use super::*;
 use crate::{EventKind, SourceKind};
 use aionema_life::{Audience, Grant, Scope};
+mod planner_upgrade;
 
 fn scope() -> Scope {
     Scope {
@@ -69,6 +70,7 @@ fn populate(db: &mut Ledger) {
         db,
         Event {
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Alice".into(),
                 addressed: false,
@@ -119,6 +121,7 @@ fn append_does_not_replace_old_history_and_preserves_receipt_order() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("life");
     let mut db = start(&path);
+    crate::store::fixture::bind(&mut db, &scope(), &Timestamp(2));
     db.connection
         .execute_batch(
             "CREATE TEMP TRIGGER reject_update BEFORE UPDATE ON ledger_rows
@@ -129,6 +132,27 @@ fn append_does_not_replace_old_history_and_preserves_receipt_order() {
         .unwrap();
     populate(&mut db);
     observe(&mut db, assertion("☄\"\\", "escaped", None));
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .subject
+            .library
+            .versions()
+            .next()
+            .is_none()
+    );
+    // Committing a planner assessment may update its own observation stamp
+    // but never replace the original event, fact, or prior receipt.
+    db.connection.execute_batch("DROP TRIGGER reject_update;
+        CREATE TEMP TRIGGER protect_original BEFORE UPDATE ON ledger_rows
+        WHEN OLD.kind<>'trace' OR OLD.source<>'word' BEGIN SELECT RAISE(ABORT,'history rewritten'); END;").unwrap();
+    crate::store::fixture::learn(
+        &mut db,
+        "word",
+        &Timestamp(5),
+        crate::LearnedKind::Jargon,
+        "Skyglass",
+    );
     let state = db.checkpoint().unwrap();
     assert!(state.subject.library.versions().next().is_some());
     let header: String = db
@@ -324,4 +348,56 @@ fn legacy_restore_point_can_advance_without_leaving_obsolete_rows() {
         Ledger::restore_life_archive(&old, &first).unwrap(),
         life_archive::RestoreStatus::KeptLocal
     );
+}
+
+#[test]
+fn refresh_of_semantic_projections_keeps_unplanned_sources_raw_and_preserves_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("projection");
+    let mut db = start(&path);
+    populate(&mut db);
+    let at = Timestamp(5);
+    let current = db.snapshot().unwrap();
+    assert!(current.subject.meaning("word").is_none());
+    let head = db.journal().unwrap().len();
+    db.connection
+        .execute_batch(
+            "PRAGMA user_version=35;
+        INSERT INTO lm_fts(terms) VALUES('obsolete_pseudo_intent');
+        INSERT INTO lm_fts_records VALUES(987654321,'obsolete','orphan','1',x'01',1);",
+        )
+        .unwrap();
+    drop(db);
+    let db = Ledger::open(&path).unwrap();
+    assert_eq!(schema(&path), SCHEMA_VERSION);
+    assert_eq!(db.journal().unwrap().len(), head);
+    assert_eq!(db.snapshot().unwrap(), current);
+    assert_eq!(
+        db.connection
+            .query_row(
+                "SELECT count(*) FROM lm_fts_records WHERE partition='obsolete'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert!(
+        db.connection
+            .query_row("SELECT count(*) FROM lm_records", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap()
+            > 0
+    );
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .subject
+            .library
+            .versions()
+            .next()
+            .is_none()
+    );
+    assert!(db.snapshot().unwrap().event("word").is_some());
+    assert!(db.snapshot().unwrap().committed_at() <= at.0);
 }

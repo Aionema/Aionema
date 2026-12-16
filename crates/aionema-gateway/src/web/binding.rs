@@ -1,6 +1,6 @@
 use super::*;
 use aionema_runtime::{
-    ChatView, EVENT_VERSION, Event, EventKind, Learned, ModelCall, SimulatedSender, TokenUsage,
+    ModelCall, SimulatedSender, TokenUsage,
     provider::ApiModel,
     store::{
         binding::{PROBE_COUNT, PROBE_OUTPUT_LIMIT, Pick, ReviewRequest, SwitchPreview},
@@ -95,92 +95,23 @@ impl Sender for ShadowSink {
 }
 impl SimulatedSender for ShadowSink {}
 enum Backend {
-    Local(String),
+    Unbound,
     Remote(Box<ApiModel>),
 }
 impl StudyModel for Backend {
     fn local_only(&self) -> bool {
-        matches!(self, Self::Local(_))
+        matches!(self, Self::Unbound)
     }
 
     fn choose(&mut self, input: &StudyInput) -> Result<(StudyChoice, ModelCall), String> {
-        let name = match self {
-            Self::Local(name) => name,
-            Self::Remote(model) => {
-                return model
-                    .continuity_probe(PROBE_OUTPUT_LIMIT)
-                    .map_err(|e| e.to_string())?
-                    .choose(input);
-            }
-        };
-        // Present only the selected textual evidence to the same local rule used in chat.
-        let scope = input.scope();
-        let learned = input
-            .memories
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let (label, detail) = entry.split_once(" · ").unwrap_or((entry, entry));
-                Learned {
-                    id: i.to_string(),
-                    scope: scope.clone(),
-                    speaker: String::new(),
-                    kind: LearnedKind::Memory,
-                    basis: Default::default(),
-                    label: label.into(),
-                    detail: detail.into(),
-                    version: 1,
-                    at: 0,
-                    evidence: vec![],
-                    media: None,
-                }
-            })
-            .collect();
-        let turn = Context {
-            persona: None,
-            question: Event {
-                version: EVENT_VERSION,
-                id: "shadow".into(),
-                scope: scope.clone(),
-                speaker: "operator".into(),
-                platform_time: None,
-                text: input.invitation.clone(),
-                kind: EventKind::Message {
-                    reply_to: None,
-                    display: "Operator".into(),
-                    addressed: true,
-                    deadline: i64::MAX,
-                    media: None,
-                },
-            },
-            fact: None,
-            consolidated: vec![],
-            dispositions: vec![],
-            related: vec![],
-            knowledge: vec![],
-            chat: Some(ChatView {
-                room_prompt: String::new(),
-                subject_name: name.clone(),
-                tools: vec![],
-                tool_result: None,
-                recall: None,
-                commitments: None,
-                topic: None,
-                follow_up_seconds: None,
-                thread: None,
-                pictures: Vec::new(),
-                plugin_hints: Vec::new(),
-                recall_target: None,
-                history: vec![],
-                learned,
-                referenced: None,
-            }),
-        };
-        let choice = match LocalChat.decide(&turn)? {
-            Choice::Reply(t) | Choice::Sticker { text: t, .. } => StudyChoice::Accept(t),
-            Choice::Decline => StudyChoice::Decline,
-            _ => StudyChoice::Silence,
-        };
+        if let Self::Remote(model) = self {
+            return model
+                .continuity_probe(PROBE_OUTPUT_LIMIT)
+                .map_err(|e| e.to_string())?
+                .choose(input);
+        }
+        // An unbound checkpoint has no participant and no generated response.
+        let choice = StudyChoice::Silence;
         Ok((
             choice,
             ModelCall {
@@ -224,9 +155,7 @@ async fn run(
                             .as_ref()
                             .map(remote)
                             .transpose()?
-                            .unwrap_or(Backend::Local(
-                                ledger.snapshot()?.birth().profile.name.clone(),
-                            )),
+                            .unwrap_or(Backend::Unbound),
                         remote(&v.candidate)?,
                     ))
                 })?;

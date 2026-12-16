@@ -173,3 +173,25 @@ fn empty_and_invalid_inputs_fail_closed() {
     g.edges.push(("a".into(), "unapproved".into(), Edge::Link));
     assert!(build(&q, &[row("a")], Some(&g), None, [1, 10], 1).is_err());
 }
+
+#[test]
+fn text_overlap_has_lexical_support_only_without_structured_reference_or_time() {
+    let mut items = [row("entry")];
+    let vector = items[0].vector.clone();
+    let pool = Pool {
+        scope: "fixture",
+        query: "2026-01-11 Amber harbor?",
+        vector: &vector,
+        now_ms: Some(100),
+        explicit: true,
+        texts: vec!["Amber harbor"],
+    };
+    let selected = retrieve(pool, &mut items, None).unwrap();
+    assert_eq!(selected, [0]);
+    let item = &items[0];
+    assert_eq!(item.features[0], None);
+    assert_eq!(item.features[1], Some(1.));
+    assert_eq!(item.features[5], None);
+    assert_eq!(item.features[10], None);
+    assert_eq!(item.cap, 0.2);
+}

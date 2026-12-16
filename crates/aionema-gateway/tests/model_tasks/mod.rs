@@ -148,7 +148,7 @@ fn tuning_merges_each_field_without_changing_the_live_binding_or_inflight_chat()
             assert_eq!(b["temperature"], 0.5);
             assert_eq!(b["max_tokens"], 2048);
             assert!(b.get("reasoning_effort").is_none());
-            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Red circle"}}]})
+            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({"description":"Red circle","ocr":"","category":"illustration","tags":[],"uncertain":[]}).to_string()}}]})
         });
         reply(&model, |b| {
             assert_eq!(b.as_object().unwrap().len(), 3);
@@ -280,7 +280,7 @@ fn all_three_tasks_survive_restart_and_require_a_fresh_probe_after_profile_rotat
     let worker = thread::spawn(move || {
         reply(&model, |body| {
             assert!(body["messages"][1]["content"][1]["image_url"]["url"].is_string());
-            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Red circle"}}],
+            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({"description":"Red circle","ocr":"","category":"illustration","tags":[],"uncertain":[]}).to_string()}}],
                 "usage":{"prompt_tokens":32,"completion_tokens":2,"total_tokens":34}})
         });
         reply(&model, |body| {

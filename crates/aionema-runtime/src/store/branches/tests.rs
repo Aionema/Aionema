@@ -1,6 +1,6 @@
 //! Synthetic local observations, deterministic model choices and simulated receipts.
 use super::*;
-use crate::{Choice, Context, Receipt, ReplyRef};
+use crate::{Choice, Context, DecisionPlan, Hint, ModelCall, Receipt, ReplyRef, TokenUsage};
 use aionema_life::Audience;
 use chat::ChatInput;
 use life_archive::RestoreStatus;
@@ -60,10 +60,24 @@ fn start(path: &Path) -> Ledger {
     };
     let mut db = Ledger::create(path, profile, &Timestamp(1), Gate::Relevant).unwrap();
     db.transition(Lifecycle::Active, &Timestamp(2)).unwrap();
+    db.select_room_model(
+        &room(),
+        0,
+        Some(binding::ModelRef {
+            name: "fixture".into(),
+            generation: "one".into(),
+            provider: "openai_compatible".into(),
+            model: "test".into(),
+        }),
+        "admin",
+        &AT,
+    )
+    .unwrap();
     db
 }
 fn input(id: &str, text: &str) -> ChatInput {
     ChatInput {
+        interaction: None,
         platform_fingerprint: None,
         platform_media: None,
         reply_to: None,
@@ -82,6 +96,85 @@ fn observe(db: &mut Ledger, id: &str, text: &str) {
         db.receive_owned_chat(&operator(), input(id, text), &AT)
             .unwrap()
     );
+}
+struct Approved {
+    basis: Option<crate::store::personality::PersonalityBasis>,
+    hints: Vec<Hint>,
+    meaning: Option<crate::meaning::Meaning>,
+}
+impl Model for Approved {
+    fn personality_basis(&self) -> Option<&crate::store::personality::PersonalityBasis> {
+        self.basis.as_ref()
+    }
+    fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+        Ok(Choice::Silence)
+    }
+    fn plan(&mut self, _: &Context) -> std::result::Result<DecisionPlan, String> {
+        Ok(DecisionPlan {
+            reply_to: Default::default(),
+            tool: None,
+            commitments: vec![],
+            topic: None,
+            meaning: self.meaning.clone(),
+            choice: Choice::Silence,
+            knowledge: None,
+            learning: self.hints.clone(),
+            model: Some(ModelCall {
+                profile: "fixture".into(),
+                provider: "openai_compatible".into(),
+                requested_model: "test".into(),
+                returned_model: None,
+                template: "synthetic-v1".into(),
+                max_output_tokens: 64,
+                temperature: None,
+                reasoning_effort: None,
+                usage: TokenUsage::default(),
+            }),
+        })
+    }
+}
+fn reviewed(db: &mut Ledger, id: &str, hints: Vec<Hint>, meaning: Option<crate::meaning::Meaning>) {
+    let state = db.snapshot().unwrap();
+    let scope = state.event(id).unwrap().scope.clone();
+    let settings = state.personality(&scope).unwrap();
+    let basis =
+        settings.binding_sha256.map(
+            |binding_sha256| crate::store::personality::PersonalityBasis {
+                life: settings.life,
+                scope,
+                event: id.into(),
+                revision: state.revision(),
+                version: settings.version,
+                binding_sha256,
+            },
+        );
+    let mut model = Approved {
+        basis,
+        hints,
+        meaning,
+    };
+    db.decide_with_binding(id, Some(1), &AT, &mut model)
+        .unwrap();
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .trace()
+            .iter()
+            .any(|r| r.event == id && r.reviewed && r.stage == Stage::Observed)
+    );
+}
+fn hint(kind: LearnedKind, label: &str, quote: &str) -> Hint {
+    Hint {
+        kind,
+        label: label.into(),
+        detail: quote.into(),
+        quote: quote.into(),
+        claim: None,
+    }
+}
+fn record(db: &mut Ledger, id: &str, text: &str, kind: LearnedKind, label: &str) {
+    observe(db, id, text);
+    reviewed(db, id, vec![hint(kind, label, text)], None);
 }
 fn spec(db: &Ledger, name: &str) -> BranchSpec {
     let items = db
@@ -112,25 +205,12 @@ fn query(id: &str, text: &str) -> BranchTurn {
 #[cfg(feature = "ethos5m")]
 #[test]
 fn neural_fork_requires_full_coverage_and_never_follows_new_parent_turns() {
-    use crate::store::{binding::ModelRef, personality::PersonalityConsent};
+    use crate::store::personality::PersonalityConsent;
     use personality::{Mode, Selection};
     let temp = tempfile::tempdir().unwrap();
     let mut db = start(&temp.path().join("life"));
     let parent = db.snapshot().unwrap().birth().life_id;
     let hash = "c".repeat(64);
-    db.select_room_model(
-        &room(),
-        0,
-        Some(ModelRef {
-            name: "fixture".into(),
-            generation: "one".into(),
-            provider: "openai_compatible".into(),
-            model: "test".into(),
-        }),
-        "admin",
-        &AT,
-    )
-    .unwrap();
     let consent = PersonalityConsent {
         life: parent,
         version: 0,
@@ -140,8 +220,14 @@ fn neural_fork_requires_full_coverage_and_never_follows_new_parent_turns() {
     };
     db.set_personality(&operator().editor, &room(), consent, Some(&hash), &AT)
         .unwrap();
-    observe(&mut db, "source", DEFINITION);
-    observe(&mut db, "promise", PROMISE);
+    record(
+        &mut db,
+        "source",
+        DEFINITION,
+        LearnedKind::Jargon,
+        "Moonbell",
+    );
+    record(&mut db, "promise", PROMISE, LearnedKind::Memory, "compass");
     let mut plan = spec(&db, "Cedar");
     plan.personality = Some(Selection {
         mode: Mode::Branch,
@@ -167,7 +253,13 @@ fn neural_fork_requires_full_coverage_and_never_follows_new_parent_turns() {
         .branch
         .life;
     turn(&mut db, child, "child", "Hello from a new life.");
-    observe(&mut db, "other", "Separate means new-only.");
+    record(
+        &mut db,
+        "other",
+        "Separate means new-only.",
+        LearnedKind::Jargon,
+        "Separate",
+    );
     let summary = |db: &Ledger| {
         db.branch(&operator(), &room(), child, &AT)
             .unwrap()
@@ -196,29 +288,10 @@ fn neural_fork_requires_full_coverage_and_never_follows_new_parent_turns() {
     assert_eq!((summary(&db).inherited, summary(&db).removed), (0, 2));
     assert_eq!(state(&db, child).info.turns, 1);
 }
-struct Local;
-impl Model for Local {
-    fn decide(&mut self, c: &Context) -> std::result::Result<Choice, String> {
-        assert!(c.knowledge.is_empty());
-        let view = c.chat.as_ref().unwrap();
-        if c.question.text == "name?" {
-            return Ok(Choice::Reply(c.persona.as_ref().unwrap().name.clone()));
-        }
-        let Some(v) = view.learned.first() else {
-            return Ok(Choice::Reply("unknown".into()));
-        };
-        if let Some(media) = &v.media {
-            return Ok(Choice::Sticker {
-                digest: media.digest.clone(),
-                text: String::new(),
-            });
-        }
-        let prefix = if v.basis == LearningBasis::Inherited {
-            "inherited"
-        } else {
-            "native"
-        };
-        Ok(Choice::Reply(format!("{prefix}: {}", v.detail)))
+struct OfflineObserver;
+impl Model for OfflineObserver {
+    fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
+        Ok(Choice::Silence)
     }
 }
 fn turn(db: &mut Ledger, life: LifeId, id: &str, text: &str) -> BranchView {
@@ -228,7 +301,7 @@ fn turn(db: &mut Ledger, life: LifeId, id: &str, text: &str) -> BranchView {
         life,
         &query(id, text),
         &AT,
-        &mut Local,
+        &mut OfflineObserver,
     )
     .unwrap()
 }
@@ -248,13 +321,25 @@ fn last(view: &BranchView) -> &str {
 }
 
 #[test]
-fn separate_identity_checkpoint_provenance_receipts_and_native_learning_survive_restart() {
+fn separate_identity_checkpoint_provenance_and_unplanned_messages_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("life.db");
     let mut db = start(&path);
-    observe(&mut db, "source", DEFINITION);
-    observe(&mut db, "promise", PROMISE);
-    observe(&mut db, "expression", "My catchphrase is silver compass.");
+    record(
+        &mut db,
+        "source",
+        DEFINITION,
+        LearnedKind::Jargon,
+        "Moonbell",
+    );
+    record(&mut db, "promise", PROMISE, LearnedKind::Memory, "compass");
+    record(
+        &mut db,
+        "expression",
+        "My catchphrase is silver compass.",
+        LearnedKind::Expression,
+        "silver compass",
+    );
     let parent = db.snapshot().unwrap();
     let journal = db.journal().unwrap();
     let spec = spec(&db, "Cedar");
@@ -283,9 +368,14 @@ fn separate_identity_checkpoint_provenance_receipts_and_native_learning_survive_
     );
     let sibling = fork(&mut db, "Willow");
     assert_ne!(life, sibling.branch.life);
-    assert_eq!(last(&turn(&mut db, life, "name", "name?")), "Cedar");
+    let named = turn(&mut db, life, "name", "name?");
+    assert_eq!(named.branch.name, "Cedar");
+    assert_eq!(last(&named), "name?");
+    assert!(!named.messages[0].from_subject);
     let recall = turn(&mut db, life, "source", "What does Moonbell mean?");
-    assert_eq!(last(&recall), "inherited: invented-cobalt-tide");
+    assert_eq!(last(&recall), "What does Moonbell mean?");
+    assert!(recall.inherited.iter().any(|v| v.detail.contains(PRIVATE)));
+    assert!(recall.messages.iter().all(|v| !v.text.contains(PRIVATE)));
     assert_eq!(
         turn(&mut db, life, "source", "What does Moonbell mean?"),
         recall
@@ -297,15 +387,18 @@ fn separate_identity_checkpoint_provenance_receipts_and_native_learning_survive_
             life,
             &query("source", "different"),
             &AT,
-            &mut Local
+            &mut OfflineObserver
         ),
         Err(StoreError::Core(Error::Conflict))
     ));
-    assert!(last(&turn(&mut db, life, "remember", "What did I promise?")).contains("compass"));
+    let remembered = turn(&mut db, life, "remember", "What did I promise?");
+    assert!(remembered.inherited.iter().any(|v| v.detail == PROMISE));
+    assert!(remembered.messages.iter().all(|m| !m.from_subject));
     let view = turn(&mut db, life, "own", "Twinstar means child-only-umber.");
     assert_eq!(view.branch.turns, 4);
     assert_eq!(view.branch.revision, 5);
-    assert!(view.catalog.iter().any(|v| v.detail == "child-only-umber"));
+    assert!(view.catalog.is_empty());
+    assert!(last(&view).contains("child-only-umber"));
     assert_eq!(
         db.branch(&operator(), &room(), sibling.branch.life, &AT)
             .unwrap(),
@@ -315,7 +408,22 @@ fn separate_identity_checkpoint_provenance_receipts_and_native_learning_survive_
     assert_eq!(db.snapshot().unwrap(), parent);
     assert!(db.uncertain_deliveries().unwrap().is_empty());
     let record = state(&db, life);
-    assert!(record.subject.trace().iter().any(|r|matches!(&r.stage,Stage::Receipt(Receipt::Delivered(v)) if v.starts_with(&format!("simulation/{life}/")))));
+    assert_eq!(
+        record
+            .subject
+            .trace()
+            .iter()
+            .filter(|row| row.stage == Stage::DecisionUnavailable)
+            .count(),
+        4
+    );
+    assert!(
+        !record
+            .subject
+            .trace()
+            .iter()
+            .any(|r| matches!(&r.stage, Stage::Receipt(_) | Stage::Decision { .. }) || r.reviewed)
+    );
     assert!(record.subject.pending.is_empty() && record.subject.outbox.is_empty());
     drop(db);
     let mut reopened = Ledger::open(&path).unwrap();
@@ -323,24 +431,27 @@ fn separate_identity_checkpoint_provenance_receipts_and_native_learning_survive_
         reopened.branch(&operator(), &room(), life, &AT).unwrap(),
         view
     );
-    assert_eq!(
-        last(&turn(
-            &mut reopened,
-            life,
-            "ask-child",
-            "What does Twinstar mean?"
-        )),
-        "native: child-only-umber"
+    let saved = turn(&mut reopened, life, "ask-child", "What does Twinstar mean?");
+    assert!(
+        saved
+            .messages
+            .iter()
+            .any(|v| v.text.contains("child-only-umber"))
     );
-    assert_eq!(
-        last(&turn(
-            &mut reopened,
-            sibling.branch.life,
-            "ask-child",
-            "What does Twinstar mean?"
-        )),
-        "unknown"
+    assert!(saved.messages.iter().all(|v| !v.from_subject));
+    let separate = turn(
+        &mut reopened,
+        sibling.branch.life,
+        "ask-child",
+        "What does Twinstar mean?",
     );
+    assert!(
+        separate
+            .messages
+            .iter()
+            .all(|v| !v.text.contains("child-only-umber"))
+    );
+    assert!(separate.catalog.is_empty());
     assert!(
         !serde_json::to_string(&reopened.export_life_archive().unwrap())
             .unwrap()
@@ -362,13 +473,44 @@ fn only_attested_first_hand_sources_from_this_exact_room_and_account_generation_
         )
         .unwrap()
     );
-    observe(&mut db, "profile", "I like violet lanterns.");
+    reviewed(
+        &mut db,
+        "legacy",
+        vec![hint(
+            LearnedKind::Jargon,
+            "Mint",
+            "Mint means inherited-old-account.",
+        )],
+        None,
+    );
+    record(
+        &mut db,
+        "profile",
+        "I like violet lanterns.",
+        LearnedKind::Person,
+        "violet lanterns",
+    );
     observe(
         &mut db,
         "sensitive",
         "Hearth means secret. Keep this private.",
     );
-    observe(&mut db, "speaker", "Foam means silver froth.");
+    reviewed(
+        &mut db,
+        "sensitive",
+        vec![],
+        Some(crate::meaning::Meaning {
+            privacy: crate::meaning::Privacy::Hold,
+            ..Default::default()
+        }),
+    );
+    record(
+        &mut db,
+        "speaker",
+        "Foam means silver froth.",
+        LearnedKind::Jargon,
+        "Foam",
+    );
     db.receive_owned_chat(
         &operator(),
         ChatInput {
@@ -382,10 +524,21 @@ fn only_attested_first_hand_sources_from_this_exact_room_and_account_generation_
         &AT,
     )
     .unwrap();
+    reviewed(
+        &mut db,
+        "quote",
+        vec![hint(
+            LearnedKind::Jargon,
+            "Moonlake",
+            "Moonlake means quoted-data.",
+        )],
+        None,
+    );
     let other = alternate();
     db.receive_owned_chat(
         &other,
         ChatInput {
+            interaction: None,
             speaker: "operator/other".into(),
             display: "other".into(),
             ..input("other", "Berry means other-only.")
@@ -417,12 +570,29 @@ fn only_attested_first_hand_sources_from_this_exact_room_and_account_generation_
         db.receive_owned_chat(
             &operator(),
             ChatInput {
+                interaction: None,
                 speaker: "operator/other".into(),
                 ..input("forged", PROMISE)
             },
             &AT
         )
         .is_err()
+    );
+    reviewed(
+        &mut db,
+        "other",
+        vec![hint(
+            LearnedKind::Jargon,
+            "Berry",
+            "Berry means other-only.",
+        )],
+        None,
+    );
+    reviewed(
+        &mut db,
+        "dm",
+        vec![hint(LearnedKind::Memory, "compass", PROMISE)],
+        None,
     );
     assert!(db.branch_candidates(&operator(), &external(), &AT).is_err());
     let options = db.branch_candidates(&operator(), &room(), &AT).unwrap();
@@ -488,7 +658,7 @@ fn confirmation_is_bound_to_login_revision_and_selection_while_an_empty_child_is
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("life.db");
     let mut db = start(&path);
-    observe(&mut db, "seed", DEFINITION);
+    record(&mut db, "seed", DEFINITION, LearnedKind::Jargon, "Moonbell");
     let full = spec(&db, "Seedling");
     let blank = BranchSpec {
         personality: None,
@@ -507,7 +677,13 @@ fn confirmation_is_bound_to_login_revision_and_selection_while_an_empty_child_is
             .is_err()
     );
     let mut concurrent = Ledger::open(&path).unwrap();
-    observe(&mut concurrent, "later", PROMISE);
+    record(
+        &mut concurrent,
+        "later",
+        PROMISE,
+        LearnedKind::Memory,
+        "compass",
+    );
     assert!(matches!(
         db.create_branch(&operator(), &room(), &full, &plan.receipt, &AT),
         Err(StoreError::Stale)
@@ -532,7 +708,13 @@ fn confirmation_is_bound_to_login_revision_and_selection_while_an_empty_child_is
             "q",
             "What does Moonbell mean?"
         )),
-        "unknown"
+        "What does Moonbell mean?"
+    );
+    assert!(
+        db.branch(&operator(), &room(), child.branch.life, &AT)
+            .unwrap()
+            .inherited
+            .is_empty()
     );
     db.enable_editor(&operator().editor, &room(), "synthetic study", 200, &AT)
         .unwrap();
@@ -561,7 +743,7 @@ fn confirmation_is_bound_to_login_revision_and_selection_while_an_empty_child_is
 fn recommendation_switches_hold_back_new_inheritance_and_temporarily_hide_existing_hints() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = start(&dir.path().join("life.db"));
-    observe(&mut db, "seed", DEFINITION);
+    record(&mut db, "seed", DEFINITION, LearnedKind::Jargon, "Moonbell");
     let full = spec(&db, "Other");
     let life = fork(&mut db, "Seedling").branch.life;
     let mut settings = learning::LearningSettings::default();
@@ -575,7 +757,8 @@ fn recommendation_switches_hold_back_new_inheritance_and_temporarily_hide_existi
     );
     assert!(db.preview_branch(&operator(), &room(), &full, &AT).is_err());
     let hidden = turn(&mut db, life, "hidden", "What does Moonbell mean?");
-    assert_eq!(last(&hidden), "unknown");
+    assert_eq!(last(&hidden), "What does Moonbell mean?");
+    assert!(hidden.messages.iter().all(|v| !v.from_subject));
     assert_eq!(hidden.inherited.len(), 1);
     assert_eq!(hidden.branch.removed, 0);
     db.set_learning_settings(
@@ -588,7 +771,13 @@ fn recommendation_switches_hold_back_new_inheritance_and_temporarily_hide_existi
     .unwrap();
     assert_eq!(
         last(&turn(&mut db, life, "enabled", "What does Moonbell mean?")),
-        "inherited: invented-cobalt-tide"
+        "What does Moonbell mean?"
+    );
+    assert_eq!(
+        db.branch_candidates(&operator(), &room(), &AT)
+            .unwrap()
+            .len(),
+        1
     );
 }
 
@@ -617,16 +806,70 @@ fn parent_hold_recall_correction_and_erasure_remove_derived_replies_while_retain
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("life.db");
         let mut db = start(&path);
-        observe(&mut db, "unrelated", PROMISE);
+        record(
+            &mut db,
+            "unrelated",
+            PROMISE,
+            LearnedKind::Memory,
+            "compass",
+        );
         let unrelated = db.checkpoint().unwrap();
-        observe(&mut db, "source", DEFINITION);
+        record(
+            &mut db,
+            "source",
+            DEFINITION,
+            LearnedKind::Jargon,
+            "Moonbell",
+        );
         let plan = spec(&db, "Cedar");
         let created = fork(&mut db, "Cedar");
         let life = created.branch.life;
         let sibling = fork(&mut db, "Willow").branch.life;
         turn(&mut db, life, "child", "Duskbay means independent-blue.");
         let answered = turn(&mut db, life, "q", "What does Moonbell mean?");
-        assert!(last(&answered).contains(PRIVATE));
+        assert!(
+            answered
+                .inherited
+                .iter()
+                .any(|v| v.detail.contains(PRIVATE))
+        );
+        assert!(answered.messages.iter().all(|m| !m.from_subject));
+        // A delivered answer in a retained older snapshot must still be
+        // invalidated by its original dependencies. No current model writes it.
+        let mut history = state(&db, life);
+        let source = history
+            .inherited
+            .iter()
+            .find(|v| v.evidence == ["source"])
+            .unwrap();
+        let inherited = super::state::projection_id(source).unwrap();
+        let q = format!("branch/{life}/q");
+        history.subject.log(
+            AT.0,
+            &q,
+            Stage::Decision {
+                choice: Choice::Reply(PRIVATE.into()),
+                input_bytes: 0,
+                model_call: None,
+            },
+            vec![q.clone(), inherited],
+        );
+        history.subject.log(
+            AT.0,
+            &q,
+            Stage::Receipt(Receipt::Delivered("simulation/legacy".into())),
+            vec![q.clone()],
+        );
+        let tx = db.connection.transaction().unwrap();
+        history.save(&tx, "turn", AT.0).unwrap();
+        tx.commit().unwrap();
+        assert!(
+            db.branch(&operator(), &room(), life, &AT)
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.from_subject && m.text == PRIVATE)
+        );
         turn(&mut db, life, "later", "Meadow means independent-green.");
         match operation {
             "hold" => observe(&mut db, "private", "/knowledge hold source"),
@@ -640,11 +883,20 @@ fn parent_hold_recall_correction_and_erasure_remove_derived_replies_while_retain
                             platform_message: "source".into(),
                             to_subject: false,
                         }),
-                        ..input("update", "Correction: Moonbell means new-violet.")
+                        ..input("update", "new-violet")
                     },
                     &AT,
                 )
                 .unwrap();
+                reviewed(
+                    &mut db,
+                    "update",
+                    vec![],
+                    Some(crate::meaning::Meaning {
+                        link: crate::meaning::Link::Correction,
+                        ..Default::default()
+                    }),
+                );
             }
             _ => {
                 db.erase_evidence(created.branch.parent, &room(), "source", &AT)
@@ -684,7 +936,15 @@ fn parent_hold_recall_correction_and_erasure_remove_derived_replies_while_retain
             assert_eq!(audits, 1);
         }
         let current = db.branch(&operator(), &room(), life, &AT).unwrap();
-        assert_eq!(current.catalog.len(), 2);
+        assert!(current.catalog.is_empty());
+        assert_eq!(
+            current
+                .messages
+                .iter()
+                .filter(|v| v.text.contains("independent-"))
+                .count(),
+            2
+        );
         assert_eq!(
             current.messages.iter().filter(|v| !v.from_subject).count(),
             3
@@ -693,11 +953,11 @@ fn parent_hold_recall_correction_and_erasure_remove_derived_replies_while_retain
             current
                 .messages
                 .iter()
-                .any(|v| v.from_subject && v.text.contains("independent-blue"))
+                .any(|v| !v.from_subject && v.text.contains("independent-blue"))
         );
         assert_eq!(
             last(&turn(&mut db, life, "after", "What does Moonbell mean?")),
-            "unknown"
+            "What does Moonbell mean?"
         );
         assert_eq!(
             last(&turn(
@@ -706,8 +966,15 @@ fn parent_hold_recall_correction_and_erasure_remove_derived_replies_while_retain
                 "independent",
                 "What does Meadow mean?"
             )),
-            "native: independent-green"
+            "What does Meadow mean?"
         );
+        assert!(
+            current
+                .messages
+                .iter()
+                .any(|m| m.text.contains("independent-green"))
+        );
+        assert!(current.messages.iter().all(|m| !m.from_subject));
     }
 }
 
@@ -730,6 +997,16 @@ fn media_uses_the_parent_scope_and_disappears_on_governance_without_copying_blob
         &AT,
     )
     .unwrap();
+    let media = chat::inspect(&bytes).unwrap();
+    reviewed(
+        &mut db,
+        "picture",
+        vec![Hint {
+            quote: media.digest,
+            ..hint(LearnedKind::Sticker, "Bright", "Bright")
+        }],
+        None,
+    );
     let branch = fork(&mut db, "Pictures");
     let digest = &branch.inherited[0].media.as_ref().unwrap().digest;
     let life = branch.branch.life;
@@ -739,16 +1016,12 @@ fn media_uses_the_parent_scope_and_disappears_on_governance_without_copying_blob
     assert!(media(&db, &direct(), life).is_err());
     assert!(media(&db, &room(), empty).unwrap().is_none());
     let reply = turn(&mut db, life, "sticker", "Please send a sticker.");
-    assert_eq!(
-        &reply
+    assert_eq!(&reply.inherited[0].media.as_ref().unwrap().digest, digest);
+    assert!(
+        reply
             .messages
-            .last()
-            .unwrap()
-            .media
-            .as_ref()
-            .unwrap()
-            .digest,
-        digest
+            .iter()
+            .all(|m| m.media.is_none() && !m.from_subject)
     );
     let links: i64 = db
         .connection
@@ -772,7 +1045,13 @@ fn media_uses_the_parent_scope_and_disappears_on_governance_without_copying_blob
 fn owner_ledger_and_child_state_do_not_travel_in_a_native_archive_or_allow_parent_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let mut original = start(&dir.path().join("source"));
-    observe(&mut original, "parent", DEFINITION);
+    record(
+        &mut original,
+        "parent",
+        DEFINITION,
+        LearnedKind::Jargon,
+        "Moonbell",
+    );
     let local = fork(&mut original, "Synthetic first child");
     let parent = local.branch.parent;
     turn(
@@ -819,7 +1098,13 @@ fn owner_ledger_and_child_state_do_not_travel_in_a_native_archive_or_allow_paren
         reexport.info().unwrap().revision,
         archive.info().unwrap().revision
     );
-    observe(&mut original, "later", PROMISE);
+    record(
+        &mut original,
+        "later",
+        PROMISE,
+        LearnedKind::Memory,
+        "compass",
+    );
     let newer = original.export_life_archive().unwrap();
     assert_eq!(
         Ledger::restore_life_archive(&path, &newer).unwrap(),
@@ -868,7 +1153,13 @@ fn advancing_a_pristine_copy_preserves_history_without_transferring_authorship()
             .unwrap()
             .is_empty()
     );
-    observe(&mut reopened, "attested", PROMISE);
+    record(
+        &mut reopened,
+        "attested",
+        PROMISE,
+        LearnedKind::Memory,
+        "compass",
+    );
     let sources = reopened
         .branch_candidates(&operator(), &room(), &AT)
         .unwrap();
@@ -895,7 +1186,13 @@ fn advancing_a_pristine_copy_preserves_history_without_transferring_authorship()
 fn a_failed_branch_write_rolls_back_both_the_parent_governance_and_child_redaction() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = start(&dir.path().join("life.db"));
-    observe(&mut db, "source", DEFINITION);
+    record(
+        &mut db,
+        "source",
+        DEFINITION,
+        LearnedKind::Jargon,
+        "Moonbell",
+    );
     let created = fork(&mut db, "Cedar");
     let child = created.branch.life;
     let parent = db.snapshot().unwrap();
@@ -939,7 +1236,13 @@ fn damaged_child_state_or_audit_blocks_reads_retries_writes_and_retirement_in_th
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut db = start(&dir.path().join("life.db"));
-        observe(&mut db, "source", DEFINITION);
+        record(
+            &mut db,
+            "source",
+            DEFINITION,
+            LearnedKind::Jargon,
+            "Moonbell",
+        );
         let spec = spec(&db, "Cedar");
         let preview = db.preview_branch(&operator(), &room(), &spec, &AT).unwrap();
         let life = db
@@ -967,7 +1270,7 @@ fn damaged_child_state_or_audit_blocks_reads_retries_writes_and_retirement_in_th
                 life,
                 &query("q", "hello"),
                 &AT,
-                &mut Local
+                &mut OfflineObserver
             ),
             Err(StoreError::Format)
         ));
@@ -996,4 +1299,40 @@ fn damaged_child_state_or_audit_blocks_reads_retries_writes_and_retirement_in_th
         )
         .unwrap();
     }
+}
+
+#[test]
+fn an_unreviewed_or_unbound_event_cannot_supply_a_branch_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir.path().join("life.db"));
+    record(&mut db, "planned", PROMISE, LearnedKind::Memory, "compass");
+    let mut parent = db.snapshot().unwrap();
+    let candidate = db
+        .branch_candidates(&operator(), &room(), &AT)
+        .unwrap()
+        .remove(0);
+    let account = operator().owner().unwrap();
+    assert!(sources::allowed(&db.connection, &parent, &room(), &account, &candidate).unwrap());
+    let observed = parent
+        .subject
+        .trace
+        .iter_mut()
+        .find(|row| row.event == "planned" && row.stage == Stage::Observed)
+        .unwrap();
+    observed.reviewed = false;
+    assert!(!sources::allowed(&db.connection, &parent, &room(), &account, &candidate).unwrap());
+    db.select_room_model(&room(), 1, None, "admin", &AT)
+        .unwrap();
+    observe(&mut db, "later", PROMISE);
+    let s = db.snapshot().unwrap();
+    assert!(!s.needs_plan("later"));
+    assert!(
+        s.trace()
+            .iter()
+            .all(|row| row.event != "later" || !row.reviewed)
+    );
+    assert_eq!(
+        db.branch_candidates(&operator(), &room(), &AT).unwrap(),
+        [candidate]
+    );
 }

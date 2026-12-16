@@ -116,15 +116,25 @@ impl Chain<'_> {
         }
         self.check(revision)?;
         let db = Ledger::open_read_only(life_path(&self.app.data))?;
-        let (positions, candidates): (Vec<_>, Vec<_>) = db
-            .snapshot()?
-            .filterable_learning(self.id, &plan.learning)
-            .into_iter()
-            .unzip();
+        // The text learning hook has no sticker/media capability. Preserve
+        // only independently validated sticker observations, outside its
+        // positional namespace. Never send the attachment or digest to it.
+        let mut allowed = BTreeSet::new();
+        let mut positions = Vec::new();
+        let mut candidates = Vec::new();
+        for (index, candidate) in db.snapshot()?.filterable_learning(self.id, &plan.learning) {
+            if candidate.kind == LearnedKind::Sticker {
+                allowed.insert(index);
+            } else {
+                positions.push(index);
+                candidates.push(candidate);
+            }
+        }
         let kept = self.keep_positions(revision, "filter_learning", &candidates)?;
-        plan.learning = kept
+        allowed.extend(kept.into_iter().map(|j| positions[j]));
+        plan.learning = allowed
             .into_iter()
-            .map(|i| plan.learning[positions[i]].clone())
+            .map(|i| plan.learning[i].clone())
             .collect();
         Ok(())
     }

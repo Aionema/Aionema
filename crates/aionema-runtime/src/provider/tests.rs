@@ -436,6 +436,7 @@ fn chat_context(scope: &Scope) -> Context {
             text: "Hello".into(),
             platform_time: None,
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Pat".into(),
                 addressed: false,
@@ -444,6 +445,12 @@ fn chat_context(scope: &Scope) -> Context {
             },
         },
         chat: Some(crate::ChatView {
+            required_retry: false,
+            instructions: Default::default(),
+            aliases: vec![],
+            group_mode: None,
+            observed_at_ms: None,
+            offset_minutes: None,
             subject_name: "Orbit".into(),
             room_prompt: String::new(),
             tools: vec![],
@@ -479,6 +486,7 @@ fn topic_context(scope: &Scope) -> Context {
     ] {
         let event = "earlier".to_owned();
         chat.history.push(DialogueLine {
+            interaction: None,
             event: event.clone(),
             scope: scope.clone(),
             speaker: speaker.into(),
@@ -577,7 +585,7 @@ fn only_integer_positions_can_confirm_a_host_topic() {
     let selection =
         |answer: &str, hints: Option<&TopicView>| wire::chat_candidate(answer, hints).unwrap().3;
     assert!(selection(first, None).is_none());
-    assert_eq!(selection(missing, Some(&offered)).as_ref(), Some(&offered));
+    assert!(selection(missing, Some(&offered)).is_none());
     let selected = selection(first, Some(&offered)).unwrap();
     assert_eq!(selected.resolution, TopicResolution::Selected);
     assert_eq!(selected.candidates, offered.candidates[..1]);
@@ -601,7 +609,7 @@ fn only_integer_positions_can_confirm_a_host_topic() {
             "learn":[{"kind":"jargon","label":"HQ","detail":"campsite","quote":"HQ means campsite"}]
         })
         .to_string();
-        let (choice, learning, knowledge, topic, _, _) =
+        let (choice, learning, knowledge, topic, _, _, _, _) =
             wire::chat_candidate(&answer, Some(&offered)).unwrap();
         assert_eq!(choice, Choice::Reply("Hello".into()));
         assert_eq!(learning[0].label, "HQ");
@@ -610,9 +618,9 @@ fn only_integer_positions_can_confirm_a_host_topic() {
     }
     offered.candidates.truncate(1);
     offered.resolution = TopicResolution::Suggested;
-    assert_eq!(selection(missing, Some(&offered)).as_ref(), Some(&offered));
+    assert!(selection(missing, Some(&offered)).is_none());
     let unclear = r#"{"choice":"sticker","digest":"sample","topic":"unclear"}"#;
-    let (choice, _, _, topic, _, _) = wire::chat_candidate(unclear, Some(&offered)).unwrap();
+    let (choice, _, _, topic, _, _, _, _) = wire::chat_candidate(unclear, Some(&offered)).unwrap();
     assert!(matches!(choice, Choice::Sticker { .. }));
     offered.resolution = TopicResolution::Ambiguous;
     assert_eq!(topic, Some(offered));
@@ -821,4 +829,5 @@ fn every_provider_gets_only_the_personality_summary_for_its_own_chat_turn() {
     }
 }
 
+mod group_review_tests;
 mod memory_tools;

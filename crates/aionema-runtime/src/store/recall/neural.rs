@@ -178,8 +178,29 @@ impl Selection<'_> {
         };
         let query = vectors.get(r.current_event.as_deref(), &r.query)?;
         let mut rows = Vec::new();
-        let lower = r.query.to_lowercase();
-        let query_tags = chronicle::tags(&lower);
+        let meanings = self.state.subject.meanings();
+        let reviewed: BTreeSet<_> = self
+            .state
+            .trace()
+            .iter()
+            .take(r.authority.watermark as usize)
+            .filter(|t| {
+                matches!(
+                    t.stage,
+                    crate::Stage::Decision {
+                        model_call: Some(_),
+                        ..
+                    }
+                ) && !t.outdated()
+            })
+            .map(|t| t.event.as_str())
+            .collect();
+        // Pre-planning queries normally have no assessment. Never infer tags
+        // or a goal from the query text, another room or a generated summary.
+        let query_meaning = r
+            .current_event
+            .as_deref()
+            .and_then(|id| meanings.get(id).copied());
         for (off, selected) in window.candidates().iter().enumerate() {
             if !self.timely() {
                 return Err("timeout");
@@ -207,25 +228,32 @@ impl Selection<'_> {
             };
             let vector = vectors.get(single, &selected.item.summary)?;
             let evidence: BTreeSet<_> = selected.evidence.iter().map(|e| e.event.clone()).collect();
-            let subject = record
-                .subject
-                .clone()
-                .or_else(|| match record.participants.as_slice() {
-                    [one] => Some(one.clone()),
-                    _ => None,
-                });
+            let subject = record.subject.clone();
             let quoted = matches!(&self.context.question.kind,EventKind::Message{reply_to:Some(link),..}
                 if link.event.as_ref().is_some_and(|event|evidence.contains(event)));
-            let goal = chronicle::label_after(
-                &selected.item.summary,
-                &["目标是", "目标：", "目标:", "goal: ", "our goal is "],
-            )
-            .map(|s| s.to_lowercase());
-            let entities = chronicle::tags(&selected.item.summary.to_lowercase())
+            let meaning = record
+                .evidence
+                .first()
+                .filter(|e| {
+                    source.origin == Origin::Message
+                        && e.direction == Direction::Incoming
+                        && e.amendment.is_none()
+                        && reviewed.contains(e.event.as_str())
+                })
+                .and_then(|e| meanings.get(e.event.as_str()).copied());
+            let goal = meaning.and_then(|m| m.goal.clone());
+            let entities = meaning
+                .zip(query_meaning)
                 .into_iter()
-                .filter(|t| query_tags.contains(t))
-                .chain(goal.iter().filter(|v| lower.contains(v.as_str())).cloned())
+                .flat_map(|(m, q)| {
+                    m.tags
+                        .iter()
+                        .filter(|tag| q.tags.contains(tag))
+                        .chain(m.goal.iter().filter(|goal| q.goal.as_ref() == Some(goal)))
+                        .cloned()
+                })
                 .collect();
+            let open_goal = meaning.and_then(|m| m.progress).map(|p| p.step < p.total);
             let valid_at = record.valid.map(|v| v.from);
             let mut features = Measurements {
                 ranks: candidate.ranks,
@@ -238,7 +266,7 @@ impl Selection<'_> {
                     .iter()
                     .any(|e| matches!(e.direction, Direction::Delivery | Direction::Decision)),
                 shared: source.shared,
-                open_goal: goal.is_some(),
+                open_goal: open_goal.unwrap_or_default(),
                 commitment: source.origin == Origin::Commitment,
                 latest_revision: record.known.until.is_none(),
                 direct_evidence: single.is_some(),
@@ -256,10 +284,9 @@ impl Selection<'_> {
             .features();
             // The number of pointers never proves independent corroboration.
             features[18] = None;
-            if goal.is_none() {
-                features[13] = None
-            }
+            features[13] = open_goal.map(f32::from);
             let past = single
+                .filter(|_| meaning.is_some())
                 .and_then(|event| rank_policy::past(self.db, self.state, &selector.policy, event));
             let episode = source
                 .group

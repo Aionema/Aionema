@@ -23,6 +23,16 @@ impl App {
             while app.setup_required() {
                 app.rebuild_ready.notified().await;
             }
+            let startup = app.clone();
+            if blocking(move || {
+                startup.ledger()?.retire_expired_visual(&WallClock)?;
+                Ok(())
+            })
+            .await
+            .is_err()
+            {
+                eprintln!("Could not clear interrupted visual preparations.");
+            }
             loop {
                 let host = app.clone();
                 let step = blocking(move || advance(&host)).await;

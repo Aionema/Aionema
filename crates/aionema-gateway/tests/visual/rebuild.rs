@@ -48,7 +48,7 @@ fn rebuild_previews_one_room_and_restores_historical_evidence() {
     models.bind_image_embedding(&h, "image-vectors");
     h.send(&gallery, "older", "Older caption", Some(UNRELATED_PNG));
     h.send(&gallery, "board", "Historical schedule", Some(PNG));
-    // A standalone "Keep this private" would also restrict the previous turn.
+    models.next_choice(json!({"choice":"silence","meaning":{"privacy":"hold"}}));
     h.send(
         &gallery,
         "held",
@@ -100,6 +100,7 @@ fn rebuild_previews_one_room_and_restores_historical_evidence() {
     assert!(models.image_embeddings().is_empty());
     assert_eq!(state(h.get(POLICY))["stats"]["today"], 0);
 
+    models.aligned();
     state(h.post(REBUILD, command.clone()));
     let job = wait_for(&h, "completed");
     assert_eq!(job["total"], 1);
@@ -136,6 +137,7 @@ fn rebuild_previews_one_room_and_restores_historical_evidence() {
     for i in 0..13 {
         h.send(&gallery, &format!("filler{i}"), &format!("Zzz{i}"), None);
     }
+    models.aligned();
     let recalled = h.send(&gallery, "recall", QUERY, None);
     assert_eq!(recalled["decision"]["reply"], "NORTH-417");
     let chat = models.last_chat();

@@ -33,7 +33,7 @@ fn ticket(h: &Host, role: &str, name: &str) -> Value {
     assert_eq!(probe["usage"]["total"], 16);
     json!({"role":role,"life":info["life"],"version":probe["version"],"probe_id":probe["probe_id"]})
 }
-fn set(h: &Host, role: &str, name: &str) -> Value {
+pub(super) fn set(h: &Host, role: &str, name: &str) -> Value {
     let t = ticket(h, role, name);
     let response = read(h.post(BIND, t.clone()));
     assert_eq!(h.post(BIND, t).status(), 409);
@@ -211,7 +211,7 @@ fn revoked_writer_cannot_finish_an_inflight_turn() {
 }
 
 #[test]
-fn authorized_tool_result_goes_to_the_writer_for_the_only_continuation() {
+fn the_planner_can_decline_after_a_tool_before_any_writer_is_called() {
     let dir = tempfile::tempdir().unwrap();
     let h = Host::start(dir.path());
     let item = || read(h.get("/api/plugins?q=starlight"))["items"][0].clone();
@@ -222,7 +222,12 @@ fn authorized_tool_result_goes_to_the_writer_for_the_only_continuation() {
     let plan = Endpoint::scripted(
         "plan",
         vec![],
-        vec![json!({"choice":"tool","tool":1,"arguments":{}})],
+        vec![
+            json!({"choice":"tool","tool":1,"arguments":{}}),
+            reply("draft with zero"),
+            json!({"choice":"tool","tool":1,"arguments":{}}),
+            json!({"choice":"silence"}),
+        ],
     );
     let write = Endpoint::scripted("write", vec![], vec![reply("Ready"), reply("zero")]);
     plan.install(&h, "plan");
@@ -237,17 +242,25 @@ fn authorized_tool_result_goes_to_the_writer_for_the_only_continuation() {
         h.send(&room, "tool", "How many stars?", None)["decision"]["reply"],
         "zero"
     );
-    assert_eq!((plan.count(), write.count()), (1, 2));
-    assert_eq!(
-        plan.last_chat_context()["chat"]["tools"][0]["name"],
-        "count"
-    );
+    assert_eq!((plan.count(), write.count()), (2, 2));
+    assert_eq!(plan.last_chat_context()["chat"]["tool_result"]["text"], "0");
+    assert_eq!(write.last_chat_context()["reply_draft"], "draft with zero");
+    assert_eq!(input_at(&plan, 0)["chat"]["tools"][0]["name"], "count");
     let context = write.last_chat_context();
     assert!(context["chat"].get("tools").is_none());
     assert_eq!(context["chat"]["tool_result"]["text"], "0");
     let log = read(h.get(&format!("/api/rooms/{room}/participation")));
     assert_eq!(log["records"][0]["tool"]["status"], "completed");
-    assert_eq!(log["today"]["known_tokens"], 32);
+    assert_eq!(log["records"][0]["tool"]["calls"], 3);
+    assert_eq!(log["today"]["known_tokens"], 48);
+    assert_eq!(
+        h.send(&room, "skip", "How many stars?", None)["decision"],
+        "silence"
+    );
+    assert_eq!((plan.count(), write.count()), (4, 2));
+    let next = read(h.get(&format!("/api/rooms/{room}/participation")));
+    assert_eq!(next["today"]["planning"], 5);
+    assert_eq!(next["today"]["known_tokens"], 80);
 }
 
 #[test]

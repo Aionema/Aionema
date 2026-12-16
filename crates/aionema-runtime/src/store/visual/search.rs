@@ -11,7 +11,8 @@ enum Related<'a> {
 
 pub(super) fn can_recall(s: &Subject, question: &Event) -> bool {
     s.retrieve_for(question)
-        && aionema_memory::learning::PersonalQuery::parse(&question.text).is_none()
+        && !s.social.holds.contains_key(&question.id)
+        && !s.social.superseded.contains_key(&question.id)
 }
 
 fn norm(vector: &[f32]) -> Option<f64> {
@@ -68,36 +69,7 @@ fn terms(text: &str) -> BTreeSet<String> {
         if keys.len() >= 96 {
             break;
         }
-        if token.len() < 2
-            || matches!(
-                token,
-                "the"
-                    | "is"
-                    | "do"
-                    | "of"
-                    | "it"
-                    | "in"
-                    | "on"
-                    | "an"
-                    | "my"
-                    | "for"
-                    | "to"
-                    | "that"
-                    | "what"
-                    | "where"
-                    | "when"
-                    | "did"
-                    | "you"
-                    | "can"
-                    | "was"
-                    | "this"
-                    | "at"
-                    | "does"
-                    | "image"
-                    | "picture"
-                    | "photo"
-            )
-        {
+        if token.is_empty() {
             continue;
         }
         if token
@@ -151,6 +123,30 @@ pub(super) fn read_item(
     }))
 }
 
+/// A query cannot be authorized by an unaccepted or future vector.
+pub(super) fn index_available(
+    db: &Connection,
+    s: &Snapshot,
+    generation: &str,
+    scope: &Scope,
+    before: Option<&str>,
+) -> Result<bool> {
+    let mut statement=db.prepare(
+        "SELECT event FROM visual_sources WHERE generation=?1 AND scope=?2 AND embedding IS NOT NULL
+         AND (?3 IS NULL OR revision<(SELECT revision FROM visual_sources WHERE event=?3))",
+    )?;
+    let mut rows = statement.query(params![generation, serde_json::to_string(scope)?, before])?;
+    let sources = Sources::new(&s.subject);
+    while let Some(row) = rows.next()? {
+        if s.event(&row.get::<_, String>(0)?)
+            .is_some_and(|e| e.scope == *scope && sources.valid(e))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Ledger {
     pub fn lookup_picture(
         &self,
@@ -158,9 +154,36 @@ impl Ledger {
         scope: &Scope,
         id: &str,
     ) -> Result<Option<VisualItem>> {
+        self.lookup_authorized_picture(generation, scope, id, None)
+    }
+
+    /// The current model may inspect its own temporary description only.
+    pub fn planning_picture(
+        &self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        clock: &impl Clock,
+    ) -> Result<Option<VisualItem>> {
+        self.lookup_authorized_picture(generation, scope, id, Some(clock.now()))
+    }
+
+    fn lookup_authorized_picture(
+        &self,
+        generation: &str,
+        scope: &Scope,
+        id: &str,
+        for_turn: Option<i64>,
+    ) -> Result<Option<VisualItem>> {
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
-        if !room_allowed(&tx, &state, generation, scope, state.committed_at)? {
+        if !room_allowed(
+            &tx,
+            &state,
+            generation,
+            scope,
+            for_turn.unwrap_or(state.committed_at),
+        )? {
             return Ok(None);
         }
         let mut stmt = tx.prepare(
@@ -169,7 +192,14 @@ impl Ledger {
         )?;
         let mut rows = stmt.query(params![generation, serde_json::to_string(scope)?, id])?;
         match rows.next()? {
-            Some(row) => read_item(row, &Sources::new(&state.subject), scope),
+            Some(row) => {
+                let sources = if let Some(at) = for_turn {
+                    Sources::for_turn(&state, id, at)
+                } else {
+                    Sources::new(&state.subject)
+                };
+                read_item(row, &sources, scope)
+            }
             None => Ok(None),
         }
     }
@@ -180,19 +210,7 @@ impl Ledger {
         if !room_allowed(&tx, &s, generation, scope, s.committed_at)? {
             return Ok(false);
         }
-        let mut stmt=tx.prepare(
-            "SELECT event FROM visual_sources WHERE generation=?1 AND scope=?2 AND embedding IS NOT NULL",
-        )?;
-        let mut rows = stmt.query(params![generation, serde_json::to_string(scope)?])?;
-        let sources = Sources::new(&s.subject);
-        while let Some(row) = rows.next()? {
-            if s.event(&row.get::<_, String>(0)?)
-                .is_some_and(|e| e.scope == *scope && sources.valid(e))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        index_available(&tx, &s, generation, scope, None)
     }
 
     /// Operator inspection is a local substring search. It cannot issue queries
@@ -343,7 +361,11 @@ impl Ledger {
             digest.filter(|_| related),
         ])?;
         let mut selected = Vec::new();
-        let sources = Sources::new(&s.subject);
+        let sources = if similar {
+            Sources::new(&s.subject)
+        } else {
+            Sources::for_turn(&s, id, s.committed_at)
+        };
         while let Some(row) = rows.next()? {
             if let Some(allowed) = &thread {
                 let candidate: String = row.get(0)?;
@@ -368,15 +390,9 @@ impl Ledger {
             } else if lexical {
                 let source =
                     format!("{}\n{}", item.caption, item.picture.index_text()).to_lowercase();
-                let lexical = if source.contains(&text) {
-                    1.0
-                } else {
-                    let count = keys
-                        .iter()
-                        .filter(|key| source.contains(key.as_str()))
-                        .count();
-                    count as f64 / keys.len().max(1) as f64
-                };
+                let document = terms(&source);
+                let lexical =
+                    keys.intersection(&document).count() as f64 / keys.len().max(1) as f64;
                 let similarity = match (text_vector, row.get_ref(6)?) {
                     (Some((v, len)), rusqlite::types::ValueRef::Blob(b)) => {
                         cosine(b, v, len).filter(|d| *d >= 0.60).unwrap_or_default()

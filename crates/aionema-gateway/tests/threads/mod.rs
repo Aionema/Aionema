@@ -338,6 +338,7 @@ fn signed_onebot_quotes_use_platform_receipts_and_exclude_recalled_targets() {
     let dir = tempfile::tempdir().unwrap();
     with_onebot(dir.path(), |host| {
         let room = room(host, "onebot", "42", "77");
+        host.fixed_group_planning(1);
         let model = external(host, &room);
         let text = "Private synthetic note for the telescope.";
         let opened = accepted(signed_qq(host, qq(1, json!(text))));

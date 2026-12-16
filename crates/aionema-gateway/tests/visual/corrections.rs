@@ -64,8 +64,10 @@ fn confirmed_picture_correction_updates_recall_and_preserves_independent_evidenc
     let policy = state(h.post(POLICY, grant));
 
     h.send(&gallery, "catalog", "我的口头禅是到点收星", None);
+    models.aligned();
     let original = h.send(&gallery, "board", "Posted schedule", Some(PNG));
     assert_eq!(original["decision"]["reply"], "NORTH-417");
+    models.aligned();
     let recalled = h.send(&gallery, "old-recall", QUERY, None);
     assert_eq!(recalled["decision"]["reply"], "NORTH-417");
     assert!(
@@ -223,6 +225,7 @@ fn confirmed_picture_correction_updates_recall_and_preserves_independent_evidenc
     );
     assert_eq!(pictures(&h, &other, ""), independent);
 
+    models.aligned();
     let stale = h.send(&gallery, "semantic-recall", QUERY, None);
     assert_eq!(stale["decision"]["reply"], "No visual evidence");
     assert!(
@@ -230,6 +233,7 @@ fn confirmed_picture_correction_updates_recall_and_preserves_independent_evidenc
             .to_string()
             .contains("NORTH-417")
     );
+    models.aligned();
     let current = h.send(&gallery, "keyword-recall", CORRECTED_OCR, None);
     assert_eq!(current["decision"]["reply"], CORRECTED_OCR);
     assert_eq!(models.last_chat()["pictures"], json!([applied["item"]]));
@@ -272,7 +276,15 @@ fn cancelled_closed_and_recalled_picture_repairs_cannot_be_applied() {
             json!({"platform":"onebot","account":"42","conversation":"77"}),
         ));
         let group = group["id"].as_str().unwrap();
-        let _models = Models::install(h, group);
+        let planner = bindings::Endpoint::scripted(
+            "planner",
+            vec![],
+            vec![
+                json!({"choice":"silence","learn":[{"kind":"expression","label":"到点收星","detail":"到点收星","quote":"到点收星"}]}),
+                json!({"choice":"silence"}),
+            ],
+        );
+        let _models = Models::with_planner(h, group, Some(&planner));
         state(h.post(POLICY, change(&state(h.get(POLICY)), true)));
         state(platforms::signed_qq(
             h,
@@ -349,6 +361,13 @@ fn cancelled_closed_and_recalled_picture_repairs_cannot_be_applied() {
                 .is_client_error()
         );
         assert_eq!(pictures(h, group, ""), json!([]));
+        // A separate expression still belongs to this research session.
+        // Leave it before querying the owner's global visual settings.
+        assert_eq!(h.get(POLICY).status(), 409);
+        assert_eq!(
+            h.post(&format!("{research}/close"), json!({})).status(),
+            204
+        );
         assert_eq!(state(h.get(POLICY))["stats"]["indexed"], 0);
         assert_eq!(h.get(&media).status(), 404);
     });

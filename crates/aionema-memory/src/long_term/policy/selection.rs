@@ -165,6 +165,21 @@ fn material(
     ))
 }
 
+// Direct callers may supply a deep budget. Apply the Life's own ceiling
+// both to baseline packing and to any proposed replacement window.
+fn limit(request: &RecallRequest, policy: &Policy) -> usize {
+    request
+        .budget
+        .limit
+        .min(if request.trigger != Trigger::Explicit {
+            usize::from(policy.preferences.recall_limit).min(4)
+        } else if request.budget.hops <= 2 {
+            8
+        } else {
+            16
+        })
+}
+
 pub(super) fn pack(
     visible: &Records<'_>,
     request: &RecallRequest,
@@ -175,13 +190,7 @@ pub(super) fn pack(
         return Ok(());
     }
     let automatic = request.trigger != Trigger::Explicit;
-    let limit = request.budget.limit.min(if automatic {
-        4
-    } else if request.budget.hops <= 2 {
-        8
-    } else {
-        16
-    });
+    let limit = limit(request, policy);
     let tokens = request
         .budget
         .tokens
@@ -345,13 +354,7 @@ pub fn set_window(
 ) -> Result<SetWindow, MemoryError> {
     request.check(&decision.trace.authority, now)?;
     let automatic = request.trigger != Trigger::Explicit;
-    let limit = request.budget.limit.min(if automatic {
-        4
-    } else if request.budget.hops <= 2 {
-        8
-    } else {
-        16
-    });
+    let limit = limit(request, policy);
     let max_tokens = request
         .budget
         .tokens

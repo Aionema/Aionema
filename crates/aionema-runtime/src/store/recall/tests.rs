@@ -47,6 +47,7 @@ fn say(db: &mut Ledger, id: &str, text: &str, direct: bool, at: i64) {
             platform_time: Some(at - 1),
             text: text.into(),
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Alice".into(),
                 addressed: true,
@@ -59,15 +60,119 @@ fn say(db: &mut Ledger, id: &str, text: &str, direct: bool, at: i64) {
     .unwrap();
 }
 
+fn submit(db: &mut Ledger, id: &str, at: i64, hints: Vec<crate::Hint>) {
+    assess(db, id, at, hints, None);
+}
+
+pub(super) fn assess(
+    db: &mut Ledger,
+    id: &str,
+    at: i64,
+    hints: Vec<crate::Hint>,
+    meaning: Option<crate::meaning::Meaning>,
+) {
+    struct Propose(Vec<crate::Hint>, Option<crate::meaning::Meaning>);
+    impl Model for Propose {
+        fn decide(&mut self, _: &crate::Context) -> std::result::Result<crate::Choice, String> {
+            unreachable!()
+        }
+        fn plan(&mut self, c: &crate::Context) -> std::result::Result<crate::DecisionPlan, String> {
+            Ok(crate::DecisionPlan {
+                reply_to: Default::default(),
+                model: Some(crate::ModelCall {
+                    profile: "planner".into(),
+                    provider: "synthetic".into(),
+                    requested_model: "fixed".into(),
+                    returned_model: None,
+                    template: "fixture".into(),
+                    max_output_tokens: 20,
+                    temperature: None,
+                    reasoning_effort: None,
+                    usage: Default::default(),
+                }),
+                choice: crate::Choice::Silence,
+                meaning: self.1.take(),
+                topic: c.chat.as_ref().and_then(|chat| chat.topic.clone()),
+                tool: None,
+                commitments: vec![],
+                knowledge: None,
+                learning: std::mem::take(&mut self.0),
+            })
+        }
+    }
+    db.decide(id, &Timestamp(at), &mut Propose(hints, meaning))
+        .unwrap();
+}
+
+pub(super) fn personal(
+    predicate: aionema_memory::learning::claims::Predicate,
+    value: &str,
+) -> crate::Hint {
+    crate::Hint {
+        kind: LearnedKind::Person,
+        label: value.into(),
+        detail: value.into(),
+        quote: value.into(),
+        claim: Some(aionema_memory::learning::claims::PersonFact {
+            predicate,
+            value: value.into(),
+            positive: true,
+            third_party: false,
+            correction: false,
+        }),
+    }
+}
+
 #[test]
 fn live_versions_survive_reopen_and_derived_data_can_be_rebuilt_or_erased() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("life.db");
     let mut db = start(&path);
-    say(&mut db, "tea", "我喜欢桂花乌龙", false, 10);
-    say(&mut db, "home", "我住在乌得勒支", false, 11);
-    say(&mut db, "skill", "我擅长修相机", false, 12);
-    say(&mut db, "private", "我喜欢红茶", true, 13);
+    use aionema_memory::learning::claims::Predicate;
+    scoped_model(&mut db);
+    for (id, text, value, predicate, direct, at) in [
+        (
+            "tea",
+            "我喜欢桂花乌龙",
+            "桂花乌龙",
+            Predicate::Preference,
+            false,
+            10,
+        ),
+        (
+            "home",
+            "我住在乌得勒支",
+            "乌得勒支",
+            Predicate::Residence,
+            false,
+            11,
+        ),
+        (
+            "skill",
+            "我擅长修相机",
+            "修相机",
+            Predicate::Skill,
+            false,
+            12,
+        ),
+        (
+            "private",
+            "我喜欢红茶",
+            "红茶",
+            Predicate::Preference,
+            true,
+            13,
+        ),
+    ] {
+        say(&mut db, id, text, direct, at);
+        if id == "tea" {
+            let raw = db.memory_catalog(&room(false), value, false, 64).unwrap();
+            assert_eq!(raw.len(), 1);
+            assert_eq!(raw[0].origin, Origin::Message);
+            assert!(raw[0].claim.is_none());
+        }
+        submit(&mut db, id, at, vec![personal(predicate, value)]);
+    }
     let list = |db: &Ledger, q: &str| db.memory_catalog(&room(false), q, false, 64).unwrap();
     let rows = list(&db, "桂花乌龙");
     assert_eq!(rows.len(), 1);
@@ -112,12 +217,25 @@ fn maintenance_replaces_the_default_search_view_and_keeps_history_separate() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = start(&dir.path().join("life.db"));
     let scope = room(false);
+    scoped_model(&mut db);
     say(
         &mut db,
         "dictionary",
         "Skyglass means violet tide.",
         false,
         10,
+    );
+    submit(
+        &mut db,
+        "dictionary",
+        11,
+        vec![crate::Hint {
+            kind: LearnedKind::Jargon,
+            label: "Skyglass".into(),
+            detail: "Skyglass means violet tide.".into(),
+            quote: "Skyglass means violet tide.".into(),
+            claim: None,
+        }],
     );
     let list = |db: &Ledger, word: &str, old| db.memory_catalog(&scope, word, old, 32).unwrap();
     let original = list(&db, "violet", false);
@@ -163,10 +281,42 @@ fn maintenance_replaces_the_default_search_view_and_keeps_history_separate() {
 #[test]
 fn the_ledger_links_shared_episodes_to_receipts_not_drafts() {
     use crate::{Action, Choice, Context, Receipt, Sender};
-    struct Reply;
+    use crate::{
+        DecisionPlan, ModelCall,
+        meaning::{Link, Meaning},
+    };
+    struct Reply(Choice);
     impl Model for Reply {
         fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
-            Ok(Choice::Reply("I brought the violet chart".into()))
+            Ok(self.0.clone())
+        }
+        fn plan(&mut self, c: &Context) -> std::result::Result<DecisionPlan, String> {
+            let model = ModelCall {
+                profile: "planner".into(),
+                provider: "synthetic".into(),
+                requested_model: "fixed".into(),
+                returned_model: None,
+                template: "synthetic".into(),
+                max_output_tokens: 32,
+                temperature: None,
+                reasoning_effort: None,
+                usage: Default::default(),
+            };
+            Ok(DecisionPlan {
+                reply_to: Default::default(),
+                model: Some(model),
+                choice: self.decide(c)?,
+                meaning: Some(Meaning {
+                    link: Link::Independent,
+                    tags: vec!["starwalk".into()],
+                    ..Default::default()
+                }),
+                topic: c.chat.as_ref().and_then(|chat| chat.topic.clone()),
+                tool: None,
+                knowledge: None,
+                learning: vec![],
+                commitments: vec![],
+            })
         }
     }
     struct Sink(Receipt);
@@ -182,23 +332,31 @@ fn the_ledger_links_shared_episodes_to_receipts_not_drafts() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut db = start(&dir.path().join("life.db"));
+        scoped_model(&mut db);
         let lease = db.acquire(500, &Timestamp(3)).unwrap();
         say(
             &mut db,
             "invite",
-            "#starwalk an invitation for Friday",
+            "A starwalk invitation for Friday",
             false,
             10,
         );
-        say(
-            &mut db,
-            "follow",
-            "#starwalk which map are you bringing?",
-            false,
-            20,
-        );
+        say(&mut db, "follow", "The starwalk map", false, 20);
         let scope = room(false);
-        db.decide("follow", &Timestamp(21), &mut Reply).unwrap();
+        assert!(
+            db.memory_catalog(&scope, "", false, 128)
+                .unwrap()
+                .iter()
+                .all(|d| !matches!(d.origin, Origin::Episode | Origin::Review))
+        );
+        db.decide("invite", &Timestamp(20), &mut Reply(Choice::Silence))
+            .unwrap();
+        db.decide(
+            "follow",
+            &Timestamp(21),
+            &mut Reply(Choice::Reply("I brought the violet chart".into())),
+        )
+        .unwrap();
         let list = |db: &Ledger| db.memory_catalog(&scope, "", false, 128).unwrap();
         let first = list(&db);
         assert!(
@@ -251,8 +409,12 @@ fn the_ledger_links_shared_episodes_to_receipts_not_drafts() {
 }
 
 fn scoped_model(db: &mut Ledger) {
+    bind_planner(db, &room(false), 3);
+}
+
+pub(super) fn bind_planner(db: &mut Ledger, scope: &Scope, at: i64) {
     db.select_room_model(
-        &room(false),
+        scope,
         0,
         Some(binding::ModelRef {
             name: "planner".into(),
@@ -261,7 +423,7 @@ fn scoped_model(db: &mut Ledger) {
             model: "fixed".into(),
         }),
         "owner",
-        &Timestamp(3),
+        &Timestamp(at),
     )
     .unwrap();
 }
@@ -272,43 +434,30 @@ fn matching_a_mixed_profile_does_not_authorize_an_unrelated_clause() {
     let mut db = start(&dir.path().join("life.db"));
     scoped_model(&mut db);
     let scope = room(false);
-    say(&mut db, "source", "我住在乌得勒支", false, 10);
-    let old = db
-        .snapshot()
-        .unwrap()
-        .catalog(&scope)
-        .into_iter()
-        .find(|i| i.kind == LearnedKind::Person)
-        .unwrap();
-    let mut who = EditorIdentity {
-        operator: "owner".into(),
-        login: "personal".into(),
-        expected_branch: None,
-    };
-    who.expected_branch = Some(
-        db.enable_maintenance(&who, &scope, 150, &Timestamp(20))
-            .unwrap()
-            .branch,
+    use aionema_memory::learning::claims::Predicate;
+    say(&mut db, "source", "我住在乌得勒支，也擅长修相机", false, 10);
+    submit(
+        &mut db,
+        "source",
+        11,
+        vec![
+            personal(Predicate::Residence, "乌得勒支"),
+            personal(Predicate::Skill, "修相机"),
+        ],
     );
-    db.edit_catalog(
-        &who,
-        &scope,
-        &old.id,
-        Edit {
-            label: old.label.clone(),
-            detail: "我住在乌得勒支，也擅长修相机".into(),
-            expected_version: old.version,
-            reason: "two fields on one profile".into(),
-            image: None,
-        },
-        &Timestamp(21),
-    )
-    .unwrap();
-    say(&mut db, "ask", "我擅长什么？", false, 30);
+    say(&mut db, "ask", "⋈", false, 30);
     let state = db.snapshot().unwrap();
     let mut ctx = state.subject.context("ask", 31);
     db.prepare_recall(&state, &mut ctx, 31, None);
-    let answer = &ctx.chat.as_ref().unwrap().recall.as_ref().unwrap().results;
+    let request = crate::store::tools::memory::decode(serde_json::json!({
+        "operation":"memory.person","arguments":{"person":"self","query":"相机"}
+    }))
+    .unwrap();
+    let op = MemoryQuery::parse(&ctx, &request).unwrap();
+    let read = search_tool(&db, &db.connection, &state, &ctx, &op, 31)
+        .unwrap()
+        .unwrap();
+    let answer = &read.results;
     assert_eq!(
         answer.len(),
         1,
@@ -346,6 +495,9 @@ fn tool_time_filter_applies_to_every_channel_even_without_date_words() {
     for text in [None, Some("Amber lantern".to_owned())] {
         let op = MemoryQuery {
             operation: Operation::Timeline,
+            history: vec![],
+            person: None,
+            known_at_ms: None,
             query: text,
             from_ms: Some(18),
             until_ms: Some(20),

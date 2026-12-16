@@ -87,6 +87,7 @@ fn three_same_tick_messages_each_pay_for_one_plan_only_the_last_reaches_the_adap
         configure(&mut db, 100, 0);
         let mut model = Fixed::default();
         for id in ["one", "two", "three"] {
+            model.continuing = id != "one";
             let at = Timestamp(1);
             let mut item = input(&room(), id, id, false);
             item.platform_time = Some(i64::MAX);
@@ -125,7 +126,7 @@ fn three_same_tick_messages_each_pay_for_one_plan_only_the_last_reaches_the_adap
 }
 
 #[test]
-fn failure_silence_recall_and_erasure_never_restore_a_replaced_reply() {
+fn failed_planning_preserves_a_draft_but_confirmed_continuation_retires_it() {
     for outcome in ["failure", "silence", "recall", "erase"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("life");
@@ -136,6 +137,7 @@ fn failure_silence_recall_and_erasure_never_restore_a_replaced_reply() {
         db.receive_chat(input(&direct(), "new", "second", true), &at)
             .unwrap();
         let mut model = Fixed {
+            continuing: true,
             next: Some(if outcome == "failure" {
                 Err("offline".into())
             } else {
@@ -169,8 +171,13 @@ fn failure_silence_recall_and_erasure_never_restore_a_replaced_reply() {
         }
         drop(db);
         let mut peer = Ledger::open(&path).unwrap();
-        assert_eq!(wait(&peer, "old", 2), 0);
-        held(&mut peer, &lease, "old", &Timestamp(500), Reason::Continued);
+        if outcome == "failure" {
+            assert_eq!(wait(&peer, "old", 2), 199);
+            send(&mut peer, &lease, "old", 500);
+        } else {
+            assert_eq!(wait(&peer, "old", 2), 0);
+            held(&mut peer, &lease, "old", &Timestamp(500), Reason::Continued);
+        }
     }
 }
 
@@ -197,6 +204,16 @@ fn a_visible_shared_target_survives_interruptions_while_direction_and_author_sta
     let mut follow = quoted("follow", "anchor", false);
     follow.display = "Renamed".into();
     db.receive_chat(follow, &at).unwrap();
+    assert_eq!(wait(&db, "member", 2), 100);
+    db.decide(
+        "follow",
+        &at,
+        &mut Fixed {
+            continuing: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     held(&mut db, &lease, "member", &at, Reason::Continued);
     for id in ["other", "answer"] {
         assert_eq!(wait(&db, id, 2), 100);

@@ -5,6 +5,12 @@ use aionema_memory::long_term::{Direction, EvidenceRef};
 
 struct Text(&'static str);
 impl Model for Text {
+    fn decide_with_metadata(
+        &mut self,
+        c: &Context,
+    ) -> std::result::Result<(Choice, Option<crate::ModelCall>), String> {
+        Ok((self.decide(c)?, Some(meter())))
+    }
     fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
         Ok(Choice::Reply(self.0.into()))
     }

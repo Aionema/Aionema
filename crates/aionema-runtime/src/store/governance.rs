@@ -57,8 +57,12 @@ fn dependencies(subject: &mut Subject, id: &str) -> (BTreeSet<String>, BTreeSet<
             {
                 roots.insert(row.event.clone());
             }
-            if matches!(row.stage, Stage::Decision { .. })
-                && row.evidence.iter().any(|id| tainted.contains(id))
+            if (matches!(row.stage, Stage::Decision { .. }) || row.cancelled_review.is_some())
+                && row
+                    .evidence
+                    .iter()
+                    .chain(&row.preference_sources)
+                    .any(|id| tainted.contains(id))
             {
                 tainted.insert(row.event.clone());
             }
@@ -229,28 +233,29 @@ pub(super) fn erase_native(
     s.subject
         .extracts
         .retain(|v| !tainted.iter().any(|id| v.depends_on(id)));
-    // Erasing an earlier decision may retire derived social records while
-    // preserving the later inbound message. Never revive that message as a
-    // personality input if it had already been held back or corrected.
+    // A surviving inbound message can lose its derived decision and all
+    // semantic labels without regaining permission to be read. In particular,
+    // a confidentiality request is a restriction on retained text.
     for row in &mut s.subject.trace {
-        if row.personality_version.is_some()
-            && ((tainted.contains(&row.event) && s.subject.social.holds.contains_key(&row.event))
-                || s.subject
-                    .social
-                    .superseded
-                    .get(&row.event)
-                    .is_some_and(|new| tainted.contains(&row.event) || tainted.contains(new)))
-        {
+        if row.stage == Stage::Observed && tainted.contains(&row.event) {
             row.personality_version = None;
+            row.meaning = None;
+            row.reviewed = false;
+            row.preference = None;
         }
     }
-    s.subject.social.erase(&tainted);
+    s.subject.social.erase_dependencies(&roots, &tainted);
     if s.subject
         .persona
         .as_ref()
         .is_some_and(|(source, _)| tainted.contains(source))
     {
         s.subject.persona = None;
+        // An edited import can retain the original wording or its initial state.
+        s.subject.profile = None;
+        for row in &mut s.subject.trace {
+            row.preference = None;
+        }
     }
     for sc in &affected_scopes {
         s.subject.character.erase(sc, &tainted);

@@ -17,50 +17,45 @@ pub struct Group {
     pub closed_at: Option<i64>,
 }
 
-pub(super) fn tags(text: &str) -> Vec<String> {
-    text.split('#')
-        .skip(1)
-        .map(|p| {
-            p.chars()
-                .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-                .take(48)
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty())
-        .take(4)
-        .collect()
-}
+use crate::{
+    Choice, Receipt, Stage,
+    meaning::{Feedback, Link, Meaning},
+};
 
-pub(super) fn label_after(text: &str, keys: &[&str]) -> Option<String> {
-    keys.iter()
-        .find_map(|k| text.split_once(k).map(|(_, tail)| tail))
-        .map(|s| {
-            s.trim()
-                .split(['\n', '。', '；', '，', ',', ';', '#'])
-                .next()
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(64)
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty())
+fn source_stage<'a>(state: &'a Snapshot, d: &Document) -> Option<&'a Stage> {
+    let row = state
+        .trace()
+        .get(usize::try_from(d.record.sequence).ok()?.checked_sub(1)?)?;
+    (row.event == d.record.evidence.first()?.event).then_some(&row.stage)
 }
 
 fn cues(
     d: &Document,
     state: &Snapshot,
+    meaning: &Meaning,
     keys: &HashMap<(&str, bool), RecordRef>,
     topic: &HashMap<&str, &crate::LineRef>,
 ) -> Cues {
     let r = &d.record;
     let mut c = Cues::default();
     if d.origin == Origin::Decision {
-        c.action = Some(match r.body.as_str() {
-            "silence" => Action::Silence,
-            "decline" => Action::Declined,
-            "rest" => Action::Rest,
-            "reply" | "sticker" => Action::SendIntent,
+        c.action = Some(match source_stage(state, d) {
+            Some(Stage::Decision {
+                choice: Choice::Silence,
+                ..
+            }) => Action::Silence,
+            Some(Stage::Decision {
+                choice: Choice::Decline,
+                ..
+            }) => Action::Declined,
+            Some(Stage::Decision {
+                choice: Choice::Rest,
+                ..
+            }) => Action::Rest,
+            Some(Stage::Decision {
+                choice: Choice::Reply(_) | Choice::Sticker { .. },
+                ..
+            }) => Action::SendIntent,
             _ => Action::Decision,
         });
         return c;
@@ -92,47 +87,23 @@ fn cues(
             .and_then(|a| keys.get(&(a.event.as_str(), a.from_subject)))
             .cloned();
     }
-    let text = &r.body;
-    c.topics = tags(text);
-    c.goal = label_after(
-        text,
-        &["目标是", "目标：", "目标:", "goal: ", "our goal is "],
-    );
-    c.place = label_after(text, &["地点：", "地点:", "location: "]);
-    c.stage = label_after(text, &["阶段：", "阶段:", "stage: "]);
-    c.phase = label_after(text, &["人生阶段：", "life phase: "]);
+    c.topics = meaning.tags.clone();
+    c.goal = meaning.goal.clone();
+    c.place = meaning.place.clone();
+    c.stage = meaning.stage.clone();
+    c.phase = meaning.phase.clone();
     if let Some(key) = &r.partition.scope.topic {
-        c.topics.push(key.clone());
-    }
-    if c.topics.is_empty() && c.goal.is_none() && c.reply_to.is_none() {
-        if let Some(t) = label_after(text, &["关于", "聊聊", "项目：", "topic: ", "project: "])
-        {
-            c.topics.push(t);
+        if !c.topics.contains(key) {
+            c.topics.push(key.clone());
         }
     }
-    if c.topics.is_empty() && c.reply_to.is_none() && r.title.is_empty() {
-        c.topics.push(text.chars().take(48).collect());
-    }
-    let lower = text.to_lowercase();
-    c.outcome = [
-        "结果是",
-        "已经完成",
-        "终于通过",
-        "最终结果",
-        "we finished",
-        "the result was",
-    ]
-    .iter()
-    .any(|k| lower.contains(k));
-    c.split = [
-        "换个话题",
-        "另外一件事",
-        "new topic",
-        "changing the subject",
-    ]
-    .iter()
-    .any(|k| lower.starts_with(k));
-    if c.outcome {
+    c.outcome = matches!(
+        meaning.feedback,
+        Feedback::Helpful | Feedback::KeptPromise | Feedback::BrokenPromise
+    ) || meaning
+        .progress
+        .is_some_and(|p| p.total > 0 && p.step == p.total);
+    if meaning.link == Link::Continuation {
         c.continues = c.reply_to.clone();
     }
     c
@@ -152,13 +123,27 @@ pub(super) fn extend(
     if !settings.use_catalog {
         return Ok(());
     }
+    // Unassessed raw observations never become episode or review material.
+    let meanings = state.subject.meanings();
     let mut keys = HashMap::new();
     let mut topic = HashMap::new();
     let mut records = vec![];
     for d in docs.values().filter(|d| d.recommendable(state)) {
         if matches!(d.origin,Origin::Catalog(k) if k!=LearnedKind::Memory)
             || d.origin == Origin::Fact
-            || (d.origin == Origin::Unconfirmed && d.record.body != "rejected")
+            || (d.origin == Origin::Unconfirmed
+                && !matches!(
+                    source_stage(state, d),
+                    Some(Stage::Receipt(Receipt::Rejected(_)))
+                ))
+            || !d.record.evidence.iter().all(|e| {
+                meanings.get(e.event.as_str()).is_some_and(|m| {
+                    matches!(
+                        m.link,
+                        Link::Independent | Link::Continuation | Link::Correction
+                    )
+                })
+            })
         {
             continue;
         }
@@ -197,7 +182,15 @@ pub(super) fn extend(
             revision: state.revision as u64,
             ..Default::default()
         },
-        |r| cues(&docs[&r.key], state, &keys, &topic),
+        |r| {
+            cues(
+                &docs[&r.key],
+                state,
+                meanings[r.evidence[0].event.as_str()],
+                &keys,
+                &topic,
+            )
+        },
     );
     let chronicle = match projected {
         Ok(v) => v,

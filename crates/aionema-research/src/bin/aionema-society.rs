@@ -3,7 +3,7 @@ use aionema_research::society::{self, continuity};
 use aionema_runtime::provider::Profiles;
 use std::{ffi::OsString, fs::File};
 
-const USAGE: &str = "Usage: aionema-society --days <1..365> [--seed N] | [--wasm <controller.wasm>] --days <N> | --continuity-plan | --compare-models <profiles.json> <reference> <candidate>. Wall clock: --soak DIR --duration-seconds D --cycle-seconds C | --soak-status DIR | --soak-stop DIR | --soak-resume DIR. The comparison makes eight synthetic requests, four per binding, with a maximum of 256 output tokens per call.";
+const USAGE: &str = "Usage: aionema-society --days <1..365> [--seed N] | [--wasm <controller.wasm>] --days <N> | --check-wasm <controller.wasm> | --continuity-plan | --compare-models <profiles.json> <reference> <candidate>. Wall clock: --soak DIR --duration-seconds D --cycle-seconds C | --soak-status DIR | --soak-stop DIR | --soak-resume DIR. The comparison makes eight synthetic requests, four per binding, with a maximum of 256 output tokens per call.";
 fn run(args: &[OsString]) -> society::LabResult<()> {
     match args {
         [flag] if flag == "--help" || flag == "-h" => println!("{USAGE}"),
@@ -46,6 +46,11 @@ fn run(args: &[OsString]) -> society::LabResult<()> {
                 "{}",
                 serde_json::to_string_pretty(&society::compare(days, 41, None)?)?
             );
+        }
+        #[cfg(feature = "wasm-controller")]
+        [flag, file] if flag == "--check-wasm" => {
+            let check = society::wasm::check(std::path::Path::new(file))?;
+            println!("{}", serde_json::to_string_pretty(&check)?);
         }
         #[cfg(feature = "wasm-controller")]
         [flag, file, day_flag, n] if flag == "--wasm" && day_flag == "--days" => {

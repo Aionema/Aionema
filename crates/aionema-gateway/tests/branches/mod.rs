@@ -7,6 +7,16 @@ const NAME: &str = "望远镜";
 const SOURCE: &str = "青铜星盘";
 const CHILD: &str = "白银月历";
 
+fn plan(h: &Host, room: &str, choices: Vec<Value>) -> Endpoint {
+    let endpoint = Endpoint::scripted("branch-planner", vec![], choices);
+    endpoint.install(h, "branch-planner");
+    activate_initial(h, room, "branch-planner");
+    endpoint
+}
+fn learn(kind: &str, text: &str) -> Value {
+    json!({"choice":"silence","learn":[{"kind":kind,"label":text,"quote":text,"detail":text}]})
+}
+
 #[track_caller]
 fn accepted(response: Response) -> Value {
     let status = response.status();
@@ -91,14 +101,32 @@ fn selected_history_and_local_turns_survive_restart_and_respect_parent_erasure()
             .starts_with("text/javascript")
     );
     // The picture predates the observation erased first, so its reply cannot depend on it.
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let picture = format!(
+        "{:x}",
+        Sha256::digest(
+            base64::engine::general_purpose::STANDARD
+                .decode(PNG)
+                .unwrap()
+        )
+    );
+    let service = plan(
+        &host,
+        room,
+        vec![
+            json!({"choice":"silence","learn":[{"kind":"sticker","label":"晚安","detail":"晚安","quote":picture}]}),
+            learn("memory", SOURCE),
+            learn("expression", "到点收星"),
+        ],
+    );
     host.send(room, "picture", "晚安", Some(PNG));
     host.send(room, "origin", &format!("我会把{SOURCE}带到集合点"), None);
     host.send(room, "other", "我的口头禅是到点收星", None);
     let parent_catalog = host.catalog(room);
     let messages = accepted(host.get(&format!("{base}/messages")));
-    let service = Endpoint::with_learning("external", vec![]);
-    service.install(&host, "external");
-    activate_initial(&host, room, "external");
+    let calls = service.count();
+    assert_eq!(calls, 3);
     let list = accepted(host.get(&path));
     assert_eq!(list["parent"], state["life"]);
     assert_eq!(list["branches"], json!([]));
@@ -143,17 +171,21 @@ fn selected_history_and_local_turns_survive_restart_and_respect_parent_erasure()
     assert_eq!(media.headers()["content-type"], "image/png");
     assert!(media.bytes().unwrap().starts_with(b"\x89PNG"));
     let recall = submit(&host, &child, "ask", "你记得我答应过什么？");
-    assert_eq!(recall["messages"][1]["from_subject"], true);
+    assert_eq!(recall["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(recall["messages"][0]["from_subject"], false);
     assert_eq!(
-        recall["messages"][1]["text"]
-            .as_str()
+        recall["inherited"]
+            .as_array()
             .unwrap()
-            .matches(SOURCE)
+            .iter()
+            .filter(|v| v["detail"] == SOURCE)
             .count(),
         1
     );
+    assert!(!recall["messages"].to_string().contains(SOURCE));
     let local = submit(&host, &child, "note", &format!("我会把{CHILD}带到集合点"));
-    assert!(local["catalog"].to_string().contains(CHILD));
+    assert!(local["messages"].to_string().contains(CHILD));
+    assert_eq!(local["catalog"], json!([]));
     assert_eq!(
         submit(&host, &child, "note", &format!("我会把{CHILD}带到集合点")),
         local
@@ -168,7 +200,7 @@ fn selected_history_and_local_turns_survive_restart_and_respect_parent_erasure()
     );
     assert_eq!(host.catalog(room), parent_catalog);
     assert_eq!(accepted(host.get(&format!("{base}/messages"))), messages);
-    assert_eq!(service.count(), 0);
+    assert_eq!(service.count(), calls);
     drop(host);
 
     let host = Host::start(dir.path());
@@ -179,13 +211,19 @@ fn selected_history_and_local_turns_survive_restart_and_respect_parent_erasure()
     );
     let after = submit(&host, &child, "after", "你好");
     assert!(after["branch"]["revision"].as_i64() > local["branch"]["revision"].as_i64());
-    assert!(
-        after["messages"].as_array().unwrap().last().unwrap()["text"]
-            .as_str()
-            .unwrap()
-            .contains(NAME)
+    assert_eq!(after["branch"]["name"], NAME);
+    assert_eq!(
+        after["messages"].as_array().unwrap().last().unwrap()["text"],
+        "你好"
     );
-    assert_eq!(service.count(), 0);
+    assert!(
+        after["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["from_subject"] == false)
+    );
+    assert_eq!(service.count(), calls);
     let parent = state["life"].as_str().unwrap();
     erase(
         dir.path(),
@@ -195,7 +233,8 @@ fn selected_history_and_local_turns_survive_restart_and_respect_parent_erasure()
     );
     let cleaned = accepted(host.get(&child));
     assert!(!cleaned.to_string().contains(SOURCE));
-    assert!(cleaned["catalog"].to_string().contains(CHILD));
+    assert!(cleaned["messages"].to_string().contains(CHILD));
+    assert_eq!(cleaned["catalog"], json!([]));
     assert_eq!(cleaned["branch"]["removed"], 1);
     assert_eq!(host.get(&image).status(), 200);
     erase(
@@ -211,7 +250,7 @@ fn selected_history_and_local_turns_survive_restart_and_respect_parent_erasure()
             .to_string()
             .contains(SOURCE)
     );
-    assert_eq!(service.count(), 0);
+    assert_eq!(service.count(), calls);
 }
 
 #[test]
@@ -229,6 +268,16 @@ fn source_and_child_access_are_scoped_to_the_originating_local_account_generatio
     ));
     let other = second["id"].as_str().unwrap();
     let another = format!("/api/rooms/{other}/branches");
+    let _service = plan(
+        &host,
+        room,
+        vec![
+            learn("expression", "午夜观星"),
+            learn("memory", SOURCE),
+            json!({"choice":"silence","meaning":{"privacy":"hold"}}),
+            learn("memory", "月球仪"),
+        ],
+    );
     host.send(room, "deployer", "我的口头禅是午夜观星", None);
     let owner = host.cookie.clone();
     let token = admin(dir.path(), "add", "observer");
@@ -316,21 +365,35 @@ fn disabled_recommendations_and_withdrawn_consent_affect_child_chat_differently(
             json!({"version":current["version"],"settings":settings}),
         ));
     };
+    let service = plan(
+        &host,
+        room,
+        vec![
+            learn("expression", "北岸听风"),
+            json!({"choice":"silence","meaning":{"privacy":"hold_previous"}}),
+        ],
+    );
     host.send(room, "expression", "我的口头禅是北岸听风", None);
     let list = accepted(host.get(&path));
     let id = &source(&list, "expression")["id"];
     let commit = prepare(&host, &path, json!([id]));
     let child = accepted(host.post(&path, commit));
     let item = format!("{path}/{}", child["branch"]["life"].as_str().unwrap());
-    let recalls = |turn| {
+    let inherited = |turn| {
         let view = submit(&host, &item, turn, "你的口头禅是什么？");
-        let reply = view["messages"].as_array().unwrap().last().unwrap();
-        assert_eq!(reply["from_subject"], true);
-        reply["text"].as_str().unwrap().contains("北岸听风")
+        assert!(
+            view["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["from_subject"] == false)
+        );
+        assert_eq!(view["catalog"], json!([]));
+        view["inherited"].to_string().contains("北岸听风")
     };
-    assert!(recalls("before"));
+    assert!(inherited("before"));
     configure(false);
-    assert!(!recalls("paused"));
+    assert!(inherited("paused"));
     assert_eq!(accepted(host.get(&item))["inherited"], child["inherited"]);
     assert_eq!(accepted(host.get(&path))["sources"], json!([]));
     assert_eq!(
@@ -342,12 +405,14 @@ fn disabled_recommendations_and_withdrawn_consent_affect_child_chat_differently(
         403
     );
     configure(true);
-    assert!(recalls("resumed"));
+    assert!(inherited("resumed"));
+    assert_eq!(source(&accepted(host.get(&path)), "expression")["id"], *id);
     host.send(room, "hold", "请保密", None);
     let after = accepted(host.get(&item));
     assert_eq!(after["branch"]["removed"], 1);
     assert!(!after.to_string().contains("北岸听风"));
-    assert!(!recalls("withdrawn"));
+    assert!(!inherited("withdrawn"));
+    assert_eq!(service.count(), 2);
 }
 
 #[test]
@@ -357,6 +422,7 @@ fn receipts_require_the_original_login_selection_and_current_parent_revision() {
     let info = host.info();
     let room = info["rooms"][0]["id"].as_str().unwrap();
     let path = format!("/api/rooms/{room}/branches");
+    let _service = plan(&host, room, vec![learn("expression", "一起看星")]);
     host.send(room, "source", "我的口头禅是一起看星", None);
     let available = accepted(host.get(&path));
     let items = json!([source(&available, "expression")["id"]]);
@@ -397,7 +463,8 @@ fn receipts_require_the_original_login_selection_and_current_parent_revision() {
     });
     assert_eq!(one, two);
     assert_eq!(one["branch"]["turns"], 1);
-    assert_eq!(one["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(one["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(one["messages"][0]["from_subject"], false);
 }
 
 #[test]
@@ -414,6 +481,7 @@ fn bridge_csrf_and_research_requests_cannot_create_or_mutate_a_local_child() {
     ));
     let foreign = format!("/api/rooms/{}/branches", bridge["id"].as_str().unwrap());
     assert_eq!(host.get(&foreign).status(), 403);
+    let _service = plan(&host, room, vec![learn("expression", "到点收星")]);
     host.send(room, "catalog", "我的口头禅是到点收星", None);
     let body = json!({"name":"Other hour","items":[]});
     assert_eq!(
@@ -557,6 +625,15 @@ fn reviewer_session_survives_restart_but_authorship_stays_local_to_the_original_
     let before = original.info();
     let room = before["rooms"][0]["id"].as_str().unwrap();
     let path = format!("/api/rooms/{room}/branches");
+    let _service = plan(
+        &original,
+        room,
+        vec![
+            learn("memory", "星图"),
+            learn("expression", "雨后见星"),
+            learn("expression", "北岸听风"),
+        ],
+    );
     original.send(room, "deployer-note", "我会把星图带到集合点", None);
     let rows = original.catalog(room);
     assert!(!rows.is_empty());

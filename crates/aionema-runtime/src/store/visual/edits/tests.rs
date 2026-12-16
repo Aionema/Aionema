@@ -1,6 +1,7 @@
 use super::*;
 use crate::store::visual::tests::{
-    IMAGE_KEY, KEY, NOW, color_picture, describe, image_embedding, input, picture, room, start,
+    IMAGE_KEY, KEY, NOW, assess, color_picture, correct, describe, image_embedding, input, picture,
+    room, start,
 };
 use aionema_life::Grant;
 
@@ -80,6 +81,8 @@ fn picture_only_sessions_freeze_completed_sources_and_search_only_their_own_draf
     assert!(db.snapshot().unwrap().catalog(&sc).is_empty());
     let a = open(&mut db, "a");
     assert!(db.reuse_picture(KEY, &sc, "pending", &NOW).unwrap());
+    assert!(db.lookup_picture(KEY, &sc, "pending").unwrap().is_none());
+    assess(&mut db, "pending", Default::default(), vec![]);
     color_picture(&mut db, &sc, "new", "after checkpoint", 7, None);
     let b = open(&mut db, "b");
     let base = db.snapshot().unwrap();
@@ -393,6 +396,9 @@ fn withdrawal_erasure_corrections_and_revocation_retire_drafts_and_tickets() {
                     input(&sc, "correction", "更正：改去南门", false, Some(EVENT))
                 };
                 db.receive_chat(message, &NOW).unwrap();
+                if action == "correct" {
+                    correct(&mut db, "correction");
+                }
             }
             "grant" => db
                 .grant_chat_scope(
@@ -437,7 +443,24 @@ fn catalog_and_picture_tickets_share_the_room_lock_and_cannot_be_interchanged() 
     let tmp = tempfile::tempdir().unwrap();
     let mut db = start(&tmp.path().join("life.db"));
     let sc = room("alpha");
-    describe(&mut db, &sc, EVENT, "original");
+    crate::store::visual::tests::prepare_picture(&mut db, &sc, EVENT, "original");
+    let digest = db
+        .planning_picture(KEY, &sc, EVENT, &NOW)
+        .unwrap()
+        .unwrap()
+        .digest;
+    assess(
+        &mut db,
+        EVENT,
+        Default::default(),
+        vec![crate::Hint {
+            kind: crate::LearnedKind::Sticker,
+            label: "badge".into(),
+            quote: digest,
+            detail: "visual badge".into(),
+            claim: None,
+        }],
+    );
     let a = open(&mut db, "a");
     let b = open(&mut db, "b");
     let item = db.editor_catalog(&a, &sc, &NOW).unwrap().pop().unwrap();

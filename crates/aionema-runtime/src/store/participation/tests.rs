@@ -102,6 +102,7 @@ fn open(path: &Path, scheduled: bool) -> (Ledger, LifeId, Lease) {
 }
 fn input(scope: &Scope, id: &str, text: &str, addressed: bool) -> chat::ChatInput {
     chat::ChatInput {
+        interaction: None,
         platform_fingerprint: None,
         platform_media: None,
         reply_to: None,
@@ -118,12 +119,27 @@ fn input(scope: &Scope, id: &str, text: &str, addressed: bool) -> chat::ChatInpu
 
 #[derive(Default)]
 struct Fixed {
+    continuing: bool,
+    learning: Vec<crate::Hint>,
     calls: usize,
     peer: Option<Ledger>,
     basis: Option<personality::PersonalityBasis>,
     next: Option<std::result::Result<Choice, String>>,
 }
 impl Model for Fixed {
+    fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+        let (choice, model) = self.decide_with_metadata(c)?;
+        let mut p = crate::store::fixture::plan(choice);
+        p.model = model;
+        p.learning = std::mem::take(&mut self.learning);
+        if self.continuing {
+            p.meaning = Some(crate::meaning::Meaning {
+                link: crate::meaning::Link::Continuation,
+                ..Default::default()
+            })
+        }
+        Ok(p)
+    }
     fn personality_basis(&self) -> Option<&personality::PersonalityBasis> {
         self.basis.as_ref()
     }
@@ -493,6 +509,11 @@ fn planning_and_learning_continue_during_a_concurrent_policy_change() {
         let now = Timestamp(10);
         let mut model = Fixed {
             peer: Some(Ledger::open(&path).unwrap()),
+            learning: vec![crate::store::fixture::quote(
+                crate::LearnedKind::Jargon,
+                "Moonbell",
+                "Moonbell means morning tide.",
+            )],
             ..Fixed::default()
         };
         #[cfg(feature = "ethos5m")]

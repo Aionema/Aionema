@@ -139,6 +139,7 @@ async fn context(
                     platform_time: None,
                     text: data.text,
                     kind: EventKind::Message {
+                        interaction: None,
                         display: "Research".into(),
                         addressed: true,
                         reply_to: None,
@@ -147,6 +148,12 @@ async fn context(
                     },
                 },
                 chat: Some(ChatView {
+                    required_retry: false,
+                    instructions: Default::default(),
+                    aliases: vec![],
+                    group_mode: None,
+                    observed_at_ms: None,
+                    offset_minutes: None,
                     room_prompt: String::new(),
                     subject_name: db.snapshot()?.birth().profile.name.clone(),
                     tools: vec![],

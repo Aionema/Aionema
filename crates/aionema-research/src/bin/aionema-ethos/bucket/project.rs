@@ -25,6 +25,7 @@ fn graph(events: &[Event], relations: &[SourceEdge]) -> Result<Graph> {
 
 fn project(
     events: &[Event],
+    query_entities: &[String],
     relations: &[SourceEdge],
     pool: Pool<'_>,
     replay: Option<&Replay>,
@@ -47,14 +48,15 @@ fn project(
     }
     let mut rows = Vec::new();
     let mut texts = vec![];
-    let query = pool.query.to_lowercase();
     for e in events.iter().filter(|e| e.candidate) {
         let mut evidence = quoted.remove(e.id.as_str()).unwrap_or_default();
         evidence.insert(e.source_ref.clone());
+        // Intersect independently authored annotations. Never infer a
+        // query entity by searching for candidate names in the prompt.
         let entities = e
             .entities
             .iter()
-            .filter(|name| e.text.contains(*name) && query.contains(&name.to_lowercase()))
+            .filter(|v| query_entities.contains(v))
             .cloned()
             .collect();
         rows.push(Candidate {
@@ -167,7 +169,14 @@ pub(super) fn group<'a>(
         explicit: g.purpose == "explicit",
         texts: vec![],
     };
-    let (rows, graph) = project(&g.events, &g.relations, pool, replay, embedding)?;
+    let (rows, graph) = project(
+        &g.events,
+        &g.query_entities,
+        &g.relations,
+        pool,
+        replay,
+        embedding,
+    )?;
     let width = match rows.len() {
         0 => return Err("no eligible evidence".into()),
         1..=8 => 8,
@@ -191,7 +200,7 @@ pub(super) fn group<'a>(
     })).collect();
     let proof = json!({"group_id":g.group_id,"scope":g.scope,"clock":g.clock,
         "purpose":g.purpose,"watermark":g.watermark,"query_ref":g.query_ref,
-        "prefix_sha256":sha(&serde_json::to_vec(&(&g.events,&g.relations,&g.query))?),
+        "prefix_sha256":sha(&serde_json::to_vec(&(&g.events,&g.relations,&g.query,&g.query_entities))?),
         "status":if replay.is_some(){"ordinary_synthetic"}else{"unavailable"},
         "state_mask":input.state_mask,"state_sha256":sha(&serde_json::to_vec(&(&input.state_mask,&input.state))?),
         "pool_size":g.events.iter().filter(|e|e.candidate).count(),"candidates":sources,

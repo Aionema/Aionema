@@ -69,6 +69,7 @@ impl Sender for Channel<'_> {
             platform_time: Some(self.clock.now()),
             text: action.text.clone(),
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: None,
                 display: "Night observer".into(),
                 addressed: false,

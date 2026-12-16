@@ -10,8 +10,12 @@ pub mod chat;
 pub mod chat_roles;
 pub mod continuity;
 mod delivery;
+pub mod diagnostics;
 pub mod editor;
+#[cfg(test)]
+pub(crate) mod fixture;
 pub mod governance;
+pub mod group_planning;
 pub mod identity;
 pub mod initiative;
 pub mod learning;
@@ -19,17 +23,19 @@ mod ledger_rows;
 pub mod life_archive;
 pub mod options;
 pub mod participation;
+pub mod persona;
 pub mod personality;
 pub mod personality_cache;
 pub mod personality_study;
 pub mod plugins;
+pub mod prompts;
 pub mod recall;
 pub mod reflection;
 pub mod reflection_rules;
 pub mod social;
 pub mod study;
 pub(crate) mod tools;
-pub use tools::memory::MemoryQuery;
+pub use tools::memory::{MemoryQuery, PersonSelector};
 mod turn_trace;
 pub mod visual;
 
@@ -48,7 +54,7 @@ pub use delivery::{DeliveryStatus, Lease, ReceiptLookup};
 
 const APPLICATION: i32 = 0x41494f4e;
 const FORMAT: u16 = 1;
-const SCHEMA_VERSION: i64 = 35;
+const SCHEMA_VERSION: i64 = 37;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -248,6 +254,8 @@ pub struct Ledger {
     dense_query: Option<recall::dense::Query>,
     #[cfg(feature = "ethos5m")]
     memory_ranking: Option<crate::ethos::memory_ranking::MemoryRanking>,
+    #[cfg(feature = "ethos5m")]
+    pending_personality: Option<personality_cache::Pending>,
 }
 
 impl Ledger {
@@ -381,6 +389,8 @@ impl Ledger {
             dense_query: None,
             #[cfg(feature = "ethos5m")]
             memory_ranking: None,
+            #[cfg(feature = "ethos5m")]
+            pending_personality: None,
         })
     }
     fn configure(mut connection: Connection) -> Result<Self> {
@@ -398,6 +408,8 @@ impl Ledger {
             dense_query: None,
             #[cfg(feature = "ethos5m")]
             memory_ranking: None,
+            #[cfg(feature = "ethos5m")]
+            pending_personality: None,
         })
     }
 
@@ -411,6 +423,8 @@ impl Ledger {
         snapshot.validate_participation()?;
         snapshot.validate_room_options()?;
         snapshot.validate_initiative()?;
+        snapshot.validate_persona()?;
+        snapshot.validate_prompts()?;
         Ok(snapshot)
     }
 
@@ -573,7 +587,15 @@ impl Ledger {
         // Retain the time of a rejected request so an observed expiry cannot
         // revive after a clock rollback, even across a process restart.
         let previous = ledger_rows::History::capture(&snapshot.subject);
+        let trace_start = snapshot.trace().len();
         let identity_count = snapshot.identity.active();
+        // These maps can change when a planner interprets an earlier item.
+        // Capture their keys and values, including same-size replacements.
+        let prior_boundaries = (
+            &snapshot.subject.social.holds,
+            &snapshot.subject.social.superseded,
+        );
+        let prior_boundaries = (prior_boundaries.0.clone(), prior_boundaries.1.clone());
         tx.execute_batch("SAVEPOINT state_change")?;
         let (result, changed) = match change(&tx, &mut snapshot, at) {
             Ok(outcome) => outcome,
@@ -600,12 +622,43 @@ impl Ledger {
             if snapshot.subject.continuation.is_some() {
                 personality::continuation::prune(&mut snapshot.subject);
             }
+            let changed_boundary = prior_boundaries.0 != snapshot.subject.social.holds
+                || prior_boundaries.1 != snapshot.subject.social.superseded;
+            // Keep the journal's real operation. Run every affected derivative
+            // through the same retirement path as an explicit revocation.
+            let (operation, room) = if changed_boundary {
+                for id in snapshot
+                    .subject
+                    .social
+                    .holds
+                    .keys()
+                    .filter(|id| !prior_boundaries.0.contains_key(*id))
+                    .chain(
+                        snapshot
+                            .subject
+                            .social
+                            .superseded
+                            .keys()
+                            .filter(|id| !prior_boundaries.1.contains_key(*id)),
+                    )
+                {
+                    reflection::invalidate(&tx, id)?;
+                    study::invalidate(&tx, id)?;
+                }
+                ("knowledge_revocation", None)
+            } else {
+                (operation, room)
+            };
             snapshot.reconcile_identity(&tx, operation, room, identity_count, at)?;
             personality_cache::retire(&tx, &snapshot, operation, room)?;
+            #[cfg(feature = "ethos5m")]
+            personality_cache::settle(&mut self.pending_personality, &tx, &snapshot, operation)?;
             personality_study::retire(&tx, &snapshot, operation, room)?;
             plugins::retire(&tx, &mut snapshot, operation, room)?;
+            visual::finish_turns(&tx, &snapshot, trace_start)?;
             visual::retire(&tx, &snapshot, operation, room)?;
             turn_trace::retire(&tx, &snapshot, operation, room)?;
+            diagnostics::retire(&tx, &snapshot, operation, room, at)?;
             branches::reconcile(&tx, &snapshot, operation, room, at)?;
             life_archive::retain_previous_anchor(&tx, snapshot.revision)?;
             if snapshot.is_shadow() && at > floor {
@@ -735,6 +788,10 @@ impl Ledger {
             _ => None,
         };
         let revision = state.participation.observation_revision(&event);
+        let mode = (personality::ordinary_message(&event)
+            && event.scope.audience == aionema_life::Audience::Group)
+            .then(|| state.room_policy(&event.scope).mode);
+        let zone = personality::ordinary_message(&event).then(|| state.initiative.offset_minutes());
         let wait = personality::ordinary_message(&event)
             .then(|| state.initiative.follow_up_seconds(&event.scope))
             .flatten();
@@ -748,7 +805,8 @@ impl Ledger {
             // Both the scheduler and the immediate path append Observed first.
             state.subject.trace[cursor].participation_revision = revision;
             state.subject.trace[cursor].follow_up_seconds = wait;
-            state.observe_continuation(cursor);
+            state.subject.trace[cursor].observation_offset_minutes = zone;
+            state.subject.trace[cursor].observed_group_mode = mode;
             state.observe_initiative_input(cursor);
             if let Some(old) = superseded {
                 reflection::invalidate(tx, &old)?;
@@ -784,6 +842,23 @@ impl Ledger {
     }
 
     pub fn decide_with_binding(
+        &mut self,
+        id: &str,
+        expected: Option<i64>,
+        clock: &impl Clock,
+        model: &mut impl Model,
+    ) -> Result<()> {
+        #[cfg(feature = "ethos5m")]
+        self.claim_personality(id, model);
+        let result = self.decide_bound_turn(id, expected, clock, model);
+        #[cfg(feature = "ethos5m")]
+        {
+            self.pending_personality = None;
+        }
+        result
+    }
+
+    fn decide_bound_turn(
         &mut self,
         id: &str,
         expected: Option<i64>,
@@ -901,7 +976,7 @@ impl Ledger {
         let admitted_recall = model.memory_tools_enabled();
         let mut tool_sources = None;
         if let Some(t) = turn.as_mut() {
-            if tools::needs_continuation(&t.decision, model) {
+            if tools::needs_continuation(&t.decision, model, &t.context) {
                 let Some(step) = self.continue_generation(
                     &t.context,
                     &mut t.decision,
@@ -950,7 +1025,7 @@ impl Ledger {
                 || (initiative && !state.initiative_valid(id, at))
                 || state.subject.learning_version() != base.subject.learning_version()
                 || state.subject.room_generation(&scope) != base.subject.room_generation(&scope)
-                || !state.visual_current(tx, &scope, model.visual_basis())?
+                || !state.turn_visual_current(tx, &scope, id, model.visual_basis())?
                 || state.subject.personality_version(&scope)
                     != base.subject.personality_version(&scope)
                 || model.personality_basis() != basis.as_ref()

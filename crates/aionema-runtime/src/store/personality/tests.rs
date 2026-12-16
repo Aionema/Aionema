@@ -1,5 +1,9 @@
 //! Native synthetic messages and a metered stand-in for the authorized provider.
 use super::*;
+use crate::meaning::Privacy;
+#[cfg(feature = "ethos5m")]
+use crate::meaning::{Link, Meaning};
+use crate::store::fixture;
 use crate::{Choice, Context, ModelCall, TokenQuote, TokenUsage};
 use aionema_life::{Audience, Grant};
 use attention::{Limits, Policy};
@@ -91,6 +95,7 @@ fn message(scope: &Scope, id: &str, text: &str) -> Event {
         text: text.into(),
         platform_time: None,
         kind: EventKind::Message {
+            interaction: None,
             reply_to: None,
             display: "Mira".into(),
             addressed: false,
@@ -238,6 +243,8 @@ fn read_only_plugin_events_recheck_their_own_source_before_running() {
         db.plugin_observation(life, "first", revision, with_text, &NOW)
             .unwrap()
     };
+    assert!(allowed(&db, true).is_none());
+    fixture::decide(&mut db, "first", &NOW, fixture::plan(Choice::Silence));
     assert_eq!(allowed(&db, true).unwrap().text, "Only this text");
     assert!(allowed(&db, false).unwrap().text.is_empty());
     db.grant_chat_scope(
@@ -261,6 +268,7 @@ fn read_only_plugin_events_recheck_their_own_source_before_running() {
         assert!(allowed(&db, true).is_none());
     }
     observe(&mut db, "confidential", "Keep this private");
+    fixture::hold(&mut db, "confidential", &NOW, Privacy::Hold);
     assert!(
         db.plugin_observation(
             life,
@@ -273,6 +281,7 @@ fn read_only_plugin_events_recheck_their_own_source_before_running() {
         .is_none()
     );
     observe(&mut db, "next", "The sky is clear.");
+    fixture::decide(&mut db, "next", &NOW, fixture::plan(Choice::Silence));
     let rev = db.snapshot().unwrap().revision();
     assert!(
         db.plugin_observation(life, "next", rev, true, &NOW)
@@ -501,12 +510,10 @@ fn ordinary_external_messages_always_get_a_turn_and_host_controls_remain_local()
         .unwrap();
         observe(&mut db, "read", "Moonlight means the silver path.");
         assert!(!db.snapshot().unwrap().needs_plan("read"));
-        assert!(
-            db.snapshot()
-                .unwrap()
-                .catalog(&room())
-                .iter()
-                .any(|e| e.label == "Moonlight")
+        assert!(db.snapshot().unwrap().catalog(&room()).is_empty());
+        assert_eq!(
+            db.snapshot().unwrap().event("read").unwrap().text,
+            "Moonlight means the silver path."
         );
         // A receive-only conversation cannot veto a life-wide preference.
         // Its own future observations still require an eligible grant.
@@ -605,6 +612,9 @@ mod enabled {
             ..Planner::default()
         }
     }
+    fn reviewed(db: &mut Ledger, id: &str) {
+        fixture::decide(db, id, &NOW, fixture::plan(Choice::Silence));
+    }
     fn ids(db: &Ledger, id: &str) -> Vec<String> {
         db.snapshot()
             .unwrap()
@@ -667,6 +677,12 @@ mod enabled {
             &Timestamp(100),
         )
         .unwrap();
+        fixture::decide(
+            &mut db,
+            "elsewhere",
+            &Timestamp(100),
+            fixture::plan(Choice::Silence),
+        );
         let due = Timestamp(1_050);
         let id = db.claim_initiative(&room(), &due).unwrap().unwrap();
         assert_eq!(ids(&db, "anchor"), ["anchor"]);
@@ -733,7 +749,9 @@ mod enabled {
         observe(&mut db, "before", "Earlier");
         let life = configure(&mut db, 0, Some(HASH)).unwrap().life;
         observe(&mut db, "a", "One");
+        reviewed(&mut db, "a");
         observe(&mut db, "b", "Two");
+        reviewed(&mut db, "b");
         db.select_room_model(&room(), 1, None, "owner", &NOW)
             .unwrap();
         let archive = db.export_life_archive_with_personality().unwrap();
@@ -812,6 +830,13 @@ mod enabled {
         let mut db = start(&path, false);
         let expected = consent(&db, 0);
         observe(&mut db, "prior", "Moonbell means a night shift.");
+        fixture::learn(
+            &mut db,
+            "prior",
+            &NOW,
+            crate::LearnedKind::Jargon,
+            "Moonbell",
+        );
         assert!(configure(&mut db, 0, Some("unverified")).is_err());
         assert!(
             db.set_personality(
@@ -854,9 +879,12 @@ mod enabled {
         assert_eq!(first, configure(&mut db, 1, Some(HASH)).unwrap());
         assert!(!db.snapshot().unwrap().needs_plan("prior"));
         observe(&mut db, "one", "Fresh.");
+        reviewed(&mut db, "one");
         db.observe(message(&other(), "unrelated", "Elsewhere."), &NOW)
             .unwrap();
         observe(&mut db, "two", "Current.");
+        reviewed(&mut db, "unrelated");
+        reviewed(&mut db, "two");
         let checkpoint = db.checkpoint().unwrap();
         drop(db);
         let mut db = Ledger::open(&path).unwrap();
@@ -918,6 +946,7 @@ mod enabled {
         let mut db = start(&dir.path().join("life"), false);
         configure(&mut db, 0, Some(HASH)).unwrap();
         observe(&mut db, "first", "Keep this private");
+        fixture::hold(&mut db, "first", &NOW, Privacy::Hold);
         let mut event = message(&room(), "correction", "Correction: A different time");
         if let EventKind::Message { reply_to, .. } = &mut event.kind {
             *reply_to = Some(ReplyRef {
@@ -928,10 +957,14 @@ mod enabled {
         }
         db.observe(event, &NOW).unwrap();
         assert_eq!(ids(&db, "correction"), ["correction"]);
-        let mut remote = planner(&db, "correction");
-        db.decide_with_binding("correction", Some(1), &NOW, &mut remote)
-            .unwrap();
-        assert_eq!(remote.calls, 1);
+        fixture::hold(&mut db, "correction", &NOW, Privacy::Hold);
+        assert!(
+            db.snapshot()
+                .unwrap()
+                .trace()
+                .iter()
+                .any(|r| r.event == "correction" && r.reviewed)
+        );
         observe(&mut db, "later", "Hello.");
         assert_eq!(ids(&db, "later"), ["later"]);
         let mut hold = message(&room(), "hold-again", "Keep this private");
@@ -943,6 +976,7 @@ mod enabled {
             });
         }
         db.observe(hold, &NOW).unwrap();
+        fixture::hold(&mut db, "hold-again", &NOW, Privacy::HoldQuoted);
         assert!(
             db.snapshot()
                 .unwrap()
@@ -957,7 +991,15 @@ mod enabled {
         let mut db = start(&dir.path().join("life"), false);
         configure(&mut db, 0, Some(HASH)).unwrap();
         observe(&mut db, "prior", "Moonbell means a night shift.");
+        fixture::learn(
+            &mut db,
+            "prior",
+            &NOW,
+            crate::LearnedKind::Jargon,
+            "Moonbell",
+        );
         observe(&mut db, "second", "A later observation");
+        reviewed(&mut db, "second");
         let mut who = operator();
         let branch = db
             .enable_editor(&who, &room(), "test", 500, &NOW)
@@ -986,7 +1028,14 @@ mod enabled {
         observe(&mut db, "hold", "/knowledge hold prior");
         assert_eq!(count(&db), 0);
         assert!(inspect(&mut db).is_err());
-        db.disable_editor(&who, Some(&room())).unwrap();
+        assert!(db.editor_status(&who, &room(), &NOW).unwrap().is_none());
+        fixture::learn(
+            &mut db,
+            "after",
+            &NOW,
+            crate::LearnedKind::Memory,
+            "observation",
+        );
         let next = db
             .enable_editor(&operator(), &room(), "test", 500, &NOW)
             .unwrap();
@@ -1035,6 +1084,7 @@ mod enabled {
             });
         }
         db.observe(comment, &NOW).unwrap();
+        reviewed(&mut db, "comment");
         db.recall_chat(
             Event {
                 kind: EventKind::Withdraw {
@@ -1082,6 +1132,7 @@ mod enabled {
         observe(&mut db, "hold", "/knowledge hold source");
         observe(&mut db, "private", "keep this private");
         assert_eq!(ids(&db, "private"), ["private"]);
+        fixture::hold(&mut db, "private", &NOW, Privacy::Hold);
         observe(&mut db, "old", "B");
         let mut correction = message(&room(), "new", "Correction: C");
         if let EventKind::Message { reply_to, .. } = &mut correction.kind {
@@ -1092,6 +1143,15 @@ mod enabled {
             });
         }
         db.observe(correction, &NOW).unwrap();
+        fixture::annotate(
+            &mut db,
+            "new",
+            &NOW,
+            Meaning {
+                link: Link::Correction,
+                ..Default::default()
+            },
+        );
         observe(&mut db, "withdrawn", "D");
         db.recall_chat(
             Event {
@@ -1137,7 +1197,9 @@ mod enabled {
         let mut db = start(&dir.path().join("life"), false);
         let life = configure(&mut db, 0, Some(HASH)).unwrap().life;
         observe(&mut db, "one", "First.");
+        reviewed(&mut db, "one");
         observe(&mut db, "two", "Second.");
+        reviewed(&mut db, "two");
         let insert = |db: &Ledger, last: &str, count: i64| {
             db.connection.execute(
                 "INSERT INTO personality_cache(life,generation,binding,last_event,frame_count,payload)
@@ -1184,6 +1246,7 @@ mod enabled {
         let mut db = start(&dir.path().join("life"), true);
         configure(&mut db, 0, Some(HASH)).unwrap();
         observe(&mut db, "before", "Previous.");
+        reviewed(&mut db, "before");
         db.select_room_model(&room(), 1, None, "owner", &NOW)
             .unwrap();
         assert!(!db.snapshot().unwrap().needs_plan("before"));
@@ -1336,11 +1399,13 @@ mod enabled {
             let mut db = start(&dir.path().join("life"), scheduled);
             configure(&mut db, 0, Some(HASH)).unwrap();
             observe(&mut db, "early", "A distant note.");
+            reviewed(&mut db, "early");
             for n in 0..14 {
                 observe(&mut db, &format!("line-{n}"), &format!("background {n}"));
             }
             let id = "last";
             observe(&mut db, id, "Final note.");
+            assert_eq!(ids(&db, id), ["early", "last"]);
             let mut model = planner(&db, id);
             db.decide_with_binding(id, Some(1), &NOW, &mut model)
                 .unwrap();
@@ -1364,7 +1429,14 @@ mod enabled {
                     .iter()
                     .any(|t| t.event == id && matches!(t.stage, Stage::Decision { .. }))
             );
-            assert!(!ids(&db, id).iter().any(|id| id == "early"));
+            // The retained message lost its derived decision and can no longer
+            // authorize a readout. Inspect the next admitted prefix instead.
+            assert!(matches!(
+                clean.personality_events(&room(), id),
+                Err(StoreError::Stale)
+            ));
+            observe(&mut db, "next", "Another note.");
+            assert_eq!(ids(&db, "next"), ["next"]);
         }
     }
 }

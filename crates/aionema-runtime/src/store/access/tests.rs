@@ -40,12 +40,14 @@ fn start(path: &Path) -> (Ledger, LifeId) {
     )
     .unwrap();
     db.transition(Lifecycle::Active, &NOW).unwrap();
+    crate::store::fixture::bind(&mut db, &room("a"), &NOW);
     let life = db.snapshot().unwrap().birth().life_id;
     (db, life)
 }
 
 fn input(scope: &Scope, id: &str, text: &str) -> chat::ChatInput {
     chat::ChatInput {
+        interaction: None,
         scope: scope.clone(),
         id: id.into(),
         text: text.into(),
@@ -61,7 +63,7 @@ fn input(scope: &Scope, id: &str, text: &str) -> chat::ChatInput {
 }
 
 #[test]
-fn versioned_ingress_local_learning_and_portable_denials() {
+fn receive_only_keeps_raw_observations_and_portable_denials() {
     let dir = tempfile::tempdir().unwrap();
     let (mut db, life) = start(&dir.path().join("life"));
     let who = owner();
@@ -98,16 +100,26 @@ fn versioned_ingress_local_learning_and_portable_denials() {
     assert!(snap.can_receive_quote(&sc, &anchor) && !snap.can_quote(&sc, &anchor));
     assert!(!snap.needs_plan("local") && !snap.allows_chat_hooks("local"));
     assert_eq!(snap.trace().last().unwrap().stage, Stage::SendDenied);
-    assert!(snap.catalog(&sc).iter().any(|k| k.label == "Skyglass"));
+    assert!(snap.catalog(&sc).is_empty());
+    assert_eq!(
+        snap.event("local").unwrap().text,
+        "Skyglass means violet tide."
+    );
     assert!(!db.eligible_visual("fixture", &sc, "local", &NOW).unwrap());
-    db.enable_editor(&who, &sc, "fixture", 100, &NOW).unwrap();
+    // A receive-only observation has no inferred catalog entries to edit.
+    assert!(db.enable_editor(&who, &sc, "fixture", 100, &NOW).is_err());
+    db.receive_chat(input(&room("a"), "active", "Orion"), &NOW)
+        .unwrap();
+    crate::store::fixture::learn(&mut db, "active", &NOW, crate::LearnedKind::Jargon, "Orion");
+    db.enable_editor(&who, &room("a"), "fixture", 100, &NOW)
+        .unwrap();
     let editable = db.editable_sources(&who, &snap, &NOW).unwrap();
-    assert!(!editable.contains(&sc) && editable.contains(&room("a")));
+    assert!(editable.contains(&sc) && !editable.contains(&room("a")));
     assert!(
-        db.set_source_access(&who, life, 1, &sc, Disabled, &NOW)
+        db.set_source_access(&who, life, 0, &room("a"), Disabled, &NOW)
             .is_err()
     );
-    db.disable_editor(&who, Some(&sc)).unwrap();
+    db.disable_editor(&who, Some(&room("a"))).unwrap();
     db.checkpoint().unwrap();
     let disabled = db
         .set_source_access(&who, life, 1, &sc, Disabled, &NOW)
@@ -163,6 +175,15 @@ fn versioned_ingress_local_learning_and_portable_denials() {
 
 struct Shared(bool);
 impl Model for Shared {
+    fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+        let mut p = crate::store::fixture::plan(Choice::Silence);
+        if c.chat.as_ref().unwrap().tool_result.is_none() {
+            p.tool = crate::store::tools::shared::decode(serde_json::json!({"purpose":"explain"}));
+        } else {
+            p.choice = self.decide(c)?;
+        }
+        Ok(p)
+    }
     fn decide(&mut self, input: &Context) -> std::result::Result<Choice, String> {
         assert_eq!(!input.knowledge.is_empty(), self.0);
         Ok(Choice::Reply("synthetic".into()))
@@ -183,6 +204,14 @@ fn revocation_fences_shared_drafts_commands_and_timers_after_reopening() {
         &NOW,
     )
     .unwrap();
+    crate::store::fixture::claim(
+        &mut db,
+        "source",
+        &NOW,
+        "Moonbell",
+        "invented-cobalt-tide",
+        crate::meaning::Link::Independent,
+    );
     db.receive_chat(input(&a, "command", "/help"), &NOW)
         .unwrap();
     let command = db
@@ -228,6 +257,9 @@ fn revocation_fences_shared_drafts_commands_and_timers_after_reopening() {
 fn a_second_connection_can_revoke_and_restore_during_planning() {
     struct Interleaved(Ledger, LifeId);
     impl Model for Interleaved {
+        fn plan(&mut self, c: &Context) -> std::result::Result<crate::DecisionPlan, String> {
+            Ok(crate::store::fixture::plan(self.decide(c)?))
+        }
         fn hook_generation(&self) -> Option<&str> {
             Some("synthetic")
         }

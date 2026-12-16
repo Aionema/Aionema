@@ -29,7 +29,7 @@ pub(super) use search::{search_tool, tool_current};
 mod workspace;
 pub use workspace::{Browse, Erase};
 
-pub(super) use storage::{clear, migrate, synchronize};
+pub(super) use storage::{clear, migrate, renew_planner_projections, synchronize};
 mod visual_guard;
 pub use visual_guard::VisualDependencies;
 

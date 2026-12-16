@@ -75,6 +75,7 @@ fn source_modes_keep_history_and_receipts_while_counting_only_accepted_work() {
     conflicting["mode"] = json!("active");
     assert_eq!(host.post("/api/rooms", conflicting).status(), 409);
 
+    host.fixed_group_planning(1);
     let model = external(&host, north);
     let rhythm_path = format!("/api/rooms/{north}/participation");
     let rhythm = accepted(host.get(&rhythm_path));
@@ -105,11 +106,15 @@ fn source_modes_keep_history_and_receipts_while_counting_only_accepted_work() {
         assert!(accepted["action"].is_null(), "{accepted}");
     }
     assert_eq!(model.count(), 1);
+    assert!(host.catalog(south_id).is_empty());
     assert!(
-        host.catalog(south_id)
+        transcript(&host, south_id)
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|item| item["kind"] == "expression")
+            .any(|line| line["text"] == expression)
     );
+    assert!(!model.last_chat_context().to_string().contains(expression));
 
     accepted(host.post(
         &rhythm_path,
@@ -270,7 +275,24 @@ fn source_changes_require_the_current_life_and_a_daily_administrator() {
     let mut wrong_life = update.clone();
     wrong_life["life"] = json!("00000000-0000-0000-0000-000000000000");
     assert!(host.post(&path, wrong_life).status().is_client_error());
+    let model = super::bindings::Endpoint::scripted(
+        "scope-fixture",
+        vec![],
+        vec![
+            json!({"choice":"silence","learn":[{"kind":"memory","label":"蓝色星图",
+            "detail":"蓝色星图","quote":"我会把蓝色星图带到集合点"}]}),
+            json!({"choice":"silence"}),
+        ],
+    );
+    model.install(&host, "scope-fixture");
+    super::bindings::activate_initial(&host, room, "scope-fixture");
     host.send(room, "research-source", "我会把蓝色星图带到集合点", None);
+    assert!(
+        host.catalog(room)
+            .iter()
+            .any(|row| row["label"] == "蓝色星图")
+    );
+    assert_eq!(model.count(), 1);
     accepted(host.post(
         &format!("/api/rooms/{room}/research/start"),
         json!({"experiment":"source-permission-contrast"}),
@@ -315,7 +337,9 @@ fn source_changes_require_the_current_life_and_a_daily_administrator() {
     assert_eq!(refreshed["mode"], "active");
     assert_eq!(refreshed["version"], source(&restored, room)["version"]);
     stale["expected_source_version"] = refreshed["version"].clone();
+    assert_eq!(model.count(), 1);
     assert_eq!(host.post(&path_chat, stale).status(), 200);
+    assert_eq!(model.count(), 2);
     assert_eq!(host.post("/api/logout", json!({})).status(), 204);
     assert_eq!(
         host.post(&path, request(&restricted, room, "active"))
@@ -414,4 +438,58 @@ fn the_strict_daily_budget_keeps_reservations_separate_from_reported_usage() {
     );
     assert_eq!(view["today"]["known_tokens"], 0);
     assert!(!view.to_string().contains("Synthetic reservation"));
+}
+
+#[test]
+fn an_unbound_bridge_never_learns_or_retries_an_old_observation_after_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let initial = host.info();
+    let scope = accepted(host.post("/api/rooms", room_scope("raw", "active", &initial["life"])));
+    let room = scope["id"].as_str().unwrap();
+    let body = input(room, "before", "Moonbell means the end of a shift.", true);
+    let first = host.bridge("/gateway/messages", body.clone());
+    assert!(first["action"].is_null(), "{first}");
+    assert!(host.catalog(room).is_empty());
+    let db = aionema_runtime::store::Ledger::open_read_only(aionema_gateway::life_path(dir.path()))
+        .unwrap();
+    let event = first["event"].as_str().unwrap();
+    let snapshot = db.snapshot().unwrap();
+    assert!(!snapshot.needs_plan(event));
+    assert!(!snapshot.queued_reply(event));
+    assert_eq!(snapshot.event(event).unwrap().text, body["text"]);
+    let model = super::bindings::Endpoint::scripted(
+        "late-binding",
+        vec![],
+        vec![
+            json!({"choice":"silence"}),
+            json!({"choice":"reply","text":"Decision from the new planner","learn":[{"kind":"jargon",
+            "label":"Moonbell","quote":"Moonbell means the end of a shift.","detail":"the end of a shift"}]}),
+        ],
+    );
+    model.install(&host, "late-binding");
+    host.fixed_group_planning(1);
+    super::bindings::activate_initial(&host, room, "late-binding");
+    assert!(host.bridge("/gateway/messages", body.clone())["action"].is_null());
+    assert_eq!(model.count(), 0);
+    let mut next = body.clone();
+    next["id"] = "silent".into();
+    assert!(host.bridge("/gateway/messages", next.clone())["action"].is_null());
+    assert_eq!(model.count(), 1);
+    assert!(host.catalog(room).is_empty());
+    next["id"] = "reply".into();
+    next["addressed"] = false.into();
+    let proposal = host.bridge("/gateway/messages", next);
+    assert_eq!(proposal["action"]["text"], "Decision from the new planner");
+    assert_eq!(model.count(), 2);
+    assert_eq!(
+        model.last_chat_context()["question"]["kind"]["addressed"],
+        false
+    );
+    assert!(
+        host.catalog(room)
+            .iter()
+            .any(|entry| entry["label"] == "Moonbell")
+    );
+    assert!(!db.snapshot().unwrap().needs_plan(event));
 }

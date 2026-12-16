@@ -1,10 +1,12 @@
 //! Native synthetic conversations, local planner stub and simulated receipts.
 use super::*;
+use crate::store::tools::memory::{self, PersonSelector};
 use crate::{
     Action, Choice, DecisionPlan, ModelCall, Receipt, ReplyRef, Sender, TokenUsage,
     provider::turn_notes::{Detail, Notes, Recorded},
 };
 use aionema_life::{Audience, Grant};
+use serde_json::{Value, json};
 
 fn room(direct: bool) -> Scope {
     Scope {
@@ -72,6 +74,7 @@ fn input(
             text: text.into(),
             platform_time: Some(at),
             kind: EventKind::Message {
+                interaction: None,
                 reply_to: quote.map(|id| ReplyRef {
                     event: Some(id.into()),
                     platform_message: id.into(),
@@ -111,7 +114,10 @@ struct Planner {
     seen: Option<Context>,
     notes: Option<Notes>,
     cite: bool,
+    proposal: Option<Value>,
     add: bool,
+    hold: bool,
+    calls: usize,
 }
 impl Model for Planner {
     fn decide(&mut self, _: &Context) -> std::result::Result<Choice, String> {
@@ -134,8 +140,12 @@ impl Model for Planner {
                 total: Some(6),
             },
         };
-        let chat = ctx.chat.as_ref().unwrap();
         self.seen = Some(ctx.clone());
+        self.calls += 1;
+        let tool = self
+            .proposal
+            .take()
+            .map(|plan| memory::decode(plan).unwrap());
         if self.cite {
             let cited = recall(ctx)
                 .results
@@ -157,23 +167,33 @@ impl Model for Planner {
                 cited,
             }]));
         }
-        let commitments = if self.add {
-            vec![crate::CommitmentChange::Add {
-                item: "寄星图".into(),
-                when: Some("2秒后".into()),
-            }]
-        } else {
-            vec![]
-        };
         Ok(DecisionPlan {
-            tool: None,
-            commitments,
-            topic: chat.topic.clone(),
-            choice: if self.add {
+            reply_to: Default::default(),
+            meaning: self.hold.then(|| crate::meaning::Meaning {
+                privacy: crate::meaning::Privacy::Hold,
+                ..Default::default()
+            }),
+            choice: if self.hold {
+                Choice::Silence
+            } else if self.add {
                 Choice::Wait
+            } else if tool.is_some() {
+                Choice::Silence
             } else {
                 Choice::Reply("A local reply".into())
             },
+            tool,
+            commitments: if self.add {
+                vec![crate::CommitmentChange::Add {
+                    item: "寄星图".into(),
+                    when: Some("2秒后".into()),
+                    after_seconds: Some(2),
+                    due_at_ms: None,
+                }]
+            } else {
+                vec![]
+            },
+            topic: None,
             model: Some(call),
             learning: vec![],
             knowledge: None,
@@ -190,92 +210,269 @@ impl Sender for Adapter {
     }
 }
 
-#[test]
-fn ambiguous_follow_up_reaches_planner_with_multiple_bound_topics() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = start(dir.path());
-    say(&mut db, "old", "The #ferry leaves from pier seven.", 10);
-    say(&mut db, "music", "Bring the #violin to the recital.", 11);
-    say(&mut db, "new", "The #ferry timetable", 12);
-    input(
-        &mut db,
-        "other",
-        "The #ferry belongs to Bob.",
-        13,
-        "bob",
-        false,
-        None,
-    );
-    input(
-        &mut db,
-        "private",
-        "My #ferry cabin is private.",
-        14,
-        "alice",
-        true,
-        None,
-    );
-    say(&mut db, "ask", "然后呢？", 15);
-    let mut planner = Planner::default();
-    db.decide("ask", &Timestamp(16), &mut planner).unwrap();
-    let ctx = planner.seen.unwrap();
-    let read = recall(&ctx);
-    assert_eq!(ctx.question.text, "然后呢？");
-    assert!(
-        includes(read, "pier seven") && includes(read, "violin"),
-        "{read:?}"
-    );
-    assert!(!includes(read, "Bob") && !includes(read, "cabin"));
-    assert_eq!(read.meta.topics.len(), 2);
-    for id in ["music", "new"] {
-        assert!(
-            read.meta
-                .proofs
-                .iter()
-                .any(|(key, _)| key == &projection::event_ref(id))
-        );
-    }
-    assert!(db.recall_current(&ctx, 16));
-    let life = db.snapshot().unwrap().birth().life_id;
-    db.erase_evidence(life, &room(false), "new", &Timestamp(17))
-        .unwrap();
-    assert!(!db.recall_current(&ctx, 17));
-    assert!(!db.snapshot().unwrap().queued_reply("ask"));
+fn parse(ctx: &Context, operation: Operation, arguments: Value) -> Option<MemoryQuery> {
+    let request = memory::decode(json!({"operation":operation.tool(),"arguments":arguments}))?;
+    MemoryQuery::parse(ctx, &request)
+}
+
+fn lookup(
+    db: &Ledger,
+    ctx: &Context,
+    operation: Operation,
+    arguments: Value,
+    now: i64,
+) -> Result<TurnRecall> {
+    let q = parse(ctx, operation, arguments).ok_or(StoreError::Stale)?;
+    search_tool(db, &db.connection, &db.snapshot()?, ctx, &q, now)?.ok_or(StoreError::Stale)
 }
 
 #[test]
-fn explicit_quote_wins_and_new_entities_do_not_inherit_vague_context() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = start(dir.path());
-    say(&mut db, "sea", "The #ferry timetable", 10);
-    say(&mut db, "music", "Remember the #violin recital.", 11);
-    input(&mut db, "ask", "and then?", 12, "alice", false, Some("sea"));
-    let ctx = query(&db, "ask", 13);
-    let read = recall(&ctx);
-    assert_eq!(read.meta.topics, ["sea"]);
-    assert!(
-        includes(read, "ferry") && !includes(read, "violin"),
-        "{read:?}"
-    );
-    assert!(!temporal::follow_up("and then explain the lighthouse"));
-    assert!(!temporal::follow_up("然后呢，新的场地在哪里？"));
-}
-
-#[test]
-fn boundaries_stop_both_current_and_subsequent_carryover() {
-    for text in ["换个话题", "别再提渡轮", "thanks", "don't mention that"] {
+fn same_incoming_text_can_end_or_follow_different_planner_selected_histories() {
+    for (positions, expected) in [
+        (vec![], vec![]),
+        (vec![1], vec!["sea"]),
+        (vec![2], vec!["music"]),
+        (vec![2, 1], vec!["music", "sea"]),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut db = start(dir.path());
-        say(&mut db, "prior", "The #ferry timetable", 10);
-        say(&mut db, "stop", text, 11);
-        assert!(recall(&query(&db, "stop", 12)).results.is_empty());
-        say(&mut db, "ask", "然后呢？", 13);
-        assert!(recall(&query(&db, "ask", 14)).results.is_empty(), "{text}");
+        say(&mut db, "sea", "Amber harbor", 10);
+        input(
+            &mut db,
+            "music",
+            "Violins backstage",
+            11,
+            "bob",
+            false,
+            None,
+        );
+        input(
+            &mut db,
+            "other",
+            "Private amber harbor",
+            12,
+            "alice",
+            true,
+            None,
+        );
+        say(&mut db, "request", "⋈", 13);
+        let mut planner = Planner {
+            proposal: (!positions.is_empty())
+                .then(|| json!({"operation":"memory.search","arguments":{"history":positions}})),
+            ..Default::default()
+        };
+        db.decide("request", &Timestamp(14), &mut planner).unwrap();
+        assert_eq!(planner.calls, if positions.is_empty() { 1 } else { 2 });
+        let ctx = planner.seen.unwrap();
+        assert_eq!(ctx.question.text, "⋈");
+        let read = recall(&ctx);
+        assert_eq!(read.meta.topics, expected);
+        assert_eq!(
+            includes(read, "Amber harbor"),
+            positions.contains(&1),
+            "{read:?}"
+        );
+        assert_eq!(
+            includes(read, "Violins"),
+            positions.contains(&2),
+            "{read:?}"
+        );
+        assert!(!includes(read, "Private"));
+        assert_eq!(read.meta.selected_lines.len(), positions.len());
+        assert_eq!(
+            read.trace.trigger,
+            if positions.is_empty() {
+                Trigger::Implicit
+            } else {
+                Trigger::Explicit
+            }
+        );
+        if !positions.is_empty() {
+            assert!(memory::menu(&ctx).is_empty());
+            assert!(db.recall_current(&ctx, 14));
+            let life = db.snapshot().unwrap().birth().life_id;
+            db.erase_evidence(life, &room(false), expected[0], &Timestamp(15))
+                .unwrap();
+            assert!(!db.recall_current(&ctx, 15));
+            assert!(!db.snapshot().unwrap().queued_reply("request"));
+        }
     }
 }
 
 #[test]
-fn only_cited_confirmed_delivery_cools_a_topic_across_rewording() {
+fn neither_language_punctuation_nor_length_selects_a_history_or_operation() {
+    for query_text in [
+        "?",
+        "جملة جديدة",
+        "≤",
+        "東京",
+        "yesterday?",
+        "然后呢",
+        "Thanks",
+        "約束をお願いします",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(dir.path());
+        say(&mut db, "line", "Kestrel archive", 10);
+        say(&mut db, "request", query_text, 11);
+        let ctx = query(&db, "request", 12);
+        let auto = recall(&ctx);
+        assert_eq!(auto.trace.trigger, Trigger::Implicit);
+        assert_eq!(auto.trace.operation, Operation::Search);
+        assert!(auto.meta.selected_lines.is_empty());
+        assert!(auto.meta.topics.is_empty());
+        assert!(!auto.meta.historical);
+        let result = lookup(&db, &ctx, Operation::Search, json!({"history":[1]}), 12).unwrap();
+        assert!(includes(&result, "Kestrel"));
+    }
+}
+
+#[test]
+fn references_are_structural_bounded_and_independently_rechecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(dir.path());
+    for (i, text) in ["Vessel", "Nebula", "Coral", "Quartz"].iter().enumerate() {
+        say(&mut db, &format!("line{}", i + 1), text, i as i64 + 5);
+    }
+    say(&mut db, "request", "⋈", 10);
+    let ctx = query(&db, "request", 11);
+    for args in [
+        json!({"history":[]}),
+        json!({"history":[0]}),
+        json!({"history":[1,1]}),
+        json!({"history":[1,2,3,4]}),
+        json!({"history":[5]}),
+        json!({"history":["1"]}),
+        json!({"history":[-1]}),
+        json!({"person":0}),
+        json!({"person":"alice"}),
+        json!({"person":{"account":"lab"}}),
+        json!({"person":"quote"}),
+        json!({"person":5}),
+        json!({"from_ms":9,"until_ms":9}),
+        json!({"known_at_ms":12}),
+        json!({"history":[4],"known_at_ms":7}),
+        json!({"limit":5}),
+        json!({"scope":"other"}),
+    ] {
+        assert!(
+            parse(&ctx, Operation::Search, args.clone()).is_none(),
+            "{args}"
+        );
+    }
+    assert!(parse(&ctx, Operation::Person, json!({})).is_none());
+    let selected = |args| lookup(&db, &ctx, Operation::Search, args, 11);
+    assert!(
+        selected(json!({"history":[3,1,2],"limit":1}))
+            .unwrap()
+            .results
+            .len()
+            <= 1
+    );
+    assert!(selected(json!({"known_at_ms":11})).is_err());
+    let a = selected(json!({"history":[2]})).unwrap();
+    let b = selected(json!({"history":[1]})).unwrap();
+    let combined = selected(json!({"history":[2,1]})).unwrap();
+    assert_ne!(a.meta.selected_lines, b.meta.selected_lines);
+    for action in [
+        |l: &mut crate::DialogueLine| l.text = "a forged continuation".into(),
+        |l: &mut crate::DialogueLine| l.speaker = "other".into(),
+        |l: &mut crate::DialogueLine| l.scope = room(true),
+        |l: &mut crate::DialogueLine| l.at = 0,
+        |l: &mut crate::DialogueLine| l.from_subject = true,
+    ] {
+        let mut altered = ctx.clone();
+        action(&mut altered.chat.as_mut().unwrap().history[0]);
+        assert!(lookup(&db, &altered, Operation::Search, json!({"history":[1]}), 11).is_err());
+    }
+    let mut reordered = ctx.clone();
+    reordered.chat.as_mut().unwrap().history.swap(0, 1);
+    assert!(lookup(&db, &reordered, Operation::Person, json!({"person":1}), 11).is_err());
+    let life = db.snapshot().unwrap().birth().life_id;
+    db.erase_evidence(life, &room(false), "line2", &Timestamp(12))
+        .unwrap();
+    let state = db.snapshot().unwrap();
+    assert!(!tool_current(&db.connection, &state, &ctx, &a, 12).unwrap());
+    assert!(!tool_current(&db.connection, &state, &ctx, &combined, 12).unwrap());
+    assert!(
+        tool_current(&db.connection, &state, &ctx, &b, 12).unwrap(),
+        "{b:?}"
+    );
+}
+
+#[test]
+fn explicit_member_indices_and_platform_quotes_never_accept_unresolved_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(dir.path());
+    input(&mut db, "first", "Amber harbor", 10, "bob", false, None);
+    input(&mut db, "request", "⋈", 20, "alice", false, Some("first"));
+    let ctx = query(&db, "request", 21);
+    for (arg, person, selected) in [
+        (json!("self"), PersonSelector::SelfSpeaker, 0),
+        (json!("quote"), PersonSelector::Quote, 1),
+        (json!(1), PersonSelector::History(1), 1),
+    ] {
+        let args = json!({"person":arg});
+        let q = parse(&ctx, Operation::Person, args.clone()).unwrap();
+        assert_eq!(q.person, Some(person));
+        let result = lookup(&db, &ctx, Operation::Person, args, 21).unwrap();
+        assert_eq!(result.meta.selected_lines.len(), selected);
+        assert!(result.results.is_empty());
+    }
+    for target in [RecallTarget::Unknown, RecallTarget::Ambiguous] {
+        let mut restricted = ctx.clone();
+        restricted.chat.as_mut().unwrap().recall_target = Some(target);
+        assert!(memory::menu(&restricted).is_empty());
+    }
+    let auto = recall(&ctx);
+    assert!(includes(auto, "Amber"));
+    let ticket = auto.results[0].item.ticket;
+    assert!(
+        parse(
+            &ctx,
+            Operation::Evidence,
+            json!({"ticket":ticket,"history":[1]})
+        )
+        .is_none()
+    );
+    assert!(parse(&ctx, Operation::Evidence, json!({"ticket":0})).is_none());
+    assert!(lookup(&db, &ctx, Operation::Evidence, json!({"ticket":ticket}), 21).is_ok());
+}
+
+#[test]
+fn current_knowledge_and_effective_time_apply_before_any_scoring() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(dir.path());
+    say(&mut db, "a", "Harbor bronze", 10);
+    say(&mut db, "b", "Harbor silver", 20);
+    say(&mut db, "ask", "⋈", 30);
+    let ctx = query(&db, "ask", 31);
+    let read = lookup(
+        &db,
+        &ctx,
+        Operation::Timeline,
+        json!({"known_at_ms":19,"query":"Harbor"}),
+        31,
+    )
+    .unwrap();
+    assert!(read.meta.historical);
+    assert_eq!(read.meta.known_at, 19);
+    assert!(includes(&read, "bronze"));
+    assert!(!includes(&read, "silver"));
+    let valid = lookup(
+        &db,
+        &ctx,
+        Operation::Timeline,
+        json!({"from_ms":20,"until_ms":21,"known_at_ms":30}),
+        31,
+    )
+    .unwrap();
+    assert!(includes(&valid, "silver"));
+    assert!(!includes(&valid, "bronze"));
+}
+
+#[test]
+fn only_cited_confirmed_delivery_cools_automatic_associations() {
     for (cite, outcome, cooled) in [
         (false, Receipt::Delivered("ok".into()), false),
         (true, Receipt::Rejected("no".into()), false),
@@ -285,41 +482,85 @@ fn only_cited_confirmed_delivery_cools_a_topic_across_rewording() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = start(dir.path());
         let lease = db.acquire(1000, &Timestamp(4)).unwrap();
-        say(&mut db, "prior", "The #ferry timetable", 10);
-        say(&mut db, "ask", "然后呢？", 11);
-        let mut planner = Planner {
-            cite,
-            ..Planner::default()
-        };
-        db.decide("ask", &Timestamp(12), &mut planner).unwrap();
+        say(&mut db, "prior", "Kestrel", 10);
+        say(&mut db, "ask", "Kestrel?", 11);
+        db.decide(
+            "ask",
+            &Timestamp(12),
+            &mut Planner {
+                cite,
+                ..Planner::default()
+            },
+        )
+        .unwrap();
         db.dispatch("ask", &lease, &Timestamp(13), &mut Adapter(outcome))
             .unwrap();
-        say(&mut db, "again", "A new #ferry schedule", 14);
-        say(&mut db, "more", "还有呢？", 15);
-        let next = query(&db, "more", 16);
-        let read = recall(&next);
-        assert_eq!(read.results.is_empty(), cooled, "{read:?}");
+        input(&mut db, "again", "Kestrel", 14, "alice", false, None);
+        let ctx = query(&db, "again", 15);
+        let source = projection::event_ref("prior");
+        let prior = |read: &TurnRecall| read.results.iter().any(|r| r.key == source);
+        assert_eq!(prior(recall(&ctx)), !cooled, "{:?}", recall(&ctx));
         if cooled {
-            assert_eq!(read.trace.empty, Some(EmptyReason::AlreadyMentioned));
-            say(
-                &mut db,
-                "specific",
-                "Do you remember the #ferry schedule?",
-                17,
-            );
-            assert!(includes(recall(&query(&db, "specific", 18)), "ferry"));
-            // Start the ten-minute cooldown at the actual receipt (13),
-            // not the planning decision (12).
-            say(&mut db, "cooling", "然后呢？", 600_011);
-            assert!(recall(&query(&db, "cooling", 600_012)).results.is_empty());
-            say(&mut db, "expired", "然后呢？", 600_013);
-            assert!(includes(recall(&query(&db, "expired", 600_014)), "ferry"));
+            let requested =
+                lookup(&db, &ctx, Operation::Search, json!({"query":"Kestrel"}), 15).unwrap();
+            assert!(requested.trace.candidates.iter().any(|c| c.key == source));
+            input(&mut db, "quote", "⋈", 16, "alice", false, Some("prior"));
+            assert!(prior(recall(&query(&db, "quote", 17))));
         }
     }
 }
 
 #[test]
-fn an_open_offered_commitment_can_continue_its_own_topic() {
+fn zero_history_has_no_selectors_and_preserves_a_scoped_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(dir.path());
+    say(&mut db, "source", "Amber harbor", 10);
+    input(
+        &mut db,
+        "private",
+        "Restricted amber harbor",
+        11,
+        "alice",
+        true,
+        None,
+    );
+    let owner = editor::EditorIdentity {
+        operator: "owner".into(),
+        login: "fixture".into(),
+        expected_branch: None,
+    };
+    db.set_room_options(
+        &owner,
+        &room(false),
+        options::Update {
+            life: db.snapshot().unwrap().birth().life_id,
+            version: 0,
+            source_version: 0,
+            options: options::Options {
+                history_limit: Some(0),
+                ..Default::default()
+            },
+        },
+        &Timestamp(12),
+    )
+    .unwrap();
+    say(&mut db, "ask", "⋈", 13);
+    let ctx = query(&db, "ask", 14);
+    assert!(parse(&ctx, Operation::Search, json!({"history":[1]})).is_none());
+    assert!(parse(&ctx, Operation::Person, json!({"person":1})).is_none());
+    let result = lookup(
+        &db,
+        &ctx,
+        Operation::Search,
+        json!({"query":"Amber harbor"}),
+        14,
+    )
+    .unwrap();
+    assert!(includes(&result, "Amber") && !includes(&result, "Restricted"));
+}
+
+#[test]
+fn explicit_commitments_lookup_only_returns_current_offered_items() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = start(dir.path());
     let owner = editor::EditorIdentity {
@@ -351,132 +592,59 @@ fn an_open_offered_commitment_can_continue_its_own_topic() {
         },
     )
     .unwrap();
-    say(&mut db, "next", "然后呢？", 12);
+    say(&mut db, "next", "⋈", 12);
     let ctx = query(&db, "next", 13);
-    assert!(includes(recall(&ctx), "Pending · 寄星图"), "{ctx:?}");
-    say(&mut db, "late", "然后呢？", 400_000);
+    let read = lookup(&db, &ctx, Operation::Commitments, json!({}), 13).unwrap();
+    assert!(includes(&read, "Pending · 寄星图"), "{read:?}");
+    assert_eq!(read.results[0].item.when.unwrap().from, 2010);
+    input(&mut db, "other", "⋈", 14, "bob", false, None);
+    let other = query(&db, "other", 15);
+    assert!(
+        lookup(&db, &other, Operation::Commitments, json!({}), 15)
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    say(&mut db, "late", "⋈", 400_000);
     let late = query(&db, "late", 400_001);
     assert!(
-        recall(&late)
+        lookup(&db, &late, Operation::Commitments, json!({}), 400_001)
+            .unwrap()
             .results
-            .iter()
-            .all(|v| v.item.kind != MemoryKind::Prospective)
+            .is_empty()
     );
 }
 
 #[test]
-fn older_resolved_quote_and_zero_history_follow_the_host_window() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = start(dir.path());
-    say(
-        &mut db,
-        "old",
-        "The amber notebook stayed inside the east cabinet.",
-        10,
-    );
-    for i in 0..15 {
-        say(
-            &mut db,
-            &format!("new-{i}"),
-            "The violin recital is at noon.",
-            11 + i,
-        );
-    }
-    input(
-        &mut db,
-        "reference",
-        "and then?",
-        30,
-        "alice",
-        false,
-        Some("old"),
-    );
-    let ctx = query(&db, "reference", 31);
-    assert!(includes(recall(&ctx), "east cabinet"), "{ctx:?}");
-    assert!(!includes(recall(&ctx), "recital"));
-    let owner = editor::EditorIdentity {
-        operator: "owner".into(),
-        login: "fixture".into(),
-        expected_branch: None,
-    };
-    db.set_room_options(
-        &owner,
-        &room(false),
-        options::Update {
-            life: db.snapshot().unwrap().birth().life_id,
-            version: 0,
-            source_version: 0,
-            options: options::Options {
-                history_limit: Some(0),
-                ..Default::default()
+fn same_text_has_different_visibility_only_after_an_explicit_hold() {
+    for hold in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = start(dir.path());
+        say(&mut db, "source", "Kestrel archive", 10);
+        db.decide(
+            "source",
+            &Timestamp(11),
+            &mut Planner {
+                hold,
+                ..Planner::default()
             },
-        },
-        &Timestamp(32),
-    )
-    .unwrap();
-    say(&mut db, "bare", "tell me more", 33);
-    assert!(recall(&query(&db, "bare", 34)).results.is_empty());
-    say(&mut db, "direct", "Do you remember the amber notebook?", 35);
-    assert!(includes(recall(&query(&db, "direct", 36)), "east cabinet"));
+        )
+        .unwrap();
+        say(&mut db, "request", "⋈", 12);
+        let ctx = query(&db, "request", 13);
+        let result = lookup(
+            &db,
+            &ctx,
+            Operation::Search,
+            json!({"query":"Kestrel archive"}),
+            13,
+        )
+        .unwrap();
+        assert_eq!(includes(&result, "Kestrel"), !hold);
+        if hold {
+            assert!(parse(&ctx, Operation::Search, json!({"history":[1]})).is_none());
+        }
+    }
 }
 
-#[test]
-fn private_chat_and_group_are_separate_and_unknown_people_stay_unknown() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = start(dir.path());
-    input(
-        &mut db,
-        "here",
-        "琥珀笔记本在东边的柜子里",
-        10,
-        "alice",
-        true,
-        None,
-    );
-    say(&mut db, "there", "琥珀笔记本在西边的柜子里", 11);
-    input(&mut db, "request", "后来呢？", 12, "alice", true, None);
-    let ctx = query(&db, "request", 13);
-    assert!(includes(recall(&ctx), "东边"), "{ctx:?}");
-    assert!(!includes(recall(&ctx), "西边"));
-    say(&mut db, "unknown", "What did Sam promise?", 14);
-    let ctx = query(&db, "unknown", 15);
-    assert_eq!(
-        ctx.chat.as_ref().unwrap().recall_target,
-        Some(RecallTarget::Unknown)
-    );
-    assert_eq!(
-        recall(&ctx).trace.empty,
-        Some(EmptyReason::UncertainIdentity)
-    );
-    assert!(recall(&ctx).results.is_empty());
-}
-
-#[test]
-fn only_admitted_visible_anchors_can_supply_words() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = start(dir.path());
-    say(&mut db, "hidden", "Keep this private: cabinet ledger.", 10);
-    input(
-        &mut db,
-        "someone",
-        "The proposed route is over the bridge.",
-        11,
-        "bob",
-        false,
-        None,
-    );
-    say(&mut db, "ask", "What else?", 12);
-    let ctx = query(&db, "ask", 13);
-    assert!(recall(&ctx).results.is_empty(), "{ctx:?}");
-    assert!(recall(&ctx).meta.proofs.is_empty());
-    say(
-        &mut db,
-        "old",
-        "The amber notebook stayed inside the east cabinet.",
-        14,
-    );
-    say(&mut db, "key", "amber notebook", 15);
-    say(&mut db, "next", "And then?", 16);
-    let ctx = query(&db, "next", 17);
-    assert!(includes(recall(&ctx), "east cabinet"), "{ctx:?}");
-}
+mod preferences;

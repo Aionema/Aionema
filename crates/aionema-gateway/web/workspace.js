@@ -6,6 +6,7 @@ window.chatRail = (() => {
   const shell = id("workspace"), rail = id("rail"), search = id("room"), rows = id("room-list");
   const t = window.uiText, narrow = matchMedia("(max-width: 860px)");
   const shapes = {
+    logs: "M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5",
     chat: "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M7 9h10M7 13h6",
     book: "M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14",
     cube: "m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5",

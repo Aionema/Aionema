@@ -53,14 +53,14 @@ pub(in crate::store) fn eligible(subject: &Subject) -> Index<'_> {
             && !event.speaker.trim().is_empty()
             && row.at >= subject.birth().at
             && event.version == crate::EVENT_VERSION
+            && row.reviewed
             && ordinary_message(event)
             && matches!(&event.kind, EventKind::Message {deadline, display, media, ..}
                 if row.at < *deadline && !display.trim().is_empty()
-                    && (!event.text.trim().is_empty() || media.is_some()))
+                    && (!event.text.trim().is_empty() || media.is_some() || matches!(event.kind, EventKind::Message{interaction:Some(_),..})))
             && !withdrawn.contains(row.event.as_str())
             && !subject.social.holds.contains_key(&row.event)
             && !subject.social.superseded.contains_key(&row.event)
-            && !aionema_memory::knowledge::confidential(&event.text)
         {
             index.insert(row.event.as_str(), (position, row.at, event));
         }
@@ -256,6 +256,10 @@ mod tests {
             Gate::Relevant,
         )
         .unwrap();
+        subject.model_binding = Some(crate::store::binding::ModelBinding {
+            version: 1,
+            target: Some(crate::store::fixture::pin()),
+        });
         for (id, text) in [
             ("early", "Moonrise"),
             ("late", "Sunrise"),
@@ -271,6 +275,7 @@ mod tests {
                         platform_time: None,
                         text: text.into(),
                         kind: EventKind::Message {
+                            interaction: None,
                             reply_to: None,
                             display: "Mira".into(),
                             addressed: false,
@@ -279,6 +284,14 @@ mod tests {
                         },
                     },
                     &Timestamp(1),
+                )
+                .unwrap();
+            let plan = crate::store::fixture::plan(crate::Choice::Silence);
+            subject
+                .decide(
+                    id,
+                    &Timestamp(1),
+                    &mut crate::store::fixture::Planner(plan, None),
                 )
                 .unwrap();
         }

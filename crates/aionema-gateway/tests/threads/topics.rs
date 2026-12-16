@@ -2,6 +2,7 @@
 use super::*;
 
 fn bind(host: &Host, room: &str, choices: Vec<Value>) -> Endpoint {
+    host.fixed_group_planning(1);
     let model = Endpoint::scripted(MODEL, vec![], choices);
     model.install(host, MODEL);
     activate_initial(host, room, MODEL);
@@ -25,23 +26,15 @@ fn the_planner_can_follow_an_older_answer_without_creating_a_platform_quote() {
     let host = Host::start(dir.path());
     let chat = room(&host, "bridge", "club", "mountain");
     let mut script = vec![json!({"choice":"reply","text":"沿松林小径走。"})];
-    script.extend(vec![json!({"choice":"silence"}); 13]);
-    script.push(json!({"choice":"reply","topic":1,"text":"建议穿防滑鞋。"}));
+    script.push(json!({"choice":"silence"}));
+    script.push(json!({"choice":"reply","topic":2,"text":"建议穿防滑鞋。",
+        "meaning":{"link":"continuation"}}));
     script.push(json!({"choice":"silence","topic":1}));
     let model = bind(&host, &chat, script);
     let root = send(&host, &chat, "gate", "101", "北坡观测站的入口在哪里？");
     let original = anchor(&root, false);
     let answer = anchor(&root, true);
-    for index in 0..13 {
-        let id = format!("music-{index}");
-        send(
-            &host,
-            &chat,
-            &id,
-            "202",
-            &format!("乐队排练改到礼堂，第{index}场。"),
-        );
-    }
+    let music = send(&host, &chat, "music", "202", "乐队排练改到礼堂。");
     let question = send(&host, &chat, "ice", "303", "松林小径会结冰吗？");
     let ctx = model.last_chat_context();
     let c = &ctx["chat"];
@@ -49,14 +42,13 @@ fn the_planner_can_follow_an_older_answer_without_creating_a_platform_quote() {
     assert_eq!(ctx["question"]["kind"]["addressed"], false);
     assert!(ctx["question"]["kind"].get("reply_to").is_none());
     assert!(c.get("thread").is_none() && c.get("referenced").is_none());
-    assert_eq!(
-        c["topic"],
-        json!({"resolution":"suggested","candidates":[{"anchor":answer,"basis":"terms"}]})
-    );
-    assert_eq!(c["history"].as_array().unwrap().len(), 2);
+    assert_eq!(c["topic"]["resolution"], "ambiguous");
+    assert_eq!(c["topic"]["candidates"][0]["anchor"], anchor(&music, false));
+    assert_eq!(c["topic"]["candidates"][1]["anchor"], answer);
+    assert_eq!(c["history"].as_array().unwrap().len(), 3);
     assert_eq!(line(&c["history"], &original)["speaker"], "101");
     assert_eq!(line(&c["history"], &answer)["text"], "沿松林小径走。");
-    assert!(!ctx.to_string().contains("礼堂"));
+    assert!(has_line(&c["history"], &anchor(&music, false)));
     let sources = accepted(
         host.client
             .get(format!("{}/api/rooms/{chat}/reply-sources", host.url))
@@ -72,7 +64,12 @@ fn the_planner_can_follow_an_older_answer_without_creating_a_platform_quote() {
             .iter()
             .any(|e| e["event"] == root)
     );
-    assert!(!sources.to_string().contains("礼堂"));
+    // The full approved short history remains visible. The explicit choice
+    // above sets the topic without creating a platform reply or a new grant.
+    assert_ne!(
+        line(&messages(&host, &chat), &anchor(&question, false))["topic"]["candidates"][0]["anchor"],
+        anchor(&music, false)
+    );
     let target = anchor(&question, false);
     let transcript = messages(&host, &chat);
     let member = line(&transcript, &target);
@@ -82,7 +79,7 @@ fn the_planner_can_follow_an_older_answer_without_creating_a_platform_quote() {
     // Inferred edges do not alter explicit thread membership.
     let thread = accepted(thread_request(&host, &chat, &target));
     assert!(!has_line(&thread["lines"], &answer));
-    assert_eq!(model.count(), 15);
+    assert_eq!(model.count(), 3);
     drop(host);
     let host = Host::start(dir.path());
     assert_eq!(messages(&host, &chat), transcript);
@@ -100,9 +97,9 @@ fn the_planner_can_follow_an_older_answer_without_creating_a_platform_quote() {
             .iter()
             .all(|row| row.get("topic").is_none())
     );
-    assert_eq!(model.count(), 16);
+    assert_eq!(model.count(), 4);
     send(&host, &chat, "shoes", "303", "防滑鞋有什么推荐？");
-    assert_eq!(model.count(), 16);
+    assert_eq!(model.count(), 4);
 }
 
 #[test]
@@ -201,7 +198,7 @@ fn a_signed_recall_removes_the_hint_but_keeps_the_independent_follow_up() {
             vec![
                 json!({"choice":"silence"}),
                 json!({"choice":"silence"}),
-                json!({"choice":"reply","text":"At dusk.","topic":1}),
+                json!({"choice":"reply","text":"At dusk.","topic":2,"meaning":{"link":"continuation"}}),
                 json!({"choice":"silence"}),
             ],
         );
@@ -213,6 +210,11 @@ fn a_signed_recall_removes_the_hint_but_keeps_the_independent_follow_up() {
         let root = send(1, 9, "The violet telescope is at pier eleven.");
         send(2, 10, "Rehearsal moved to the auditorium.");
         let next = send(3, 9, "Is the violet telescope available?");
+        let offered = model.last_chat_context();
+        assert_eq!(
+            offered["chat"]["topic"]["candidates"][1]["anchor"],
+            anchor(&root, false)
+        );
         let target = anchor(&next, false);
         assert_eq!(
             line(&messages(host, &chat), &target)["topic"]["candidates"][0]["anchor"],
@@ -238,4 +240,80 @@ fn a_signed_recall_removes_the_hint_but_keeps_the_independent_follow_up() {
         );
         assert_eq!(model.count(), 4);
     });
+}
+
+#[test]
+fn older_delivered_reply_requires_a_planner_lookup_beyond_the_short_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let chat = room(&host, "bridge", "club", "mountain");
+    let mut script = vec![json!({"choice":"reply","text":"沿松林小径走。"})];
+    script.extend(vec![json!({"choice":"silence"}); 13]);
+    script.extend([
+        json!({"choice":"memory","operation":"memory.self_history","arguments":{"query":"松林小径","limit":1}}),
+        json!({"choice":"reply","text":"建议穿防滑鞋。","memory_citations":[1]})
+    ]);
+    let model = bind(&host, &chat, script);
+    let root = send(&host, &chat, "gate", "101", "北坡观测站的入口在哪里？");
+    let answer = anchor(&root, true);
+    for index in 0..13 {
+        send(
+            &host,
+            &chat,
+            &format!("music-{index}"),
+            "202",
+            &format!("乐队第{index}场排练"),
+        );
+    }
+    let next = send(&host, &chat, "ice", "303", "还走那条路吗？");
+    assert_eq!(model.count(), 16);
+    let first: Value = serde_json::from_str(
+        model.request(14)["messages"][1]["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first["chat"]["history"].as_array().unwrap().len(), 12);
+    assert!(!has_line(&first["chat"]["history"], &answer));
+    assert!(!first.to_string().contains("沿松林小径走"));
+    let last = model.last_chat_context();
+    let evidence = &last["chat"]["recollections"];
+    assert_eq!(
+        last["chat"]["tool_result"]["operation"],
+        "memory.self_history"
+    );
+    assert_eq!(evidence.as_array().unwrap().len(), 1);
+    assert!(
+        evidence[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("沿松林小径走")
+    );
+    assert!(!evidence.to_string().contains("乐队"));
+    assert!(last["chat"]["referenced"].is_null());
+    let records = messages(&host, &chat);
+    assert_eq!(
+        line(&records, &anchor(&next, true))["text"],
+        "建议穿防滑鞋。"
+    );
+    assert!(line(&records, &anchor(&next, false))["reply_to"].is_null());
+    let thread = accepted(thread_request(&host, &chat, &anchor(&next, false)));
+    assert!(!has_line(&thread["lines"], &answer));
+    let sources = accepted(
+        host.client
+            .get(format!("{}/api/rooms/{chat}/reply-sources", host.url))
+            .header("cookie", &host.cookie)
+            .query(&[("event", next.as_str().unwrap())])
+            .send()
+            .unwrap(),
+    );
+    assert!(
+        sources["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"] == root)
+    );
+    send(&host, &chat, "ice", "303", "还走那条路吗？");
+    assert_eq!(model.count(), 16);
 }

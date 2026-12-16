@@ -81,15 +81,34 @@ pub(super) fn steps(
 ) -> Vec<Value> {
     let mut t = Timeline::default();
     let mut details = extras.iter();
+    let mut sample = None;
     for row in s.trace().iter().filter(|r| r.event == event.id) {
         let at = row.at;
         match &row.stage {
+            Stage::Observed => sample = row.sampling,
             Stage::ModelRequested => {
                 if let Some(i) = t.tool.take() {
                     t.finish(i, json!("completed"), at);
                 }
                 let role = if t.continuation { "replyer" } else { "planner" };
                 t.model = Some(t.push("model", role, "requested", at));
+            }
+            Stage::GroupReview(read) => {
+                if let Some(call) = &read.model_call {
+                    t.model_result(at, call, None, "completed");
+                } else if let Some(i) = t.model.take() {
+                    t.finish(i, json!(read.result), at);
+                } else {
+                    t.push("model", "planner", "completed", read.started_at);
+                }
+                if let Some(step) = t.steps.last_mut() {
+                    step["review"] = json!({"position":read.position,"size":read.size,"result":read.result,"metered_here":read.model_call.is_some()});
+                    step["finished_at_ms"] = json!(at);
+                }
+            }
+            Stage::RequiredRetry(call) => {
+                t.model_result(at, call, details.next(), "completed");
+                t.continuation = false;
             }
             Stage::PlannerCall(call) => {
                 t.model_result(at, call, details.next(), "completed");
@@ -116,7 +135,8 @@ pub(super) fn steps(
                 if *status == ToolStatus::Requested {
                     t.tool = Some(i);
                 }
-                t.continuation = true;
+                // After a tool the next decision belongs to the planner.
+                t.continuation = false;
             }
             Stage::ToolStopped(reason) | Stage::ReplyStopped(reason) => {
                 if let Some(i) = t.tool.take() {
@@ -230,6 +250,11 @@ pub(super) fn steps(
             }
             _ => {}
         }
+    }
+    // A draw costs no tokens. Attach it once to the first real step, never
+    // manufacture another planning attempt or change the timeline order.
+    if let (Some(first), Some(sample)) = (t.steps.first_mut(), sample) {
+        first["sampling"] = json!(sample);
     }
     t.steps
 }

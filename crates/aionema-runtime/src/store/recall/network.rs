@@ -36,6 +36,7 @@ pub(super) fn prepare(tx: &Transaction<'_>) -> Result<()> {
 pub(super) type Records = BTreeMap<RecordRef, Document>;
 
 pub(super) fn edges(state: &Snapshot, docs: &Records) -> impl Iterator<Item = Edge> {
+    let meanings = state.subject.meanings();
     let mut by_event = HashMap::new();
     let mut by_claim = HashMap::new();
     let mut prev = HashMap::new();
@@ -149,8 +150,15 @@ pub(super) fn edges(state: &Snapshot, docs: &Records) -> impl Iterator<Item = Ed
                     }
                 }
             }
-            for term in super::chronicle::tags(&r.body) {
-                add(Relation::Mentioned, Node::Concept(term.to_lowercase()));
+            if let Some(m) = r
+                .evidence
+                .first()
+                .filter(|e| e.direction == Direction::Incoming && e.amendment.is_none())
+                .and_then(|e| meanings.get(e.event.as_str()))
+            {
+                for term in &m.tags {
+                    add(Relation::Mentioned, Node::Concept(term.clone()));
+                }
             }
         }
         edges

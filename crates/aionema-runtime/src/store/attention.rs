@@ -125,6 +125,7 @@ pub(super) struct Booking {
     charged_day: i64,
     reserved: u64,
     quote: TokenQuote,
+    earlier: u64,
 }
 
 impl Booking {
@@ -139,6 +140,7 @@ impl Booking {
             charged_day,
             reserved,
             quote,
+            earlier,
         } = self;
         let actual = usage.and_then(|m| m.total);
         let components = usage.and_then(|m| m.input?.checked_add(m.output?));
@@ -168,7 +170,7 @@ impl Booking {
                 group.calls = group.calls.saturating_sub(1);
             }
         }
-        Ok((mismatch, settlement))
+        Ok((mismatch, settlement.saturating_add(earlier)))
     }
 }
 
@@ -249,6 +251,12 @@ impl Attention {
         }
     }
 
+    pub(super) fn has_planning_claim(&self, id: &str) -> bool {
+        self.topics
+            .iter()
+            .any(|t| t.root == id && t.pending && t.claim.is_some())
+    }
+
     pub(super) fn needs_plan(&self, id: &str) -> bool {
         self.topics
             .iter()
@@ -326,11 +334,7 @@ impl Attention {
                 addressed,
                 deadline,
                 ..
-            } => {
-                let found =
-                    !external && self.policy == Policy::Relevant && subject.chat_invitation(&e, at);
-                (*addressed || host_operation, found, *deadline, None)
-            }
+            } => (*addressed || host_operation, false, *deadline, None),
             EventKind::Chat => (false, false, at.saturating_add(self.limits.window_ms), None),
         };
         if deadline <= at {
@@ -346,7 +350,7 @@ impl Attention {
         let existing = self.topics.iter().position(|topic| match follow {
             Some(id) => related(topic, id),
             None => {
-                !external
+                !matches!(e.kind, EventKind::Message { .. })
                     && !host_operation
                     && e.scope.topic.is_some()
                     && e.scope == topic.scope
@@ -406,7 +410,7 @@ impl Attention {
             }
             return Ok(true);
         }
-        let eligible = external
+        let eligible = matches!(e.kind, EventKind::Message { .. })
             || match self.policy {
                 Policy::MentionsOnly => addressed,
                 Policy::EveryBatch => true,
@@ -483,6 +487,46 @@ impl Attention {
         }
     }
 
+    pub(super) fn start_group_review(
+        &mut self,
+        ids: &[String],
+        nonce: &str,
+        at: i64,
+    ) -> Result<()> {
+        for id in ids {
+            let topic = self
+                .topics
+                .iter_mut()
+                .find(|t| {
+                    t.root == *id
+                        && t.members.is_empty()
+                        && t.pending
+                        && t.claim.is_none()
+                        && t.ready_at <= at
+                        && at < t.deadline
+                })
+                .ok_or(StoreError::Stale)?;
+            topic.claim = Some(nonce.to_owned());
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_group_review(&mut self, id: &str, nonce: &str, focus: bool) -> bool {
+        let Some(i) = self
+            .topics
+            .iter()
+            .position(|t| t.root == id && t.claim.as_deref() == Some(nonce))
+        else {
+            return false;
+        };
+        if focus {
+            self.topics[i].claim = None;
+        } else {
+            self.topics.remove(i);
+        }
+        true
+    }
+
     pub(super) fn claimed_for_delivery(&mut self, id: &str) {
         self.topics.retain(|t| t.root != id);
     }
@@ -504,11 +548,13 @@ impl Attention {
 
     fn context(subject: &Subject, topic: &Topic, at: i64) -> Context {
         let mut ctx = subject.context(&topic.root, at);
-        ctx.related = topic
-            .members
-            .iter()
-            .filter_map(|m| subject.event(m).cloned())
-            .collect();
+        if !topic.members.is_empty() {
+            ctx.related = topic
+                .members
+                .iter()
+                .filter_map(|m| subject.event(m).cloned())
+                .collect();
+        }
         ctx
     }
 
@@ -531,6 +577,7 @@ impl Attention {
             charged_day: day(at),
             reserved,
             quote,
+            earlier: 0,
         })
     }
 
@@ -846,6 +893,7 @@ impl Ledger {
         let personality = base.subject.personality_version(&topic.scope);
         let basis = model.personality_basis().cloned();
         base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
+        let earlier = base.subject.group_review_tokens(id);
         let mut ctx = Attention::context(&base.subject, topic, at);
         self.prepare_recall(&base, &mut ctx, at, model.visual_basis());
         let sources = base.outbound(&topic.scope, ctx.knowledge.iter().map(|k| &k.permit))?;
@@ -961,7 +1009,8 @@ impl Ledger {
             let amount = if host_operation {
                 Some(0)
             } else {
-                a.reserve(&ctx.question.scope, at, quote)
+                a.book_generation(&ctx.question.scope, at, quote, earlier)
+                    .map(|b| b.reserved)
             };
             let Some(amount) = amount else {
                 let i = a.topics.iter().position(|t| t.root == id).unwrap();
@@ -1018,7 +1067,12 @@ impl Ledger {
                 && snapshot.subject.learning_version() == learning
                 && snapshot.subject.room_generation(&topic.scope) == room_generation
                 && snapshot.subject.personality_version(&topic.scope) == personality
-                && snapshot.visual_current(&self.connection, &topic.scope, model.visual_basis())?
+                && snapshot.turn_visual_current(
+                    &self.connection,
+                    &topic.scope,
+                    id,
+                    model.visual_basis(),
+                )?
                 && snapshot.attention.as_ref().is_some_and(|a| {
                     a.topics.iter().any(|t| {
                         t.root == id
@@ -1032,6 +1086,8 @@ impl Ledger {
             Err("planning authorization changed during reservation".to_owned())
         } else if let Some(reply) = control {
             Ok(crate::DecisionPlan {
+                reply_to: Default::default(),
+                meaning: None,
                 tool: None,
                 commitments: vec![],
                 topic: None,
@@ -1044,6 +1100,7 @@ impl Ledger {
             model.plan(&ctx)
         };
         let mut booking = (!host_operation).then_some(Booking {
+            earlier,
             charged_day,
             reserved,
             quote,
@@ -1052,7 +1109,7 @@ impl Ledger {
         let mut tool_sources = None;
         let mut composed = false;
         if let Ok(plan) = &mut generated {
-            if super::tools::needs_continuation(plan, model) {
+            if super::tools::needs_continuation(plan, model, &ctx) {
                 let Some(step) = self.continue_generation(
                     &ctx,
                     plan,
@@ -1093,7 +1150,8 @@ impl Ledger {
         let notes = super::turn_trace::take(model);
         let chat_current = model.chat_current();
         self.change_in_room(clock, "settle_model", &topic.scope, |tx, state, at| {
-            let visual_current = state.visual_current(tx, &topic.scope, model.visual_basis())?;
+            let visual_current =
+                state.turn_visual_current(tx, &topic.scope, id, model.visual_basis())?;
             let automatic_current = ctx
                 .chat
                 .as_ref()
@@ -1272,7 +1330,9 @@ impl Ledger {
             if !matches!(s.lifecycle(), Lifecycle::Staged | Lifecycle::Suspended) {
                 return Err(StoreError::Inactive);
             }
-            let changed = s.subject.retrieval.as_ref() != Some(&policy);
+            let changed = s.subject.retrieval.as_ref() != Some(&policy)
+                || s.subject.retrieval_schema != Some(crate::retrieval::METADATA_SCHEMA);
+            s.subject.retrieval_schema = Some(crate::retrieval::METADATA_SCHEMA);
             s.subject.retrieval = Some(policy);
             Ok(((), changed))
         })

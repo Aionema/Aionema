@@ -390,6 +390,7 @@ fn project(
         .library
         .import_attributed(Learned {
             basis,
+            claims: vec![],
             id: format!("archive-{native_key}"),
             scope: scope.clone(),
             speaker,

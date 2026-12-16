@@ -39,10 +39,23 @@ fn start(path: &std::path::Path) -> Ledger {
     )
     .unwrap();
     db.transition(Lifecycle::Active, &Timestamp(1)).unwrap();
-    for (t, id, text) in [
-        (2, "one", "I like trails"),
-        (3, "two", "I live in Delft"),
-        (4, "three", "A casual message"),
+    use crate::store::recall::tests::{assess, bind_planner, personal};
+    use aionema_memory::learning::claims::Predicate;
+    bind_planner(&mut db, &room(), 1);
+    for (t, id, text, hint) in [
+        (
+            2,
+            "one",
+            "I like trails",
+            Some(personal(Predicate::Preference, "trails")),
+        ),
+        (
+            3,
+            "two",
+            "I live in Delft",
+            Some(personal(Predicate::Residence, "Delft")),
+        ),
+        (4, "three", "A casual message", None),
     ] {
         db.observe(
             Event {
@@ -53,6 +66,7 @@ fn start(path: &std::path::Path) -> Ledger {
                 text: text.into(),
                 platform_time: Some(t),
                 kind: EventKind::Message {
+                    interaction: None,
                     display: "Sam".into(),
                     deadline: 100,
                     addressed: true,
@@ -63,6 +77,9 @@ fn start(path: &std::path::Path) -> Ledger {
             &Timestamp(t),
         )
         .unwrap();
+        if let Some(hint) = hint {
+            assess(&mut db, id, t, vec![hint], None);
+        }
     }
     db
 }

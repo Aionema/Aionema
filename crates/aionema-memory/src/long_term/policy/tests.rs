@@ -149,19 +149,17 @@ fn a_decline_ambiguity_or_missing_permission_never_discloses_a_source() {
     let (rows, channels, mut p) = fixture(&["a"]);
     p.signals
         .insert(key("a"), Signal::approved(rows[0].body.clone()));
-    for text in [
-        "不聊这个了",
-        "请不要再提",
-        "Don’t mention this again",
-        "Please do not bring that up",
-    ] {
+    for text in ["☀", "unclassified input", "请勿推断", "أي نص"] {
         q.query = text.into();
+        p.declined = false;
+        assert_eq!(run(&q, &rows, &channels, &p).results.len(), 1);
+        p.declined = true;
         let d = run(&q, &rows, &channels, &p);
         assert!(d.results.is_empty());
         assert_eq!(d.trace.empty, Some(EmptyReason::Declined));
         assert!(d.trace.candidates.is_empty());
     }
-    q.query = "remember".into();
+    p.declined = false;
     p.identity_ambiguous = true;
     assert_eq!(
         run(&q, &rows, &channels, &p).trace.empty,
@@ -199,8 +197,10 @@ fn explicit_requests_bypass_only_cooldowns_and_spontaneous_search_needs_its_host
     let (rows, channels, mut p) = fixture(&["a"]);
     let mut q = request();
     q.trigger = Trigger::Implicit;
-    q.query = "OK".into();
-    assert_eq!(trigger(&q, &p, 1000).empty, Some(EmptyReason::Unrelated));
+    for text in ["OK", "?", "x", "どうぞ", "بداية"] {
+        q.query = text.into();
+        assert_eq!(trigger(&q, &p, 1000).empty, None);
+    }
     p.topics = vec![
         Topic {
             key: "earlier".into(),
@@ -536,4 +536,71 @@ fn stop_is_a_complete_decision_and_contested_groups_remain_intact() {
     w.apply(&mut decision, &[]).unwrap();
     assert_eq!(keys(&decision), [key("a"), key("b")]);
     assert!(decision.results.iter().all(|r| r.item.disputed));
+}
+
+#[test]
+fn life_ceiling_bounds_the_host_and_neural_window_even_with_a_deep_caller_budget() {
+    let (rows, channels, mut policy) = fixture(&["a", "b", "c", "d", "e"]);
+    let mut q = request();
+    q.trigger = Trigger::Implicit;
+    for limit in 0..=4 {
+        policy.preferences.recall_limit = limit;
+        let mut base = run(&q, &rows, &channels, &policy);
+        assert_eq!(base.results.len(), limit as usize);
+        if limit == 0 {
+            assert_eq!(base.trace.empty, Some(EmptyReason::Budget));
+            policy.identity_ambiguous = true;
+            assert_eq!(
+                trigger(&q, &policy, 1000).empty,
+                Some(EmptyReason::UncertainIdentity)
+            );
+            policy.identity_ambiguous = false;
+        }
+        let window = set_window(&q, &rows, &policy, &base, 1000).unwrap();
+        assert_eq!(window.remaining()[0], limit as usize);
+        let oversized = (0..=limit as usize).collect::<Vec<_>>();
+        assert!(window.apply(&mut base, &oversized).is_err());
+    }
+    q.trigger = Trigger::Explicit;
+    policy.preferences.recall_limit = 0;
+    policy.preferences.learning_threshold = 5;
+    assert_eq!(run(&q, &rows, &channels, &policy).results.len(), 5);
+    q.known_at = 20 * 86_400_000;
+    q.budget.deadline_ms = q.known_at + 100;
+    let baseline = select(&q, &q.authority, &rows, &channels, &policy, q.known_at).unwrap();
+    policy.preferences.half_life_days = 1;
+    let fast = select(&q, &q.authority, &rows, &channels, &policy, q.known_at).unwrap();
+    assert!(!baseline.scores.is_empty());
+    assert_eq!(baseline.scores, fast.scores);
+    q.known_at = 1000;
+    policy.declined = true;
+    assert_eq!(
+        run(&q, &rows, &channels, &policy).trace.empty,
+        Some(EmptyReason::Declined)
+    );
+}
+
+#[test]
+fn per_kind_half_lives_scale_once_without_changing_original_sources() {
+    let mut row = record("episode");
+    let mut prefs = crate::learning::MemoryPreferences::default();
+    for (kind, days) in [
+        (MemoryKind::Episodic, 14),
+        (MemoryKind::Semantic, 30),
+        (MemoryKind::Social, 45),
+        (MemoryKind::Expressive, 7),
+        (MemoryKind::Autobiographical, 60),
+        (MemoryKind::Prospective, 21),
+    ] {
+        row.kind = kind;
+        let source = row.clone();
+        let curve = Lifecycle::new(&row);
+        for half in [1u16, 14, 3650, 1] {
+            prefs.half_life_days = half;
+            let actual = curve.adjusted(prefs).half_life_ms;
+            assert_eq!(actual, days * 86_400_000 * i64::from(half) / 14);
+            assert_eq!(curve.half_life_ms, days * 86_400_000);
+            assert_eq!(row, source);
+        }
+    }
 }

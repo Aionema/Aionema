@@ -73,11 +73,10 @@ impl Snapshot {
     /// Apply both the observation-time and current learning settings before
     /// exposing any model suggestion. Return original indices to the host only.
     pub fn filterable_learning(&self, id: &str, hints: &[Hint]) -> Vec<(usize, Candidate)> {
-        let Some(event) = self.event(id).filter(|e| {
-            self.allows_chat_hooks(id)
-                && !aionema_memory::knowledge::confidential(&e.text)
-                && aionema_memory::learning::PersonalQuery::parse(&e.text).is_none()
-        }) else {
+        let Some(event) = self
+            .event(id)
+            .filter(|e| self.allows_chat_hooks(id) && self.subject.hint_permitted(e))
+        else {
             return vec![];
         };
         let Some(row) = self
@@ -91,6 +90,7 @@ impl Snapshot {
         let Some(obs) = Subject::hint_observation(event, row.at) else {
             return vec![];
         };
+        let reference = self.subject.hint_reference(event);
         hints
             .iter()
             .take(4)
@@ -99,7 +99,10 @@ impl Snapshot {
                 if row.disabled_learning.contains(&h.kind) {
                     return None;
                 }
-                let (label, detail) = self.subject.library.proposal_fields(&obs, h)?;
+                let (label, detail) = self
+                    .subject
+                    .library
+                    .proposal_fields_with_reference(&obs, h, reference)?;
                 Some((
                     i,
                     Candidate {

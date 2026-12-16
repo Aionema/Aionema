@@ -127,6 +127,7 @@ fn seed(path: &Path, scopes: &[Scope]) {
 
 fn message(scope: &Scope, id: &str, text: &str, attachment: Option<Vec<u8>>) -> ChatInput {
     ChatInput {
+        interaction: None,
         platform_fingerprint: None,
         reply_to: None,
         platform_media: None,

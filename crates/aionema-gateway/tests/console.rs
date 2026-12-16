@@ -131,6 +131,31 @@ impl Host {
         assert_eq!(r.status(), 200);
         r.json().unwrap()
     }
+    // Only opt in for a scripted transcript that needs every ordinary
+    // group message or a particular review width. Real defaults stay
+    // visible to the settings, sampling, and mention contracts.
+    #[track_caller]
+    fn fixed_group_planning(&self, messages: u8) {
+        let path = "/api/learning-settings";
+        let before: Value = self.get(path).error_for_status().unwrap().json().unwrap();
+        let mut settings = before["settings"].clone();
+        let policy = &mut settings["group_planning"];
+        policy["min_messages"] = json!(messages);
+        policy["max_messages"] = json!(messages);
+        policy["min_probability"] = json!(100);
+        policy["max_probability"] = json!(100);
+        policy["wait_ms"] = json!(0);
+        let saved: Value = self
+            .post(
+                path,
+                json!({"version":before["version"],"settings":settings}),
+            )
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(saved["settings"], settings);
+    }
     fn catalog(&self, room: &str) -> Vec<Value> {
         self.get(&format!("/api/rooms/{room}/catalog"))
             .json::<Value>()
@@ -139,6 +164,55 @@ impl Host {
             .unwrap()
             .clone()
     }
+}
+
+// Every response is assigned to a specific call. No test planner chooses
+// whether to act, learn or share by inspecting the wording of a message.
+fn console_planner(host: &Host, room: &str, steps: Vec<Value>) -> bindings::Endpoint {
+    let model = bindings::Endpoint::scripted("console-fixture", vec![], steps);
+    model.install(host, "console-fixture");
+    bindings::activate_initial(host, room, "console-fixture");
+    model
+}
+
+fn input_at(model: &bindings::Endpoint, index: usize) -> Value {
+    serde_json::from_str(
+        model.request(index)["messages"][1]["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn preference(value: &str) -> Value {
+    json!({"kind":"person","label":value,"quote":value,"detail":value,
+        "claim":{"predicate":"preference","positive":true,"value":value}})
+}
+
+fn png_digest() -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(STANDARD.decode(PNG).unwrap()))
+}
+
+fn media_step(label: &str) -> Value {
+    json!({"choice":"silence","learn":[{"kind":"sticker","label":label,"detail":label,"quote":png_digest()}]})
+}
+
+fn five_categories(
+    expression: &str,
+    jargon: &str,
+    person: &str,
+    memory: &str,
+    sticker: &str,
+) -> Vec<Value> {
+    vec![
+        json!({"choice":"silence","learn":[{"kind":"expression","label":expression,"detail":expression,"quote":expression}]}),
+        json!({"choice":"silence","learn":[{"kind":"jargon","label":"星门","detail":"集合地点","quote":jargon}]}),
+        json!({"choice":"silence","learn":[preference(person)]}),
+        json!({"choice":"silence","learn":[{"kind":"memory","label":memory,"quote":memory,"detail":memory}]}),
+        media_step(sticker),
+    ]
 }
 
 #[test]
@@ -203,10 +277,16 @@ fn first_run_owner_creates_one_life_and_restart_preserves_the_name() {
     let started = host.info();
     assert_eq!(started["name"], name);
     let room = started["rooms"][0]["id"].as_str().unwrap();
-    assert_eq!(
-        host.send(room, "hello", "你好", None)["decision"]["reply"],
-        format!("你好，我是 {name}。")
+    let model = console_planner(
+        &host,
+        room,
+        vec![json!({"choice":"reply","text":format!("你好，我是 {name}。")})],
     );
+    let hello = host.send(room, "hello", "你好", None);
+    assert_eq!(model.last_chat_context()["chat"]["subject_name"], name);
+    assert_eq!(hello["decision"]["reply"], format!("你好，我是 {name}。"));
+    assert!(hello["delivery"]["delivered"].is_string());
+    assert_eq!(model.count(), 1);
     let life = started["life"].clone();
     assert!(life.is_string());
     drop(host);
@@ -242,6 +322,20 @@ fn operator_chat_learns_all_five_types_recalls_media_and_survives_restart() {
     let host = Host::start(dir.path());
     let state = host.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
+    let mut steps = five_categories(
+        "到点收星",
+        "我们群里“星门”就是集合地点",
+        "画星图",
+        "蓝色星图",
+        "晚安",
+    );
+    steps.extend([
+        json!({"choice":"reply","text":"星门就是集合地点。"}),
+        json!({"choice":"memory","operation":"memory.search","arguments":{"person":"self","query":"星图","kind":"semantic"}}),
+        json!({"choice":"reply","text":"你答应带蓝色星图。","memory_citations":[1]}),
+        json!({"choice":"sticker","digest":png_digest(),"text":""}),
+    ]);
+    let model = console_planner(&host, room, steps);
     for (n, text) in [
         "我的口头禅是到点收星",
         "我们群里“星门”就是集合地点",
@@ -258,6 +352,11 @@ fn operator_chat_learns_all_five_types_recalls_media_and_survives_restart() {
     for kind in ["expression", "jargon", "sticker", "person", "memory"] {
         assert!(rows.iter().any(|e| e["kind"] == kind), "{kind}");
     }
+    assert_eq!(model.count(), 5);
+    assert_eq!(
+        model.last_chat_context()["question"]["kind"]["media"]["digest"],
+        png_digest()
+    );
     let glossary = host.send(room, "ask", "星门是什么意思？", None);
     assert!(
         glossary["decision"]["reply"]
@@ -265,9 +364,27 @@ fn operator_chat_learns_all_five_types_recalls_media_and_survives_restart() {
             .unwrap()
             .contains("集合地点")
     );
+    assert!(
+        model.last_chat_context()["chat"]["learned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["label"] == "星门" && entry["detail"] == "集合地点")
+    );
     let promise = host.send(room, "ask-memory", "你记得我答应过什么？", None);
     assert!(
         promise["decision"]["reply"]
+            .as_str()
+            .unwrap()
+            .contains("蓝色星图")
+    );
+    let requested = model.last_chat_context();
+    assert_eq!(
+        requested["chat"]["tool_result"]["operation"],
+        "memory.search"
+    );
+    assert!(
+        requested["chat"]["recollections"][0]["summary"]
             .as_str()
             .unwrap()
             .contains("蓝色星图")
@@ -277,6 +394,14 @@ fn operator_chat_learns_all_five_types_recalls_media_and_survives_restart() {
     assert_eq!(
         sticker["messages"].as_array().unwrap().last().unwrap()["media"]["digest"],
         digest
+    );
+    assert_eq!(digest, png_digest());
+    assert!(
+        model.last_chat_context()["chat"]["learned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["kind"] == "sticker" && v["media"]["digest"] == digest)
     );
     let uri = format!("/api/rooms/{room}/media/{digest}");
     let img = host.get(&uri);
@@ -301,6 +426,7 @@ fn operator_chat_learns_all_five_types_recalls_media_and_survives_restart() {
         json!({"id":"invalid","text":"malformed","attachment":"aGVsbG8="}),
     );
     assert_eq!(bad.status(), 400);
+    assert_eq!(model.count(), 9);
     drop(host);
     let reopened = Host::start(dir.path());
     assert_eq!(reopened.info()["life"], state["life"]);
@@ -353,6 +479,14 @@ fn only_administrators_can_view_and_only_the_adapter_can_confirm_group_delivery(
         .status(),
         403
     );
+    let model = console_planner(
+        &host,
+        r,
+        vec![
+            json!({"choice":"reply","text":"Noted.","learn":[preference("读书")]}),
+            json!({"choice":"reply","text":"Noted.","learn":[preference("画画")]}),
+        ],
+    );
     for (id, speaker, text) in [("p1", "001", "我喜欢读书"), ("p2", "002", "我喜欢画画")]
     {
         let payload = json!({"room":r,"id":id,"speaker":speaker,"display":"同名","text":text,"addressed":true});
@@ -364,6 +498,18 @@ fn only_administrators_can_view_and_only_the_adapter_can_confirm_group_delivery(
                 .unwrap()
                 .ends_with(id)
         );
+        let ctx = model.last_chat_context();
+        assert_eq!(ctx["question"]["speaker"], speaker);
+        assert_eq!(ctx["question"]["kind"]["display"], "同名");
+        let unauthorized = host
+            .client
+            .post(format!("{}/gateway/receipts", host.url))
+            .header("cookie", &host.cookie)
+            .header("x-aionema-request", "console")
+            .json(&json!({"room":r,"id":id,"receipt":"unauthorized"}))
+            .send()
+            .unwrap();
+        assert_eq!(unauthorized.status(), 401);
         let duplicate = host.bridge("/gateway/messages", payload);
         assert!(duplicate["action"].is_null());
         let confirmed = host.bridge(
@@ -372,6 +518,7 @@ fn only_administrators_can_view_and_only_the_adapter_can_confirm_group_delivery(
         );
         assert_eq!(confirmed["status"]["delivered"], "platform-receipt");
     }
+    assert_eq!(model.count(), 2);
     let profiles: Vec<_> = host
         .catalog(r)
         .into_iter()
@@ -431,7 +578,7 @@ fn model_profiles_run_multi_turn_chat_and_submit_quoted_learning_candidates() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = server.local_addr().unwrap();
     let worker = std::thread::spawn(move || {
-        for index in 0..4 {
+        for index in 0..5 {
             let (mut socket, _) = server.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -464,7 +611,7 @@ fn model_profiles_run_multi_turn_chat_and_submit_quoted_learning_candidates() {
             let context: Value =
                 serde_json::from_str(data["messages"][1]["content"].as_str().unwrap()).unwrap();
             let answer = if index == 0 {
-                json!({"choice":"reply","text":"Understood.","knowledge":{"topic":"moonstep","content":"a night walk","quote":"moonstep for a night walk"},"learn":[
+                json!({"choice":"reply","text":"Understood.","meaning":{"link":"independent","source":"claim","privacy":"general"},"knowledge":{"topic":"moonstep","content":"a night walk","quote":"moonstep for a night walk"},"learn":[
                 {"kind":"jargon","label":"moonstep","detail":"a night walk","quote":"moonstep for a night walk"},
                 {"kind":"jargon","label":"fabricated","detail":"invented","quote":"not in the message"}]})
             } else if index == 1 {
@@ -483,6 +630,11 @@ fn model_profiles_run_multi_turn_chat_and_submit_quoted_learning_candidates() {
                 assert_eq!(context["chat"]["history"], json!([]));
                 assert!(!context.to_string().contains("under the green door"));
                 json!({"choice":"reply","text":"Private greeting."})
+            } else if index == 3 {
+                assert!(context.get("knowledge").is_none());
+                assert!(!context.to_string().contains("under the green door"));
+                assert_eq!(context["question"]["speaker"], "external-listener");
+                json!({"choice":"knowledge","purpose":"explain"})
             } else {
                 let wire = context.to_string();
                 for private in ["We use", "under the green door", "operator/deployer"] {
@@ -568,6 +720,11 @@ fn research_editing_is_session_bound_for_all_five_types_and_mainline_repair_is_e
     let room = state["rooms"][0]["id"].as_str().unwrap();
     let base = format!("/api/rooms/{room}");
     let lab = format!("{base}/research");
+    let model = console_planner(
+        &h,
+        room,
+        five_categories("一起看星", "“星门”就是集合地点", "散步", "地图", "星图"),
+    );
     for (n, text) in [
         "我的口头禅是一起看星",
         "“星门”就是集合地点",
@@ -580,6 +737,11 @@ fn research_editing_is_session_bound_for_all_five_types_and_mainline_repair_is_e
         h.send(room, &n.to_string(), text, None);
     }
     h.send(room, "image", "星图", Some(PNG));
+    assert_eq!(model.count(), 5);
+    assert_eq!(
+        model.last_chat_context()["question"]["kind"]["media"]["digest"],
+        png_digest()
+    );
     let original = h.catalog(room);
     assert_eq!(original.len(), 5);
     let patch = |id: &str, body: &Value| {
@@ -803,7 +965,14 @@ fn old_branch_generation_and_inflight_results_are_fenced() {
     let h = Host::start(dir.path());
     let state = h.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
+    let planner = console_planner(
+        &h,
+        room,
+        vec![json!({"choice":"silence",
+        "learn":[{"kind":"jargon","label":"夜航","detail":"夜里散步","quote":"夜航就是夜里散步"}]})],
+    );
     h.send(room, "def", "夜航就是夜里散步", None);
+    assert_eq!(planner.count(), 1);
     let id = h.catalog(room)[0]["id"].as_str().unwrap().to_owned();
     let mut db = Ledger::open(life_path(dir.path())).unwrap();
     let scope = default_scope();
@@ -955,13 +1124,17 @@ fn network_users_can_retrieve_the_license_and_find_source_from_chat() {
 }
 
 mod archives;
+mod attention;
 mod bindings;
 mod branches;
 mod chat_roles;
+mod group_review;
 mod initiative;
 mod learning_settings;
 mod life_archive;
+mod logging;
 mod participation;
+mod persona;
 mod platforms;
 mod sources;
 mod speaker;
@@ -974,6 +1147,7 @@ fn operator_jobs_show_separate_layers_and_governance_erases_sticker_data() {
     let host = Host::start(dir.path());
     let state = host.info();
     let room = state["rooms"][0]["id"].as_str().unwrap();
+    let model = console_planner(&host, room, vec![media_step("night-sky")]);
     host.send(room, "image", "night-sky", Some(PNG));
     let item = host
         .catalog(room)
@@ -981,6 +1155,10 @@ fn operator_jobs_show_separate_layers_and_governance_erases_sticker_data() {
         .find(|i| i["kind"] == "sticker")
         .unwrap();
     let media = item["media"]["digest"].as_str().unwrap();
+    assert_eq!(
+        model.last_chat_context()["question"]["kind"]["media"]["digest"],
+        media
+    );
     let jobs = format!("/api/rooms/{room}/reflections");
     let queue = host
         .post(
@@ -1064,6 +1242,50 @@ fn attributed_knowledge_moves_by_subject_decision_and_scoped_consent_survives_re
     fn msg(h: &Host, room: &str, speaker: &str, id: &str, text: &str) -> Value {
         h.bridge("/gateway/messages",json!({"room":room,"speaker":speaker,"display":"同名","text":text,"id":id,"addressed":true}))
     }
+    // Literal overlap does not create a shareable proposition. This Life
+    // has no planner yet, so only the authorized original can be retained.
+    let unbound = new_room("unplanned-studio", true);
+    let unplanned_text = "Moonbell means an unassessed alternative.";
+    let original = msg(&host, &unbound, "speaker-u", "unplanned", unplanned_text);
+    assert!(original["action"].is_null());
+    assert!(host.catalog(&unbound).is_empty());
+    let pending = original["event"].as_str().unwrap();
+    let ledger =
+        aionema_runtime::store::Ledger::open_read_only(aionema_gateway::life_path(dir.path()))
+            .unwrap();
+    let snapshot = ledger.snapshot().unwrap();
+    assert_eq!(snapshot.event(pending).unwrap().text, unplanned_text);
+    assert!(!snapshot.needs_plan(pending));
+    assert!(!snapshot.queued_reply(pending));
+    let unassessed = host
+        .get(&format!("/api/rooms/{unbound}/social"))
+        .json::<Value>()
+        .unwrap();
+    assert!(unassessed["knowledge"][0]["proposition"].is_null());
+    assert_eq!(unassessed["predictions"], json!([]));
+    assert_eq!(unassessed["relationships"], json!([]));
+    drop(ledger);
+    let mut steps = vec![json!({"choice":"silence",
+        "meaning":{"privacy":"general","link":"independent","source":"claim"},
+        "knowledge":{"topic":"Moonbell","content":"the tide goes uphill","quote":"Moonbell means the tide goes uphill."}})];
+    for (purpose, allowed) in [
+        ("explain", true),
+        ("explain", false),
+        ("explain", true),
+        ("explain", false),
+        ("answer", false),
+        ("explain", true),
+        ("explain", false),
+        ("explain", false),
+    ] {
+        steps.push(json!({"choice":"knowledge","purpose":purpose}));
+        steps.push(if allowed {
+            json!({"choice":"reply","text":"I heard the tide goes uphill. It has not been verified."})
+        } else {
+            json!({"choice":"silence"})
+        });
+    }
+    let planner = console_planner(&host, &private, steps);
     let input = msg(
         &host,
         &private,
@@ -1082,13 +1304,51 @@ fn attributed_knowledge_moves_by_subject_decision_and_scoped_consent_survives_re
             .unwrap()
             .contains("spare note")
     );
-    let ask = |h: &Host, r: &str, id: &str| msg(h, r, "listener", id, "What does Moonbell mean?");
+    assert_eq!(planner.count(), 1);
+    let ask = |h: &Host, r: &str, id: &str, allowed: bool| {
+        let start = planner.count();
+        let reply = msg(h, r, "listener", id, "What does Moonbell mean?");
+        assert_eq!(planner.count(), start + 2, "{id} {reply}");
+        let before = input_at(&planner, start);
+        let after = planner.last_chat_context();
+        assert!(before.get("knowledge").is_none());
+        for hidden in [
+            "unassessed alternative",
+            "speaker-u",
+            "source-studio",
+            "speaker-a",
+            "spare note",
+            "Moonbell means the tide goes uphill.",
+            source,
+        ] {
+            assert!(!before.to_string().contains(hidden));
+            assert!(!after.to_string().contains(hidden));
+        }
+        let shared = &after["knowledge"];
+        if allowed {
+            assert_eq!(
+                shared,
+                &json!([{"basis":"claim","expression":"retell",
+                "proposition":{"topic":"Moonbell","content":"the tide goes uphill"}}])
+            );
+            assert_eq!(reply["status"], "uncertain");
+            let ack = h.bridge(
+                "/gateway/receipts",
+                json!({"room":r,"id":id,"receipt":format!("receipt-{id}")}),
+            );
+            assert_eq!(ack["status"]["delivered"], format!("receipt-{id}"));
+        } else {
+            assert!(shared.is_null() || shared == &json!([]), "{id} {after}");
+            assert!(reply["action"].is_null());
+        }
+        reply
+    };
     let test_use = |v: &Value| {
         v["action"]["text"]
             .as_str()
             .is_some_and(|s| s.contains("the tide goes uphill"))
     };
-    let first = ask(&host, &b, "q1");
+    let first = ask(&host, &b, "q1", true);
     assert!(test_use(&first));
     let reply = first["action"]["text"].as_str().unwrap();
     assert!(
@@ -1100,18 +1360,20 @@ fn attributed_knowledge_moves_by_subject_decision_and_scoped_consent_survives_re
             .status(),
         200
     );
-    assert!(!test_use(&ask(&host, &b, "q2")));
+    assert!(!test_use(&ask(&host, &b, "q2", false)));
     let grant = format!("/knowledge allow {source} {b} explain");
     msg(&host, &private, "speaker-b", "fake", &grant);
     assert!(inspect(&host)["permissions"].as_array().unwrap().is_empty());
     msg(&host, &private, "speaker-a", "yes", &grant);
-    assert!(test_use(&ask(&host, &b, "q3")));
-    assert!(!test_use(&ask(&host, &c, "q4")));
-    let other_purpose = msg(&host, &b, "listener", "when", "When is Moonbell?");
+    assert!(test_use(&ask(&host, &b, "q3", true)));
+    assert!(!test_use(&ask(&host, &c, "q4", false)));
+    // Identical raw text, different planner purpose. Explain-only access
+    // must not broaden to permission for an answer.
+    let other_purpose = ask(&host, &b, "other-purpose", false);
     assert!(!test_use(&other_purpose));
     drop(host);
     let host = Host::start(dir.path());
-    assert!(test_use(&ask(&host, &b, "q5")));
+    assert!(test_use(&ask(&host, &b, "q5", true)));
     assert_eq!(
         host.post(
             &format!("{path}/revoke"),
@@ -1120,7 +1382,7 @@ fn attributed_knowledge_moves_by_subject_decision_and_scoped_consent_survives_re
         .status(),
         200
     );
-    assert!(!test_use(&ask(&host, &b, "q6")));
+    assert!(!test_use(&ask(&host, &b, "q6", false)));
     msg(
         &host,
         &private,
@@ -1131,7 +1393,8 @@ fn attributed_knowledge_moves_by_subject_decision_and_scoped_consent_survives_re
     host.post(&format!("{path}/mode"), json!({"mode":"autonomous"}))
         .error_for_status()
         .unwrap();
-    assert!(!test_use(&ask(&host, &c, "q7")));
+    assert!(!test_use(&ask(&host, &c, "q7", false)));
+    assert_eq!(planner.count(), 17);
     let view = inspect(&host);
     let records = view["knowledge"].as_array().unwrap();
     assert!(
@@ -1166,7 +1429,19 @@ fn social_predictions_require_observed_modalities_and_confirmed_receipts() {
             .json::<Value>()
             .unwrap()
     };
+    let model = console_planner(
+        &h,
+        &a,
+        vec![
+            json!({"choice":"reply","text":"I will look out for it.","meaning":{"link":"independent","source":"self_report","promised_image":true}}),
+            json!({"choice":"silence","meaning":{"link":"independent","source":"observation"}}),
+            json!({"choice":"silence","meaning":{"link":"continuation","source":"observation"}}),
+            json!({"choice":"silence","meaning":{"feedback":"kept_promise","source":"observation"}}),
+        ],
+    );
     let offer = chat(&a, "promise", "My next message will be a photo", None);
+    assert_eq!(offer["status"], "uncertain");
+    assert_eq!(offer["action"]["text"], "I will look out for it.");
     let observed = offer["event"].as_str().unwrap();
     let fetch = |v: &Value, id: &str| {
         v["predictions"]
@@ -1181,6 +1456,10 @@ fn social_predictions_require_observed_modalities_and_confirmed_receipts() {
     let did = format!("delivery/{observed}");
     assert!(fetch(&read(&a), &did)["outcome"].is_null());
     chat(&b, "different", "A different account", Some(PNG));
+    let other = model.last_chat_context();
+    assert_eq!(other["question"]["scope"]["account"], "east");
+    assert!(other["chat"]["history"].as_array().unwrap().is_empty());
+    assert!(!other.to_string().contains("My next message"));
     assert!(fetch(&read(&a), &pid)["outcome"].is_null());
     h.bridge(
         "/gateway/receipts",
@@ -1188,6 +1467,10 @@ fn social_predictions_require_observed_modalities_and_confirmed_receipts() {
     );
     assert_eq!(fetch(&read(&a), &did)["outcome"]["supported"], true);
     let yes = chat(&a, "photo", "blue sky", Some(PNG));
+    let own = model.last_chat_context();
+    assert_eq!(own["question"]["scope"]["account"], "west");
+    assert_eq!(own["question"]["kind"]["media"]["digest"], png_digest());
+    assert!(!own.to_string().contains("A different account"));
     let confirmed = fetch(&read(&a), &pid);
     assert_eq!(confirmed["outcome"]["supported"], true);
     assert_eq!(confirmed["outcome"]["evidence"], yes["event"]);
@@ -1227,6 +1510,7 @@ fn social_predictions_require_observed_modalities_and_confirmed_receipts() {
         .json::<Value>()
         .unwrap();
     chat(&a, "text", "You kept your word", None);
+    assert_eq!(model.count(), 4);
     let view = read(&a);
     assert_eq!(
         fetch(&view, pred["prediction"].as_str().unwrap())["outcome"]["supported"],

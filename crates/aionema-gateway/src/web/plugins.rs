@@ -25,6 +25,16 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+pub(super) fn include_review_replies(
+    app: &App,
+    life: aionema_life::LifeId,
+) -> Result<bool, HostError> {
+    // Role filters must remain authoritative. Until the full request runs,
+    // a filtered assistant message must never enter a compact preview.
+    app.settings()?
+        .with_plugin_host(|c| Ok(market::hooks(c, &life.to_string())?.is_empty()))
+}
+
 const BUSY: &str = "本机插件正在运行，请稍后再试。";
 const NO_PYTHON: &str = "运行插件需要 Python 3.10 或更新版本。";
 

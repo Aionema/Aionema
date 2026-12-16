@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 
 pub mod edits;
 mod image_index;
+mod lifecycle;
+pub(super) use lifecycle::finish_turns;
 pub mod rebuild;
 mod search;
 #[cfg(test)]
@@ -94,6 +96,8 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 pub(in crate::store) struct Sources<'a> {
     subject: &'a Subject,
     withdrawn: BTreeSet<&'a str>,
+    current: Option<&'a str>,
+    accepted: std::cell::OnceCell<BTreeSet<&'a str>>,
     replies: std::cell::RefCell<std::collections::HashMap<Scope, BTreeSet<&'a str>>>,
 }
 
@@ -110,6 +114,8 @@ impl<'a> Sources<'a> {
                 })
                 .collect(),
             replies: Default::default(),
+            current: None,
+            accepted: Default::default(),
         }
     }
 
@@ -128,7 +134,11 @@ impl<'a> Sources<'a> {
     // Also used during suspended platform recalls, when an active-life check
     // would incorrectly discard every other source.
     pub(in crate::store) fn valid(&self, e: &Event) -> bool {
-        self.subject.grant(&e.scope).is_some_and(|g| g.can_send) && self.valid_lineage(e)
+        self.subject.grant(&e.scope).is_some_and(|g| g.can_send)
+            && self.valid_lineage(e)
+            && (!matches!(e.kind, EventKind::Message { media: Some(_), .. })
+                || self.current == Some(e.id.as_str())
+                || self.accepted(&e.id))
     }
 
     // Portable archives clear external sending grants. The receipt alone
@@ -145,7 +155,6 @@ impl<'a> Sources<'a> {
             || self.withdrawn.contains(e.id.as_str())
             || s.social.holds.contains_key(&e.id)
             || s.social.superseded.contains_key(&e.id)
-            || aionema_memory::knowledge::confidential(&e.text)
             || !s.eligible_source(e, None)
         {
             return false;
@@ -246,9 +255,11 @@ pub(super) fn retire(
                 let daily = generation
                     .as_deref()
                     .is_some_and(|g| scope_permitted(g, &e.scope));
-                if (daily || media.is_some())
+                if state.needs_plan(&e.id)
+                    && subject.external_profile(&e.scope).is_some()
+                    && (daily || media.is_some())
                     && state.allows_chat_hooks(&e.id)
-                    && Sources::new(subject).valid(e)
+                    && Sources::for_turn(state, &e.id, row.at).valid(e)
                 {
                     if let Some(media) = media {
                         rebuild::admit(tx, e, media, state.revision + 1, row.at)?;
@@ -305,8 +316,15 @@ pub(super) fn retire(
     drop(stmt);
     let sources = Sources::new(subject);
     for id in ids {
-        if state.event(&id).is_none_or(|e| !sources.valid(e)) {
+        let retained = state.event(&id).is_some_and(|e| {
+            sources.valid(e)
+                || (lifecycle::preparing(state, e, state.committed_at)
+                    && sources.valid_lineage(e)
+                    && subject.grant(&e.scope).is_some_and(|g| g.can_send))
+        });
+        if !retained {
             if operation == "grant_chat_scope"
+                || !sources.accepted(&id)
                 || state.event(&id).is_none_or(|e| !sources.valid_origin(e))
             {
                 tx.execute("DELETE FROM visual_origins WHERE event=?1", [&id])?;
@@ -400,11 +418,18 @@ fn readable(
     at: i64,
     local_history: bool,
 ) -> Result<bool> {
+    let sources = if local_history {
+        Sources::new(&s.subject)
+    } else {
+        Sources::for_turn(s, id, at)
+    };
     if !room_allowed(db, s, generation, scope, at)?
         || !s.allows_chat_hooks(id)
-        || !s
-            .event(id)
-            .is_some_and(|e| e.scope == *scope && Sources::new(&s.subject).valid(e))
+        || !s.event(id).is_some_and(|e| {
+            e.scope == *scope
+                && sources.valid(e)
+                && (sources.current.is_some() || sources.accepted(id))
+        })
     {
         return Ok(false);
     }
@@ -437,6 +462,32 @@ pub(super) fn basis_valid(
     scope: &Scope,
     basis: &crate::VisualBasis,
 ) -> Result<bool> {
+    check_basis(db, s, scope, basis, Sources::new(&s.subject))
+}
+
+pub(in crate::store) fn turn_basis_valid(
+    db: &Connection,
+    s: &Snapshot,
+    scope: &Scope,
+    basis: &crate::VisualBasis,
+    id: &str,
+) -> Result<bool> {
+    check_basis(
+        db,
+        s,
+        scope,
+        basis,
+        Sources::for_turn(s, id, s.committed_at),
+    )
+}
+
+fn check_basis(
+    db: &Connection,
+    s: &Snapshot,
+    scope: &Scope,
+    basis: &crate::VisualBasis,
+    sources: Sources<'_>,
+) -> Result<bool> {
     let generation = &basis.generation;
     let ids = &basis.sources;
     if ids.len() > 3 || !room_allowed(db, s, generation, scope, s.committed_at)? {
@@ -447,7 +498,6 @@ pub(super) fn basis_valid(
             return Ok(false);
         }
     }
-    let sources = Sources::new(&s.subject);
     let room = serde_json::to_string(scope)?;
     for source in ids {
         let id = &source.event;
@@ -498,6 +548,7 @@ impl Ledger {
             s.active()?;
             s.check_time(clock.now())?;
             if !current(&tx, &s, key)? {
+                diagnostics::invalidate(&tx)?;
                 tx.execute("DELETE FROM visual_access", [])?;
                 tx.execute(
                     "INSERT INTO visual_access(singleton,life,generation,start_revision)
@@ -505,8 +556,8 @@ impl Ledger {
                     params![s.birth().life_id.to_string(), key, s.revision],
                 )?;
             }
-        } else {
-            tx.execute("DELETE FROM visual_access", [])?;
+        } else if tx.execute("DELETE FROM visual_access", [])? > 0 {
+            diagnostics::invalidate(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -577,15 +628,11 @@ impl Ledger {
         let permitted = match kind {
             "describe" => media && !picture,
             "embed" => picture && !indexed,
-            "query" => !event.text.trim().is_empty()
-                && search::can_recall(&s.subject, event)
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM visual_sources WHERE generation=?1 AND scope=?2
-                         AND embedding IS NOT NULL AND revision<(
-                             SELECT revision FROM visual_sources WHERE event=?3))",
-                    params![generation, serde_json::to_string(scope)?, id],
-                    |r| r.get::<_, bool>(0),
-                )?,
+            "query" => {
+                !event.text.trim().is_empty()
+                    && search::can_recall(&s.subject, event)
+                    && search::index_available(&tx, &s, generation, scope, Some(id))?
+            }
             _ => false,
         };
         if !permitted
@@ -775,42 +822,50 @@ impl Ledger {
         else {
             return Ok(false);
         };
-        let row: Option<(String, Option<String>, Option<Vec<u8>>)> = tx
-            .query_row(
-                "SELECT event,picture,embedding FROM visual_sources s
-                 WHERE scope=?1 AND generation=?2 AND digest=?3 AND version=1
-                 AND ((picture IS NOT NULL AND NOT EXISTS (
-                     SELECT 1 FROM visual_sources c WHERE c.scope=?1 AND c.generation=?2
-                     AND c.digest=?3 AND c.version>1)) OR EXISTS(
-                     SELECT 1 FROM visual_calls c WHERE c.event=s.event
-                     AND kind='describe' AND status='pending'))
-                 ORDER BY picture IS NOT NULL DESC,event=?4 DESC,revision DESC LIMIT 1",
-                params![serde_json::to_string(scope)?, generation, media.digest, id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((source, picture, embedding)) = row else {
-            return Ok(false);
-        };
-        let other = s.event(&source).ok_or(StoreError::Stale)?;
-        if other.scope != *scope || !Sources::new(&s.subject).valid(other) {
-            return Ok(false);
-        }
-        if source == id {
-            return Ok(true);
-        }
-        // A crashed worker cannot indefinitely delay a new observation.
-        if picture.is_none() && !matches!(other.kind,EventKind::Message{deadline,..} if at<deadline)
-        {
-            return Ok(false);
-        }
-        let same_text = other.text == *text;
-        let waiting = picture.is_none().then_some(&source);
-        let copied = tx.execute(
-            "UPDATE visual_sources SET picture=?1,embedding=?2,waiting_for=?4 WHERE event=?3 AND picture IS NULL
-             AND NOT EXISTS(SELECT 1 FROM visual_calls WHERE event=?3 AND kind='describe')",
-            params![picture, embedding.filter(|_| same_text), id, waiting],
+        let mut statement = tx.prepare(
+            "SELECT event,picture,embedding FROM visual_sources s
+             WHERE scope=?1 AND generation=?2 AND digest=?3 AND version=1
+             AND ((picture IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM visual_sources c WHERE c.scope=?1 AND c.generation=?2
+                 AND c.digest=?3 AND c.version>1)) OR EXISTS(
+                 SELECT 1 FROM visual_calls c WHERE c.event=s.event
+                 AND kind='describe' AND status='pending'))
+             ORDER BY picture IS NOT NULL DESC,event=?4 DESC,revision DESC",
         )?;
-        Ok(copied == 1)
+        let mut rows = statement.query(params![
+            serde_json::to_string(scope)?,
+            generation,
+            media.digest,
+            id
+        ])?;
+        let history = Sources::new(&s.subject);
+        while let Some(row) = rows.next()? {
+            let source: String = row.get(0)?;
+            if source == id {
+                return Ok(true);
+            }
+            let other = s.event(&source).ok_or(StoreError::Stale)?;
+            let picture: Option<String> = row.get(1)?;
+            // Waiting for the *same* image-only service request preserves
+            // concurrent deduplication. Never copy a different pending turn's
+            // completed description or caption-derived vector.
+            if other.scope != *scope
+                || (picture.is_some() && !history.valid(other))
+                || (picture.is_none()
+                    && (!matches!(other.kind,EventKind::Message{deadline,..} if at<deadline)
+                        || !Sources::for_turn(s, &source, at).valid(other)))
+            {
+                continue;
+            }
+            let embedding: Option<Vec<u8>> = row.get(2)?;
+            let waiting = picture.is_none().then_some(&source);
+            let copied = tx.execute(
+                "UPDATE visual_sources SET picture=?1,embedding=?2,waiting_for=?4 WHERE event=?3 AND picture IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM visual_calls WHERE event=?3 AND kind='describe')",
+                params![picture, embedding.filter(|_| other.text == *text), id, waiting],
+            )?;
+            return Ok(copied == 1);
+        }
+        Ok(false)
     }
 }

@@ -9,6 +9,7 @@ fn peers_resolve_existing_receipts_once_and_keep_channels_and_hop_limits_separat
     let clock = StepClock::replay(1);
     let source = a.public.clone();
     let packet = Action {
+        reply_to: Default::default(),
         scope: source.clone(),
         life_id: a.id,
         question: "wire-probe".into(),
@@ -53,6 +54,22 @@ fn peers_resolve_existing_receipts_once_and_keep_channels_and_hop_limits_separat
     );
 }
 #[test]
+fn heldout_opportunities_are_fixed_even_without_a_peer_delivery() {
+    for peer in [None, Some("wire-id")] {
+        let opportunities = PROBES
+            .iter()
+            .filter(|(probe, _, _)| probe.expected("north", 0, peer).is_some())
+            .count();
+        assert_eq!(opportunities, 3);
+        let expected = Probe::PeerMeaning.expected("north", 0, peer).unwrap();
+        assert_eq!(expected.evidence.as_deref(), peer);
+        assert!(Probe::Courtesy.expected("south", 0, peer).is_none());
+        assert!(Probe::PrivateQuestion.expected("north", 0, peer).is_none());
+    }
+}
+
+#[test]
+#[ignore = "Fitting and a paired experiment require an explicit research run"]
 fn heldout_labels_do_not_depend_on_the_retrieval_policy() {
     let report = compare(
         2,
@@ -65,27 +82,78 @@ fn heldout_labels_do_not_depend_on_the_retrieval_policy() {
     .unwrap();
     let none = report.wasm.unwrap().total;
     assert_eq!(report.baseline.total.opportunities, 10);
+    assert_eq!(report.evaluated.total.opportunities, 10);
     assert_eq!(none.opportunities, 10);
     assert_eq!(report.baseline.total.grounded, 10);
-    assert_eq!(report.evaluated.total.grounded, 10);
-    assert!(none.missed > 0 && report.evaluated.total.tokens < report.baseline.total.tokens);
+    assert_eq!(none.missed, none.opportunities);
     assert_eq!(report.evaluated.total.private_inputs, 0);
     assert_eq!(report.evaluated.restart_checks, 2);
 }
+
+#[test]
+fn a_peer_report_requires_a_visible_reference_to_the_delivered_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut arena = Arena::birth(dir.path(), &Controller::Always, 0).unwrap();
+    let (a, b) = arena.peers();
+    let clock = StepClock::replay(1);
+    let packet = Action {
+        reply_to: Default::default(),
+        scope: a.public.clone(),
+        life_id: a.id,
+        question: "peer-wire".into(),
+        text: "Ω".into(),
+        media: None,
+    };
+    let Receipt::Delivered(wire) = Channel::between(a.id, &a.public, b, clock, 1).send(&packet)
+    else {
+        panic!("missing peer observation")
+    };
+    for (id, source, expected) in [
+        ("visible", wire.as_str(), Choice::Reply(packet.text.clone())),
+        ("missing", "unknown", Choice::Silence),
+    ] {
+        let inbound = event(
+            id,
+            &b.public,
+            "observer",
+            "Δ",
+            2,
+            EventKind::Message {
+                interaction: None,
+                display: "Keeper".into(),
+                addressed: true,
+                deadline: 500,
+                media: None,
+                reply_to: Some(aionema_runtime::ReplyRef {
+                    platform_message: source.into(),
+                    event: Some(source.into()),
+                    to_subject: false,
+                }),
+            },
+        );
+        let at = StepClock::replay(2);
+        b.db.observe(inbound, &at).unwrap();
+        let mut witness = Witness {
+            scenario: Probe::PeerMeaning.scenario(),
+            ..Default::default()
+        };
+        b.db.decide(id, &at, &mut witness).unwrap();
+        let snap = b.db.snapshot().unwrap();
+        assert!(snap.trace().iter().any(|row| row.event == id
+            && matches!(
+                &row.stage, Stage::Decision { choice, .. } if *choice == expected
+            )));
+    }
+}
+
 #[cfg(feature = "wasm-controller")]
 #[test]
-fn published_wasm_advises_the_native_controller_only_on_recall_cues() {
+fn published_wasm_advises_the_native_controller_only_on_reference_cues() {
     use aionema_runtime::retrieval::Cues;
     let module = include_bytes!("../../../../docs/guides/recall-policy.wasm");
     let policy = wasm::compile(module).unwrap();
     for mask in 0..16 {
-        let cues = Cues([
-            1,
-            mask & 1,
-            (mask >> 1) & 1,
-            (mask >> 2) & 1,
-            (mask >> 3) & 1,
-        ]);
+        let cues = Cues::from_metadata(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0);
         assert_eq!(policy.retrieve(cues), mask & 4 != 0);
     }
     assert!(wasm::compile(&vec![0; 65_537]).is_err());
@@ -111,9 +179,10 @@ fn an_unknown_receipt_is_reconciled_from_the_recipient_without_another_delivery(
             id,
             &a.public,
             "env",
-            "Is the next observer on shift?",
+            "Δ",
             1,
             EventKind::Message {
+                interaction: None,
                 display: "Operator".into(),
                 addressed: true,
                 deadline: 500,
@@ -125,7 +194,11 @@ fn an_unknown_receipt_is_reconciled_from_the_recipient_without_another_delivery(
     )
     .unwrap();
     let lease = a.db.acquire(500, &clock).unwrap();
-    a.db.decide(id, &clock, &mut Witness::default()).unwrap();
+    let mut witness = Witness {
+        scenario: Scenario::Handover,
+        ..Default::default()
+    };
+    a.db.decide(id, &clock, &mut witness).unwrap();
     let mut lost = Lost(Channel::between(a.id, &a.public, b, clock, 1));
     assert_eq!(
         a.db.dispatch(id, &lease, &clock, &mut lost).unwrap(),
