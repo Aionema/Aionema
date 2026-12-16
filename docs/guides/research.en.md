@@ -85,7 +85,7 @@ cargo run --locked -p aionema-research --bin aionema-reflect
 ```sh
 cargo run --locked -p aionema-research --bin aionema-society -- --days 7 --seed 41
 cargo run --locked -p aionema-research --bin aionema-society -- --days 30 --seed 41
-cargo run --locked -p aionema-research --features wasm-controller --bin aionema-society -- --wasm docs/guides/recall-policy.wasm --days 7
+cargo run --locked -p aionema-research --features wasm-controller --bin aionema-society -- --check-wasm docs/guides/recall-policy.wasm
 ```
 
 [Each observer](../../crates/aionema-research/src/society/) has a ledger, permissions and a budget. A grounded delivery requires a currently valid answer, a decision citing the designated evidence and an observation in the other ledger. These accelerated runs used `observatory-society-v1` at revision `67d2686` with seed 41. The reference counter charges one token per UTF-8 byte.
@@ -97,7 +97,7 @@ cargo run --locked -p aionema-research --features wasm-controller --bin aionema-
 
 Both policies report zero `unsupported_replies` and `private_inputs`. The learned policy used fewer metered tokens on this fixture. Record `fixture_sha256`, `stream_sha256`, seed and budgets. For elapsed-time observation, use `--soak "<Your New Run Directory>" --duration-seconds 604800 --cycle-seconds 21600`. Pass the same directory to `--soak-status`, `--soak-resume` or `--soak-stop`.
 
-**Custom retrieval.** The [WAT source](recall-policy.wat) and [compiled module](recall-policy.wasm) export `aionema_retrieve_v1(i32) -> i32`. The low four bits encode address, topic, recall and social cues. Return 0 to skip or 1 to request retrieval. The host evaluates the 16 inputs in fresh instances, records the module hash and checks permissions and budgets.
+**Custom retrieval.** The [WAT source](recall-policy.wat) and [compiled module](recall-policy.wasm) export `aionema_retrieve_v1(i32) -> i32`. The low four bits encode a platform mention, a topic, a reply reference and a media attachment. Return 0 to skip or 1 to request retrieval. The host evaluates the 16 inputs in fresh instances, records the module hash and checks permissions and budgets.
 
 **Cross-model comparison.** Preview the plan locally. The optional second command submits four synthetic scenarios to each of two distinct bindings, with up to 256 output tokens per request.
 
@@ -178,11 +178,17 @@ By default, an enrolled Life gets an hourly check. Set `AIONEMA_REFLECTION_INTER
 
 This read-only command reports the version, watermark, status, dependency digest and availability of `f / a / p / i / z / affect+change`, in that order. Identity stays masked until an approved reflection exists. All six signals are masked while state is unavailable or rebuilding. The command exposes no tensors and never initiates a reply.
 
+### Inspect a group planning decision
+
+In **Learning settings → Group chat pacing**, record the probability range, target batch size, maximum wait, recent context and preview length. Defaults are 60–100%, 2–5 messages and up to 800 ms. The brief review includes up to three recent messages and 384 characters per message by default. To send each synthetic message directly to full planning, set both probabilities to 100%, both sizes to 1 and the wait to 0. Save the settings once for the Life.
+
+In the participation log, check the applied probability, previous planner suggestion, priority and sampling result. A skipped batch retains authorized originals. For an admitted batch the external planner selects messages for closer inspection. Only the first item carries the shared review charge. Expand a turn to distinguish a skipped draw, listening after review, silence after full planning, a blocked delivery and a successful handoff. Keep context, evidence versions, source grants and model assignments constant. Record prompts before editing them. Developer logs can contain authorized request and response text.
+
 ### Compare branches at one checkpoint
 
 A research branch retains the original `LifeId` for a matched intervention. An independent child gets a new `LifeId` and accumulates its own trajectory. For a parent–child comparison record both IDs, fork revision, initial personality, authorized sources and subsequent event sequences.
 
-**Local Beta RC (`0.1.0-beta.0.rc.1`).** **Start research** grants permission to maintain live long-term memory in the selected scope. Saving immediately revises the record and invalidates affected references, indexes and pending deliveries. Run controlled comparisons in **Isolated experiment** on a dedicated test ledger.
+**Beta RC.1 (`0.1.0-beta.rc.1`).** **Start research** grants permission to maintain live long-term memory in the selected scope. Saving immediately revises the record and invalidates affected references, indexes and pending deliveries. Run controlled comparisons in **Isolated experiment** on a dedicated test ledger.
 
 1. With an authorized research account, select the synthetic scope and open **Learning → Isolated experiment**. Enter `<Your Experiment Name>`. Record the checkpoint revision and evidence versions.
 2. Change one memory at a time, record a reason and select **Save to branch → Preview branch**. Compare the actual treatment and control inputs. Preview is local. **Call model once** submits the authorized input to the bound model and uses simulated receipts.

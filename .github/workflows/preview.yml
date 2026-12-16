@@ -1,6 +1,11 @@
 name: Verify preview distribution
 on:
   workflow_dispatch:
+    inputs:
+      publish_container:
+        description: Publish the verified multi-platform image to GitHub Container Registry from main
+        type: boolean
+        default: false
   push:
     branches:
       - codex/verify-distribution
@@ -11,10 +16,12 @@ permissions:
   contents: read
 
 env:
+  VERSION: 0.1.0-beta.rc.1
+  REGISTRY_IMAGE: ghcr.io/aionema/aionema
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: symbols
   AIONEMA_BUILD_REVISION: ${{ github.sha }}
-  AIONEMA_BUILD_SOURCE_URL: https://github.com/Aionema/Aionema/releases/download/v0.1.0-beta.0.rc.1/aionema-0.1.0-beta.0.rc.1-source.tar.gz
+  AIONEMA_BUILD_SOURCE_URL: https://github.com/Aionema/Aionema/releases/download/v0.1.0-beta.rc.1/aionema-0.1.0-beta.rc.1-source.tar.gz
 
 jobs:
   native:
@@ -97,8 +104,18 @@ jobs:
           retention-days: 7
 
   docker:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: Package Docker linux/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,4 +124,78 @@ jobs:
         with:
           python-version: '3.12'
       - name: Build and verify the actual Compose deployment
-        run: python packaging/smoke.py --compose
+        run: |
+          docker compose -f compose.release.yaml config --quiet
+          test "$(docker compose -f compose.release.yaml config --images)" = "$REGISTRY_IMAGE:v$VERSION"
+          python packaging/smoke.py --compose
+      - name: Export the tested image with offline and registry tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          local_image="aionema:$VERSION"
+          image="$REGISTRY_IMAGE:v$VERSION-$ARCH"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$local_image")" = "linux/$ARCH"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" = "$GITHUB_SHA"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$local_image")" = "$VERSION"
+          docker tag "$local_image" "$image"
+          docker tag "$local_image" "$REGISTRY_IMAGE:v$VERSION"
+          mkdir -p dist
+          cd dist
+          file="aionema-$VERSION-docker-linux-$ARCH.tar.gz"
+          docker save "$local_image" "$image" "$REGISTRY_IMAGE:v$VERSION" | gzip -1 > "$file"
+          sha256sum "$file" > "$file.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-linux-${{ matrix.arch }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the verified Docker images
+    needs: [native, source, docker]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_container && github.ref == 'refs/heads/main' && github.repository == 'Aionema/Aionema'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - name: Check both archives before granting Docker access to the registry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          for arch in amd64 arm64; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "docker-linux-$arch" --dir "$arch"
+            (
+              cd "$arch"
+              file="aionema-$VERSION-docker-linux-$arch.tar.gz"
+              sha256sum -c "$file.sha256"
+              docker load --input "$file"
+              image="$REGISTRY_IMAGE:v$VERSION-$arch"
+              test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$arch"
+              test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+            )
+          done
+      - name: Push by architecture and publish a single versioned image index
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/registry-login"
+          mkdir -m 700 -p "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          image="$REGISTRY_IMAGE:v$VERSION"
+          docker push "$image-amd64"
+          docker push "$image-arm64"
+          docker buildx imagetools create --tag "$image" "$image-amd64" "$image-arm64"
+          docker buildx imagetools inspect "$image" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect "$image" --raw |
+            jq -e '([.manifests[].platform | .os + "/" + .architecture] | sort) == ["linux/amd64","linux/arm64"]'

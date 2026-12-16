@@ -149,6 +149,7 @@
 !/Dockerfile
 !/.dockerignore
 !/compose.yaml
+!/compose.release.yaml
 !/compose.cuda.yaml
 !/compose.rocm.yaml
 !/compose.intel.yaml

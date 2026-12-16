@@ -7,13 +7,19 @@
 
 [Bilingual home](README.md) · [简体中文](README.zh-CN.md) · [ChatBot setup and use](https://docs.aionema.chat/en/)
 
+[Download Beta RC.1](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.1) · [Docker Compose](compose.release.yaml) · [Native plugin SDK](https://github.com/Aionema/Aionema-SDK)
+
+Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
+
+**Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
+
 Aionema is a Rust platform for digital life research. Branch from one checkpoint, vary a memory or disposition, and trace each decision back to its evidence.
 
 [MemoryRanker4M](docs/guides/research.en.md#memory-ranker4m) can preview which memories fit the current turn. Inspect why it stopped or let it choose supporting material alongside required evidence. Conversations share one personality while source permissions govern access to the original text.
 
-## Run the first experiment
+## Run the first offline experiment
 
-A month ago, someone promised to bring a red star chart, then changed it to blue. When the question comes up again, `MentionsOnly` skips the unaddressed question. `Relevant` finds the correction.
+A month ago, someone promised to bring a red star chart, then changed it to blue. In this offline fixture, `MentionsOnly` skips the unaddressed question. `Relevant` finds the correction.
 
 With Rust 1.85+ and a C compiler, run this from the repository root.
 

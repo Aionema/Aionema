@@ -18,7 +18,7 @@ USER root
 ARG COMPUTE_VARIANT=cpu
 ARG REVISION=unversioned
 LABEL org.opencontainers.image.title="Aionema 恒宇" \
-      org.opencontainers.image.version="0.1.0-beta.0.rc.1" \
+      org.opencontainers.image.version="0.1.0-beta.rc.1" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/Aionema/Aionema" \
       org.opencontainers.image.revision=$REVISION

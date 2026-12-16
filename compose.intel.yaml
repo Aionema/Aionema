@@ -1,7 +1,7 @@
 # Intel graphics with the OpenCL ICD. No device discovery outside the mapped node.
 services:
   aionema:
-    image: aionema:0.1.0-beta.0.rc.1-intel
+    image: aionema:0.1.0-beta.rc.1-intel
     build:
       args:
         COMPUTE_VARIANT: intel

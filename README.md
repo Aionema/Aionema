@@ -9,17 +9,23 @@
   <a href="README.zh-CN.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="docs/README.md">研究文档 / Research</a> · <a href="https://docs.aionema.chat/">ChatBot 手册</a>
 </p>
 
+[Beta RC.1 · 下载 / Downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.1) · [Docker Compose](compose.release.yaml) · [插件 SDK / Plugin SDK](https://github.com/Aionema/Aionema-SDK)
+
+给它起名，写下性格、喜好和厌恶，再接入 QQ 或 Telegram。同一份人格延续在每个会话里，聊天原文按来源授权。外部 Planner 决定何时接话，Replyer 负责表达。你可以调整群聊合批、送审概率和记忆衰减，展开一条消息查看模型调用、工具和引用。
+
+Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
+
 恒宇是用 Rust 构建的数字生命研究平台。你可以从同一个检查点出发，改变一段记忆或一种态度，比较主体的选择，并追溯每个决定用到的证据。
 
 Aionema is a Rust platform for digital life research. Branch from one checkpoint, vary a memory or disposition, and trace each decision back to its evidence.
 
 [MemoryRanker4M · 记忆选择](docs/guides/research.zh-CN.md#memory-ranker4m) · [Local inference](docs/guides/research.en.md#memory-ranker4m) · [Model weights](https://huggingface.co/Kohaku2580/Aionema-MemoryRanker4M)
 
-## 复现一次选择 · Replay a decision
+## 本地研究示例 · Replay a decision offline
 
-一个月前，有人答应带红色星图，随后改成了蓝色。今天再问起这件事，谁会接话？回放里，`MentionsOnly` 跳过了这条没有点名的提问，`Relevant` 找到了更正记录。
+一个月前，有人答应带红色星图，随后改成了蓝色。今天再问起这件事，谁会接话？在这个使用固定策略的离线示例里，`MentionsOnly` 跳过了这条没有点名的提问，`Relevant` 找到了更正记录。
 
-A month ago, someone promised to bring a red star chart, then changed it to blue. When the question comes up again, `MentionsOnly` skips the unaddressed question. `Relevant` finds the correction.
+A month ago, someone promised to bring a red star chart, then changed it to blue. In this offline fixture, `MentionsOnly` skips the unaddressed question. `Relevant` finds the correction.
 
 ```sh
 cargo run --locked -p aionema-research --bin aionema-replay

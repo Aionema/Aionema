@@ -85,7 +85,7 @@ cargo run --locked -p aionema-research --bin aionema-reflect
 ```sh
 cargo run --locked -p aionema-research --bin aionema-society -- --days 7 --seed 41
 cargo run --locked -p aionema-research --bin aionema-society -- --days 30 --seed 41
-cargo run --locked -p aionema-research --features wasm-controller --bin aionema-society -- --wasm docs/guides/recall-policy.wasm --days 7
+cargo run --locked -p aionema-research --features wasm-controller --bin aionema-society -- --check-wasm docs/guides/recall-policy.wasm
 ```
 
 [双主体实验](../../crates/aionema-research/src/society/)为每个主体分配独立账本、授权和预算。有据送达要求内容符合当时有效的资料，决定引用指定证据，另一方确实写入观察。下表来自 `observatory-society-v1`、种子 41、源码 `67d2686` 的加速回放。参考模型按每个 UTF-8 字节一个 token 计量。
@@ -97,7 +97,7 @@ cargo run --locked -p aionema-research --features wasm-controller --bin aionema-
 
 两种策略的 `unsupported_replies` 与 `private_inputs` 均为零。在此样本上，学习策略的计量输入更少。复核时同时记录 `fixture_sha256`、`stream_sha256`、预算及种子。实际经过时间用 `--soak "<Your New Run Directory>" --duration-seconds 604800 --cycle-seconds 21600` 另测，`--soak-status`、`--soak-resume`、`--soak-stop` 后接同一目录。
 
-**自定义检索策略**。[WAT 示例](recall-policy.wat)与[编译模块](recall-policy.wasm)导出 `aionema_retrieve_v1(i32) -> i32`。低四位依次表示点名、话题、召回词和社交词。返回 0 跳过、1 请求检索。宿主在新实例中分别计算 16 种输入，记录模块哈希，再核对授权与预算。
+**自定义检索策略**。[WAT 示例](recall-policy.wat)与[编译模块](recall-policy.wasm)导出 `aionema_retrieve_v1(i32) -> i32`。低四位依次表示平台点名、话题、引用关系和媒体附件。返回 0 跳过、1 请求检索。宿主在新实例中分别计算 16 种输入，记录模块哈希，再核对授权与预算。
 
 **跨模型比较**。先预览，再按需运行第二条命令。两个不同的绑定各接收四个合成场景，每次最多输出 256 tokens。
 
@@ -178,11 +178,17 @@ docker compose -f compose.yaml -f compose.intel.yaml up -d --build
 
 这条只读命令显示版本、水位、状态、依赖摘要和六项可用性，顺序为 `f / a / p / i / z / affect+change`。新生或从未更新身份时，身份掩码为假。状态不可用或正在重建时，六项掩码都为假。工具不会输出张量或触发模型回复。
 
+### 复核群聊中的一次规划
+
+在「学习设置 → 群聊节奏」记录送审概率上下限、每批目标条数、最长等待、短读上下文和预览长度。默认概率为 60% 至 100%，每批目标 2 至 5 条，最多等待 800 毫秒。短读默认带上最近 3 条，单条最多 384 个字符。要让合成消息逐条进入完整规划，选择「逐条即时」并保存。此设置对同一主体的所有普通群聊生效。
+
+在「聊天参与」核对每批的实际概率、是否采用前次建议、优先送审与抽样结果。未抽中的消息保留获准原文。合批时，先由外部 Planner 决定哪些条目需要完整规划。短读用量在首条记录上计一次。逐条展开调用详情，区分未送审、短读后倾听、完整规划后沉默、投递受限和投递成功。保持上下文、证据版本、来源授权与模型分工一致。检修系统提示词前记录原值，开发日志可能含获准的请求和返回原文。
+
 ### 在同一检查点比较分支
 
 研究分支保留原 `LifeId`，适合比较单项干预。独立子主体获得新的 `LifeId`，适合追踪分叉后各自积累的经历。比较父子轨迹时记录两个编号、分叉修订、人格起点、获准来源和后续事件序列。
 
-**本地 Beta RC（`0.1.0-beta.0.rc.1`）** 的「开启研究模式」授予当前来源的长期记忆检修权限。保存会立即修订真实记录，并使依赖旧版本的引用、索引和待投递结果失效。进行对照实验时使用「独立实验」，在独立测试账本中操作。
+**Beta RC.1（`0.1.0-beta.rc.1`）** 的「开启研究模式」授予当前来源的长期记忆检修权限。保存会立即修订真实记录，并使依赖旧版本的引用、索引和待投递结果失效。进行对照实验时使用「独立实验」，在独立测试账本中操作。
 
 1. 以授权研究账号选择合成样本的作用域，在「学习 → 独立实验」填写 `<Your Experiment Name>`。保留检查点修订和证据版本。
 2. 每次只修改一项记忆，记录原因，选择「保存到分支 → 预览分支」。核对处理组和对照组实际提供给模型的输入。预览在本机完成，「调用模型一次」会把获准输入发送给绑定的模型，结果使用模拟回执。

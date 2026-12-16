@@ -7,13 +7,19 @@
 
 [双语首页](README.md) · [English](README.en.md) · [ChatBot 安装与使用](https://docs.aionema.chat/)
 
+[下载 Beta RC.1](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.1) · [Docker Compose](compose.release.yaml) · [原生插件 SDK](https://github.com/Aionema/Aionema-SDK)
+
+给它起名，写下性格、喜好和厌恶，再接入 QQ 或 Telegram。同一份人格延续在每个会话里，聊天原文按来源授权。外部 Planner 决定何时接话，Replyer 负责表达。你可以调整群聊合批、送审概率和记忆衰减，展开一条消息查看模型调用、工具和引用。
+
+**开始聊天**　从[部署手册](https://docs.aionema.chat/deploy/)选择安装包或容器。首次登录后创建生命档案，也可以导入已有档案。在管理台绑定外部模型服务，支持 OpenAI、兼容接口、DeepSeek、通义千问和 Gemini。可选的 Ethos5M 维护人格状态。
+
 恒宇是用 Rust 构建的数字生命研究平台。你可以从同一个检查点出发，改变一段记忆或一种态度，比较主体的选择，并追溯每个决定用到的证据。
 
 [MemoryRanker4M](docs/guides/research.zh-CN.md#memory-ranker4m) 可以先在本机预览哪些记忆适合本轮对话。你可以检查它为什么停下，或让它在必要证据之外选择补充材料。多人对话共享同一份人格，原文按来源授权。
 
-## 运行第一个实验
+## 运行第一个离线实验
 
-一个月前，有人答应带红色星图，随后改成了蓝色。今天再问起这件事，谁会接话？回放里，`MentionsOnly` 跳过了这条没有点名的提问，`Relevant` 找到了更正记录。
+一个月前，有人答应带红色星图，随后改成了蓝色。今天再问起这件事，谁会接话？在这个使用固定策略的离线示例里，`MentionsOnly` 跳过了这条没有点名的提问，`Relevant` 找到了更正记录。
 
 安装 Rust 1.85 或更高版本和 C 编译器，在仓库根目录运行。
 

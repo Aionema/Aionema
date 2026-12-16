@@ -1,7 +1,7 @@
 # Pass the intended GPU render node and its host group to the unprivileged user.
 services:
   aionema:
-    image: aionema:0.1.0-beta.0.rc.1-rocm
+    image: aionema:0.1.0-beta.rc.1-rocm
     build:
       args:
         RUNTIME_IMAGE: ${AIONEMA_ROCM_IMAGE:-rocm/dev-ubuntu-24.04:6.4.3-complete}

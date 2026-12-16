@@ -1,0 +1,32 @@
+# docker compose -f compose.release.yaml up -d
+# docker compose -f compose.release.yaml logs aionema
+name: aionema-beta-rc1
+services:
+  aionema:
+    image: ghcr.io/aionema/aionema:v0.1.0-beta.rc.1
+    pull_policy: missing
+    ports:
+      - "127.0.0.1:${AIONEMA_PORT:-8787}:8787"
+    environment:
+      - AIONEMA_ADMIN_TOKEN
+      - AIONEMA_LIFE_NAME
+      - AIONEMA_GPU
+      - AIONEMA_GATEWAY_TOKEN
+      - AIONEMA_SOURCE_URL
+      - AIONEMA_PUBLIC_ORIGIN
+      - AIONEMA_REFLECTION_INTERVAL_SECONDS
+      - AIONEMA_ONEBOT_API_BASE
+      - AIONEMA_ONEBOT_SELF_ID
+      - AIONEMA_ONEBOT_SECRET
+      - AIONEMA_ONEBOT_ACCESS_TOKEN
+      - AIONEMA_ONEBOT_MEDIA_ORIGINS
+      - AIONEMA_ONEBOT_MEDIA_DIR
+      - AIONEMA_TELEGRAM_BOT_TOKEN
+      - AIONEMA_TELEGRAM_USERNAME
+      - AIONEMA_TELEGRAM_WEBHOOK_SECRET
+      - AIONEMA_TELEGRAM_API_BASE
+    volumes:
+      - life-data:/data
+    restart: unless-stopped
+volumes:
+  life-data:
