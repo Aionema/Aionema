@@ -20,6 +20,10 @@ pub(super) fn verify(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<(
             && s.subject.pending.is_empty()
             && s.subject.outbox.is_empty()
             && s.replyer.is_none()
+            && s.subject.learner.is_none()
+            && s.trace()
+                .iter()
+                .all(|row| row.learner.is_none() && row.observed_learner.is_none())
             && s.subject.personality.is_none()
             && s.subject.room_options.is_empty()
             && s.outstanding_topics() == 0

@@ -314,6 +314,7 @@ impl<'a> Sources<'a> {
     fn observations(&self, result: &mut BTreeMap<RecordRef, Document>, covered: &HashSet<String>) {
         for &(event, row, n) in self.rows.values() {
             if covered.contains(&event.id)
+                || row.retired_catalog_source
                 || row.disabled_learning.contains(&LearnedKind::Memory)
                 || event.text.trim().is_empty()
             {

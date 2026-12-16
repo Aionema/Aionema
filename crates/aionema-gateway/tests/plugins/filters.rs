@@ -363,3 +363,30 @@ fn the_same_input_can_be_held_or_learned_only_on_its_authorized_turn() {
             .any(|entry| entry["label"] == "Abacus")
     );
 }
+
+#[test]
+fn learner_obeys_the_same_omission_filter_as_the_planner() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    if !install(&host) {
+        return;
+    }
+    let state = host.info();
+    let room = state["rooms"][0]["id"].as_str().unwrap();
+    let _planner = bind(&host, room, vec![json!({"choice":"silence"})]);
+    let learner = Endpoint::scripted(
+        "organizer",
+        vec![],
+        vec![
+            json!({"learn":[]}),
+            json!({"learn":[suggestion("Trail","forest path"),suggestion("Cove","tentative name")]}),
+        ],
+    );
+    learner.install(&host, "organizer");
+    crate::chat_roles::set(&host, "learner", "organizer");
+    host.send(room, "trail", "Trail and Cove", None);
+    crate::initiative::until(|| !host.catalog(room).is_empty());
+    let items = host.catalog(room);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["label"], "Trail");
+}

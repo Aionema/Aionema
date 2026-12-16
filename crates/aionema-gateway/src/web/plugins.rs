@@ -8,7 +8,7 @@ use diagnostics::{Record, Status};
 mod events;
 pub(super) use events::{Batch, delivery};
 mod hooks;
-pub(super) use hooks::decide;
+pub(super) use hooks::{decide, filter_learner, learner_grant};
 mod market;
 mod package;
 mod profiles;

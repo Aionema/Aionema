@@ -122,6 +122,9 @@ fn plan(
     if let Some(listeners) = observation {
         listeners.observed(app, ledger, &id);
     }
+    if state.learner_pending(&id) {
+        learner::wake(app);
+    }
     let action = state.queued_action(&id);
     if let Some(action) = action {
         let key = (action.life_id, id.clone());

@@ -3,9 +3,11 @@
 pub mod chat_roles;
 pub mod diagnostics;
 pub mod group_review;
+pub mod learner;
 #[cfg(feature = "ethos5m")]
 mod personality;
 pub mod plugin;
+pub mod search;
 pub mod tasks;
 pub mod turn_notes;
 pub(crate) mod wire;
@@ -316,8 +318,11 @@ pub struct ApiModel {
     client: Client,
     tokenizer: Option<Box<dyn RequestTokenizer>>,
     writer: Option<chat_roles::Writer>,
+    search: Option<std::sync::Arc<dyn search::SearchService>>,
+    searched: bool,
     notes: std::sync::Mutex<turn_notes::Notes>,
     chat_guard: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    separate_learner: bool,
     #[cfg(feature = "ethos5m")]
     personality: Option<personality::Signal>,
 }
@@ -403,8 +408,11 @@ impl ApiModel {
             client,
             tokenizer: None,
             writer: None,
+            search: None,
+            searched: false,
             notes: Default::default(),
             chat_guard: None,
+            separate_learner: false,
             #[cfg(feature = "ethos5m")]
             personality: None,
         })
@@ -436,6 +444,7 @@ impl ApiModel {
                 }
                 if !c.tools.is_empty() || c.tool_result.is_some() {
                     let allowed = match c.tool_result.as_ref() {
+                        Some(r) if search::is_result(r) => search::valid_answer(context, r),
                         Some(r) if crate::store::tools::people::is_member_read(r) => {
                             crate::store::tools::people::valid_answer(context, r)
                         }
@@ -454,7 +463,12 @@ impl ApiModel {
                             !c.tools.is_empty()
                                 || r.scope != *scope
                                 || r.text.trim().is_empty()
-                                || r.text.len() > 4096
+                                || r.text.len()
+                                    > if search::is_result(r) {
+                                        search::MAX_BYTES
+                                    } else {
+                                        4096
+                                    }
                                 || !r.arguments.is_object()
                         })
                     {
@@ -642,6 +656,10 @@ impl ApiModel {
         };
         let tool_instructions;
         let (template, instructions) = match context.chat.as_ref() {
+            Some(_) if search::prior(context) => {
+                tool_instructions = format!("{instructions}\n\n{}", search::RESULTS);
+                ("conversation-tool-answer-v1", tool_instructions.as_str())
+            }
             Some(chat) if chat.tool_result.is_some() => {
                 tool_instructions = format!("{instructions}\n\n{}", wire::RESULT_RULES);
                 ("conversation-tool-answer-v1", tool_instructions.as_str())
@@ -733,6 +751,9 @@ impl ApiModel {
                 None,
             )
         };
+        if self.separate_learner {
+            learning.clear();
+        }
         if context
             .chat
             .as_ref()
@@ -814,6 +835,7 @@ impl ApiModel {
             self.profile
                 .turn_request(instructions, data, turn.is_some_and(|c| c.chat.is_some()));
         let role = match (turn, template) {
+            (_, "catalog-learner-v1") => "learner",
             (Some(_), "conversation-replyer-v1") => "replyer",
             (Some(_), _) => "planner",
             _ => "other",
@@ -944,6 +966,9 @@ impl ApiModel {
 }
 
 impl Model for ApiModel {
+    fn search_service(&self) -> Option<&dyn search::SearchService> {
+        self.search.as_deref()
+    }
     fn take_turn_notes(&mut self) -> Option<turn_notes::Notes> {
         self.drain_notes()
     }
@@ -956,6 +981,7 @@ impl Model for ApiModel {
     }
     fn chat_current(&self) -> bool {
         self.chat_guard.as_ref().is_none_or(|check| check())
+            && (!self.searched || self.search_service().is_some_and(|s| s.current()))
     }
 
     #[cfg(feature = "ethos5m")]
@@ -964,6 +990,7 @@ impl Model for ApiModel {
     }
 
     fn plan(&mut self, c: &Context) -> Result<DecisionPlan, String> {
+        self.searched = search::prior(c);
         if !self.chat_current() {
             return Err("chat assignment changed".into());
         }

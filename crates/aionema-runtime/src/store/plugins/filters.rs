@@ -117,6 +117,7 @@ impl Snapshot {
     }
 
     pub(in crate::store) fn attach_filters(&mut self, id: &str, model: &impl Model) {
+        self.pin_learning_sources(id, model);
         let report = model.filter_report();
         if model.hook_generation().is_none() || !report.valid() {
             return;

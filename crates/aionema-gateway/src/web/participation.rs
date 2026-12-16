@@ -50,10 +50,6 @@ struct ToolDetail {
     name: Option<String>,
     status: ToolStatus,
     calls: u8,
-    #[serde(skip)]
-    first_at: i64,
-    #[serde(skip)]
-    first_tokens: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -95,11 +91,7 @@ struct Record<'a> {
     #[serde(skip)]
     request_at: Option<i64>,
     #[serde(skip)]
-    first_call: Option<(i64, Option<u64>)>,
-    #[serde(skip)]
-    review_meter: Option<(i64, Option<u64>)>,
-    #[serde(skip)]
-    retry_meter: Option<(i64, Option<u64>)>,
+    prior_calls: Vec<(i64, Option<u64>)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,7 +124,7 @@ impl Record<'_> {
                 }
                 self.request_at = Some(at);
                 if let Some(tool) = &mut self.tool {
-                    tool.calls += 1;
+                    tool.calls = tool.calls.saturating_add(1);
                 }
                 "planning"
             }
@@ -144,7 +136,7 @@ impl Record<'_> {
                     "metered_here":read.model_call.is_some()})
                     .into();
                 if let Some(start) = self.request_at.take() {
-                    self.review_meter = Some((
+                    self.prior_calls.push((
                         start,
                         read.model_call.as_ref().and_then(|c| usage(&c.usage)),
                     ));
@@ -160,13 +152,9 @@ impl Record<'_> {
                     Outcome::Invalid | Outcome::Unavailable => "unavailable",
                 }
             }
-            Stage::RequiredRetry(call) => {
-                self.retry_meter = Some((self.request_at.take().unwrap_or(at), usage(&call.usage)));
-                self.planner = "external";
-                "planning"
-            }
-            Stage::PlannerCall(call) => {
-                self.first_call = Some((self.request_at.take().unwrap_or(at), usage(&call.usage)));
+            Stage::RequiredRetry(call) | Stage::PlannerCall(call) => {
+                self.prior_calls
+                    .push((self.request_at.take().unwrap_or(at), usage(&call.usage)));
                 self.planner = "external";
                 "planning"
             }
@@ -182,13 +170,15 @@ impl Record<'_> {
                 model_call,
             } => {
                 self.planner = "external";
+                self.prior_calls.push((
+                    self.request_at.take().unwrap_or(at),
+                    usage(&model_call.usage),
+                ));
                 self.tool = Some(ToolDetail {
                     plugin: plugin.clone(),
                     name: name.clone(),
                     status: *status,
-                    calls: 1,
-                    first_at: self.request_at.take().unwrap_or(at),
-                    first_tokens: usage(&model_call.usage),
+                    calls: self.tool.as_ref().map_or(1, |previous| previous.calls),
                 });
                 match status {
                     ToolStatus::Requested => "planning",
@@ -324,12 +314,10 @@ impl Record<'_> {
             }
         }
         // Charge each request on its own UTC day, including a failed continuation.
-        let first = self.tool.as_ref().map(|t| (t.first_at, t.first_tokens));
-        for (requested, total) in first
-            .into_iter()
-            .chain(self.review_meter)
-            .chain(self.retry_meter)
-            .chain(self.first_call)
+        for (requested, total) in self
+            .prior_calls
+            .iter()
+            .copied()
             .chain(self.request_at.map(|at| (at, self.tokens)))
         {
             if day(requested) != day(now) {
@@ -457,11 +445,9 @@ fn records<'a>(s: &'a Snapshot, projection: Projection<'_>) -> Vec<Record<'a>> {
             plugin_history: None,
             filters: None,
             request_at: None,
-            first_call: None,
+            prior_calls: Vec::new(),
             review: None,
             sampling: row.sampling,
-            review_meter: None,
-            retry_meter: None,
             outcome_at: row.at,
         });
     }
@@ -497,15 +483,7 @@ fn history<'a>(s: &'a Snapshot, scope: &Scope, now: i64) -> (Today, Vec<Record<'
     let mut today = Today::default();
     for record in &mut records {
         record.count(&mut today, now);
-        for tokens in [
-            record.retry_meter.and_then(|(_, total)| total),
-            record.review_meter.and_then(|(_, total)| total),
-            record.tool.as_ref().and_then(|t| t.first_tokens),
-            record.first_call.and_then(|(_, total)| total),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for tokens in record.prior_calls.iter().filter_map(|(_, total)| *total) {
             record.tokens = Some(tokens.saturating_add(record.tokens.unwrap_or(0)));
         }
     }

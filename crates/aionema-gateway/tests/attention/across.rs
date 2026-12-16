@@ -16,6 +16,156 @@ fn cross(person: Value, origin: &str) -> Value {
 fn quiet() -> Value {
     json!({"choice":"silence"})
 }
+
+fn category(h: &Host, name: &str, key: &str, value: bool) {
+    let endpoint = "/api/learning-settings";
+    let mut current = get(h.get(endpoint));
+    current["settings"][name][key] = json!(value);
+    get(h.post(
+        endpoint,
+        json!({"version":current["version"],"settings":current["settings"]}),
+    ));
+}
+
+#[test]
+fn an_empty_member_read_still_reaches_the_planner_with_other_knowledge_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = add(&h, "club", false);
+    let private = add(&h, "one", true);
+    let planner = bind(
+        &h,
+        &group,
+        vec![
+            json!({"choice":"silence","meaning":{"privacy":"general","link":"independent","source":"claim"},
+            "knowledge":{"topic":"Moonbell","content":"the tide goes uphill","quote":"Moonbell means the tide goes uphill."}}),
+            quiet(),
+            cross(json!("self"), "group"),
+            json!({"choice":"reply","text":"No matching statement."}),
+        ],
+    );
+    say(
+        &h,
+        &group,
+        "public",
+        "202",
+        "Moonbell means the tide goes uphill.",
+    );
+    category(&h, "memory", "learn", false);
+    say(&h, &group, "paused", "101", "Confidential Moonbell plan");
+    category(&h, "memory", "learn", true);
+    let reply = say(
+        &h,
+        &private,
+        "ask",
+        "101",
+        "What did I say in the group about Moonbell?",
+    );
+    assert_eq!(reply["action"]["text"], "No matching statement.");
+    assert_eq!(planner.count(), 4);
+    let request = input_at(&planner, 3);
+    assert_eq!(request["chat"]["tool_result"]["excerpts"], json!([]));
+    assert!(!request.to_string().contains("Confidential"));
+}
+
+fn fact(predicate: &str, value: &str, correction: bool) -> Value {
+    json!({"kind":"person","label":value,"quote":value,"detail":value,
+        "claim":{"predicate":predicate,"value":value,"positive":true,"correction":correction}})
+}
+
+#[test]
+fn corrected_personal_clauses_do_not_resurface_after_withdrawal_or_erasure() {
+    use aionema_runtime::{Event, EventKind, store::Ledger};
+    for erase in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let h = Host::start(dir.path());
+        let group = add(&h, "club", false);
+        let private = add(&h, "one", true);
+        let planner = bind(
+            &h,
+            &group,
+            vec![
+                json!({"choice":"silence","learn":[fact("preference","Friday",false),fact("skill","painting",false)]}),
+                json!({"choice":"silence","meaning":{"link":"correction","source":"self_report"},
+                "learn":[fact("preference","Sunday",true)]}),
+                quiet(),
+                cross(json!("self"), "group"),
+                quiet(),
+                cross(json!("self"), "group"),
+                quiet(),
+                cross(json!("self"), "group"),
+                quiet(),
+            ],
+        );
+        let old = say(&h, &group, "old", "101", "Friday and painting");
+        let updated = h.bridge(
+            "/gateway/messages",
+            json!({
+                "id":"updated","room":group,"speaker":"101","display":"Sky",
+                "text":"Correction, Sunday","addressed":true,
+                "reply_to":{"event":old["event"],"from_subject":false}
+            }),
+        );
+        say(&h, &group, "ordinary", "101", "Bring the telescope.");
+        let ask = |id: &str| {
+            let n = planner.count();
+            say(
+                &h,
+                &private,
+                id,
+                "101",
+                "What did I say recently in the group?",
+            );
+            assert_eq!(planner.count(), n + 2);
+            input_at(&planner, n + 1)["chat"]["tool_result"]["excerpts"].to_string()
+        };
+        let first = ask("first");
+        assert!(
+            first.contains("Sunday") && first.contains("painting") && !first.contains("Friday"),
+            "{first}"
+        );
+        assert!(first.contains("Bring the telescope."));
+        category(&h, "person", "use", false);
+        let disabled = ask("second");
+        assert!(
+            disabled.contains("Bring the telescope.")
+                && !disabled.contains("Sunday")
+                && !disabled.contains("painting"),
+            "{disabled}"
+        );
+        category(&h, "person", "use", true);
+        let mut db = Ledger::open(aionema_gateway::life_path(dir.path())).unwrap();
+        let scope = aionema_gateway::resolve(&db, &group).unwrap();
+        let source = updated["event"].as_str().unwrap();
+        if erase {
+            let life = db.snapshot().unwrap().birth().life_id;
+            db.erase_evidence(life, &scope, source, &aionema_gateway::WallClock)
+                .unwrap();
+        } else {
+            db.recall_chat(
+                Event {
+                    version: 1,
+                    id: "withdraw-correction".into(),
+                    scope,
+                    speaker: "101".into(),
+                    text: "withdrawn".into(),
+                    kind: EventKind::Withdraw {
+                        question: source.into(),
+                    },
+                    platform_time: None,
+                },
+                &aionema_gateway::WallClock,
+            )
+            .unwrap();
+        }
+        drop(db);
+        let last = ask("third");
+        assert!(
+            last.contains("painting") && !last.contains("Friday") && !last.contains("Sunday"),
+            "{last}"
+        );
+    }
+}
 fn writer(h: &Host) -> bindings::Endpoint {
     let model = bindings::Endpoint::scripted(
         "scribe",

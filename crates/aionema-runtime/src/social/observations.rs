@@ -14,11 +14,30 @@ impl Subject {
         }
     }
 
+    /// Keep the original observation in history, but never reinterpret a
+    /// retired version as an uncatalogued message. This also covers old ledgers
+    /// whose observations predate the retirement marker.
+    pub(crate) fn mark_retired_sources(&mut self, sources: &BTreeSet<String>) {
+        if sources.is_empty() {
+            return;
+        }
+        for row in &mut self.trace {
+            if row.stage == Stage::Observed && sources.contains(&row.event) {
+                row.retired_catalog_source = true;
+            }
+        }
+    }
+
+    pub(crate) fn withdraw_learning(&mut self, scope: &Scope, id: &str) {
+        let removed = self.library.withdraw_with_sources(scope, id);
+        self.mark_retired_sources(&removed);
+    }
+
     fn retire_source(&mut self, e: &Event, id: &str) {
         let stale = BTreeSet::from([id.to_owned()]);
         self.social.predictions.erase(&stale);
         self.social.relations.erase(&stale);
-        self.library.withdraw(&e.scope, id);
+        self.withdraw_learning(&e.scope, id);
         self.extracts.retain(|v| !v.depends_on(id));
         self.motivation.withdraw(&e.scope, id);
         self.character.withdraw(&e.scope, id);

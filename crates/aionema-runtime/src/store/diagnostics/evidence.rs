@@ -11,6 +11,8 @@ pub(super) struct Permit {
     scope: Scope,
     ids: Vec<String>,
     review: bool,
+    #[serde(default)]
+    learning: bool,
     digest: String,
 }
 
@@ -24,8 +26,22 @@ pub(super) fn issue(
 ) -> Option<Permit> {
     let pin = s.subject.external_profile(scope)?;
     let writer = s.replyer();
+    let learning = calls.iter().any(|c| c.role == "learner");
+    let learner = s.learner();
+    if learning
+        && (ids.len() != 1
+            || !s.learner_log_current(&ids[0])
+            || learner.invalidated
+            || learner.target.is_none())
+    {
+        return None;
+    }
     let matches = |c: &Call, p: &binding::ModelRef| c.provider == p.provider && c.model == p.model;
     if !calls.iter().all(|c| match c.role.as_str() {
+        "learner" | "token_count" if learning => {
+            learner.target.as_ref().is_some_and(|p| matches(c, p))
+        }
+        _ if learning => false,
         "group_review" | "planner" => matches(c, pin),
         "token_count" | "replyer" => {
             matches(c, pin)
@@ -52,6 +68,7 @@ pub(super) fn issue(
         scope: scope.clone(),
         ids: ids.to_vec(),
         review,
+        learning,
         digest,
     })
 }
@@ -60,6 +77,9 @@ pub(super) fn current(db: &Connection, s: &Snapshot, policy: &Policy, text: &str
     let Ok(p) = serde_json::from_str::<Permit>(text) else {
         return false;
     };
+    if p.learning && (p.ids.len() != 1 || !s.learner_log_current(&p.ids[0])) {
+        return false;
+    }
     stamp(db, s, &p.scope, &p.ids, p.review, policy).is_some_and(|digest| digest == p.digest)
 }
 
@@ -228,7 +248,11 @@ fn stamp(
             {
                 return None;
             }
-            proofs.push(archive::digest(&(event, observed, row, reads)).ok()?);
+            // The background learner settles after the planner log. Its
+            // mutable status and usage never change the planner's input.
+            let mut decision = row.clone();
+            decision.learner = None;
+            proofs.push(archive::digest(&(event, observed, decision, reads)).ok()?);
         }
     }
     archive::digest(&(

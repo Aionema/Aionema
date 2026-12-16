@@ -15,6 +15,8 @@ window.turnTrace = (() => {
   const roles = {
     planner: t("规划", "Planner"), replyer: t("回复", "Replyer"),
     group_review: t("群聊短读", "Group review"),
+    learner: t("学习整理", "Learner"),
+    search: t("联网搜索", "Web search"), memory: t("记忆检索", "Memory retrieval"),
     plugin: t("插件", "Plugin"), host: t("宿主", "Host"),
   };
   const states = {
@@ -107,6 +109,11 @@ window.turnTrace = (() => {
         facts(row, [t("未报告用量", "Token usage not reported")]);
     }
 
+    if (step.role === "learner") {
+      if (step.status === "completed" && number(step.saved))
+        facts(row, [t("已保存 " + step.saved + " 条学习记录", step.saved === 1 ? "1 item saved" : step.saved + " items saved")]);
+      return;
+    }
     // Never consult a reply, raw provider object, signature or tool payload.
     const note = step.reasoning;
     if (note?.state === "available" && (note.kind === "summary" || note.kind === "content") && string(note.text)) {
@@ -138,6 +145,16 @@ window.turnTrace = (() => {
     }
     const result = step.result;
     if (!result) return;
+    if (step.role === "search") {
+      const names = { tavily: "Tavily", keenable: "Keenable", deepseek: "DeepSeek" };
+      facts(row, [
+        lookup(names, result.provider),
+        number(result.round) && t("第 " + result.round + " 轮", "Round " + result.round),
+        result.status === "unavailable" ? t("搜索暂不可用", "Search unavailable") :
+          number(result.hits) && t(result.hits + " 条结果", result.hits === 1 ? "1 result" : result.hits + " results"),
+      ]);
+      return;
+    }
     if (step.kind === "history") {
       facts(row, [
         number(result.messages) && t("消息 ", "Messages ") + format.format(result.messages),
@@ -176,7 +193,7 @@ window.turnTrace = (() => {
     facts(body, [
       lookup(roles, step.role), time && clock.format(step.at_ms),
       elapsed && format.format(step.finished_at_ms - step.at_ms) + " ms",
-      lookup(statuses, step.reason),
+      lookup(statuses, step.reason), step.signal === "STOP" && "STOP",
     ]);
     facts(body, [samplingSummary(step.sampling)]);
     if (review) facts(body, [
@@ -432,6 +449,7 @@ window.turnTrace = (() => {
     opened.delete(s);
     s.controller?.abort();
     s.controller = null;
+    s.projection = null;
     s.panel.replaceChildren();
     s.panel.removeAttribute("aria-busy");
     expanded(s, false);
@@ -451,8 +469,15 @@ window.turnTrace = (() => {
     if (overflow > 0) timeline.scrollTop += Math.min(overflow, top - bounds.top);
   }
 
-  async function load(s) {
+  // A write in another room advances the Life cursor too. Recheck each
+  // expanded turn without rebuilding unchanged disclosures or moving focus.
+  function refresh(revision) {
+    for (const s of opened) void load(s, revision);
+  }
+
+  async function load(s, revision = null) {
     if (!available(s)) return collapse(s);
+    const background = revision !== null;
     opened.add(s);
     expanded(s, true);
     s.controller?.abort();
@@ -460,9 +485,10 @@ window.turnTrace = (() => {
     const valid = () => opened.has(s) && s.controller === controller && !controller.signal.aborted;
     const state = el("p", t("正在读取过程…", "Loading steps…"), "turn-trace-status");
     state.setAttribute("role", "status");
-    s.panel.replaceChildren(state);
+    if (!background) s.panel.replaceChildren(state);
     s.panel.setAttribute("aria-busy", "true");
     const draw = (message) => {
+      s.projection = null;
       state.textContent = message;
       s.panel.replaceChildren(state);
     };
@@ -474,16 +500,21 @@ window.turnTrace = (() => {
     };
     try {
       const path = "/api/rooms/" + encodeURIComponent(s.room) + "/turn-trace?event=" + encodeURIComponent(s.question);
-      const response = await request(path, "GET", undefined, controller.signal);
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+      const response = await request(path, "GET", undefined, signal);
       const data = await response.json();
       if (!valid()) return;
       if (!available(s) || data.life !== s.life || data.room !== s.room || data.event !== s.question ||
-          !number(data.revision)) return collapse(s);
+          !number(data.revision) || (background && data.revision < revision)) return collapse(s);
       if (data.state !== "available") return withhold(lookup(states, data.state) || states.revoked);
       const steps = Array.isArray(data.steps) ? data.steps.filter((step) => lookup(kinds, step?.kind)) : [];
       const queries = Array.isArray(data.recall) ? data.recall.filter(validRecall) : [];
       if (!steps.length && !queries.length)
         return draw(t("本轮暂无可显示的步骤。", "No steps available for this turn."));
+      const projection = JSON.stringify([steps, queries, data.cross_chat]);
+      if (background && projection === s.projection) return;
+      s.projection = projection;
+      s.panel.replaceChildren(state);
       if (steps.length) {
         const timeline = el("ol", undefined, "turn-trace-list");
         timeline.setAttribute("role", "list");
@@ -510,7 +541,7 @@ window.turnTrace = (() => {
       if (valid()) {
         s.panel.removeAttribute("aria-busy");
         s.controller = null;
-        reveal(s);
+        if (!background) reveal(s);
       }
     }
   }
@@ -541,5 +572,5 @@ window.turnTrace = (() => {
   document.addEventListener("aionema-session-ended", reset);
   document.addEventListener("visibilitychange", () => { if (document.hidden) reset(); });
   window.addEventListener("pagehide", reset);
-  return { attach, reset, reviewSummary, samplingSummary };
+  return { attach, reset, refresh, reviewSummary, samplingSummary };
 })();

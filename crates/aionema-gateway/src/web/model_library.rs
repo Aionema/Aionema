@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 const INVALID: HostError = HostError::Bad("请检查供应商和模型字段。");
 
-fn owner<T>(
+pub(super) fn owner<T>(
     app: &App,
     who: &EditorIdentity,
     expected: Option<LifeId>,
@@ -46,6 +46,13 @@ fn view(app: &App, c: &Connection, db: &Ledger, life: LifeId) -> Result<Json<Val
             .entry(pin.name.clone())
             .or_default()
             .push("planner");
+        let learner = state.learner();
+        if let Some(target) = learner
+            .target
+            .filter(|m| !learner.invalidated && registry.get(&m.name) == Some(m))
+        {
+            assigned.entry(target.name).or_default().push("learner");
+        }
         if !writer.invalidated {
             let target = writer.target.as_ref().unwrap_or(pin);
             if registry.get(&target.name) == Some(target) {

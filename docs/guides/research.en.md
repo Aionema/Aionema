@@ -190,6 +190,8 @@ In **Learning settings → Group chat pacing**, record the probability range, ta
 
 In the participation log, check the applied probability, previous planner suggestion, priority and sampling result. A skipped batch retains authorized originals. For an admitted batch the external planner selects messages for closer inspection. Only the first item carries the shared review charge. Expand a turn to distinguish a skipped draw, listening after review, silence after full planning, a blocked delivery and a successful handoff. Keep context, evidence versions, source grants and model assignments constant. Record prompts before editing them. Developer logs can contain authorized request and response text.
 
+The development build supports per-group overrides in **Chat settings → Group review**. Record the effective ranges, sampling outcome and batch order. **View steps** distinguishes memory retrieval, web search, writing and background learning. The Planner evaluates each search and can refine the query or hand its draft to the Replyer. The host records `STOP` when the turn ends. Background learning is metered separately and waits for delivery confirmation when a reply is sent.
+
 ### Compare branches at one checkpoint
 
 A research branch retains the original `LifeId` for a matched intervention. An independent child gets a new `LifeId` and accumulates its own trajectory. For a parent–child comparison record both IDs, fork revision, initial personality, authorized sources and subsequent event sequences.

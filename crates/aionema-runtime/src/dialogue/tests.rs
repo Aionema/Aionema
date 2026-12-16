@@ -576,6 +576,7 @@ fn personality_dependencies_do_not_grant_access_to_a_shared_answer_or_hide_a_loc
     answer(&mut s, "shared");
     s.social.uses.push(crate::social::Use {
         member_anchor: None,
+        member_digest: None,
         request: "shared".into(),
         source: "elsewhere".into(),
         version: 1,

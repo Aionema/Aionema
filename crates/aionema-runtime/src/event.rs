@@ -565,6 +565,11 @@ pub struct VisualBasis {
 }
 
 pub trait Model {
+    /// A separately configured, per-Life public search endpoint. No context,
+    /// credentials or speaker identifiers are parameters of this service.
+    fn search_service(&self) -> Option<&dyn crate::provider::search::SearchService> {
+        None
+    }
     /// Drain operator-only material from this turn after all model calls.
     /// No default model, simulation or plugin receives it as input.
     fn take_turn_notes(&mut self) -> Option<crate::provider::turn_notes::Notes> {
@@ -631,6 +636,12 @@ pub trait Model {
 
     /// Pin the exact ledger view before a quote or a reserved planning call.
     fn planning_revision(&mut self, _revision: i64) {}
+
+    /// Only sender lines remaining in the filtered planner view may be
+    /// considered by an independently authorized context learner.
+    fn learning_history(&self) -> Option<&[DialogueLine]> {
+        None
+    }
 
     /// The active hook set used by this turn. Pin it until outbound handoff.
     fn hook_generation(&self) -> Option<&str> {
@@ -808,6 +819,10 @@ pub struct Trace {
     pub stage: Stage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<crate::store::plugins::FilterReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learner: Option<crate::store::learner::Audit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_learner: Option<i64>,
     /// Scoped output of an explicit command. Only a confirmed receipt
     /// makes this attachment visible in the conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -822,6 +837,9 @@ pub struct Trace {
     /// Categories excluded from automatic learning at the original message observation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_learning: Vec<crate::LearnedKind>,
+    /// Removing a corrected catalog lineage cannot restore its older raw text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) retired_catalog_source: bool,
     /// A later access grant cannot turn a receive-only message into plugin input.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) receive_only: bool,

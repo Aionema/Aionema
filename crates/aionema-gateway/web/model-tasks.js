@@ -5,6 +5,7 @@ window.modelTasks = (() => {
   const labels = {
     replyer: uiText("回复 · Replyer", "Replyer"),
     planner: uiText("规划 · Planner", "Planner"),
+    learner: uiText("学习整理 · Learner", "Learner"),
     vision: uiText("图片理解", "Image understanding"),
     text_embedding: uiText("文字向量", "Text embeddings"),
     image_embedding: uiText("图片向量", "Image embeddings"),
@@ -13,11 +14,13 @@ window.modelTasks = (() => {
     replyer: uiText("把规划草稿或工具结果写成最终回复，也可以保持沉默。",
       "Writes the final reply from a draft or tool result and can stay silent."),
     planner: uiText("理解消息，决定是否回应、等待或使用工具。", "Interprets messages and decides whether to reply, wait or use a tool."),
+    learner: uiText("结合上下文提炼表达方式、推断黑话含义，并整理长期记忆、人物和表情包。",
+      "Uses context to identify expressions and interpret slang, then organizes lasting memories, people and stickers."),
     vision: uiText("为获准使用的图片生成文字描述。", "Describes images approved for processing."),
     text_embedding: uiText("将文字转为向量，按语义检索记忆。", "Encodes text for semantic memory search."),
     image_embedding: uiText("将图片转为向量，查找相似图片。", "Encodes images to find visually similar ones."),
   };
-  const chatRole = (task) => task === "replyer" || task === "planner";
+  const chatRole = (task) => ["planner", "replyer", "learner"].includes(task);
   const tuningKey = (task) => task === "planner" ? "chat" : task;
   const number = new Intl.NumberFormat(uiLocale(), { maximumFractionDigits: 8 });
   let current = null;
@@ -123,7 +126,9 @@ window.modelTasks = (() => {
       const role = s.chat[task];
       const follows = task === "replyer" && role.mode === "inherit";
       const profiles = s.chat.profiles.filter((p) => p.provider !== "local");
-      const state = follows
+      const state = task === "learner" && role.mode === "planner"
+        ? uiText("由规划模型整理", "Handled by Planner")
+        : follows
         ? role.valid ? uiText("跟随规划", "Follows Planner") : uiText("等待规划模型", "Needs Planner")
         : role.valid ? task === "replyer" ? uiText("独立回复", "Separate") : uiText("已应用", "Active")
         : role.target ? uiText("需重新核对", "Needs review") : uiText("未配置", "Not configured");
@@ -143,7 +148,7 @@ window.modelTasks = (() => {
     const pin = s.tuning.profiles.find((p) => matches(p, profile));
     const effective = pin?.effective[key];
     const values = effective || {
-      ...(key === "replyer" ? s.tuning.defaults.chat : {}),
+      ...(["replyer", "learner"].includes(key) ? s.tuning.defaults.chat : {}),
       ...s.tuning.defaults[key],
     };
     const text = [];
@@ -180,7 +185,7 @@ window.modelTasks = (() => {
     heading.append(title, badge);
     const assigned = profiles.find((p) => matches(p, target));
     const pin = assigned || target;
-    const model = el("strong", pin?.name || uiText("未指定模型", "No model assigned"), "model-task-name");
+    const model = el("strong", (task === "learner" && !pin ? uiText("按原有分工学习", "Standard learning") : pin?.name) || uiText("未指定模型", "No model assigned"), "model-task-name");
     const extra = [window.modelWorkspace.protocolLabel(pin?.provider), pin?.model];
     if (info.binding?.probe?.dimensions != null)
       extra.push(info.binding.probe.dimensions + uiText(" 维", " dimensions"));
@@ -190,7 +195,15 @@ window.modelTasks = (() => {
     box.append(heading, el("p", description, "small"), model);
     if (extra.some(Boolean)) box.append(el("span", extra.filter(Boolean).join(" · "), "small"));
     const params = parameters(s, follows ? "planner" : task, valid ? assigned : null);
-    box.append(el("p", params, "model-task-values"));
+    if (task !== "learner" || pin) box.append(el("p", params, "model-task-values"));
+    if (task === "learner") {
+      const { calls, failed, saved, tokens, unreported } = s.chat.learner.today;
+      const stats = uiText(
+        '今日（UTC）调用 ' + calls + ' 次，保存 ' + saved + ' 条，失败或失效 ' + failed + ' 次',
+        'Today (UTC) · ' + calls + ' calls · ' + saved + ' saved · ' + failed + ' failed or stale');
+      box.append(el("p", stats + " · " + tokens + " tokens" +
+        (unreported ? uiText("（" + unreported + " 次用量未知）", " (" + unreported + " unreported)") : ""), "small"));
+    }
     const footer = el("div", undefined, "model-task-footer");
     const edit = control(s, task, "settings", uiText("设置", "Settings"), () => {
       s.editing = task;
@@ -280,6 +293,10 @@ window.modelTasks = (() => {
       );
       if (!s.chat.planner.valid)
         note.append(el("strong", uiText("先设置规划模型，再应用独立回复。", "Set up the Planner before applying a separate Replyer.")));
+    } else if (task === "learner") {
+      note.textContent = uiText(
+        "先设置规划模型。启用后，整理模型在沉默等决定或回复送达后单独调用，接收本会话获准的来信、同一发言人的近期原文或表情包描述。表情包描述须在图文记忆页另行授权。按学习开关保存，调用单独计费。停用后由规划模型继续整理。",
+        "Set up the Planner first. After a non-sending decision or a delivered reply, the Learner processes the authorized message, recent messages from that sender in this chat or a sticker description. Authorize sticker descriptions separately in visual memory. Learning settings apply. Calls are billed separately. Disabling restores Planner learning.");
     } else if (planner) {
       note.textContent = uiText("应用后，所有获准会话共用此规划模型。切换会取消旧模型尚未发出的回复。",
         "This Planner applies to all authorized chats. Switching cancels unsent replies from the previous model.");
@@ -307,7 +324,7 @@ window.modelTasks = (() => {
       if (!p) return false;
       if (!chat) return matches(p, last) && !!last.id && !last.error &&
         last.probe?.task === task && !applied(p, binding, last.probe);
-      return (!replyer || s.chat.planner.valid) &&
+      return (planner || s.chat.planner.valid) &&
         !(info.valid && !info.follows && matches(p, target));
     };
     const apply = control(s, task, "apply", replyer
@@ -325,7 +342,7 @@ window.modelTasks = (() => {
     actions.append(probe, apply);
     if (replyer && !info.follows)
       actions.append(control(s, task, "inherit", uiText("恢复跟随规划", "Follow Planner"), () => bind(null)));
-    if (!chat && binding)
+    if ((!chat && binding) || (task === "learner" && target))
       actions.append(control(s, task, "disable", uiText("停用", "Disable"), () => bind(null)));
     const output = el("div");
     function sync() {
@@ -372,6 +389,7 @@ window.modelTasks = (() => {
     }
     const grid = el("div", undefined, "model-task-grid");
     for (const task of Object.keys(labels)) grid.append(summary(s, taskState(s, task)));
+    if (store.owner) grid.append(window.searchService.card(s));
     s.content.replaceChildren(grid);
     if (!s.chat.profiles.length && store.owner) {
       const first=el("div",undefined,"model-task-setup");
@@ -457,6 +475,11 @@ window.modelTasks = (() => {
       else if (!bind) chatTicket(s, info, profile, data, started);
       else {
         s.chat = data;
+        acceptProfiles({
+          ...store.profiles,
+          global_model: data.planner.target?.name ?? null,
+          global_version: data.planner.version,
+        });
         for (const role of s.tickets.keys()) forget(s, role);
       }
       busy(s, false);

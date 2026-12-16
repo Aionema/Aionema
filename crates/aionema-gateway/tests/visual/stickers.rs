@@ -146,3 +146,52 @@ fn animated_sticker_uses_only_an_authorized_first_frame_and_keeps_original_bytes
             .any(|e| e["kind"] == "sticker")
     );
 }
+
+#[test]
+fn learner_requires_a_current_visual_recipient_and_retires_sticker_on_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = room(&h, "gallery", false);
+    let models = Models::install(&h, &group);
+    let original = state(h.post(POLICY, change(&state(h.get(POLICY)), true)));
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(STANDARD.decode(RELATED_PNG).unwrap())
+    );
+    let learner = bindings::Endpoint::scripted(
+        "organizer",
+        vec![],
+        vec![
+            json!({"learn":[]}),
+            json!({"learn":[{"kind":"sticker","label":"Farewell","detail":"A cheerful goodbye","quote":digest},
+            {"kind":"memory","label":"cat","detail":"cat","quote":"cat"}]}),
+        ],
+    );
+    learner.install(&h, "organizer");
+    chat_roles::set(&h, "learner", "organizer");
+    let policy = state(h.get(POLICY));
+    assert_ne!(policy["token"], original["token"]);
+    assert_eq!(policy["enabled"], true);
+    assert_eq!(policy["learner_current"], false);
+    models.calls.lock().unwrap().next_picture = Some(observation());
+    models.next_choice(json!({"choice":"silence"}));
+    h.send(&group, "before", "", Some(PNG));
+    assert!(h.catalog(&group).is_empty());
+    let policy = state(h.post(POLICY, change(&policy, true)));
+    assert_eq!(policy["learner_current"], true);
+    models.calls.lock().unwrap().next_picture = Some(observation());
+    models.next_choice(json!({"choice":"silence"}));
+    h.send(&group, "after", "", Some(RELATED_PNG));
+    initiative::until(|| !h.catalog(&group).is_empty());
+    let items = h.catalog(&group);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["label"], "Farewell");
+    assert_eq!(learner.count(), 2);
+    let input = learner.last_chat_context();
+    assert_eq!(input["allowed"], json!(["sticker"]));
+    assert_eq!(input["sticker"]["digest"], digest);
+    assert!(input["sticker"].get("ocr").is_none());
+    assert!(!input.to_string().contains(RELATED_PNG));
+    state(h.post(POLICY, change(&policy, false)));
+    assert!(h.catalog(&group).is_empty());
+}

@@ -352,6 +352,15 @@ impl Library {
     }
 
     pub fn withdraw(&mut self, scope: &Scope, id: &str) {
+        self.withdraw_with_sources(scope, id);
+    }
+
+    /// Return original memory sources that must stay covered after retirement.
+    pub fn withdraw_with_sources(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+    ) -> std::collections::BTreeSet<String> {
         // A superseded assertion must not silently become current again.
         // Retire only affected personal lineages. Other attributes are independent.
         let affected: std::collections::HashSet<_> = self
@@ -362,9 +371,16 @@ impl Library {
             })
             .map(|v| v.id.clone())
             .collect();
+        let mut removed = std::collections::BTreeSet::new();
         self.versions.retain(|v| {
-            v.scope != *scope || (!affected.contains(&v.id) && !v.evidence.iter().any(|e| e == id))
+            let keep = v.scope != *scope
+                || (!affected.contains(&v.id) && !v.evidence.iter().any(|e| e == id));
+            if !keep && matches!(v.kind, Kind::Person | Kind::Memory) {
+                removed.extend(v.evidence.iter().cloned());
+            }
+            keep
         });
+        removed
     }
     pub fn repair(
         &mut self,
@@ -479,6 +495,18 @@ impl Library {
         hint: &'a Hint,
         corrected: Option<&str>,
     ) -> Option<(&'a str, &'a str)> {
+        self.context_fields(obs, hint, corrected, None)
+    }
+
+    /// A clarification may refer to a literal local term in a previous
+    /// authorized message by this sender. Its new quote must be current.
+    pub fn context_fields<'a>(
+        &self,
+        obs: &Observation<'a>,
+        hint: &'a Hint,
+        corrected: Option<&str>,
+        anchor: Option<&Observation<'_>>,
+    ) -> Option<(&'a str, &'a str)> {
         let term = hint.label.trim();
         if obs.basis != Basis::Inference
             || !obs.scope.is_complete()
@@ -493,8 +521,20 @@ impl Library {
             return None;
         }
         // Literal checks prove provenance only. They never assign a meaning.
+        if let Some(prior) = anchor {
+            if hint.kind != Kind::Jargon
+                || prior.basis != Basis::Inference
+                || prior.scope != obs.scope
+                || prior.speaker != obs.speaker
+                || prior.event == obs.event
+                || prior.event.is_empty()
+                || !prior.text.contains(term)
+            {
+                return None;
+            }
+        }
         if hint.kind != Kind::Sticker
-            && (!obs.text.contains(&hint.quote) || !hint.quote.contains(term))
+            && (!obs.text.contains(&hint.quote) || (anchor.is_none() && !hint.quote.contains(term)))
         {
             return None;
         }
@@ -580,8 +620,18 @@ impl Library {
         hint: &Hint,
         corrected: Option<&str>,
     ) {
-        let Some((label, detail)) = self.proposal_fields_with_reference(obs, hint, corrected)
-        else {
+        self.propose_context(obs, hint, corrected, None);
+    }
+
+    /// Attribute a resolved term to both the original use and its explanation.
+    pub fn propose_context(
+        &mut self,
+        obs: &Observation<'_>,
+        hint: &Hint,
+        corrected: Option<&str>,
+        anchor: Option<&Observation<'_>>,
+    ) {
+        let Some((label, detail)) = self.context_fields(obs, hint, corrected, anchor) else {
             return;
         };
         let existing = self.existing(obs, hint, label, detail, corrected);
@@ -595,7 +645,8 @@ impl Library {
         let existing = existing.filter(|item| !item.evidence.iter().any(|id| id == obs.event));
         // Preserve the host-verified quotation only. Neither a paraphrase
         // nor a lineage containing an inference can become a raw extract.
-        let verbatim = matches!(hint.kind, Kind::Expression | Kind::Jargon)
+        let verbatim = anchor.is_none()
+            && matches!(hint.kind, Kind::Expression | Kind::Jargon)
             && hint.detail == hint.quote
             && detail == hint.quote
             && existing.is_none_or(|item| item.basis == Basis::Observation);
@@ -622,6 +673,11 @@ impl Library {
                 vec![],
             ),
         };
+        if let Some(prior) = anchor {
+            if !evidence.iter().any(|id| id == prior.event) {
+                evidence.push(prior.event.into());
+            }
+        }
         evidence.push(obs.event.into());
         self.versions.push(Learned {
             basis: match &hint.claim {

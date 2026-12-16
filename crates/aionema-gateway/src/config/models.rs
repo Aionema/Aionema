@@ -119,7 +119,7 @@ pub(crate) struct TunedProfile {
 impl ModelTuning {
     pub fn read(c: &Connection, life: LifeId) -> Result<Self, HostError> {
         let version = Settings::tuning_version(c, life)?;
-        let mut keys = ["chat", "replyer"]
+        let mut keys = ["chat", "replyer", "learner"]
             .into_iter()
             .chain(ModelTask::ALL.map(ModelTask::as_str));
         if version == 0 {
@@ -140,7 +140,8 @@ impl ModelTuning {
         )?;
         let mut settings: Self = serde_json::from_str(&record)?;
         settings.defaults.entry("replyer".into()).or_default();
-        if settings.defaults.len() != 2 + ModelTask::ALL.len()
+        settings.defaults.entry("learner".into()).or_default();
+        if settings.defaults.len() != 3 + ModelTask::ALL.len()
             || !keys.all(|key| settings.defaults.contains_key(key))
         {
             return Err(INVALID);
@@ -178,7 +179,7 @@ impl ModelTuning {
             fields.remove(field);
         }
         let profile = serde_json::from_value(base.clone())?;
-        let role_overrides = ["chat", "replyer"]
+        let role_overrides = ["chat", "replyer", "learner"]
             .into_iter()
             .map(|role| {
                 let values = self
@@ -244,7 +245,8 @@ impl ModelTuning {
             values,
         };
         match role {
-            Some(role @ ("chat" | "replyer")) => {
+            Some("learner") if row.values.reasoning_summary.is_some() => return Err(INVALID),
+            Some(role @ ("chat" | "replyer" | "learner")) => {
                 self.role_overrides
                     .entry(pin.name.clone())
                     .or_default()
@@ -321,16 +323,16 @@ impl TunedProfile {
     }
 
     pub fn chat_parameters(&self, tuning: &ModelTuning, replyer: bool) -> Parameters {
-        let defaults = if replyer {
-            tuning.defaults["replyer"].inherit(&tuning.defaults["chat"])
-        } else {
-            tuning.defaults["chat"].clone()
-        };
-        let mut values = self.role_overrides[if replyer { "replyer" } else { "chat" }]
+        self.role_parameters(tuning, if replyer { "replyer" } else { "chat" })
+    }
+
+    pub fn role_parameters(&self, tuning: &ModelTuning, role: &str) -> Parameters {
+        let defaults = tuning.defaults[role].inherit(&tuning.defaults["chat"]);
+        let mut values = self.role_overrides[role]
             .inherit(&self.overrides)
             .inherit(&self.provider_defaults)
             .inherit(&defaults);
-        if !self.profile.supports_reasoning_summary() {
+        if role == "learner" || !self.profile.supports_reasoning_summary() {
             values.reasoning_summary = None;
         }
         values.timeout_seconds.get_or_insert(60);
@@ -467,7 +469,8 @@ impl Settings {
         Self::connect_config(conn, profile, scopes, config)
     }
 
-    pub(crate) fn connect_writer(
+    pub(crate) fn connect_role(
+        role: &str,
         conn: &Connection,
         life: LifeId,
         profile: &ModelRef,
@@ -475,7 +478,7 @@ impl Settings {
     ) -> Result<ApiModel, HostError> {
         let tuning = ModelTuning::read(conn, life)?;
         let tuned = tuning.profile(conn, profile)?;
-        let config = tuned.apply(tuned.chat_parameters(&tuning, true), None)?;
+        let config = tuned.apply(tuned.role_parameters(&tuning, role), None)?;
         Self::connect_config(conn, profile, scopes, config)
     }
 

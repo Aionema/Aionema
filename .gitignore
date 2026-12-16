@@ -76,6 +76,7 @@
 !/crates/aionema-gateway/web/local-reranker.css
 !/crates/aionema-gateway/web/local-reranker.js
 !/crates/aionema-gateway/web/model-tasks.css
+!/crates/aionema-gateway/web/search-service.js
 !/crates/aionema-gateway/web/model-tasks.js
 !/crates/aionema-gateway/web/model-tuning.js
 !/crates/aionema-gateway/web/model-tuning.css

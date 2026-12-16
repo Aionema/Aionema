@@ -108,6 +108,20 @@ pub(super) fn chat_candidate(
     if let Some(Value::String(name)) = fields.remove("mention") {
         meaning.get_or_insert_with(Default::default).mention = Some(name);
     }
+    if fields.get("choice").and_then(Value::as_str) == Some("search") {
+        fields.remove("choice");
+        let request = super::search::decode(obj).unwrap_or_else(crate::ToolRequest::invalid);
+        return Ok((
+            Choice::Silence,
+            vec![],
+            None,
+            None,
+            vec![],
+            Some(request),
+            meaning,
+            reply_to,
+        ));
+    }
     if fields.get("choice").and_then(Value::as_str) == Some("knowledge") {
         fields.remove("choice");
         let request =
@@ -493,7 +507,7 @@ pub(super) fn candidate(answer: &str) -> WireResult<Choice> {
     match (value.choice.as_str(), value.text) {
         ("reply", Some(text)) if !text.trim().is_empty() => Ok(Choice::Reply(text)),
         ("decline", None) => Ok(Choice::Decline),
-        ("silence", None) => Ok(Choice::Silence),
+        ("silence" | "stop" | "STOP", None) => Ok(Choice::Silence),
         ("wait", None) => Ok(Choice::Wait),
         ("rest", None) => Ok(Choice::Rest),
         _ => Err(ProviderError::Response("invalid choice or reply text")),

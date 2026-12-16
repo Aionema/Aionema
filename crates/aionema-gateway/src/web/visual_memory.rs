@@ -29,6 +29,8 @@ struct Policy {
     services: String,
     #[serde(default)]
     image: Option<ImageGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    learner: Option<(i64, ModelRef)>,
     semantic: bool,
     allow_direct: bool,
     #[serde(default)]
@@ -43,6 +45,7 @@ impl Default for Policy {
             generation: None,
             services: String::new(),
             image: None,
+            learner: None,
             semantic: false,
             allow_direct: false,
             first_frame: false,
@@ -84,6 +87,7 @@ impl Policy {
         self.generation = None;
         self.services.clear();
         self.image = None;
+        self.learner = None;
         self.semantic = false;
         self.allow_direct = false;
         self.first_frame = false;
@@ -97,6 +101,7 @@ struct Services {
     planner: Option<ModelRef>,
     planner_version: i64,
     replyer: Option<ModelRef>,
+    learner: Option<(i64, ModelRef)>,
     vision: Option<Target>,
     embedding: Option<Target>,
     image_embedding: Option<Target>,
@@ -115,6 +120,7 @@ impl Services {
         let planner = binding
             .target
             .filter(|t| t.provider != "local" && registry.get(&t.name) == Some(t));
+        let learner = state.learner();
         let tasks = TaskBindings::for_app(app, c, state)?;
         let target = |task| {
             tasks
@@ -125,6 +131,10 @@ impl Services {
             life,
             planner,
             planner_version: binding.version,
+            learner: learner
+                .target
+                .filter(|m| !learner.invalidated && registry.get(&m.name) == Some(m))
+                .map(|m| (learner.version, m)),
             replyer: state
                 .replyer()
                 .target
@@ -153,6 +163,13 @@ impl Services {
             json!(semantic.then(|| self.embedding.as_ref().map(key))),
             json!(image.then(|| self.image_embedding.as_ref().map(key))),
         ];
+        // The full token protects the owner's preview. The learner gets its
+        // own grant so changing it preserves the original visual index.
+        if semantic && image {
+            if let Some(learner) = &self.learner {
+                recipients.push(json!({"learner":learner}));
+            }
+        }
         if let Some(writer) = &self.replyer {
             recipients.push(json!(writer));
         }
@@ -177,6 +194,8 @@ impl Services {
             "local_embedding": self.embedding.as_ref().is_some_and(|t|t.0.provider == local_e5::PROVIDER),
             "image_embedding":self.image_embedding.as_ref().map(|t|&t.0.name),
             "image_semantic":policy.image.is_some(),
+            "learner":self.learner.as_ref().map(|(_,p)|&p.name),
+            "learner_current":self.learner==policy.learner,
             "planner":self.planner.as_ref().map(|p|&p.name),"replyer":self.replyer.as_ref().map(|p|&p.name),"stats":stats}),
         ))
     }
@@ -199,6 +218,28 @@ pub(super) fn workspace_generation(
         && policy.permits(scope)
         && services.current(&policy)?)
     .then_some(active))
+}
+
+/// A newly assigned learning service needs its own visual recipient grant.
+pub(super) fn learner_generation(
+    app: &App,
+    c: &Connection,
+    db: &Ledger,
+    scope: &Scope,
+) -> Result<Option<String>, HostError> {
+    let Some(active) = workspace_generation(app, c, db, scope)? else {
+        return Ok(None);
+    };
+    let state = db.snapshot()?;
+    let binding = state.learner();
+    let approved = Policy::read(c, state.birth().life_id)?.learner;
+    Ok(approved
+        .filter(|(version, pin)| {
+            !binding.invalidated
+                && *version == binding.version
+                && binding.target.as_ref() == Some(pin)
+        })
+        .map(|_| active))
 }
 
 /// Inspect the current allowance without resolving service credentials or
@@ -315,6 +356,7 @@ fn policy_view(
             if !reset
                 && (!enabled
                     || (!image_changed
+                        && policy.learner == services.learner
                         && policy.daily_limit == x.daily_limit
                         && first_frame == policy.first_frame))
             {
@@ -327,6 +369,7 @@ fn policy_view(
             policy.allow_direct = x.enabled && x.allow_direct;
             policy.first_frame = first_frame;
             policy.daily_limit = x.daily_limit;
+            policy.learner = services.learner.clone();
             policy.services = services.token(policy.semantic, false)?;
             if x.enabled && !services.current(&policy)? {
                 return Err(HostError::Bad(

@@ -142,6 +142,13 @@ pub(in crate::web) fn delivery(
         Some(DeliveryStatus::Suppressed) => "suppressed",
         None => return,
     };
+    if matches!(after, Some(DeliveryStatus::Delivered(_))) {
+        if let Ok(state) = db.snapshot() {
+            if state.learner_pending(id) {
+                learner::wake(app);
+            }
+        }
+    }
     batch.queue(app, db, id, Some(status));
 }
 

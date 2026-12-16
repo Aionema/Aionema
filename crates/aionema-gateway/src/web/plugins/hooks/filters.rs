@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 impl Chain<'_> {
     /// Each worker sees the remaining items renumbered from zero. Keep the
     /// mapping here so identical text is never used to address an item.
-    fn keep_positions(
+    pub(super) fn keep_positions(
         &self,
         revision: i64,
         kind: &str,

@@ -229,6 +229,7 @@ pub(super) fn retire(
             | "model_rollback"
             | "model_registry"
             | "chat_replyer"
+            | "chat_learner"
             | "chat_parameters"
             | "chat_recall"
             | "knowledge_revocation"

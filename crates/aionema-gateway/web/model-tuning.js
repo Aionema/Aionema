@@ -5,6 +5,7 @@ window.modelTuning = (() => {
   const tasks = {
     chat: uiText("规划 · Planner", "Planner"),
     replyer: uiText("回复 · Replyer", "Replyer"),
+    learner: uiText("学习整理 · Learner", "Learner"),
     vision: uiText("视觉理解", "Vision"),
     text_embedding: uiText("文字向量", "Text embeddings"),
     image_embedding: uiText("图片向量", "Image embeddings"),
@@ -182,11 +183,15 @@ window.modelTuning = (() => {
       "独立回复的任务默认值留空时，继承规划任务的默认值。跟随规划时直接使用规划模型的参数。",
       "Blank Replyer defaults inherit Planner defaults. When following the Planner, replies use its effective parameters.",
     ), "small"));
+    if (s.task === "learner") form.append(el("p", uiText(
+      "学习整理的任务默认值留空时，继承规划任务的默认值。",
+      "Blank Learner defaults inherit Planner defaults.",
+    ), "small"));
     form.append(preview, heading);
     for (const [key, field] of Object.entries(fields)) {
       if (embedding(s.task) && key !== "timeout_seconds") continue;
       if (key === "reasoning_summary" &&
-          (s.task === "vision" || (model && !summary.supports(model.provider)))) continue;
+          (["vision", "learner"].includes(s.task) || (model && !summary.supports(model.provider)))) continue;
       const control = setting(key, field, model, initial[key]);
       controls.set(key, control);
       form.append(control.row);
@@ -227,7 +232,7 @@ window.modelTuning = (() => {
           continue;
         }
         if (!task || (embedding(task) && key !== "timeout_seconds") ||
-            (key === "reasoning_summary" && (task === "vision" || (profile && !summary.supports(profile.provider))))) {
+            (key === "reasoning_summary" && (["vision", "learner"].includes(task) || (profile && !summary.supports(profile.provider))))) {
           result.textContent = uiText("不适用", "Not applicable");
           continue;
         }
@@ -238,7 +243,7 @@ window.modelTuning = (() => {
           ["model", model && !roleOverride ? values[key] : profile?.overrides[key]],
           ["provider", profile?.provider_defaults?.[key]],
           ["task", model ? data.defaults[task][key] : values[key]],
-          ["planner", task === "replyer" ? data.defaults.chat[key] : undefined],
+          ["planner", ["replyer", "learner"].includes(task) ? data.defaults.chat[key] : undefined],
           ["host", fields[key].fallback],
         ];
         const [source, param] = layers.find(([, v]) => v != null) ?? ["api", null];
@@ -263,7 +268,7 @@ window.modelTuning = (() => {
       }
       clear.disabled = !Object.keys(values).length;
       save.disabled = !dirty;
-      retest.hidden = !dirty || s.task === "chat" || s.task === "replyer";
+      retest.hidden = !dirty || ["chat", "replyer", "learner"].includes(s.task);
       return values;
     }
     form.oninput = () => {
@@ -373,7 +378,7 @@ window.modelTuning = (() => {
       if (Object.hasOwn(tasks, task)) return open({ task, profileName }, opener);
     },
     role(task, profile, opener) {
-      if ((task === "chat" || task === "replyer") && profile?.name && profile.generation)
+      if (["chat", "replyer", "learner"].includes(task) && profile?.name && profile.generation)
         return open({ task, name: profile.name, generation: profile.generation }, opener);
     },
     reset,

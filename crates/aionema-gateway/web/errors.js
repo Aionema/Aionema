@@ -3,6 +3,8 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["请检查搜索服务、密钥和使用限制。", "Check the search service, API key and usage limits."],
+    ["今天的搜索次数已用完，额度按 UTC 日期更新。", "The daily search limit has been reached. It resets at midnight UTC."],
     ["请检查供应商名称、协议、API 地址与密钥。","Check the provider name, protocol, API base URL and key."],
     ["请检查模型名称、模型 ID、参数与供应商协议。","Check the model name, ID, parameters and provider protocol."],
     ["供应商地址或协议已变化，请重新输入密钥。","Enter the key again for the new base URL or protocol."],

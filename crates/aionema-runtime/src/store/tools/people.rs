@@ -3,13 +3,19 @@
 //! is used for ranking and as bounded, transient planner evidence.
 use super::*;
 use crate::{
-    EventKind, ToolResult,
+    EventKind, LearnedKind, LearningBasis, ToolResult,
     social::{Decision, Mode, Use},
 };
 use aionema_life::Audience;
-use aionema_memory::knowledge::Purpose;
+use aionema_memory::{
+    knowledge::Purpose,
+    learning::claims::{self, ClaimContext},
+};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
+};
 
 pub(crate) const NAME: &str = "memory.across_chats";
 const MARKER: &str = "@member";
@@ -86,11 +92,109 @@ fn terms(s: &str) -> BTreeSet<(char, char)> {
 }
 
 impl Subject {
+    /// A reviewed utterance can be recalled without a learned annotation.
+    /// Once it backs a person or memory record, use only live, attributable
+    /// clauses. A surviving clause never restores the rest of a mixed message.
+    fn member_words<'a>(&'a self, anchor: &Event, q: &Event) -> HashMap<&'a str, Cow<'a, str>> {
+        let settings = self.library.settings();
+        if !settings.memory.use_catalog || !self.retrieve_for(q) {
+            return HashMap::new();
+        }
+        let reviewed: HashMap<_, _> = self
+            .trace
+            .iter()
+            .filter(|r| r.stage == Stage::Observed && r.reviewed && !r.receive_only)
+            .map(|r| (r.event.as_str(), r))
+            .collect();
+        if anchor.id != q.id && !reviewed.contains_key(anchor.id.as_str()) {
+            return HashMap::new();
+        }
+        let eligible = |scope: &aionema_life::Scope, speaker: &str| {
+            speaker == anchor.speaker
+                && *scope != q.scope
+                && scope.account == q.scope.account
+                && scope.platform == q.scope.platform
+                && self.grant(scope).is_some_and(|g| g.can_send)
+        };
+        let mut words = HashMap::new();
+        for (&id, row) in &reviewed {
+            if row.retired_catalog_source || row.disabled_learning.contains(&LearnedKind::Memory) {
+                continue;
+            }
+            if let Some(e) = self.event(id).filter(|e| eligible(&e.scope, &e.speaker)) {
+                words.insert(id, Cow::Borrowed(e.text.trim()));
+            }
+        }
+        let mut people = Vec::new();
+        let mut covered = HashSet::new();
+        for item in self
+            .library
+            .versions()
+            .filter(|item| eligible(&item.scope, &item.speaker))
+        {
+            if item.kind == LearnedKind::Person {
+                people.push(item);
+                covered.extend(item.evidence.iter().map(String::as_str));
+            } else if item.kind == LearnedKind::Memory && item.basis == LearningBasis::ResearchEdit
+            {
+                covered.extend(item.evidence.iter().map(String::as_str));
+            }
+        }
+        words.retain(|id, _| !covered.contains(id));
+        if !settings.person.use_catalog {
+            return words;
+        }
+        let claims = claims::claims_with(people, |item| {
+            let mut metadata = ClaimContext::from(item);
+            if item.basis != LearningBasis::ResearchEdit {
+                metadata.valid_from = item
+                    .evidence
+                    .last()
+                    .and_then(|id| self.event(id))
+                    .and_then(|e| e.platform_time)
+                    .or(metadata.valid_from);
+            }
+            metadata
+        });
+        for claim in claims {
+            if !claim.is_current()
+                || claim.disputed()
+                || claim.basis != LearningBasis::SelfReport
+                || claim.subject.as_deref() != Some(&anchor.speaker)
+            {
+                continue;
+            }
+            let [source] = claim.evidence.as_slice() else {
+                continue;
+            };
+            let Some(&row) = reviewed.get(source.as_str()) else {
+                continue;
+            };
+            if row.disabled_learning.contains(&LearnedKind::Person)
+                || row.disabled_learning.contains(&LearnedKind::Memory)
+                || !self
+                    .event(source)
+                    .is_some_and(|e| e.text.contains(&claim.value))
+            {
+                continue;
+            }
+            let text = words.entry(row.event.as_str()).or_default().to_mut();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(claim.predicate.as_str());
+            text.push_str(if claim.positive { " = " } else { " ≠ " });
+            text.push_str(&claim.value);
+        }
+        words
+    }
+
     fn member_permission(
         &self,
         q: &Event,
         anchor: &Event,
         source: &Event,
+        text: &str,
         at: i64,
         expires: i64,
     ) -> Option<Use> {
@@ -106,14 +210,14 @@ impl Subject {
             || !personality::ordinary_message(q)
             || !personality::ordinary_message(anchor)
             || !personality::ordinary_message(source)
-            || !matches!(
+            || matches!(
                 &source.kind,
                 EventKind::Message {
-                    interaction: None,
+                    interaction: Some(interaction),
                     ..
-                }
+                } if interaction.notice()
             )
-            || source.text.trim().is_empty()
+            || text.is_empty()
             || self.used_elsewhere(&source.id)
             || (anchor.id != q.id && self.used_elsewhere(&anchor.id))
             || !self.eligible_source(source, Some((&q.scope, Purpose::Answer, at)))
@@ -146,6 +250,7 @@ impl Subject {
         }
         Some(Use {
             member_anchor: Some(anchor.id.clone()),
+            member_digest: Some(archive::digest(&(source.version, text)).ok()?),
             request: q.id.clone(),
             source: source.id.clone(),
             version,
@@ -165,29 +270,25 @@ impl Subject {
     }
 
     pub(crate) fn member_read_current(&self, q: &Event, items: &[Use], at: i64) -> bool {
-        if items.len() > 4 || !self.library.settings().memory.use_catalog || !self.retrieve_for(q) {
+        let Some(first) = items.first() else {
+            return true;
+        };
+        let Some(anchor) = first.member_anchor.as_ref().and_then(|id| self.event(id)) else {
             return false;
-        }
-        let approved: HashSet<_> = self
-            .trace
-            .iter()
-            .filter(|r| r.stage == Stage::Observed && r.reviewed && !r.receive_only)
-            .map(|r| r.event.as_str())
-            .collect();
-        items.iter().all(|item| {
-            let Some(anchor) = item.member_anchor.as_ref().and_then(|id| self.event(id)) else {
-                return false;
-            };
-            let Some(source) = self.event(&item.source) else {
-                return false;
-            };
-            approved.contains(source.id.as_str())
-                && (anchor.id == q.id || approved.contains(anchor.id.as_str()))
-                && self
-                    .member_permission(q, anchor, source, at, item.expires_at)
+        };
+        let words = self.member_words(anchor, q);
+        items.len() <= 4
+            && items.iter().all(|item| {
+                let Some(source) = self.event(&item.source) else {
+                    return false;
+                };
+                let Some(text) = words.get(source.id.as_str()) else {
+                    return false;
+                };
+                self.member_permission(q, anchor, source, text, at, item.expires_at)
                     .as_ref()
                     == Some(item)
-        })
+            })
     }
 }
 
@@ -232,7 +333,8 @@ impl Ledger {
         let expires = state.trace()[idx].at.saturating_add(60_000).min(deadline);
         let search = query.query.as_deref().map(terms).unwrap_or_default();
         let mut ranked = Vec::new();
-        if subject.library.settings().memory.use_catalog && subject.retrieve_for(q) {
+        let words = subject.member_words(anchor, q);
+        if !words.is_empty() {
             for row in state.trace()[..idx]
                 .iter()
                 .rev()
@@ -253,15 +355,19 @@ impl Ledger {
                 {
                     continue;
                 }
-                let Some(permit) = subject.member_permission(q, anchor, e, at, expires) else {
+                let Some(text) = words.get(e.id.as_str()) else {
+                    continue;
+                };
+                let Some(permit) = subject.member_permission(q, anchor, e, text, at, expires)
+                else {
                     continue;
                 };
                 let score = if search.is_empty() {
                     0
                 } else {
-                    terms(&e.text).intersection(&search).count()
+                    terms(text).intersection(&search).count()
                 };
-                ranked.push((score, row.at, e, permit));
+                ranked.push((score, row.at, e, text, permit));
                 if ranked.len() >= 128 {
                     break;
                 }
@@ -273,8 +379,7 @@ impl Ledger {
             excerpts: vec![],
         };
         let mut observations = Vec::new();
-        for (_, when, e, permit) in ranked.into_iter().take(query.limit) {
-            let text = e.text.trim();
+        for (_, when, e, text, permit) in ranked.into_iter().take(query.limit) {
             let end = text
                 .char_indices()
                 .map(|(i, _)| i)
@@ -299,9 +404,6 @@ impl Ledger {
         let sources = state
             .outbound(&q.scope, observations.iter())
             .map_err(|_| ToolStatus::Stale)?;
-        if !observations.is_empty() && !subject.member_read_current(q, &observations, at) {
-            return Err(ToolStatus::Stale);
-        }
         drop(tx);
         let mut answer = ctx.clone();
         let chat = answer.chat.as_mut().ok_or(ToolStatus::Invalid)?;
@@ -322,7 +424,7 @@ impl Ledger {
             shared::Read {
                 observations,
                 sources,
-                purpose: Purpose::Answer,
+                kind: shared::SelectionKind::Member,
             },
         ))
     }

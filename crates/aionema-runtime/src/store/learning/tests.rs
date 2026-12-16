@@ -827,3 +827,154 @@ fn only_a_bound_planner_can_promote_a_message_and_its_matching_attachment() {
         state.catalog(&scope)
     );
 }
+
+#[test]
+fn learner_reservations_charge_the_background_budget_and_cannot_be_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(&dir.path().join("life"));
+    enable_budget(&mut db);
+    let state = db.snapshot().unwrap();
+    let role = state.global_model_binding();
+    db.set_learner(
+        &operator(),
+        state.birth().life_id,
+        0,
+        role.version,
+        role.target,
+        &NOW,
+    )
+    .unwrap();
+    let scope = room(Audience::Group);
+    let quote = Some(TokenQuote {
+        input: 6,
+        max_output: 4,
+    });
+    for id in ["budget-one", "budget-two", "budget-three"] {
+        chat(&mut db, &scope, id, "Skyglass", None);
+        propose(&mut db, id, vec![hint(Kind::Jargon, "Skyglass")]);
+        let input = db.learner_input(id, None, &NOW).unwrap().unwrap();
+        if id == "budget-three" {
+            assert!(matches!(
+                db.reserve_learning(input, quote, &NOW),
+                Err(StoreError::Budget(_))
+            ));
+            break;
+        }
+        let reservation = db.reserve_learning(input.clone(), quote, &NOW).unwrap();
+        assert!(matches!(
+            db.reserve_learning(input, quote, &NOW),
+            Err(StoreError::Stale)
+        ));
+        let mut report = learner::Report {
+            ticket: reservation.ticket,
+            call: meter(),
+            proposals: Some(vec![learner::Proposal {
+                hint: hint(Kind::Jargon, "Skyglass"),
+                anchor: None,
+            }]),
+        };
+        if id == "budget-two" {
+            report.call.usage.input = Some(20);
+        }
+        db.finish_learning(reservation, Some(report), Some(&[0]), &NOW)
+            .unwrap();
+    }
+    let state = db.snapshot().unwrap();
+    let day = &state.budget().unwrap().unwrap().days[&0];
+    assert_eq!((day.background_jobs, day.background_tokens), (2, 30));
+    assert_eq!(state.catalog(&scope).len(), 1);
+    assert_eq!(state.catalog(&scope)[0].version, 1);
+    let archive = db.export_life_archive().unwrap();
+    archive.info().unwrap();
+}
+
+#[test]
+fn learner_recovery_checks_pending_deadlines_role_versions_and_fresh_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life");
+    let mut db = open(&path);
+    let state = db.snapshot().unwrap();
+    let role = state.global_model_binding();
+    let life = state.birth().life_id;
+    let scope = room(Audience::Group);
+    db.set_learner(
+        &operator(),
+        life,
+        0,
+        role.version,
+        role.target.clone(),
+        &NOW,
+    )
+    .unwrap();
+    for id in ["already-started", "skipped", "pending"] {
+        chat(&mut db, &scope, id, id, None);
+        propose(&mut db, id, vec![]);
+    }
+    let input = db
+        .learner_input("already-started", None, &NOW)
+        .unwrap()
+        .unwrap();
+    db.reserve_learning(input, None, &NOW).unwrap();
+    let skipped = db.learner_input("skipped", None, &NOW).unwrap().unwrap();
+    db.skip_pending_learning(life, "skipped", skipped.admitted(), &NOW)
+        .unwrap();
+    drop(db);
+    let mut db = Ledger::open(&path).unwrap();
+    let state = db.snapshot().unwrap();
+    let pending = state.pending_learning(&NOW);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0, "pending");
+    assert!(state.pending_learning(&Timestamp(180_010)).is_empty());
+    assert!(
+        db.learner_input("pending", None, &Timestamp(180_010))
+            .unwrap()
+            .is_none()
+    );
+    let input = db.learner_input("pending", None, &NOW).unwrap().unwrap();
+    db.set_learner(&operator(), life, 1, role.version, None, &NOW)
+        .unwrap();
+    db.set_learner(&operator(), life, 2, role.version, role.target, &NOW)
+        .unwrap();
+    assert!(db.snapshot().unwrap().pending_learning(&NOW).is_empty());
+    assert!(matches!(
+        db.reserve_learning(input, None, &NOW),
+        Err(StoreError::Stale)
+    ));
+    chat(&mut db, &scope, "fresh", "fresh", None);
+    propose(&mut db, "fresh", vec![]);
+    update(&mut db, &scope, |p| p.jargon.learn = false);
+    update(&mut db, &scope, |p| p.jargon.learn = true);
+    assert!(db.snapshot().unwrap().pending_learning(&NOW).is_empty());
+}
+
+#[test]
+fn learner_recovers_a_backlog_larger_than_the_former_channel_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life");
+    let mut db = open(&path);
+    let state = db.snapshot().unwrap();
+    let role = state.global_model_binding();
+    let scope = room(Audience::Group);
+    db.set_learner(
+        &operator(),
+        state.birth().life_id,
+        0,
+        role.version,
+        role.target,
+        &NOW,
+    )
+    .unwrap();
+    let ids: Vec<_> = (0..66).map(|n| format!("waiting-{n}")).collect();
+    for id in &ids {
+        chat(&mut db, &scope, id, id, None);
+        propose(&mut db, id, vec![]);
+    }
+    drop(db);
+    let state = Ledger::open_read_only(&path).unwrap().snapshot().unwrap();
+    let recovered: Vec<_> = state
+        .pending_learning(&NOW)
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    assert_eq!(recovered, ids);
+}

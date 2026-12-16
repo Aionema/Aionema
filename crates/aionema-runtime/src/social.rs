@@ -47,6 +47,9 @@ pub struct Use {
     /// one platform member. This is never sent as a name or search key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) member_anchor: Option<String>,
+    /// Pin the approved projection across planner, writer and delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) member_digest: Option<String>,
     pub request: String,
     pub source: String,
     pub version: u64,
@@ -343,6 +346,7 @@ impl Subject {
         let mode = self.knowledge_mode(&e.scope);
         let mut u = Use {
             member_anchor: None,
+            member_digest: None,
             request: q.id.clone(),
             source: e.id.clone(),
             version: k.version,

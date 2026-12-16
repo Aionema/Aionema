@@ -247,6 +247,23 @@ impl Snapshot {
         }
         Some(sources)
     }
+    /// Compare only the current entries in this chat. Polling another chat
+    /// must not force a reload of the operator's entire learning catalog.
+    pub fn catalog_revision(&self, scope: &Scope) -> Result<String> {
+        let learned = self
+            .subject
+            .learned(scope)
+            .into_iter()
+            .map(|v| (&v.id, v.version, v.at, &v.evidence))
+            .collect::<Vec<_>>();
+        let facts = self
+            .memory()
+            .catalog(scope)
+            .map(|f| (&f.key, (&f.event, f.version)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        archive::digest(&(scope, learned, facts))
+    }
+
     pub fn catalog(&self, scope: &Scope) -> Vec<Learned> {
         let mut rows: Vec<_> = self.subject.learned(scope).into_iter().cloned().collect();
         let mut native = std::collections::BTreeMap::new();

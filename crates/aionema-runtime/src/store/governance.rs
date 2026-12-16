@@ -88,7 +88,24 @@ fn dependencies(
                 roots.insert(event.id.clone());
             }
         }
-        for source in subject.library.erase_sources(&tainted) {
+        // A surviving earlier version must not regain its old raw text
+        // when a correction disappears. Independently retained messages
+        // that only lost a derived decision keep the ordinary local view.
+        let covered: BTreeSet<_> = subject
+            .library
+            .versions()
+            .filter(|item| {
+                matches!(
+                    item.kind,
+                    crate::LearnedKind::Person | crate::LearnedKind::Memory
+                )
+            })
+            .flat_map(|item| item.evidence.iter().cloned())
+            .filter(|id| !tainted.contains(id))
+            .collect();
+        let removed = subject.library.erase_sources(&tainted);
+        subject.mark_retired_sources(&removed.intersection(&covered).cloned().collect());
+        for source in removed {
             if subject
                 .event(&source)
                 .is_some_and(|e| matches!(e.kind, EventKind::ResearchRevision { .. }))

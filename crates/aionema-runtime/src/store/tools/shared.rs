@@ -57,31 +57,35 @@ pub(crate) fn valid_answer(ctx: &Context, result: &ToolResult) -> bool {
             }
 }
 
+pub(super) enum SelectionKind {
+    Propositions(Purpose),
+    Member,
+}
+
 pub(in crate::store) struct Read {
-    pub(super) purpose: Purpose,
+    pub(super) kind: SelectionKind,
     pub(super) observations: Vec<Use>,
     pub(super) sources: access::Outbound,
 }
 
 impl Read {
     pub(super) fn current(&self, state: &Snapshot, ctx: &Context, at: i64) -> bool {
-        if self
-            .observations
-            .first()
-            .is_some_and(|p| p.member_anchor.is_some())
-        {
-            return self.sources.current(state)
-                && state
-                    .subject
-                    .member_read_current(&ctx.question, &self.observations, at);
+        if !self.sources.current(state) {
+            return false;
         }
-        self.sources.current(state)
-            && state
+        match self.kind {
+            SelectionKind::Member => {
+                state
+                    .subject
+                    .member_read_current(&ctx.question, &self.observations, at)
+            }
+            SelectionKind::Propositions(purpose) => state
                 .subject
-                .consider_knowledge(&ctx.question, at, self.purpose)
+                .consider_knowledge(&ctx.question, at, purpose)
                 .iter()
                 .map(|s| &s.permit)
-                .eq(&self.observations)
+                .eq(&self.observations),
+        }
     }
 
     pub(super) fn attach(self, state: &mut Snapshot, id: &str) {
@@ -176,7 +180,7 @@ impl Ledger {
         Ok((
             answer,
             Read {
-                purpose,
+                kind: SelectionKind::Propositions(purpose),
                 observations,
                 sources,
             },

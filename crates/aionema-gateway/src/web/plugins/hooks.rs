@@ -1,6 +1,7 @@
 //! Per-turn hook pipeline. Only the derived model view and the proposed text
 //! can change. Every call is made outside settings and ledger transactions.
 use super::{market::Install, package::*, *};
+use aionema_runtime::provider::search;
 use aionema_runtime::{DecisionPlan, TokenQuote, store::personality::PersonalityBasis};
 use aionema_runtime::{PlannerTool, ToolEvidence, ToolRequest, ToolResult, ToolStatus};
 use std::cell::{Cell, OnceCell};
@@ -29,6 +30,7 @@ struct Chain<'a> {
     generation: String,
     items: Vec<Install>,
     shared: OnceCell<Vec<String>>,
+    learning: Option<&'a aionema_runtime::store::learner::Reservation>,
     filters: Cell<commands::FilterReport>,
 }
 
@@ -55,14 +57,20 @@ impl Chain<'_> {
     fn check(&self, revision: i64) -> Result<(), HostError> {
         self.app.settings()?.with_plugin_host(|conn| {
             let db = Ledger::open_read_only(life_path(&self.app.data))?;
-            if !db.chat_hook_current(
-                self.life,
-                self.id,
-                revision,
-                self.shared.get().ok_or(StoreError::Stale)?,
-                &WallClock,
-            )? || generation(&market::hooks(conn, &self.life.to_string())?).as_ref()
-                != Some(&self.generation)
+            let current = if let Some(reservation) = self.learning {
+                db.learning_current(reservation, &WallClock)?
+            } else {
+                db.chat_hook_current(
+                    self.life,
+                    self.id,
+                    revision,
+                    self.shared.get().ok_or(StoreError::Stale)?,
+                    &WallClock,
+                )?
+            };
+            if !current
+                || generation(&market::hooks(conn, &self.life.to_string())?).as_ref()
+                    != Some(&self.generation)
             {
                 return Err(StoreError::Stale.into());
             }
@@ -323,6 +331,10 @@ impl<M: Model> Model for Planner<'_, M> {
         self.model.chat_current()
     }
 
+    fn search_service(&self) -> Option<&dyn search::SearchService> {
+        self.model.search_service()
+    }
+
     fn filter_report(&self) -> commands::FilterReport {
         self.chain.filters.get()
     }
@@ -350,24 +362,40 @@ impl<M: Model> Model for Planner<'_, M> {
 
     fn memory_answer(&mut self, input: &Context) -> Result<(), ToolStatus> {
         self.prepare(input).map_err(|_| ToolStatus::Stale)?;
-        if !self.memory_tools_enabled() {
+        let answer = input.chat.as_ref().ok_or(ToolStatus::Stale)?;
+        let result = answer.tool_result.as_ref().ok_or(ToolStatus::Stale)?;
+        if result.scope != input.question.scope || result.scope != *self.chain.scope {
             return Err(ToolStatus::Stale);
         }
-        let answer = input.chat.as_ref().ok_or(ToolStatus::Stale)?;
-        self.prepared
-            .get_mut()
-            .ok_or(ToolStatus::Stale)?
-            .knowledge
-            .clone_from(&input.knowledge);
-        let cached = self
-            .prepared
-            .get_mut()
-            .and_then(|ctx| ctx.chat.as_mut())
-            .ok_or(ToolStatus::Stale)?;
+        let web = search::is_result(result);
+        if web {
+            if !self.external || self.writing || self.search_service().is_none() {
+                return Err(ToolStatus::Stale);
+            }
+        } else if !self.memory_tools_enabled() {
+            return Err(ToolStatus::Stale);
+        }
+        let prepared = self.prepared.get_mut().ok_or(ToolStatus::Stale)?;
+        let cached = prepared.chat.as_mut().ok_or(ToolStatus::Stale)?;
+        if cached
+            .tool_result
+            .as_ref()
+            .is_some_and(|prior| !web || !search::is_result(prior))
+        {
+            return Err(ToolStatus::Stale);
+        }
+        // Keep the filtered history. Online follow-ups replace the preceding
+        // result and cannot restore a filtered private recall or shared read.
+        if web {
+            prepared.knowledge.clear();
+            cached.recall = None;
+        } else {
+            prepared.knowledge.clone_from(&input.knowledge);
+            cached.recall.clone_from(&answer.recall);
+        }
         cached.tools.clear();
         cached.commitments = None;
         cached.follow_up_seconds = None;
-        cached.recall.clone_from(&answer.recall);
         cached.tool_result.clone_from(&answer.tool_result);
         Ok(())
     }
@@ -469,6 +497,9 @@ impl<M: Model> Model for Planner<'_, M> {
     fn planning_revision(&mut self, revision: i64) {
         self.revision = Some(revision);
         self.model.planning_revision(revision);
+    }
+    fn learning_history(&self) -> Option<&[aionema_runtime::DialogueLine]> {
+        Some(&self.prepared.get()?.chat.as_ref()?.history)
     }
     fn hook_generation(&self) -> Option<&str> {
         Some(&self.chain.generation)
@@ -585,6 +616,7 @@ pub(in crate::web) fn decide(
             life,
             items,
             shared: OnceCell::new(),
+            learning: None,
             filters: Cell::default(),
             generation,
         };
@@ -601,4 +633,47 @@ pub(in crate::web) fn decide(
         db.decide_with_binding(id, Some(version), &WallClock, &mut model)?;
     }
     Ok(())
+}
+
+pub(in crate::web) fn learner_grant(
+    c: &Connection,
+    life: aionema_life::LifeId,
+) -> Result<Option<String>, HostError> {
+    Ok(generation(&market::hooks(c, &life.to_string())?))
+}
+
+pub(in crate::web) fn filter_learner(
+    app: &App,
+    db: &Ledger,
+    reservation: &aionema_runtime::store::learner::Reservation,
+    report: &aionema_runtime::store::learner::Report,
+) -> Result<Vec<usize>, HostError> {
+    let input = reservation.input();
+    let life = input.life();
+    let items = app
+        .settings()?
+        .with_plugin_host(|c| market::hooks(c, &life.to_string()))?;
+    if generation(&items).as_deref() != input.hooks() {
+        return Err(StoreError::Stale.into());
+    }
+    let (positions, candidates): (Vec<_>, Vec<_>) = db
+        .learner_candidates(reservation, report, &WallClock)?
+        .into_iter()
+        .unzip();
+    let Some(current) = input.hooks() else {
+        return Ok(positions);
+    };
+    let chain = Chain {
+        app,
+        life,
+        id: input.event(),
+        scope: input.scope(),
+        generation: current.to_owned(),
+        items,
+        shared: OnceCell::new(),
+        learning: Some(reservation),
+        filters: Cell::default(),
+    };
+    let kept = chain.keep_positions(db.snapshot()?.revision(), "filter_learning", &candidates)?;
+    Ok(kept.into_iter().map(|i| positions[i]).collect())
 }

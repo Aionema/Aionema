@@ -10,7 +10,7 @@ fn view(c: &Connection, life: LifeId, tuning: &ModelTuning) -> Result<Json<Value
     let mut profiles = Vec::new();
     for pin in Settings::registry(c)?.values() {
         let profile = tuning.profile(c, pin)?;
-        let mut effective = json!({"chat":profile.effective(tuning, None), "replyer":profile.chat_parameters(tuning,true)});
+        let mut effective = json!({"chat":profile.effective(tuning, None), "replyer":profile.chat_parameters(tuning,true),"learner":profile.role_parameters(tuning,"learner")});
         for task in ModelTask::ALL {
             effective[task.as_str()] = if profile.fingerprint(tuning, task)?.is_some() {
                 json!(profile.effective(tuning, Some(task)))
@@ -73,6 +73,7 @@ async fn save(
                         pin,
                         profile.effective(&tuning, None),
                         profile.chat_parameters(&tuning, true),
+                        profile.role_parameters(&tuning, "learner"),
                     ))
                 })
                 .collect::<Result<Vec<_>, HostError>>()?;
@@ -97,11 +98,16 @@ async fn save(
             let mut db = app.ledger()?;
             let state = db.snapshot()?;
             let mut fence = false;
-            for (pin, values, writer) in old {
+            for (pin, values, writer, learner) in old {
                 let profile = tuning.profile(c, pin)?;
                 if profile.effective(&tuning, None) != values {
                     changed.push(pin.name.as_str());
                     fence |= state.global_model_binding().target.as_ref() == Some(pin);
+                }
+                if state.learner().target.as_ref() == Some(pin)
+                    && profile.role_parameters(&tuning, "learner") != learner
+                {
+                    db.learner_parameters_changed(&who, life, &WallClock)?;
                 }
                 fence |= state.replyer().target.as_ref() == Some(pin)
                     && profile.chat_parameters(&tuning, true) != writer;

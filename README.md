@@ -25,6 +25,10 @@ QQ conversations appear in the sidebar on arrival. Enable replies and learning, 
 
 With Ethos5M enabled, assign its multilingual-e5-small encoder to text embeddings. It can find related messages and image captions on your device.
 
+**学习与搜索 · Learning and search**　为表达、黑话、人物、表情包和长期记忆指定学习整理模型。私聊和群聊中的 Planner 都可以按需搜索，读完结果再决定是否继续查找或交给 Replyer 撰写回答。
+
+Assign a Learner to organize expressions, slang, profiles, stickers and long-term memories. In direct and group chats, the Planner can search the web, review the results and decide whether to refine the query or hand a draft to the Replyer.
+
 ## 数字生命研究 · Digital life research
 
 恒宇是用 Rust 构建的数字生命研究平台。你可以从同一个检查点出发，改变一段记忆或一种态度，比较主体的选择，并追溯每个决定用到的证据。

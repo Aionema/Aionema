@@ -154,7 +154,7 @@ pub(super) fn record(
         .filter(|r| r.event == id)
         .filter_map(|r| call(&r.stage));
     if notes.is_empty()
-        || notes.len() > 4
+        || notes.len() > 8
         || notes
             .iter()
             .any(|r| r.event != id || r.scope != *scope || calls.next() != Some(&r.call))
@@ -168,7 +168,7 @@ pub(super) fn record(
     }
     let detail: Vec<_> = notes.into_iter().map(|n| n.detail).collect();
     let data = serde_json::to_string(&detail)?;
-    if data.len() > 32 * 1024 {
+    if data.len() > 64 * 1024 {
         return Ok(());
     }
     tx.execute(

@@ -1,6 +1,7 @@
 //! A tool is an intermediate planning choice. Only this stack frame may
 //! continue the already claimed turn. Never persist arguments or raw results.
 use super::*;
+use crate::provider::search;
 use crate::{Choice, Context, DecisionPlan, ModelCall, Stage, ToolEvidence, ToolStatus};
 use attention::Booking;
 
@@ -216,6 +217,7 @@ impl Ledger {
     fn tool_current(
         &self,
         ctx: &Context,
+        evidence: Option<&Evidence>,
         revision: i64,
         tool: bool,
         model: &impl Model,
@@ -224,7 +226,10 @@ impl Ledger {
     ) -> bool {
         let allowed = || -> Result<bool> {
             let tx = self.connection.unchecked_transaction()?;
-            Self::read(&tx)?.tool_allowed(&tx, ctx, revision, clock.now(), deadline, model)
+            let state = Self::read(&tx)?;
+            let at = clock.now();
+            Ok(state.tool_allowed(&tx, ctx, revision, at, deadline, model)?
+                && evidence.is_none_or(|read| read.current(&tx, &state, ctx, at)))
         };
         clock.now() < deadline && current(model, tool) && allowed().unwrap_or(false)
     }
@@ -262,12 +267,17 @@ impl Ledger {
         let tool = request.is_some();
         let memory = request.and_then(|r| MemoryQuery::parse(ctx, r));
         let shared = request.and_then(|r| shared::requested(ctx, r));
-        let plugin_tool = tool && memory.is_none() && shared.is_none();
+        let web = request.filter(|r| search::is_request(r));
+        let plugin_tool = tool && memory.is_none() && shared.is_none() && web.is_none();
         let initial = after.as_ref().map(|r| r.original);
         let spent = after.as_ref().map_or(0, |r| r.spent);
         let retry = retry_duty(ctx, first);
         if after.is_some()
-            && (tool || !retry && (model.replyer().is_none() || first.choice.message().is_none()))
+            && (if tool {
+                web.is_none() || !search::prior(ctx)
+            } else {
+                !retry && (model.replyer().is_none() || first.choice.message().is_none())
+            })
         {
             return Err(StoreError::Stale);
         }
@@ -287,8 +297,12 @@ impl Ledger {
                     .into()
                 })
             })
-            .or_else(|| shared.map(|_| shared::NAME.to_owned()));
-        let valid = if memory.is_some() || shared.is_some() {
+            .or_else(|| shared.map(|_| shared::NAME.to_owned()))
+            .or_else(|| web.map(|_| search::NAME.to_owned()));
+        let search_error = web.and_then(|r| search::next(ctx, r, model.search_service()).err());
+        let valid = if web.is_some() {
+            search_error.is_none()
+        } else if memory.is_some() || shared.is_some() {
             model.memory_tools_enabled()
         } else if tool {
             selected.is_some() && ctx.allows_planner_tools() && model.hook_generation().is_some()
@@ -317,6 +331,8 @@ impl Ledger {
             }
             let status = if mismatch {
                 ToolStatus::Budget
+            } else if let Some(reason) = search_error {
+                reason
             } else if !valid || state.subject.validate_plan(first, ctx).is_err() {
                 ToolStatus::Invalid
             } else if !first_current
@@ -377,15 +393,35 @@ impl Ledger {
         // new results, which carry their own evidence and authority stamp.
         let mut answer = None;
         let prepared = (|| {
-            if !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock)
+            if !self.tool_current(ctx, None, revision, plugin_tool, model, deadline, clock)
                 || initial.is_some_and(|prior| {
-                    !self.tool_current(prior, revision, false, model, deadline, clock)
+                    !self.tool_current(
+                        prior,
+                        after.as_ref().and_then(|r| r.evidence.as_ref()),
+                        revision,
+                        false,
+                        model,
+                        deadline,
+                        clock,
+                    )
                 })
             {
                 return Err(ToolStatus::Stale);
             }
             let started = std::time::Instant::now();
-            let evidence = if let Some(prior) = after {
+            let evidence = if let Some(request) = web {
+                let fresh = search::execute(
+                    ctx,
+                    request,
+                    model.search_service().ok_or(ToolStatus::Unavailable)?,
+                )?;
+                if !self.tool_current(ctx, None, revision, false, model, deadline, clock) {
+                    return Err(ToolStatus::Stale);
+                }
+                model.memory_answer(&fresh)?;
+                answer = Some(fresh);
+                None
+            } else if let Some(prior) = after {
                 prior.evidence
             } else if let Some(purpose) = shared {
                 let (result, read) =
@@ -399,8 +435,8 @@ impl Ledger {
                 Some(Evidence::Shared(read))
             } else if let Some(query) = &memory {
                 let result = self.read_memory(ctx, query, revision, deadline, clock, model)?;
-                if !self.tool_current(ctx, revision, false, model, deadline, clock)
-                    || !self.tool_current(&result, revision, false, model, deadline, clock)
+                if !self.tool_current(ctx, None, revision, false, model, deadline, clock)
+                    || !self.tool_current(&result, None, revision, false, model, deadline, clock)
                 {
                     return Err(ToolStatus::Stale);
                 }
@@ -416,7 +452,7 @@ impl Ledger {
                 if Some(&evidence.plugin) != plugin.as_ref()
                     || Some(&evidence.name) != name.as_ref()
                     || evidence.sources.len() > 1024
-                    || !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock)
+                    || !self.tool_current(ctx, None, revision, plugin_tool, model, deadline, clock)
                 {
                     return Err(ToolStatus::Stale);
                 }
@@ -424,7 +460,8 @@ impl Ledger {
             } else {
                 None
             };
-            if let (Some(request), Some(context), Some(name)) = (request, &answer, name.as_deref())
+            if let (Some(request), Some(context), Some(name)) =
+                (request.filter(|_| web.is_none()), &answer, name.as_deref())
             {
                 let chat = context.chat.as_ref().ok_or(ToolStatus::Invalid)?;
                 let status = chat.tool_result.as_ref().map(|r| {
@@ -460,14 +497,26 @@ impl Ledger {
                     .map_err(|_| ToolStatus::Invalid)?;
             }
             if let Some(result) = &answer {
-                if !self.tool_current(ctx, revision, false, model, deadline, clock)
-                    || !self.tool_current(result, revision, false, model, deadline, clock)
+                if !self.tool_current(ctx, None, revision, false, model, deadline, clock)
+                    || !self.tool_current(result, None, revision, false, model, deadline, clock)
                 {
                     return Err(ToolStatus::Stale);
                 }
             }
             let quote = if booking.is_some() {
-                // Count the exact filtered request including the actual tool output.
+                // Token counting can itself use an external service. Recheck
+                // the source grants for the read, including a member lookup.
+                if !self.tool_current(
+                    initial.unwrap_or(ctx),
+                    evidence.as_ref(),
+                    revision,
+                    plugin_tool,
+                    model,
+                    deadline,
+                    clock,
+                ) {
+                    return Err(ToolStatus::Stale);
+                }
                 Some(
                     model
                         .token_quote(answer.as_ref().unwrap_or(ctx))
@@ -548,22 +597,47 @@ impl Ledger {
             return Ok(None);
         };
         model.planning_revision(revision);
-        let allowed = original.is_none_or(|first| {
-            self.tool_current(first, revision, plugin_tool, model, deadline, clock)
-        }) && self.tool_current(ctx, revision, plugin_tool, model, deadline, clock);
+        let allowed =
+            original.is_none_or(|first| {
+                self.tool_current(
+                    first,
+                    evidence.as_ref(),
+                    revision,
+                    plugin_tool,
+                    model,
+                    deadline,
+                    clock,
+                )
+            }) && self.tool_current(ctx, None, revision, plugin_tool, model, deadline, clock);
         let second = allowed.then(|| model.plan(ctx).ok()).flatten();
         let status = if !allowed
             || original.is_some_and(|first| {
-                !self.tool_current(first, revision, plugin_tool, model, deadline, clock)
+                !self.tool_current(
+                    first,
+                    evidence.as_ref(),
+                    revision,
+                    plugin_tool,
+                    model,
+                    deadline,
+                    clock,
+                )
             })
-            || !self.tool_current(ctx, revision, plugin_tool, model, deadline, clock)
+            || !self.tool_current(ctx, None, revision, plugin_tool, model, deadline, clock)
         {
             ToolStatus::Stale
         } else if let Some(reply) = &second {
             if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
                 ToolStatus::Invalid
-            } else if reply.tool.is_some() {
+            } else if reply.tool.is_some()
+                && (web.is_none() || !reply.tool.as_ref().is_some_and(search::is_request))
+            {
                 ToolStatus::Repeated
+            } else if let Some(error) = reply
+                .tool
+                .as_ref()
+                .and_then(|next| search::next(ctx, next, model.search_service()).err())
+            {
+                error
             } else if reply
                 .model
                 .as_ref()

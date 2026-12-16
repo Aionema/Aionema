@@ -128,6 +128,29 @@ pub(super) struct Booking {
     earlier: u64,
 }
 
+/// Missing counters preserve the reservation. Inconsistent counters can
+/// only increase the charge, and invalidate the corresponding model output.
+pub(super) fn settle_quote(
+    quote: TokenQuote,
+    reserved: u64,
+    usage: Option<&crate::TokenUsage>,
+) -> (bool, u64) {
+    let actual = usage.and_then(|m| m.total);
+    let components = usage.and_then(|m| m.input?.checked_add(m.output?));
+    let mismatch = usage.is_some_and(|m| {
+        m.input.is_some_and(|n| n != quote.input) || m.output.is_some_and(|n| n > quote.max_output)
+    }) || actual
+        .is_some_and(|n| n > reserved || components.is_some_and(|parts| n < parts));
+    let settlement = match (actual, components) {
+        (Some(total), Some(parts)) if mismatch => reserved.max(total).max(parts),
+        (Some(total), Some(_)) => total,
+        _ => reserved
+            .max(actual.unwrap_or(0))
+            .max(components.unwrap_or(0)),
+    };
+    (mismatch, settlement)
+}
+
 impl Booking {
     pub(super) fn settle(
         self,
@@ -142,20 +165,7 @@ impl Booking {
             quote,
             earlier,
         } = self;
-        let actual = usage.and_then(|m| m.total);
-        let components = usage.and_then(|m| m.input?.checked_add(m.output?));
-        let mismatch = usage.is_some_and(|m| {
-            m.input.is_some_and(|n| n != quote.input)
-                || m.output.is_some_and(|n| n > quote.max_output)
-        }) || actual
-            .is_some_and(|n| n > reserved || components.is_some_and(|parts| n < parts));
-        let settlement = match (actual, components) {
-            (Some(total), Some(parts)) if mismatch => reserved.max(total).max(parts),
-            (Some(total), Some(_)) => total,
-            _ => reserved
-                .max(actual.unwrap_or(0))
-                .max(components.unwrap_or(0)),
-        };
+        let (mismatch, settlement) = settle_quote(quote, reserved, usage);
         {
             let daily = attention
                 .days

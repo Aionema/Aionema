@@ -13,6 +13,7 @@ window.loggingPage = (() => {
   };
   const roles = {
     planner: t("规划 · Planner", "Planner"),
+    learner: t("学习整理 · Learner", "Learner"),
     replyer: t("回复 · Replyer", "Replyer"),
     group_review: t("群聊短读", "Group review"),
     tool: t("工具", "Tool"),

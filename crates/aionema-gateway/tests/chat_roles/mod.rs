@@ -234,6 +234,9 @@ fn the_planner_can_decline_after_a_tool_before_any_writer_is_called() {
     write.install(&h, "write");
     bindings::activate_initial(&h, &room, "plan");
     set(&h, "replyer", "write");
+    let learner = Endpoint::scripted("organizer", vec![], vec![]);
+    learner.install(&h, "organizer");
+    read(h.post(BIND, assignment(&h, "learner", "organizer")));
     for action in ["install", "enable"] {
         let p = item();
         assert_eq!(h.post("/api/plugins/manage",json!({"key":p["key"],"version_token":p["version_token"],"action":action,"confirm":true})).status(),204);
@@ -261,6 +264,8 @@ fn the_planner_can_decline_after_a_tool_before_any_writer_is_called() {
     let next = read(h.get(&format!("/api/rooms/{room}/participation")));
     assert_eq!(next["today"]["planning"], 5);
     assert_eq!(next["today"]["known_tokens"], 80);
+    assert_eq!(learner.count(), 0);
+    assert_eq!(read(h.get(CHAT))["learner"]["today"]["calls"], 0);
 }
 
 #[test]
@@ -510,4 +515,422 @@ fn queued_failures_do_not_repeat_model_calls_or_block_followups() {
     let dialogue = read(h.get(&format!("/api/rooms/{room}/messages?after=")));
     assert_eq!(dialogue["messages"].as_array().unwrap().len(), 3);
     assert_eq!(model.count(), 2);
+}
+
+#[test]
+fn search_assignment_is_owner_only_versioned_and_never_echoes_a_key() {
+    const SEARCH: &str = "/api/model-tasks/search";
+    const SAVE: &str = "/api/model-tasks/search/bind";
+    const TEST: &str = "/api/model-tasks/search/probe";
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Host::start(dir.path());
+    let view = read(h.get(SEARCH));
+    assert!(view["binding"].is_null());
+    let life = &view["life"];
+    let key = "synthetic-private-key";
+    let mut update = json!({"life":life,"version":0,"key":key,"binding":{
+        "provider":"keenable","max_results":3,"max_rounds":3,"daily_limit":5}});
+    for (field, value) in [
+        ("endpoint", json!("https://elsewhere.invalid")),
+        ("provider", json!(key)),
+        ("max_results", json!(6)),
+        ("max_rounds", json!(0)),
+        ("daily_limit", json!(1001)),
+    ] {
+        let mut bad = update.clone();
+        bad["binding"][field] = value;
+        let response = h.post(SAVE, bad);
+        assert_eq!(response.status(), 400);
+        assert!(!response.text().unwrap().contains(key));
+    }
+    let saved = read(h.post(SAVE, update.clone()));
+    assert_eq!(saved["binding"], update["binding"]);
+    assert_eq!(saved["version"], 1);
+    assert_eq!(h.post(SAVE, update.clone()).status(), 409);
+    assert_eq!(h.post(TEST, json!({"life":life,"version":0})).status(), 409);
+    update["version"] = json!(1);
+    update.as_object_mut().unwrap().remove("key");
+    update["binding"]["provider"] = json!("deepseek");
+    assert_eq!(h.post(SAVE, update.clone()).status(), 400);
+    update["binding"]["provider"] = json!("keenable");
+    update["binding"]["daily_limit"] = json!(3);
+    assert_eq!(read(h.post(SAVE, update))["version"], 2);
+    assert_eq!(read(h.get(SEARCH))["binding"]["daily_limit"], 3);
+    assert_eq!(h.post(SAVE, json!({"life":life,"version":2})).status(), 400);
+    let detach = json!({"life":life,"version":2,"binding":null});
+    let owner = h.cookie.clone();
+    let admin = aionema_gateway::config::Settings::open(&dir.path().join("console.db"))
+        .unwrap()
+        .add_admin("search-reviewer")
+        .unwrap();
+    h.cookie = h.login(&admin);
+    assert_eq!(h.get(SEARCH).status(), 403);
+    assert_eq!(h.post(SAVE, detach.clone()).status(), 403);
+    assert_eq!(h.post(TEST, json!({"life":life,"version":2})).status(), 403);
+    h.cookie = owner;
+    assert!(read(h.post(SAVE, detach))["binding"].is_null());
+    let db = rusqlite::Connection::open(dir.path().join("console.db")).unwrap();
+    let record: String = db
+        .query_row(
+            "SELECT record FROM model_tasks WHERE task='web_search'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!record.contains(key));
+}
+
+#[test]
+fn learner_runs_after_real_decisions_and_only_uses_the_current_senders_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let other = read(host.post(
+        "/api/rooms",
+        json!({"conversation":"elsewhere","direct":true}),
+    ));
+    let sibling = other["id"].as_str().unwrap();
+    let first = "我们到银河站碰头，慢慢来呀";
+    let next = "我指的是天文馆。我喜欢乌龙茶。周五开会。";
+    let planner = console_planner(
+        &host,
+        &room,
+        vec![
+            reply("unrelated reply"),
+            json!({"choice":"reply","text":"private answer","learn":[{"kind":"memory","label":"银河站","quote":"银河站","detail":"planner guess"}]}),
+            json!({"choice":"silence"}),
+            json!({"choice":"silence","learn":[{"kind":"memory","label":"normal","quote":"normal","detail":"normal"}]}),
+        ],
+    );
+    let learner = Endpoint::scripted(
+        "organizer",
+        vec![],
+        vec![
+            json!({"learn":[]}),
+            json!({"learn":[]}),
+            json!({"learn":[{"kind":"expression","label":"慢慢来呀","quote":first,"detail":"用放缓语气的句尾安慰对方"}]}),
+            json!({"learn":[
+                {"kind":"jargon","label":"银河站","anchor":1,"quote":"我指的是天文馆","detail":"这个会话中指天文馆"},
+                {"kind":"person","label":"乌龙茶","quote":"我喜欢乌龙茶","detail":"tea","claim":{"predicate":"preference","value":"乌龙茶","positive":true}},
+                {"kind":"memory","label":"周五","quote":"周五开会","detail":"meeting"},
+                {"kind":"expression","label":"made up","quote":"made up","detail":"not present"}
+            ]}),
+        ],
+    );
+    learner.install(&host, "organizer");
+    let tuning = read(host.get(TUNING));
+    let pin = tuning["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "organizer")
+        .unwrap();
+    read(host.post(
+        TUNING,
+        json!({"life":tuning["life"],"version":tuning["version"],"task":"learner",
+        "name":"organizer","generation":pin["generation"],"values":{"temperature":0.18}}),
+    ));
+    set(&host, "learner", "organizer");
+    let logs = read(host.get("/api/logs"));
+    read(host.post(
+        "/api/logs",
+        json!({"life":logs["life"],"version":logs["version"],
+        "level":"developer","max_mib":2,"days":2}),
+    ));
+    host.send(sibling, "else", "foreign source", None);
+    initiative::until(|| read(host.get(CHAT))["learner"]["today"]["tokens"] == 16);
+    learner.set_hold(true);
+    let result = host.send(&room, "first", first, None);
+    assert_eq!(result["decision"]["reply"], "private answer");
+    initiative::until(|| learner.count() == 3);
+    assert!(host.catalog(&room).is_empty());
+    let poll = format!("/api/rooms/{room}/messages?after=");
+    let before = read(host.get(&poll));
+    learner.set_hold(false);
+    initiative::until(|| host.catalog(&room).len() == 1);
+    let after = read(host.get(&poll));
+    assert_ne!(before["catalog_revision"], after["catalog_revision"]);
+    assert_eq!(before["messages"], after["messages"]);
+    assert_eq!(
+        after["catalog_revision"],
+        read(host.get(&format!("/api/rooms/{room}/catalog")))["catalog_revision"]
+    );
+    let path = format!("/api/rooms/{room}/turn-trace?event=chat/{room}/first");
+    let trace = read(host.get(&path));
+    let saved = trace["steps"].as_array().unwrap().last().unwrap();
+    assert_eq!(saved["role"], "learner");
+    assert_eq!(saved["status"], "completed");
+    assert_eq!(saved["saved"], 1);
+    assert_eq!(saved["usage"]["total"], 16);
+    assert!(saved["finished_at_ms"].as_i64() >= saved["at_ms"].as_i64());
+    assert_eq!(
+        host.send(&room, "second", next, None)["decision"],
+        "silence"
+    );
+    initiative::until(|| read(host.get(CHAT))["learner"]["today"]["tokens"] == 48);
+    let input = learner.last_chat_context();
+    assert_eq!(input["current"], next);
+    assert_eq!(input["history"], json!([{"position":1,"text":first}]));
+    assert!(!input.to_string().contains("private answer"));
+    assert!(!input.to_string().contains("foreign source"));
+    assert_eq!(learner.request(3)["temperature"], 0.18);
+    let items = host.catalog(&room);
+    assert_eq!(items.len(), 4, "{items:?}");
+    let slang = items.iter().find(|v| v["kind"] == "jargon").unwrap();
+    assert_eq!(slang["evidence"].as_array().unwrap().len(), 2);
+    assert_eq!(slang["detail"], "这个会话中指天文馆");
+    assert!(
+        items
+            .iter()
+            .any(|v| v["kind"] == "memory" && v["detail"] == "周五开会")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|v| v["kind"] == "person" && v["detail"] == "我喜欢乌龙茶")
+    );
+    let roles = read(host.get(CHAT));
+    assert_eq!(roles["learner"]["today"]["saved"], 4);
+    let visible = || {
+        read(host.get("/api/logs"))["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["has_bodies"] == true)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    initiative::until(|| visible().iter().filter(|e| e["role"] == "learner").count() == 3);
+    let entries = visible();
+    assert_eq!(entries.iter().filter(|e| e["role"] == "planner").count(), 3);
+    let newest = entries.iter().find(|e| e["role"] == "learner").unwrap();
+    let log_path = format!(
+        "/api/logs/{}?life={}",
+        newest["id"],
+        logs["life"].as_str().unwrap()
+    );
+    let body = read(host.get(&log_path));
+    assert!(body["request"].as_str().unwrap().contains(next));
+    assert!(!body.to_string().contains("foreign source"));
+    read(host.post(BIND,json!({"life":roles["life"],"role":"learner","version":roles["learner"]["version"],"probe_id":null})));
+    assert!(host.get(&log_path).status().is_client_error());
+    host.send(&room, "third", "normal", None);
+    assert!(host.catalog(&room).iter().any(|v| v["label"] == "normal"));
+    assert_eq!((planner.count(), learner.count()), (4, 4));
+}
+
+#[test]
+fn learner_waits_for_confirmed_delivery_and_discards_results_after_source_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let registration=read(host.post("/api/rooms",json!({"platform":"bridge","account":"fixture","conversation":"arena","mode":"active","life":host.info()["life"]})));
+    let room = registration["id"].as_str().unwrap();
+    let _planner = console_planner(
+        &host,
+        room,
+        vec![reply("answer"), reply("answer"), reply("answer")],
+    );
+    let learned = json!({"learn":[{"kind":"memory","label":"Saturday","quote":"Saturday","detail":"Saturday"}]});
+    let learner = Endpoint::scripted(
+        "organizer",
+        vec![],
+        vec![
+            json!({"learn":[]}),
+            learned.clone(),
+            learned.clone(),
+            learned,
+        ],
+    );
+    learner.install(&host, "organizer");
+    set(&host, "learner", "organizer");
+    let message = |id: &str, speaker: &str| {
+        host.bridge("/gateway/messages",json!({"room":room,"id":id,"speaker":speaker,"display":"anonymous","text":"Saturday","addressed":true}))
+    };
+    let confirm = |id: &str| {
+        host.bridge(
+            "/gateway/receipts",
+            json!({"room":room,"id":id,"receipt":"delivered"}),
+        )
+    };
+    assert_eq!(message("m1", "alice")["status"], "uncertain");
+    assert!(message("m1", "alice")["action"].is_null());
+    assert_eq!(learner.count(), 1);
+    confirm("m1");
+    initiative::until(|| host.catalog(room).len() == 1);
+    confirm("m1");
+    assert_eq!(learner.count(), 2);
+    learner.set_hold(true);
+    message("m2", "bob");
+    confirm("m2");
+    initiative::until(|| learner.count() == 3);
+    assert_eq!(learner.last_chat_context()["history"], json!([]));
+    let view = read(host.get("/api/sources"));
+    let changed = sources::set_mode(&host, &view, room, "receive_only");
+    sources::set_mode(&host, &changed, room, "active");
+    learner.set_hold(false);
+    initiative::until(|| read(host.get(CHAT))["learner"]["today"]["failed"] == 1);
+    assert_eq!(host.catalog(room).len(), 1);
+    learner.set_hold(true);
+    message("m3", "alice");
+    confirm("m3");
+    initiative::until(|| learner.count() == 4);
+    let path = format!("/api/rooms/{room}/cleanup");
+    let preview = read(host.get(&path));
+    read(host.post(&path, json!({"action":"clear","preview":preview})));
+    learner.set_hold(false);
+    assert!(host.catalog(room).is_empty());
+    assert_eq!(read(host.get(CHAT))["learner"]["today"]["calls"], 0);
+}
+
+#[test]
+fn learner_never_promotes_a_held_or_withdrawn_message_or_an_invalid_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    platforms::with_onebot(dir.path(), |h| {
+        let registration = read(h.post(
+            "/api/rooms",
+            json!({"platform":"onebot","account":"42","conversation":"77"}),
+        ));
+        let room = registration["id"].as_str().unwrap();
+        let _planner = console_planner(
+            h,
+            room,
+            vec![
+                json!({"choice":"silence","meaning":{"privacy":"hold"}}),
+                json!({"choice":"silence"}),
+                json!({"choice":"silence"}),
+                json!({"choice":"silence"}),
+                json!({"choice":"silence"}),
+                json!({"choice":"silence"}),
+            ],
+        );
+        let valid = json!({"learn":[{"kind":"jargon","label":"spark","quote":"spark","detail":"local term"}]});
+        let learner = Endpoint::scripted(
+            "organizer",
+            vec![],
+            vec![
+                valid.clone(),
+                valid.clone(),
+                json!({"choice":"reply","text":"injected","learn":[]}),
+                valid.clone(),
+                valid,
+            ],
+        );
+        learner.install(h, "organizer");
+        read(h.post(BIND, assignment(h, "learner", "organizer")));
+        let send = |id, text: &str| {
+            read(platforms::signed_qq(
+                h,
+                platforms::qq(id, json!(format!("[CQ:at,qq=42]{text}"))),
+            ))
+        };
+        let recall = |id| {
+            read(platforms::signed_qq(
+                h,
+                json!({"post_type":"notice","notice_type":"group_recall","self_id":42,
+            "group_id":77,"user_id":9,"operator_id":9,"message_id":id,"time":102}),
+            ))
+        };
+        send(1, "private material");
+        send(2, "spark");
+        initiative::until(|| h.catalog(room).len() == 1);
+        assert_eq!(learner.count(), 1);
+        assert_eq!(learner.last_chat_context()["history"], json!([]));
+        assert_eq!(recall(2)["recalled"], true);
+        assert!(h.catalog(room).is_empty());
+        learner.set_hold(true);
+        send(3, "spark");
+        initiative::until(|| learner.count() == 2);
+        assert_eq!(recall(3)["recalled"], true);
+        learner.set_hold(false);
+        send(4, "spark");
+        initiative::until(|| read(h.get(CHAT))["learner"]["today"]["tokens"] == 48);
+        assert!(h.catalog(room).is_empty());
+        let policy = read(h.get("/api/learning-settings"));
+        let mut settings = policy["settings"].clone();
+        settings["jargon"]["learn"] = json!(false);
+        read(h.post(
+            "/api/learning-settings",
+            json!({"version":policy["version"],"settings":settings}),
+        ));
+        send(5, "spark");
+        initiative::until(|| read(h.get(CHAT))["learner"]["today"]["tokens"] == 64);
+        assert!(h.catalog(room).is_empty());
+        assert!(
+            !learner.last_chat_context()["allowed"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("jargon"))
+        );
+        learner.install(h, "organizer");
+        assert_eq!(read(h.get(CHAT))["learner"]["valid"], false);
+        send(6, "spark");
+        assert_eq!(learner.count(), 4);
+    });
+}
+
+#[test]
+fn learner_restarts_only_unsent_work_and_coalesces_wakes_without_losing_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let _planner = console_planner(&host, &room, vec![json!({"choice":"silence"}); 8]);
+    let learner = Endpoint::scripted("organizer", vec![], vec![json!({"learn":[]}); 8]);
+    learner.install(&host, "organizer");
+    read(host.post(BIND, assignment(&host, "learner", "organizer")));
+    host.send(&room, "done", "settled", None);
+    initiative::until(|| read(host.get(CHAT))["learner"]["today"]["tokens"] == 16);
+    learner.set_hold(true);
+    host.send(&room, "running", "in flight", None);
+    initiative::until(|| learner.count() == 2);
+    for id in ["one", "two", "three"] {
+        host.send(&room, id, id, None);
+    }
+    assert_eq!(learner.count(), 2);
+    drop(host);
+    learner.set_hold(false);
+    let host = Host::start(dir.path());
+    initiative::until(|| read(host.get(CHAT))["learner"]["today"]["tokens"] == 64);
+    assert_eq!(learner.count(), 5);
+    for (i, id) in ["one", "two", "three"].iter().enumerate() {
+        assert_eq!(input_at(&learner, i + 2)["current"], *id);
+    }
+    learner.set_hold(true);
+    host.send(&room, "four", "four", None);
+    initiative::until(|| learner.count() == 6);
+    host.send(&room, "five", "five", None);
+    host.send(&room, "six", "six", None);
+    learner.set_hold(false);
+    initiative::until(|| read(host.get(CHAT))["learner"]["today"]["tokens"] == 112);
+    assert_eq!(learner.count(), 8);
+    assert_eq!(input_at(&learner, 6)["current"], "five");
+    assert_eq!(input_at(&learner, 7)["current"], "six");
+}
+
+#[test]
+fn learner_reconfiguration_fences_running_and_pending_work_before_the_next_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let room = host.info()["rooms"][0]["id"].as_str().unwrap().to_owned();
+    let _planner = console_planner(&host, &room, vec![json!({"choice":"silence"}); 3]);
+    let learner = Endpoint::scripted("organizer", vec![], vec![json!({"learn":[]}); 3]);
+    learner.install(&host, "organizer");
+    read(host.post(BIND, assignment(&host, "learner", "organizer")));
+    learner.set_hold(true);
+    host.send(&room, "running", "old", None);
+    initiative::until(|| learner.count() == 1);
+    host.send(&room, "pending", "pending", None);
+    let tuning = read(host.get(TUNING));
+    read(host.post(
+        TUNING,
+        json!({"life":tuning["life"],"version":tuning["version"],"task":"learner",
+        "values":{"temperature":0.29}}),
+    ));
+    learner.set_hold(false);
+    host.send(&room, "fresh", "fresh", None);
+    initiative::until(|| read(host.get(CHAT))["learner"]["today"]["tokens"] == 32);
+    assert_eq!(learner.count(), 2);
+    assert_eq!(input_at(&learner, 1)["current"], "fresh");
+    assert_eq!(input_at(&learner, 1)["history"], json!([]));
+    assert_eq!(learner.request(1)["temperature"], 0.29);
+    assert_eq!(read(host.get(CHAT))["learner"]["today"]["failed"], 1);
 }

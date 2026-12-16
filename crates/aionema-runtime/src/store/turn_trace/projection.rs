@@ -80,7 +80,7 @@ pub(super) fn steps(
     plugin: Option<&str>,
 ) -> Vec<Value> {
     let mut t = Timeline::default();
-    let mut details = extras.iter();
+    let mut details = extras.iter().peekable();
     let mut sample = None;
     for row in s.trace().iter().filter(|r| r.event == event.id) {
         let at = row.at;
@@ -121,19 +121,40 @@ pub(super) fn steps(
                 model_call,
             } => {
                 t.model_result(at, model_call, details.next(), "completed");
-                let i = t.push("tool", "plugin", "requested", at);
+                let is_search =
+                    plugin.is_none() && name.as_deref() == Some(crate::provider::search::NAME);
+                let role = if plugin.is_some() {
+                    "plugin"
+                } else if is_search {
+                    "search"
+                } else if name.is_some() {
+                    "memory"
+                } else {
+                    "host"
+                };
+                let i = t.push("tool", role, "requested", at);
                 let item = &mut t.steps[i];
                 item["status"] = json!(status);
                 item["plugin"] = json!(plugin);
                 item["component"] = json!(name);
-                if let Some(shape) = extras.iter().find_map(|e| e.tool.as_ref()).filter(|v| {
-                    plugin.as_ref() == Some(&v.plugin) && name.as_ref() == Some(&v.component)
-                }) {
-                    item["arguments"] = json!(shape.arguments);
-                    item["result"] = json!({"bytes":shape.bytes,"characters":shape.characters});
+                // The result is an input to the immediately following model.
+                // Repeated calls can have different results for the same name.
+                if let Some(shape) = details
+                    .peek()
+                    .and_then(|e| e.tool.as_ref())
+                    .filter(|v| name.as_ref() == Some(&v.component))
+                {
+                    if is_search {
+                        item["result"] = json!(shape.search);
+                    } else if plugin.as_ref() == Some(&shape.plugin) {
+                        item["arguments"] = json!(shape.arguments);
+                        item["result"] = json!({"bytes":shape.bytes,"characters":shape.characters});
+                    }
                 }
                 if *status == ToolStatus::Requested {
                     t.tool = Some(i);
+                } else {
+                    item["signal"] = json!("STOP");
                 }
                 // After a tool the next decision belongs to the planner.
                 t.continuation = false;
@@ -147,6 +168,7 @@ pub(super) fn steps(
                 }
                 let i = t.push("decision", "host", "stopped", at);
                 t.steps[i]["reason"] = json!(reason);
+                t.steps[i]["signal"] = json!("STOP");
             }
             Stage::PluginRequested => {
                 let i = t.push("plugin", "plugin", "requested", at);
@@ -206,7 +228,10 @@ pub(super) fn steps(
                     Choice::Decline => "decline",
                     Choice::Silence => "silence",
                 };
-                t.push("decision", "host", outcome, at);
+                let i = t.push("decision", "host", outcome, at);
+                if model_call.is_some() {
+                    t.steps[i]["signal"] = json!("STOP");
+                }
             }
             Stage::Dispatching => {
                 t.push("delivery", "host", "dispatching", at);
@@ -246,9 +271,33 @@ pub(super) fn steps(
                     _ => "unavailable",
                 };
                 t.interrupt(status, at);
-                t.push("decision", "host", status, at);
+                let i = t.push("decision", "host", status, at);
+                if t.steps[..i].iter().any(|step| step["kind"] == "model") {
+                    t.steps[i]["signal"] = json!("STOP");
+                }
             }
             _ => {}
+        }
+    }
+    // Learning starts only after a non-sending decision or a confirmed
+    // delivery. It is independent of the completed planner continuation.
+    if let Some((audit, started)) = s
+        .trace()
+        .iter()
+        .rev()
+        .filter(|r| r.event == event.id)
+        .find_map(|r| r.learner.as_ref())
+        .and_then(|a| Some((a, a.started?)))
+    {
+        let i = t.push("model", "learner", audit.status(), started);
+        let step = &mut t.steps[i];
+        step["finished_at_ms"] = json!(audit.finished);
+        step["saved"] = json!(audit.saved);
+        if let Some(call) = &audit.call {
+            step["provider"] = json!(call.provider);
+            step["profile"] = json!(call.profile);
+            step["model"] = json!(call.requested_model);
+            step["usage"] = json!(call.usage);
         }
     }
     // A draw costs no tokens. Attach it once to the first real step, never

@@ -15,18 +15,21 @@ use uuid::Uuid;
 enum Role {
     Planner,
     Replyer,
+    Learner,
 }
 impl Role {
     fn slot(self) -> &'static str {
         match self {
             Self::Planner => "chat_probe_planner",
             Self::Replyer => "chat_probe_replyer",
+            Self::Learner => "chat_probe_learner",
         }
     }
     fn version(self, state: &Snapshot) -> i64 {
         match self {
             Self::Planner => state.global_model_binding().version,
             Self::Replyer => state.replyer().version,
+            Self::Learner => state.learner().version,
         }
     }
 }
@@ -36,6 +39,7 @@ fn view(c: &Connection, db: &Ledger, registry: &Registry) -> Result<Json<Value>,
     let life = s.birth().life_id;
     let planner = s.global_model_binding();
     let writer = s.replyer();
+    let learner = s.learner();
     let valid = |p: &ModelRef| p.provider != "local" && registry.get(&p.name) == Some(p);
     let planned = planner.target.as_ref().is_some_and(valid);
     let effective = writer.target.as_ref().or(planner.target.as_ref());
@@ -44,6 +48,9 @@ fn view(c: &Connection, db: &Ledger, registry: &Registry) -> Result<Json<Value>,
         "profiles":registry.values().collect::<Vec<_>>(),
         "planner":{"version":planner.version,"mode":if planned {"external"}else{"unbound"},
             "target":planner.target,"valid":planned},
+        "learner":{"version":learner.version,"mode":if learner.target.is_some(){"explicit"}else{"planner"},
+            "target":learner.target,"valid":planned && !learner.invalidated && learner.target.as_ref().is_some_and(valid),
+            "today":s.learner_totals(config::now())},
         "replyer":{"version":writer.version,"mode":if writer.target.is_some(){"explicit"}else{"inherit"},
             "target":effective,"valid":planned && !writer.invalidated && effective.is_some_and(valid)}
     })))
@@ -155,7 +162,8 @@ async fn probe(
                     .ok_or(StoreError::Stale)?;
                 let model = match x.role {
                     Role::Planner => Settings::connect_scopes(c, x.life, pin, vec![], None, None)?,
-                    Role::Replyer => Settings::connect_writer(c, x.life, pin, vec![])?,
+                    Role::Replyer => Settings::connect_role("replyer", c, x.life, pin, vec![])?,
+                    Role::Learner => Settings::connect_role("learner", c, x.life, pin, vec![])?,
                 };
                 let record = Ticket {
                     id,
@@ -175,9 +183,12 @@ async fn probe(
 
         // No session lock, ledger transaction or conversation context during I/O.
         let start = std::time::Instant::now();
-        let (preview, call) = model
-            .probe_chat(x.role == Role::Replyer)
-            .map_err(|_| HostError::Bad("模型试测失败。请检查服务、凭据和 JSON 回复格式。"))?;
+        let (preview, call) = if x.role == Role::Learner {
+            model.probe_learner()
+        } else {
+            model.probe_chat(x.role == Role::Replyer)
+        }
+        .map_err(|_| HostError::Bad("模型试测失败。请检查服务、凭据和 JSON 回复格式。"))?;
         let latency = start.elapsed().as_millis() as u64;
         authorized(&app, &who, expected, |c, registry, _, state| {
             let mut t = ticket(c, x.life, x.role, x.version)?;
@@ -259,7 +270,12 @@ async fn bind(
                             Role::Planner => {
                                 Settings::connect_scopes(c, x.life, pin, vec![], None, None)?
                             }
-                            Role::Replyer => Settings::connect_writer(c, x.life, pin, vec![])?,
+                            Role::Replyer => {
+                                Settings::connect_role("replyer", c, x.life, pin, vec![])?
+                            }
+                            Role::Learner => {
+                                Settings::connect_role("learner", c, x.life, pin, vec![])?
+                            }
                         };
                         Some(pin.clone())
                     }
@@ -278,6 +294,14 @@ async fn bind(
                         let scope = &state.grants().first().ok_or(HostError::Forbidden)?.scope;
                         db.select_room_model_as(scope, x.version, target, &who, &WallClock)?;
                     }
+                    Role::Learner => db.set_learner(
+                        &who,
+                        x.life,
+                        x.version,
+                        planner.version,
+                        target,
+                        &WallClock,
+                    )?,
                     Role::Replyer => db.set_replyer(
                         &who,
                         x.life,
@@ -324,7 +348,11 @@ pub(super) fn resolve(
             }
             return Ok((planner.version, None));
         };
-        let mut model = Settings::connect_pin(c, life, &pin, scope, None)?;
+        let mut model = Settings::connect_pin(c, life, &pin, scope, None)?
+            .with_separate_learner(s.learner().target.is_some());
+        if let Some(service) = search::resolve(app, c, &s, scope)? {
+            model = model.with_search(service);
+        }
         let platforms = app.platforms.clone();
         let source = scope.clone();
         let current = move || platforms.review_current(&source);
@@ -334,7 +362,7 @@ pub(super) fn resolve(
         if writer.invalidated || registry.get(&target.name) != Some(&target) {
             return Err(StoreError::Stale.into());
         }
-        let second = Settings::connect_writer(c, life, &target, vec![scope.clone()])?;
+        let second = Settings::connect_role("replyer", c, life, &target, vec![scope.clone()])?;
         model = model
             .with_replyer(writer.clone(), second)
             .map_err(|_| HostError::Forbidden)?;

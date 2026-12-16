@@ -35,6 +35,8 @@ pub(crate) struct Shape {
     pub arguments: Vec<Argument>,
     pub bytes: usize,
     pub characters: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<search::Summary>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,6 +72,7 @@ fn shape(context: &Context) -> Option<Shape> {
         arguments,
         bytes: output.text.len(),
         characters: output.text.chars().count(),
+        search: search::summary(output),
     })
 }
 
@@ -250,7 +253,7 @@ impl ApiModel {
         let mut detail = extract(self.profile.provider, response, &protected);
         detail.tool = shape(ctx);
         if let Ok(mut notes) = self.notes.lock() {
-            if notes.0.len() >= 3
+            if notes.0.len() >= 8
                 || notes
                     .0
                     .first()

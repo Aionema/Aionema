@@ -113,6 +113,7 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
         binding.target = None;
     }
     s.replyer = None;
+    s.subject.learner = None;
     s.subject.personality = None;
     s.subject.room_options.clear();
     s.initiative.portable();
@@ -133,6 +134,8 @@ fn portable(s: &mut Snapshot, allowed: &[Grant]) {
         .collect();
     for row in &mut s.subject.trace {
         row.personality_version = None;
+        row.learner = None;
+        row.observed_learner = None;
         row.commitments = None;
         if s.subject.outbox.contains_key(&row.event)
             && matches!(&row.stage,crate::Stage::Decision{choice,..} if choice.message().is_some())

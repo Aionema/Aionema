@@ -436,6 +436,10 @@ impl Model for VisualPlanner {
         self.model.chat_current()
     }
 
+    fn search_service(&self) -> Option<&dyn aionema_runtime::provider::search::SearchService> {
+        self.model.search_service()
+    }
+
     fn personality_basis(&self) -> Option<&PersonalityBasis> {
         self.model.personality_basis()
     }

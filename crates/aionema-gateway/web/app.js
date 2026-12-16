@@ -48,6 +48,8 @@ let dialogueCursor = null;
 let dialogueRevision = -1;
 let refreshingChat = false;
 let catalogRead = 0;
+let catalogRevision = null;
+let catalogPending = false;
 
 window.prepareLocaleChange = () => {
   const draft = $("message").value;
@@ -144,6 +146,17 @@ function sourceModeNote(mode, platform) {
 }
 function selectedModel() {
   return store.profiles.global_model ?? null;
+}
+// A role save can finish before the model workspace reloads its directory.
+// Keep the current draft and change the composer as soon as the pin is known.
+function acceptProfiles(profiles) {
+  if (profiles.global_version < store.profiles.global_version) return;
+  const wasBound = !!selectedModel();
+  store.profiles = profiles;
+  const room = store.rooms.find((entry) => entry.id === store.room);
+  if (!room || !store.dailyReady || store.continuity) return;
+  renderChatAccess(room);
+  if (wasBound !== !!selectedModel()) renderTimeline();
 }
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -882,12 +895,12 @@ async function reload(savedComposer = null) {
   renderChatAccess(room);
   if (!window.chatThreads.canCompose()) resetComposer(true);
   if (window.chatThreads.canCompose()) restoreComposer(savedComposer);
-  renderTimeline();
-  // Never leave items from another editor session visible while loading.
+  // Discard the previous editor's catalog before decorating any messages.
   store.items = [];
+  renderTimeline();
   renderCatalog();
   renderCounts();
-  const loadingCatalog = refreshChatCatalog(base, mode.session);
+  const loadingCatalog = refreshChatCatalog(base, editorSession());
   if (!store.research && [...(submittedChats.get(sendScope())?.values() ?? [])]
       .some((entry) => entry.state === "complete" && entry.revision > dialogueRevision))
     void refreshSubmittedChat(sendScope());
@@ -904,19 +917,33 @@ async function reload(savedComposer = null) {
   if (mode.session || store.view !== "chat") await loadingCatalog;
 }
 
+function invalidateChatCatalog() {
+  catalogRead++;
+  catalogRevision = null;
+  catalogPending = true;
+  store.items = [];
+  renderCatalog();
+  renderCounts();
+  window.stickers.sync();
+}
+
 async function refreshChatCatalog(base, session) {
+  catalogPending = false;
   const generation = store.request;
   const read = ++catalogRead;
   try {
     const path = base + (session ? "/research/catalog" : "/catalog");
     const catalog = await (await request(path, "GET", undefined, AbortSignal.timeout(15000))).json();
     if (generation !== store.request || read !== catalogRead || session !== editorSession()) return;
+    catalogRevision = catalog.catalog_revision ?? catalogRevision;
     store.items = catalog.items;
     renderCatalog();
     renderCounts();
+    window.stickers.sync();
   } catch (error) {
-    if (generation === store.request && read === catalogRead && store.view === "library")
-      status(error.message);
+    if (generation !== store.request || read !== catalogRead || session !== editorSession()) return;
+    catalogPending = true;
+    if (store.view === "library") status(error.message);
   }
 }
 function renderChatAccess(room) {
@@ -968,11 +995,6 @@ function renderTimeline() {
   if ($("status").dataset.decision && store.messages.at(-1)?.initiative) status("");
   const decorate = window.chatThreads.timeline(store.messages);
   const activeRoom = store.rooms.find(room => room.id === store.room);
-  const bySource = new Map();
-  for (const item of store.items) {
-    if (item.kind === "sticker" && item.media)
-      for (const id of item.evidence) bySource.set(id, item);
-  }
   const nodes = store.messages.map((line) => {
     const row = el(
       "article",
@@ -994,9 +1016,7 @@ function renderTimeline() {
     const interaction = window.chatThreads.interaction(line);
     if (interaction) bubble.append(interaction);
     if (line.text) bubble.append(el("div", line.text, "bodytext"));
-    const learned = !line.from_subject && bySource.get(line.event);
-    window.stickers.decorate(line, bubble, actions,
-      learned && learned.media.digest === line.media?.digest ? learned : null);
+    window.stickers.decorate(line, bubble);
     if (line.media) {
       bubble.append(media(line.media, line.text));
       if (!line.from_subject && !store.continuity) actions.prepend(pictureButton(line.event));
@@ -1029,6 +1049,7 @@ function renderTimeline() {
     nodes.push(empty);
   }
   replace("timeline", ...nodes);
+  window.stickers.sync();
   $("timeline").scrollTop = $("timeline").scrollHeight;
   window.chatThreads.drawComposer();
   window.chatThreads.refreshTopic();
@@ -2101,12 +2122,7 @@ async function refreshBinding() {
   )
     return;
   status("");
-  store.profiles = state.profiles;
-  const room = store.rooms.find((entry) => entry.id === store.room);
-  if (room && store.dailyReady) {
-    renderChatAccess(room);
-    renderTimeline();
-  }
+  acceptProfiles(state.profiles);
   if (store.view === "models") renderModels();
   else personality.load();
 }
@@ -2884,9 +2900,13 @@ function acceptDialogue(dialogue) {
   }
   const room = store.rooms.find((value) => value.id === store.room);
   if (!room || dialogue.version < room.version || dialogue.revision < dialogueRevision) return false;
-  if (updateRoomAccess(room, dialogue)) renderRoomOptions();
+  updateRoomAccess(room, dialogue);
+  if (dialogue.catalog_revision != null && dialogue.catalog_revision !== catalogRevision) {
+    catalogRevision = dialogue.catalog_revision;
+    catalogRead++;
+    catalogPending = true;
+  }
   dialogueRead++;
-  if (dialogueCursor !== dialogue.cursor) window.turnTrace.reset();
   dialogueCursor = dialogue.cursor;
   dialogueRevision = dialogue.revision;
   store.dialogueVersion = dialogue.version;
@@ -2909,6 +2929,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
     window.turnTrace.reset();
     dialogueRead++;
     store.dialogueVersion = null;
+    invalidateChatCatalog();
     resetComposer(true);
     if (store.dailyReady && !store.continuity) {
       renderChatAccess(room);
@@ -2933,12 +2954,16 @@ async function checkChatUpdates() {
   const scope = sendScope();
   refreshingChat = true;
   try {
-    const path = "/api/rooms/" + encodeURIComponent(store.room) + "/messages?after=";
-    const response = await request(path + encodeURIComponent(dialogueCursor), "GET", undefined, AbortSignal.timeout(15000));
-    if (response.status === 204) return;
-    const fresh = await response.json();
-    if (!fresh || generation !== store.request || revision !== dialogueRead ||
+    const base = "/api/rooms/" + encodeURIComponent(store.room);
+    const path = base + "/messages?after=" + encodeURIComponent(dialogueCursor);
+    const response = await request(path, "GET", undefined, AbortSignal.timeout(15000));
+    const fresh = response.status === 204 ? null : await response.json();
+    if (generation !== store.request || revision !== dialogueRead ||
         scope !== sendScope() || !watchingChat()) return;
+    if (!fresh) {
+      if (catalogPending && !sendsInProgress()) void refreshChatCatalog(base, editorSession());
+      return;
+    }
     const timeline = $("timeline");
     const top = timeline.scrollTop;
     const reading = timeline.scrollHeight - timeline.clientHeight - top > 40;
@@ -2946,11 +2971,19 @@ async function checkChatUpdates() {
     const changedAccess = room?.version !== fresh.version || room?.mode !== fresh.mode ||
       room?.can_send !== fresh.can_send || store.dialogueVersion !== fresh.version;
     const changed = changedAccess || JSON.stringify(store.messages) !== JSON.stringify(fresh.messages);
+    const advanced = dialogueCursor !== fresh.cursor;
     if (!acceptDialogue(fresh)) return;
+    // Older hosts only signal changes to the transcript. A catalog revision
+    // also catches learning completed after a message was displayed.
+    if (changed && fresh.catalog_revision == null) catalogPending = true;
+    if (catalogPending && !sendsInProgress()) void refreshChatCatalog(base, editorSession());
     if (changed) {
       renderTimeline();
       if (reading) timeline.scrollTop = top;
-    } else updateComposerSend();
+    } else {
+      if (advanced) window.turnTrace.refresh(fresh.revision);
+      updateComposerSend();
+    }
   } catch (error) {
     if (store.dialogueVersion !== null && (error.status === 403 || error.status === 404) &&
         generation === store.request &&
@@ -2959,6 +2992,7 @@ async function checkChatUpdates() {
       store.messages = [];
       roomDrafts.delete(store.room);
       store.dailyReady = false;
+      invalidateChatCatalog();
       resetComposer();
       $("composer").hidden = true;
       renderTimeline();
@@ -3007,7 +3041,8 @@ async function refreshSubmittedChat(scope) {
     const reading = timeline.scrollHeight - timeline.clientHeight - top > 40;
     renderTimeline();
     if (reading) timeline.scrollTop = top;
-    if (!sendsInProgress()) void refreshChatCatalog(base, editorSession());
+    if (!sendsInProgress() && (catalogPending || dialogue.catalog_revision == null))
+      void refreshChatCatalog(base, editorSession());
   } catch {
     // The cursor poll can recover independently. Never resubmit a message
     // because a transcript or catalog read was interrupted.
@@ -3085,7 +3120,7 @@ modal("model-form", "model-dialog", async (f) => {
     key: f.key || null,
   });
   if (!canManageLife() || life !== $("life-id").textContent) return;
-  store.profiles = profiles;
+  acceptProfiles(profiles);
   renderModels();
 });
 // Finish the browser's session check before accepting a new sign-in.

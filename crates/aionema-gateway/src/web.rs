@@ -15,6 +15,7 @@ mod hub;
 mod identity;
 mod initiative;
 mod intake;
+mod learner;
 mod learning_settings;
 mod life_archive;
 mod local_compute;
@@ -41,6 +42,7 @@ pub fn verify_plugin_catalog(
 }
 mod reflection;
 mod research;
+mod search;
 mod social;
 mod sources;
 mod threads;
@@ -74,6 +76,7 @@ pub struct App {
     serial: Arc<tokio::sync::Mutex<()>>,
     waiters: turns::Waiters,
     inbox: turns::Inbox,
+    learner: Arc<learner::Queue>,
     submissions: console_outbox::Submissions,
     bridge: Option<[u8; 32]>,
     local_simulation: bool,
@@ -134,6 +137,7 @@ impl App {
             serial: Default::default(),
             waiters: Default::default(),
             inbox: Default::default(),
+            learner: Default::default(),
             submissions: Default::default(),
             platforms: Arc::new(if shadow {
                 platforms::Platforms::default()
@@ -603,6 +607,7 @@ async fn conversation(
             dialogue["can_send"] = json!(access.mode == Mode::Active);
             dialogue["cursor"] = json!(cursor(state.revision())?);
             dialogue["revision"] = json!(state.revision());
+            dialogue["catalog_revision"] = json!(state.catalog_revision(&scope)?);
             dialogue["life"] = json!(state.birth().life_id);
             dialogue["operator"] = json!(operator.name);
             dialogue["room"] = json!(id);
@@ -668,9 +673,11 @@ async fn catalog(
     Query(filter): Query<Filter>,
 ) -> Result<Json<Value>, HostError> {
     blocking(move || {
-        let ledger = app.ledger()?;
-        let scope = resolve(&ledger, &id)?;
-        let snap = ledger.snapshot()?;
+        let snap = Ledger::open_read_only(life_path(&app.data))?.snapshot()?;
+        let scope = resolve_state(&snap, &id)?;
+        if snap.room_deleted(&scope) {
+            return Err(HostError::NotFound);
+        }
         let mut rows = snap.catalog(&scope);
         let q = filter.q.unwrap_or_default().to_lowercase();
         rows.retain(|v| {
@@ -679,7 +686,9 @@ async fn catalog(
                     .iter()
                     .any(|s| s.to_lowercase().contains(&q))
         });
-        Ok(Json(json!({"items":rows})))
+        Ok(Json(
+            json!({"items":rows, "catalog_revision":snap.catalog_revision(&scope)?}),
+        ))
     })
     .await
 }
@@ -1207,6 +1216,7 @@ pub fn router(app: App) -> Router {
             .merge(memory_ranker::routes())
             .merge(model_library::routes())
             .merge(model_tasks::routes())
+            .merge(search::routes())
             .merge(chat_roles::routes())
             .merge(console_outbox::routes())
             .merge(room_cleanup::routes())
@@ -1477,6 +1487,15 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/visual-edits.js"),
+                )
+            }),
+        )
+        .route(
+            "/search-service.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/search-service.js"),
                 )
             }),
         )

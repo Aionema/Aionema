@@ -100,6 +100,10 @@ window.visualMemory = (() => {
       "用本会话的图片描述、图中文字、分类、标签、不确定内容、配文和来源信息生成回复，可包含相似候选的记录。",
       "Uses observations, captions and source information from this chat, including eligible similar-image records, to compose replies.",
     ));
+    if (data.learner) add(uiText("学习整理", "Learner"), data.learner, uiText(
+      "接收本次表情包的描述、标签、摘要值和获准配文，判断含义与用途。",
+      "Uses the current sticker’s description, tags, digest and authorized caption to interpret its meaning and use.",
+    ));
     if (semantic) add(uiText("文字向量", "Text embeddings"), data.embedding, data.local_embedding ? uiText(
       "在本机编码图片描述、图中文字、分类、标签和配文，用同一会话的消息在本机查询相关图片。",
       "Encodes descriptions, visible text, categories, tags and captions locally. Search queries from the same chat also run locally.",
@@ -183,7 +187,8 @@ window.visualMemory = (() => {
       const imageChanged = useImageVectors !== data.image_semantic;
       const directChanged = privateChats !== data.allow_direct;
       const dirty = on !== data.enabled || (on && (
-        textChanged || imageChanged || directChanged || firstFrame !== data.first_frame || daily !== data.daily_limit
+        textChanged || imageChanged || directChanged || firstFrame !== data.first_frame || daily !== data.daily_limit ||
+        (data.learner && !data.learner_current)
       ));
       const ready = !on || (data.vision && data.planner &&
         (!useTextVectors || data.embedding) && (!useImageVectors || data.image_embedding));
@@ -197,6 +202,11 @@ window.visualMemory = (() => {
         consequences.textContent = uiText(
           "保存后会清除图文索引和依赖图文识别的表情包条目及其修订。聊天原图保留。",
           "Saving clears the visual index and dependent sticker entries, including edits. Original chat images remain.",
+        );
+      } else if (data.enabled && data.learner && !data.learner_current) {
+        consequences.textContent = uiText(
+          "确认后，学习整理服务可以接收新表情包的识别结果。",
+          "Confirm to let the Learner receive descriptions of new stickers.",
         );
       } else if (data.enabled && imageChanged) {
         consequences.textContent = useImageVectors

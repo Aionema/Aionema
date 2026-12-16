@@ -111,6 +111,8 @@ pub struct Subject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_binding: Option<store::binding::ModelBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    learner: Option<store::chat_roles::Replyer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     personality: Option<store::personality::Control>,
     // Inert archive references. They never authorize observation, model use or delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,6 +160,7 @@ impl Subject {
             grants: None,
             room_options: vec![],
             model_binding: None,
+            learner: None,
             personality: None,
             continuation: None,
             social: social::Social::default(),
@@ -257,12 +260,22 @@ impl Subject {
             sampling: None,
             meaning: None,
             filters: None,
+            learner: None,
+            observed_learner: (stage == Stage::Observed)
+                .then(|| {
+                    self.learner
+                        .as_ref()
+                        .filter(|role| !role.invalidated && role.target.is_some())
+                        .map(|r| r.version)
+                })
+                .flatten(),
             plugin_image: None,
             offered_topics: None,
             commitments: None,
             commitment_slot: None,
             topic: None,
             disabled_learning,
+            retired_catalog_source: false,
             receive_only: stage == Stage::Observed
                 && self.event(id).is_some_and(|e| {
                     matches!(e.kind, EventKind::Message { .. })
@@ -376,7 +389,7 @@ impl Subject {
         let nominate = nominate && nomination.is_none();
         match &event.kind {
             EventKind::Withdraw { question } => {
-                self.library.withdraw(&event.scope, question);
+                self.withdraw_learning(&event.scope, question);
                 self.extracts
                     .retain(|v| v.scope != event.scope || !v.depends_on(question));
             }
@@ -725,9 +738,18 @@ impl Subject {
             && !personal
             && context.knowledge.is_empty()
             && self.hint_permitted(&context.question);
+        let mut learner = None;
         if permitted {
             if !self.learning_paused(&context.question.scope) {
-                self.apply_hints(&context.question, &learning, at);
+                if self
+                    .learner
+                    .as_ref()
+                    .is_some_and(|role| role.target.is_some())
+                {
+                    learner = self.prepare_learning(&context);
+                } else {
+                    self.apply_hints(&context.question, &learning, at);
+                }
             }
             self.save_candidate(&context.question, knowledge);
             if let Some(proposal) = preference {
@@ -821,6 +843,7 @@ impl Subject {
             evidence,
         );
         if let Some(row) = self.trace.last_mut() {
+            row.learner = learner;
             if topic.is_some() {
                 row.offered_topics = context.chat.and_then(|chat| chat.topic);
             }

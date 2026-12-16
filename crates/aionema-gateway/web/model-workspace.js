@@ -23,6 +23,7 @@ window.modelWorkspace = (() => {
   const roles = {
     planner: t("规划", "Planner"),
     replyer: t("回复", "Replyer"),
+    learner: t("学习整理", "Learner"),
     vision: t("图片理解", "Image understanding"),
     text_embedding: t("文字向量", "Text embeddings"),
     image_embedding: t("图片向量", "Image embeddings"),
@@ -166,7 +167,7 @@ window.modelWorkspace = (() => {
     const state = await api("/api/state");
     if (!active(s)) return;
     if (String(state.life) !== s.life || state.operator?.name !== s.operator) return loginView();
-    store.profiles = state.profiles;
+    acceptProfiles(state.profiles);
     store.lifecycle = state.lifecycle;
     store.owner = state.operator.owner === true;
     if (page !== "memory") window.visualMemory.reset();
@@ -547,7 +548,7 @@ window.modelWorkspace = (() => {
         const state = await api("/api/state");
         if (!active(s)) return;
         if (String(state.life) !== s.life || state.operator?.name !== s.operator) return loginView();
-        store.profiles = state.profiles;
+        acceptProfiles(state.profiles);
         s.query = "";
         if (path === "/model") s.filter = body.provider_id;
         show(s);

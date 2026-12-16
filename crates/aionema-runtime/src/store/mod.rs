@@ -18,6 +18,7 @@ pub mod governance;
 pub mod group_planning;
 pub mod identity;
 pub mod initiative;
+pub mod learner;
 pub mod learning;
 mod ledger_rows;
 pub mod life_archive;
