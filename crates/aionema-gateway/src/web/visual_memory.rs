@@ -103,19 +103,19 @@ struct Services {
 }
 
 impl Services {
-    fn read(c: &Connection, db: &Ledger) -> Result<Self, HostError> {
+    fn read(app: &App, c: &Connection, db: &Ledger) -> Result<Self, HostError> {
         let state = db.snapshot()?;
-        Self::from_state(c, &state)
+        Self::from_state(app, c, &state)
     }
 
-    fn from_state(c: &Connection, state: &Snapshot) -> Result<Self, HostError> {
+    fn from_state(app: &App, c: &Connection, state: &Snapshot) -> Result<Self, HostError> {
         let life = state.birth().life_id;
         let binding = state.global_model_binding();
         let registry = config::Settings::registry(c)?;
         let planner = binding
             .target
             .filter(|t| t.provider != "local" && registry.get(&t.name) == Some(t));
-        let tasks = TaskBindings::read(c, life)?;
+        let tasks = TaskBindings::for_app(app, c, state)?;
         let target = |task| {
             tasks
                 .verified(task)
@@ -174,6 +174,7 @@ impl Services {
             "enabled":policy.generation.is_some(),"semantic":policy.semantic,"allow_direct":policy.allow_direct,"first_frame":policy.first_frame,
             "daily_limit":policy.daily_limit,"vision":self.vision.as_ref().map(|t|&t.0.name),
             "embedding":self.embedding.as_ref().map(|t|&t.0.name),
+            "local_embedding": self.embedding.as_ref().is_some_and(|t|t.0.provider == local_e5::PROVIDER),
             "image_embedding":self.image_embedding.as_ref().map(|t|&t.0.name),
             "image_semantic":policy.image.is_some(),
             "planner":self.planner.as_ref().map(|p|&p.name),"replyer":self.replyer.as_ref().map(|p|&p.name),"stats":stats}),
@@ -184,6 +185,7 @@ impl Services {
 /// Only an intact visual grant and matching services can enrich a local
 /// workspace. A stale policy is never repaired as a side effect of a read.
 pub(super) fn workspace_generation(
+    app: &App,
     c: &Connection,
     db: &Ledger,
     scope: &Scope,
@@ -191,7 +193,7 @@ pub(super) fn workspace_generation(
     let Some(active) = db.visual_generations()?.0 else {
         return Ok(None);
     };
-    let services = Services::read(c, db)?;
+    let services = Services::read(app, c, db)?;
     let policy = Policy::read(c, services.life)?;
     Ok((policy.generation.as_ref() == Some(&active)
         && policy.permits(scope)
@@ -202,6 +204,7 @@ pub(super) fn workspace_generation(
 /// Inspect the current allowance without resolving service credentials or
 /// changing a stale grant. The usage row survives service and policy changes.
 pub(super) fn budget(
+    app: &App,
     c: &Connection,
     db: &Ledger,
     state: &Snapshot,
@@ -210,7 +213,7 @@ pub(super) fn budget(
     let policy = Policy::read(c, state.birth().life_id)?;
     let active = policy.generation.is_some()
         && db.visual_generations()?.0 == policy.generation
-        && Services::from_state(c, state)?.current(&policy)?;
+        && Services::from_state(app, c, state)?.current(&policy)?;
     let stats = db.visual_stats(policy.generation.as_deref().unwrap_or(""), clock)?;
     Ok(json!({"used":stats.today, "limit":policy.daily_limit, "enabled":active}))
 }
@@ -249,9 +252,9 @@ fn resolve_policy(
 /// Called in the same settings transaction as a service or binding change.
 pub(super) fn synchronize(app: &App, c: &Connection) -> Result<(), HostError> {
     let mut db = app.ledger()?;
-    let services = Services::read(c, &db)?;
+    let services = Services::read(app, c, &db)?;
     resolve_policy(c, &mut db, &services)?;
-    dense_memory::synchronize(&mut db, c)
+    dense_memory::synchronize(app, &mut db, c)
 }
 
 #[derive(Deserialize)]
@@ -290,7 +293,7 @@ fn policy_view(
     model_tasks::with_operator(app, who, update.as_ref().map(|x| x.life), |c, _| {
         require_owner(c, who)?;
         let mut db = app.ledger()?;
-        let services = Services::read(c, &db)?;
+        let services = Services::read(app, c, &db)?;
         let mut policy = resolve_policy(c, &mut db, &services)?;
         if let Some(x) = update {
             if x.version != policy.version || x.token != services.token(true, true)? {
@@ -409,7 +412,7 @@ async fn pictures(
             return Err(HostError::Bad("请单独选择一张图片进行检索。"));
         }
         app.settings()?.with_login(&who, |c| {
-            let services = Services::read(c, &db)?;
+            let services = Services::read(&app, c, &db)?;
             let policy = resolve_policy(c, &mut db, &services)?;
             let mut rows: Vec<VisualItem> = vec![];
             if let Some(g) = policy

@@ -44,20 +44,24 @@ window.denseMemory = (() => {
       : stats.used >= stats.daily_limit ? t("今日额度已用完", "Daily limit reached")
       : t("已授权", "Enabled");
     s.state.textContent = state;
-    const protocol = { openai_compatible: t("OpenAI 兼容", "OpenAI compatible"), openai: "OpenAI", gemini: "Gemini", qwen: "Qwen" };
+    const local = service?.provider === "local_e5";
+    const protocol = { local_e5: t("本机", "Local"), openai_compatible: t("OpenAI 兼容", "OpenAI compatible"), openai: "OpenAI", gemini: "Gemini", qwen: "Qwen" };
     const recipient = service ? [service.name, protocol[service.provider] || service.provider, service.origin,
       service.model, service.returned_model !== service.model ? service.returned_model : null, service.dimensions + t(" 维", " dimensions")]
       .filter(Boolean).join(" · ") : t("请先在「分工」中试测并应用文字向量模型。",
         "Test and apply a text embedding model under Tasks first.");
-    box.append(el("p", t("接收方 · ", "Recipient · ") + recipient, "dense-recipient"));
-    if (!data.active) box.append(el("p", t("此会话暂不允许对外调用。", "This chat cannot send data externally."), "feedback"));
+    box.append(el("p", (local ? t("本机模型 · ", "Local model · ") : t("接收方 · ", "Recipient · ")) + recipient, "dense-recipient"));
+    if (!data.active) box.append(el("p", t("此会话暂不允许调用文字向量模型。", "Text embeddings are unavailable for this chat."), "feedback"));
     if (!stats.enabled) {
       if (!data.active || !service) return;
       const limit = numberField(t("本会话每日总调用上限", "Daily calls for this chat"), stats.daily_limit, 10000);
       const consent = el("input");
       consent.type = "checkbox";
       const agree = el("label", undefined, "visual-check");
-      agree.append(consent, el("span", t(
+      agree.append(consent, el("span", local ? t(
+        "允许本机 E5 处理此会话授权后的新消息，以及基于这些消息的记忆标题和正文。查询、建库和失败调用共用额度。",
+        "Allow local E5 to process new messages in this chat and the titles and text of memories derived from them. Queries, indexing and failed calls share the daily limit.",
+      ) : t(
         "允许向上述服务发送此会话授权后的新消息，以及基于这些消息的记忆标题和正文。查询和建库共用额度，失败也计次。",
         "Allow this service to receive new messages from this chat and the titles and text of memories derived from them. Queries, indexing and failed calls count toward the same limit.",
       )));
@@ -131,12 +135,15 @@ window.denseMemory = (() => {
         const { count, bytes, receipt } = stats.preview;
         const summary = el("div", undefined, "dense-preview");
         summary.append(el("p", roomLabel(s.room) + " · " + recipient),
-          el("p", t("可发送 ", "Eligible to send ") + count + t(" 项，合计 ", " records, ") +
+          el("p", (local ? t("可在本机处理 ", "Eligible for local processing · ") : t("可发送 ", "Eligible to send ")) + count + t(" 项，合计 ", " records, ") +
             bytes + t(" 字节，预计调用 ", " bytes. Estimated calls · ") + count));
         if (count) {
           const start = button(t("批准所列批次", "Approve this batch"), () =>
             perform(s, { action: "start", receipt, limit: s.limit }), "primary");
-          summary.append(el("p", t(
+          summary.append(el("p", local ? t(
+            "批准后点击「处理下一批」，本机 E5 每次最多处理 8 项记忆的标题和正文。",
+            "After approval, choose Process next batch. Local E5 encodes the titles and text of up to eight memories at a time.",
+          ) : t(
             "发送这些记忆的标题和正文。批准后点击「处理下一批」执行，每次最多 8 项。",
             "This sends the selected titles and text. After approval, choose Process next batch to run up to eight jobs.",
           ), "small"), start);

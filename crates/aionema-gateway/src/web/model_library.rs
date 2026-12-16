@@ -29,7 +29,7 @@ fn owner<T>(
     })
 }
 
-fn view(c: &Connection, db: &Ledger, life: LifeId) -> Result<Json<Value>, HostError> {
+fn view(app: &App, c: &Connection, db: &Ledger, life: LifeId) -> Result<Json<Value>, HostError> {
     let state = db.snapshot()?;
     if state.birth().life_id != life {
         return Err(StoreError::Stale.into());
@@ -56,7 +56,7 @@ fn view(c: &Connection, db: &Ledger, life: LifeId) -> Result<Json<Value>, HostEr
             }
         }
     }
-    let tasks = model_tasks::TaskBindings::read(c, life)?;
+    let tasks = model_tasks::TaskBindings::for_app(app, c, &state)?;
     for task in ModelTask::ALL {
         if let Some((pin, _)) = tasks.verified(task) {
             assigned
@@ -65,14 +65,21 @@ fn view(c: &Connection, db: &Ledger, life: LifeId) -> Result<Json<Value>, HostEr
                 .push(task.as_str());
         }
     }
-    Ok(Json(library::view(c, life, &assigned)?))
+    let mut result = library::view(c, life, &assigned)?;
+    result["local_e5"] = json!(tasks.local_model());
+    Ok(Json(result))
 }
 
 async fn list(
     State(app): State<App>,
     Extension(who): Extension<EditorIdentity>,
 ) -> Result<Json<Value>, HostError> {
-    blocking(move || owner(&app, &who, None, |c, life| view(c, &app.ledger()?, life))).await
+    blocking(move || {
+        owner(&app, &who, None, |c, life| {
+            view(&app, c, &app.ledger()?, life)
+        })
+    })
+    .await
 }
 
 async fn edit(
@@ -89,7 +96,7 @@ async fn edit(
             let mut db = app.ledger()?;
             db.sync_model_registry(&Settings::registry(c)?, &WallClock)?;
             visual_memory::synchronize(&app, c)?;
-            view(c, &db, life)
+            view(&app, c, &db, life)
         })
     })
     .await

@@ -22,7 +22,7 @@ const STRIDE: usize = 512;
 const MAX_CHARS: usize = 16_384;
 const EPS: f32 = 1e-6;
 
-/// A frozen CPU encoder shared by all scopes. No per-message cache is retained.
+/// A frozen encoder shared by all scopes. No per-message cache is retained.
 pub struct Encoder {
     tokenizer: Tokenizer,
     model: Bert,
@@ -45,19 +45,30 @@ impl Encoder {
 
     /// Encode up to 16,384 Unicode scalar values. Blank text has no tokens and a zero vector.
     pub fn encode(&self, text: &str) -> Result<Encoding> {
-        encode_windows(text, &self.tokenizer, |ids| self.model.forward(ids))
+        encode_windows(text, &self.tokenizer, "query: ", |ids| {
+            self.model.forward(ids)
+        })
+    }
+
+    /// Encode index documents using the E5 passage prefix on every window.
+    /// The original query encoder remains the Ethos personality input.
+    pub fn encode_passage(&self, text: &str) -> Result<Encoding> {
+        encode_windows(text, &self.tokenizer, "passage: ", |ids| {
+            self.model.forward(ids)
+        })
     }
 }
 
 fn encode_windows(
     text: &str,
     tokenizer: &Tokenizer,
+    prefix: &str,
     mut forward: impl FnMut(&[u32]) -> Result<Vec<f32>>,
 ) -> Result<Encoding> {
     let mut input_ids = Vec::new();
     let mut embedding = vec![0.; WIDTH];
     for window in windows(text)? {
-        let ids = tokenize(tokenizer, window)?;
+        let ids = tokenize(tokenizer, prefix, window)?;
         let pooled = forward(&ids)?;
         for (dst, value) in embedding.iter_mut().zip(math::normalize(pooled, EPS)?) {
             *dst += value;
@@ -194,9 +205,9 @@ fn windows(text: &str) -> Result<Vec<&str>> {
     Ok(windows)
 }
 
-fn tokenize(tokenizer: &Tokenizer, window: &str) -> Result<Vec<u32>> {
+fn tokenize(tokenizer: &Tokenizer, prefix: &str, window: &str) -> Result<Vec<u32>> {
     let tokens = tokenizer
-        .encode(format!("query: {window}"), true)
+        .encode(format!("{prefix}{window}"), true)
         .map_err(|_| Error::new("E5 tokenization failed"))?;
     let ids = tokens.get_ids();
     if !(2..=MAX_TOKENS).contains(&ids.len())
@@ -206,7 +217,7 @@ fn tokenize(tokenizer: &Tokenizer, window: &str) -> Result<Vec<u32>> {
         || tokens.get_type_ids().iter().any(|&x| x != 0)
         || tokens.get_attention_mask().iter().any(|&x| x != 1)
     {
-        return Err(Error::new("invalid E5 query sequence"));
+        return Err(Error::new("invalid E5 token sequence"));
     }
     Ok(ids.to_vec())
 }

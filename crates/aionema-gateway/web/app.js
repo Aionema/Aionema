@@ -1724,7 +1724,11 @@ const personality = (() => {
           size(data.download.total) +
           uiText(" 的模型文件。", " of model files from Hugging Face.")
       : "";
-    $("personality-note").textContent = [description, hint].filter(Boolean).join(uiText("", " "));
+    const embeddings = data.enabled && data.available ? uiText(
+      "可在「模型分工 → 文字向量」中试测并应用本机 E5。",
+      "Test and apply local E5 under Model tasks → Text embeddings.",
+    ) : "";
+    $("personality-note").textContent = [description, hint, embeddings].filter(Boolean).join(uiText("", " "));
     $("personality-status").classList.remove("pending", "saved");
     $("personality-paused").hidden = !paused || !!store.research;
     $("personality-paused").textContent = paused
@@ -1838,6 +1842,10 @@ const personality = (() => {
         "The current external model will continue planning and replying. Future messages may incur charges.",
       )
       : unbound(true).description;
+    if (!enable) $("personality-after-stop").textContent += uiText(
+      "若已应用本机 E5，停用将清除依赖它的文字及图文记忆授权和索引。",
+      " If local E5 is assigned, disabling it clears the text and visual memory grants and indexes that depend on it.",
+    );
     clearContinuation();
     $("personality-continuity").textContent = repair
       ? uiText(
@@ -1996,6 +2004,11 @@ const personality = (() => {
       display(s, result);
       window.memoryRanker?.render();
       window.localModels?.render();
+      if ($("models").dataset.page === "tasks") window.modelTasks.render();
+      if ($("models").dataset.page === "memory") {
+        window.denseMemory.render();
+        window.visualMemory.render();
+      }
       if (dialog.open) {
         dialog.close();
         status("");

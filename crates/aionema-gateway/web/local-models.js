@@ -473,8 +473,8 @@ window.localModels = (() => {
         el(
           "p",
           t(
-            "为保持身份重放一致，持续人格使用 CPU。记忆排序仍可使用 GPU。",
-            "Persistent personality uses the CPU for reproducible identity replay. Memory ranking can still use the GPU.",
+            "为保持身份重放一致，持续人格使用 CPU。记忆排序和本机 E5 文字向量可使用 GPU。",
+            "Persistent personality uses the CPU for reproducible identity replay. Memory ranking and local E5 text embeddings can use the GPU.",
           ),
           "small",
         ),

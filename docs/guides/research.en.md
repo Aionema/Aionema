@@ -131,6 +131,12 @@ E5="<Your E5 Directory>"
 
 Record the model and encoder hashes, observation and candidate order, and resulting state hash. To resume, keep the same identity, scope, branch and assets. Pass the next observation to `replay` with `--resume state-1.json --save state-2.json`. A readout difference describes a transition. Estimate behavioral effects with a separate sampling design.
 
+### Reuse local E5 for memory retrieval
+
+On main, enable Ethos5M and open **Models → Tasks → Text embeddings**. Select `intfloat/multilingual-e5-small` under **Local · Ethos5M**, test it and apply the assignment. Authorize semantic text memory in the target chat. Image caption embeddings use the separate visual memory grant.
+
+Record the model revision, device and index coverage. E5 encodes queries with `query: ` and indexed messages and captions with `passage: `. Each vector has 384 dimensions. Switching embedding models or disabling Ethos5M invalidates the previous grants and dependent indexes. After authorizing the new assignment, preview and rebuild the historical vectors.
+
 ### Choose a local inference device
 
 Under Models → Personality and memory → Local inference device, turn on GPU, select a backend and save. The probe checks a synthetic matrix. After an eligible message, refresh to see which backend ran, how many operations completed or why the host used CPU. CPU is the default. Set `AIONEMA_GPU=auto` for the initial preference. Saved host settings take precedence. External providers manage their own devices.

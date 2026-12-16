@@ -132,6 +132,7 @@
 !/crates/aionema-gateway/tests/threads/topics.rs
 !/crates/aionema-gateway/tests/visual/
 !/crates/aionema-gateway/tests/visual/mod.rs
+!/crates/aionema-gateway/tests/visual/local_e5.rs
 !/crates/aionema-gateway/tests/visual/stickers.rs
 !/crates/aionema-gateway/tests/visual/rebuild.rs
 !/crates/aionema-gateway/tests/visual/corrections.rs

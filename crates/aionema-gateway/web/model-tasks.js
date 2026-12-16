@@ -102,7 +102,8 @@ window.modelTasks = (() => {
     if (probe.dimensions != null) title.push(probe.dimensions + uiText(" 维", " dimensions"));
     result.append(el("strong", uiText("试测成功 · ", "Test passed · ") + title.join(" · ")));
     if (probe.preview) result.append(el("p", probe.preview, "detail-text"));
-    result.append(el("p", usage(probe.usage), "small"));
+    if (!last.generation.startsWith("local-e5/"))
+      result.append(el("p", usage(probe.usage), "small"));
     const details = el("details");
     details.append(
       el("summary", uiText("模型信息", "Model details")),
@@ -136,6 +137,8 @@ window.modelTasks = (() => {
     return { ...item, profiles, state, target: item.binding, valid };
   }
   function parameters(s, task, profile) {
+    if (profile?.provider === "local_e5")
+      return uiText("使用「本机推理」的设备设置", "Uses the device selected under Local inference");
     const key = tuningKey(task);
     const pin = s.tuning.profiles.find((p) => matches(p, profile));
     const effective = pin?.effective[key];
@@ -280,6 +283,11 @@ window.modelTasks = (() => {
     } else if (planner) {
       note.textContent = uiText("应用后，所有获准会话共用此规划模型。切换会取消旧模型尚未发出的回复。",
         "This Planner applies to all authorized chats. Switching cancels unsent replies from the previous model.");
+    } else if (task === "text_embedding") {
+      note.textContent = uiText(
+        "文字语义记忆按会话授权，图文记忆另行授权。切换模型会清除依赖原模型的授权和索引。",
+        "Authorize semantic text memory per chat and visual memory separately. Switching models clears the previous model’s grants and indexes.",
+      );
     } else {
       note.textContent = uiText("图文记忆的访问权限由部署者另行授权。",
         "The deployer authorizes access to visual memory separately.");
@@ -322,8 +330,15 @@ window.modelTasks = (() => {
     const output = el("div");
     function sync() {
       const p = profile();
+      const local = p?.provider === "local_e5";
+      tools.hidden = local;
+      sample.textContent = local ? uiText(
+        "试测会在本机将同一条合成短句分别编码为查询和文档，输出 384 维向量。停用 Ethos5M 后需重新试测、应用并授权。",
+        "The local test encodes one sample sentence as both a query and a passage, each with 384 dimensions. After disabling Ethos5M, retest, reapply and authorize again.",
+      ) : sampleNote(task);
       params.textContent = (replyer ? uiText("独立回复 · ", "Separate Replyer · ") : "") + parameters(s, task, p);
-      probe.disabled = override.disabled = !p;
+      probe.disabled = !p;
+      override.disabled = !p || local;
       apply.disabled = !canApply();
       apply.classList.toggle("primary", !apply.disabled);
       output.replaceChildren();
@@ -485,11 +500,12 @@ window.modelTasks = (() => {
         read(s, path + "/chat"), read(s, path), read(s, "/api/model-tuning"),
       ]);
       if (!active(s)) return;
+      const remote = media.profiles.filter((p) => p.provider !== "local_e5");
       if (chat.tuning_version !== tuning.version ||
           chat.profiles.length !== tuning.profiles.length ||
-          media.profiles.length !== tuning.profiles.length ||
+          remote.length !== tuning.profiles.length ||
           !tuning.profiles.every((p) => chat.profiles.some((v) => matches(v, p)) &&
-            media.profiles.some((v) => matches(v, p))))
+            remote.some((v) => matches(v, p))))
         throw Object.assign(new Error(), { status: 409 });
       Object.assign(s, { chat, media, tuning });
       display(s);

@@ -3,10 +3,7 @@
 use super::*;
 use aionema_life::LifeId;
 use aionema_runtime::{
-    provider::{
-        ApiModel,
-        tasks::{ModelTask, TaskInput, TaskOutput, TaskProbe},
-    },
+    provider::tasks::{ModelTask, TaskInput, TaskOutput, TaskProbe},
     store::{
         binding::ModelRef,
         recall::dense::{self, Binding, Call, Work},
@@ -24,9 +21,9 @@ struct Service {
 }
 
 impl Service {
-    fn read(c: &Connection, state: &Snapshot) -> Result<Option<Self>, HostError> {
+    fn read(app: &App, c: &Connection, state: &Snapshot) -> Result<Option<Self>, HostError> {
         let life = state.birth().life_id;
-        let tasks = model_tasks::TaskBindings::read(c, life)?;
+        let tasks = model_tasks::TaskBindings::for_app(app, c, state)?;
         let Some((pin, probe)) = tasks.verified(TASK) else {
             return Ok(None);
         };
@@ -51,15 +48,16 @@ impl Service {
     }
 }
 
-pub(super) fn synchronize(db: &mut Ledger, c: &Connection) -> Result<(), HostError> {
-    let service = Service::read(c, &db.snapshot()?)?;
+pub(super) fn synchronize(app: &App, db: &mut Ledger, c: &Connection) -> Result<(), HostError> {
+    let service = Service::read(app, c, &db.snapshot()?)?;
     db.retain_dense_binding(service.as_ref().map(|s| &s.binding))?;
     Ok(())
 }
 
 struct Prepared {
     call: Call,
-    model: ApiModel,
+    model: local_e5::Runner,
+    query: bool,
     service: Service,
     scope: Scope,
 }
@@ -72,22 +70,24 @@ fn claim(
 ) -> Result<Option<Prepared>, HostError> {
     let mut db = app.ledger()?;
     let state = db.snapshot()?;
-    let Some(service) = Service::read(c, &state)? else {
+    let Some(service) = Service::read(app, c, &state)? else {
         return Ok(None);
     };
-    let model = config::Settings::connect_scopes(
+    let model = local_e5::Runner::connect(
+        app,
         c,
         state.birth().life_id,
         &service.pin,
-        vec![scope.clone()],
-        Some(TASK),
-        None,
+        TASK,
+        Some(scope),
     )?;
+    let query = matches!(work, Work::Question(_));
     let Some(call) = db.claim_dense(scope, &service.binding, work, &WallClock)? else {
         return Ok(None);
     };
     Ok(Some(Prepared {
         call,
+        query,
         model,
         service,
         scope: scope.clone(),
@@ -101,6 +101,7 @@ impl Prepared {
             &self.scope,
             &self.service.probe,
             TaskInput::TextEmbedding(self.call.text()),
+            self.query,
         );
         let values = match response.map(|r| r.output) {
             Ok(TaskOutput::Embedding(values)) => Some(values),
@@ -108,7 +109,7 @@ impl Prepared {
         };
         app.settings()?.with_plugin_host(|c| {
             let mut db = app.ledger()?;
-            let current = Service::read(c, &db.snapshot()?)?.ok_or(StoreError::Stale)?;
+            let current = Service::read(app, c, &db.snapshot()?)?.ok_or(StoreError::Stale)?;
             if self.service.binding != current.binding {
                 return Err(StoreError::Stale.into());
             }
@@ -167,7 +168,7 @@ fn view(
         let mut db = app.ledger()?;
         let scope = resolve(&db, room)?;
         let state = db.snapshot()?;
-        let service = Service::read(c, &state)?;
+        let service = Service::read(app, c, &state)?;
         let binding = service.as_ref().map(|s| &s.binding);
         let status = if let Some(x) = change {
             if !x.confirm && !matches!(x.change, dense::Action::Preview { .. }) {
@@ -177,7 +178,10 @@ fn view(
         } else {
             db.dense_status(&scope, binding, &WallClock)?
         };
-        let origin = if let Some(s) = &service {
+        let origin = if let Some(s) = service
+            .as_ref()
+            .filter(|s| s.pin.provider != local_e5::PROVIDER)
+        {
             let url: Option<String> = c.query_row(
                 "SELECT json_extract(config,'$.base_url') FROM profiles WHERE name=?1",
                 [&s.pin.name],

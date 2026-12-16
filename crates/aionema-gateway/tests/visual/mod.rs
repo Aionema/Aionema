@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 mod corrections;
+#[cfg(feature = "ethos5m")]
+mod local_e5;
 mod rebuild;
 mod stickers;
 

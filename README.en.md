@@ -17,6 +17,7 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 - **Conversations**　New QQ chats appear automatically in receive-only mode. Enable replies and learning, then set review probability, batch size and maximum wait for each group. Queue messages while the console prepares a reply, or switch the Planner or Replyer directly.
 - **Recall and stickers**　The Planner can consult a participant’s permitted experiences across chats and decide how to respond. Photos and stickers are handled separately. Edit a sticker’s mood and meaning, or preview which records will be erased when clearing or deleting a chat.
+- **Local recall**　With Ethos5M enabled, assign its multilingual-e5-small encoder to text embeddings. It can find related messages and image captions on your device.
 - **Plugin marketplace**　Filter plugins by MaiBot SDK 2.x support. Each detail page shows documentation, versions, permissions and supported interfaces.
 
 ## Digital life research

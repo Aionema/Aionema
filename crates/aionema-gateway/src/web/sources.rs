@@ -107,7 +107,7 @@ fn view(
     let policy = state.participation()?.policy;
     let (used, limit, enabled) = state.initiative_usage(now);
     let strict = state.budget()?.map(|budget| Strict::new(budget, now));
-    let visual = visual_memory::budget(c, db, &state, &clock)?;
+    let visual = visual_memory::budget(app, c, db, &state, &clock)?;
     let (today, mut usage) = participation::usage_by_source(&state, now);
     let external = state
         .global_model_binding()

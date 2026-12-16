@@ -109,7 +109,7 @@ fn request(
     let response = model_tasks::with_operator(app, who, expected, |c, life| {
         require_owner(c, who)?;
         let mut db = app.ledger()?;
-        let services = Services::read(c, &db)?;
+        let services = Services::read(app, c, &db)?;
         let policy = resolve_policy(c, &mut db, &services)?;
         let Some(change) = change else {
             return view(&db, &policy, life, db.rebuild_job()?);

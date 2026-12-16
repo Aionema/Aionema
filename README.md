@@ -15,13 +15,17 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
-### 开发分支 · On main
+## 开发分支 · On main
 
 QQ 消息抵达时，对话会自动出现在侧栏。启用回复与学习后，可以给每个群设置独立的接话节奏。Planner 能按需查找同一个人在其他会话中获准使用的经历。表情包有自己的心情和释义，插件市场可按 MaiBot SDK 2.x 支持情况筛选。
 
 QQ conversations appear in the sidebar on arrival. Enable replies and learning, then set the pace for each group. The Planner can consult a participant’s permitted experiences across chats. Stickers have moods and meanings of their own. Filter the plugin market by MaiBot SDK 2.x support.
 
-### 数字生命研究 · Digital life research
+**本机记忆检索 · Local recall**　启用 Ethos5M 后，可以把随附的 multilingual-e5-small 指定为文字向量模型，在本机检索语义相近的消息和图片描述。
+
+With Ethos5M enabled, assign its multilingual-e5-small encoder to text embeddings. It can find related messages and image captions on your device.
+
+## 数字生命研究 · Digital life research
 
 恒宇是用 Rust 构建的数字生命研究平台。你可以从同一个检查点出发，改变一段记忆或一种态度，比较主体的选择，并追溯每个决定用到的证据。
 

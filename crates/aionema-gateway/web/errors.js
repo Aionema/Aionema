@@ -113,6 +113,7 @@
     ["服务响应超过大小上限。", "The response exceeds the size limit."],
     ["未收到有效描述，请检查模型是否支持图片输入和文字输出。", "No valid description received. Check that the model accepts images and returns text."],
     ["未收到有效向量，请检查嵌入模型和接口格式。", "No valid vector received. Check the embedding model and endpoint format."],
+    ["本机 E5 试测失败，请核对 Ethos5M 授权、模型文件和推理设备。", "Local E5 test failed. Check the Ethos5M authorization, model files and inference device."],
     ["模型拒绝了测试样本。", "The model declined the test sample."],
     ["模型输出中断，请检查输出长度限制。", "The model stopped early. Check the output limit."],
     ["请检查模型服务配置和任务类型。", "Check the model profile and task type."],

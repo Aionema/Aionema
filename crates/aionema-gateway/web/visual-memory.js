@@ -100,7 +100,10 @@ window.visualMemory = (() => {
       "用本会话的图片描述、图中文字、分类、标签、不确定内容、配文和来源信息生成回复，可包含相似候选的记录。",
       "Uses observations, captions and source information from this chat, including eligible similar-image records, to compose replies.",
     ));
-    if (semantic) add(uiText("文字向量", "Text embeddings"), data.embedding, uiText(
+    if (semantic) add(uiText("文字向量", "Text embeddings"), data.embedding, data.local_embedding ? uiText(
+      "在本机编码图片描述、图中文字、分类、标签和配文，用同一会话的消息在本机查询相关图片。",
+      "Encodes descriptions, visible text, categories, tags and captions locally. Search queries from the same chat also run locally.",
+    ) : uiText(
       "接收图片描述、图中文字、分类、标签和配文，用同一会话的消息文本查询相关图片。",
       "Receives descriptions, visible text, categories, tags and captions. Message text from the same chat is sent as a search query.",
     ));
@@ -202,8 +205,8 @@ window.visualMemory = (() => {
       }
       confirm.label.lastChild.textContent = on
         ? uiText(
-          "我授权向上述服务发送所列内容。调用可能产生费用。",
-          "I authorize sending the listed content to these services. Charges may apply.",
+          "我授权上述模型按所列用途处理内容。外部服务可能收费。",
+          "I authorize these models to process the listed content as described. External services may charge fees.",
         )
         : uiText("确认停用并清除图文索引", "Confirm disabling and clearing the visual index");
       save.textContent = on
@@ -396,6 +399,8 @@ window.visualMemory = (() => {
       const model = preview.models?.[key];
       const n = format.format(count);
       detail.append(el("strong", preview[key] || uiText("未使用", "Unused")));
+      if (text && count && r.policy.local_embedding)
+        detail.append(el("span", uiText("本机处理", "Processed locally"), "small"));
       if (model && model !== preview[key]) detail.append(el("span", model, "small"));
       detail.append(el("span", text
         ? uiText(`最多 ${n} 条图文记录，包含描述、图中文字、分类、标签和配文。`, `Up to ${n} visual records with descriptions, visible text, categories, tags and captions.`)
@@ -573,8 +578,8 @@ window.visualMemory = (() => {
     const previewDetails = el("div");
     const startApproval = el("div", undefined, "visual-rebuild-approval");
     const confirm = check("rebuild-confirm", uiText(
-      "我授权按此预览把所列历史图片和图文记录发送给对应服务。调用可能产生费用。",
-      "I authorize sending the historical images and visual records listed in this preview to the specified services. Charges may apply.",
+      "我授权所列模型按预览处理历史图片和图文记录。外部服务可能收费。",
+      "I authorize the listed models to process the historical images and visual records as previewed. External services may charge fees.",
     ));
     const start = button(uiText("授权并启动重建", "Authorize and start rebuild"), () => {
       if (!rebuilding(r) || r.busy || !rebuildCanCreate(r) || !r.preview || r.start.disabled) return;

@@ -52,6 +52,7 @@ pub(super) struct TaskBindings {
     life: LifeId,
     services: BTreeMap<String, Service>,
     items: BTreeMap<ModelTask, Item>,
+    local_e5: Option<local_e5::Profile>,
 }
 
 impl TaskBindings {
@@ -90,7 +91,45 @@ impl TaskBindings {
             life,
             services,
             items,
+            local_e5: None,
         })
+    }
+
+    pub(super) fn for_app(app: &App, c: &Connection, state: &Snapshot) -> Result<Self, HostError> {
+        let mut tasks = Self::read(c, state.birth().life_id)?;
+        if let Some(mut local) = local_e5::available(app, state) {
+            // Profile names are user-defined. Never replace or mask a real
+            // provider, even if its display label matches the built-in model.
+            let name = local.pin.name.clone();
+            for suffix in 2.. {
+                if !tasks.services.contains_key(&local.pin.name) {
+                    break;
+                }
+                local.pin.name = format!("{name} ({suffix})");
+            }
+            tasks.services.insert(
+                local.pin.name.clone(),
+                Service {
+                    pin: local.pin.clone(),
+                    fingerprints: BTreeMap::from([(
+                        ModelTask::TextEmbedding,
+                        local.fingerprint.clone(),
+                    )]),
+                },
+            );
+            tasks.local_e5 = Some(local);
+        }
+        Ok(tasks)
+    }
+
+    pub(super) fn local_model(&self) -> Option<Value> {
+        let local = self.local_e5.as_ref()?;
+        let mut model = json!(local);
+        model["assigned"] = json!(
+            self.verified(ModelTask::TextEmbedding)
+                .is_some_and(|(pin, _)| pin == &local.pin)
+        );
+        Some(model)
     }
 
     fn service(
@@ -117,6 +156,12 @@ impl TaskBindings {
         let service = self
             .service(task, &binding.name, &binding.generation)
             .ok()?;
+        if service.pin.provider == local_e5::PROVIDER
+            && (binding.probe.dimensions != Some(local_e5::DIMENSIONS)
+                || binding.probe.returned_model.as_ref() != Some(&service.pin.model))
+        {
+            return None;
+        }
         binding
             .probe
             .matches(task, service.fingerprints.get(&task)?)
@@ -220,7 +265,9 @@ impl TaskBindings {
                 json!({"task":task,"version":item.version,"binding":binding,"last":item.last})
             })
             .collect();
-        Json(json!({"life":self.life,"profiles":profiles,"items":items}))
+        Json(
+            json!({"life":self.life,"profiles":profiles,"items":items,"local_e5":self.local_model()}),
+        )
     }
 }
 
@@ -231,7 +278,11 @@ fn authorized<T>(
     work: impl FnOnce(&Connection, &mut TaskBindings) -> Result<T, HostError>,
 ) -> Result<T, HostError> {
     with_operator(app, who, expected, |c, life| {
-        work(c, &mut TaskBindings::read(c, life)?)
+        let state = app.ledger()?.snapshot()?;
+        if state.birth().life_id != life {
+            return Err(StoreError::Stale.into());
+        }
+        work(c, &mut TaskBindings::for_app(app, c, &state)?)
     })
 }
 
@@ -316,7 +367,7 @@ async fn probe(
         let (model, version) = authorized(&app, &who, Some(x.life), |c, tasks| {
             let pin = tasks.service(x.task, &x.name, &x.generation)?.pin.clone();
             let item = tasks.edit(x.task, x.version)?;
-            let model = Settings::connect_task_pin(c, x.life, &pin, x.task)?;
+            let model = local_e5::Runner::connect(&app, c, x.life, &pin, x.task, None)?;
             item.last = Some(Attempt {
                 id,
                 name: x.name.clone(),
@@ -356,6 +407,10 @@ async fn probe(
             attempt.at = config::now();
             match outcome {
                 Ok(probe) => attempt.probe = Some(probe),
+                Err(_) if x.generation.starts_with("local-e5/") => {
+                    attempt.error =
+                        Some("本机 E5 试测失败，请核对 Ethos5M 授权、模型文件和推理设备。".into());
+                }
                 Err(error) => attempt.error = Some(diagnostic(x.task, error)),
             }
             tasks.persist(c, x.task)?;

@@ -2,7 +2,16 @@ use super::*;
 use tokenizers::{models::unigram::Unigram, processors::template::TemplateProcessing};
 
 fn fixture() -> Tokenizer {
-    let tokens = ["<s>", "<pad>", "</s>", "<unk>", "query: ", "a", "🌿"];
+    let tokens = [
+        "<s>",
+        "<pad>",
+        "</s>",
+        "<unk>",
+        "query: ",
+        "a",
+        "🌿",
+        "passage: ",
+    ];
     let vocab = tokens
         .into_iter()
         .map(|text| (text.to_owned(), -1.))
@@ -44,8 +53,8 @@ fn windows_use_unicode_scalars_and_stop_at_the_first_complete_tail() {
 #[test]
 fn query_prefix_and_both_delimiters_share_the_256_token_limit() {
     let tokenizer = fixture();
-    assert_eq!(tokenize(&tokenizer, "🌿").unwrap(), [0, 4, 6, 2]);
-    let ids = tokenize(&tokenizer, &format!("{}🌿", "a".repeat(253))).unwrap();
+    assert_eq!(tokenize(&tokenizer, "query: ", "🌿").unwrap(), [0, 4, 6, 2]);
+    let ids = tokenize(&tokenizer, "query: ", &format!("{}🌿", "a".repeat(253))).unwrap();
     assert_eq!(ids.len(), MAX_TOKENS);
     assert_eq!(&ids[..2], &[0, 4]);
     assert!(ids[2..255].iter().all(|i| *i == 5));
@@ -53,13 +62,25 @@ fn query_prefix_and_both_delimiters_share_the_256_token_limit() {
 }
 
 #[test]
+fn passage_prefix_replaces_the_query_prefix_on_every_window() {
+    let tokenizer = fixture();
+    let result = encode_windows(&"a".repeat(900), &tokenizer, "passage: ", |ids| {
+        assert_eq!(&ids[..3], &[0, 7, 5]);
+        Ok(vec![1.; WIDTH])
+    })
+    .unwrap();
+    assert_eq!(result.input_ids.len(), 2);
+    assert!((math::norm(&result.embedding).unwrap() - 1.).abs() < EPS);
+}
+
+#[test]
 fn blank_text_bypasses_the_model_and_normalized_windows_have_equal_weight() {
     let tokenizer = fixture();
-    let blank = encode_windows("  \t\n", &tokenizer, |_| panic!("empty query")).unwrap();
+    let blank = encode_windows("  \t\n", &tokenizer, "query: ", |_| panic!("empty query")).unwrap();
     assert!(blank.input_ids.is_empty());
     assert_eq!(blank.embedding, vec![0.; WIDTH]);
     let text = format!("{}{}", "a".repeat(512), "🌿".repeat(257));
-    let pair = encode_windows(&text, &tokenizer, |ids| {
+    let pair = encode_windows(&text, &tokenizer, "query: ", |ids| {
         let mut out = vec![0.; WIDTH];
         match ids[2] {
             5 => out[0] = 3.,
@@ -73,7 +94,7 @@ fn blank_text_bypasses_the_model_and_normalized_windows_have_equal_weight() {
     let expected = std::f32::consts::FRAC_1_SQRT_2;
     assert!((pair.embedding[0] - expected).abs() < 1e-6);
     assert!((pair.embedding[1] + expected).abs() < 1e-6);
-    assert!(encode_windows("a", &tokenizer, |_| Ok(vec![f32::NAN; WIDTH])).is_err());
+    assert!(encode_windows("a", &tokenizer, "query: ", |_| Ok(vec![f32::NAN; WIDTH])).is_err());
 }
 
 #[test]

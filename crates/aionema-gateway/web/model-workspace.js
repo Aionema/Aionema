@@ -10,7 +10,8 @@ window.modelWorkspace = (() => {
     qwen: t("通义千问 Qwen", "Qwen"),
     gemini: "Google Gemini",
   };
-  const protocolLabel = (key) => protocols[key] ?? key;
+  const localProvider = t("本机 · Ethos5M", "Local · Ethos5M");
+  const protocolLabel = (key) => key === "local_e5" ? localProvider : protocols[key] ?? key;
   const endpoints = {
     openai: "https://api.openai.com/v1",
     deepseek: "https://api.deepseek.com",
@@ -366,6 +367,16 @@ window.modelWorkspace = (() => {
       ),
       "small",
     );
+    const local = s.data.local_e5;
+    if (local) {
+      const { item, meta, actions } = row(localProvider, local.model);
+      meta.append(el("p", t(
+        "复用已校验的 E5 编码器，在本机生成文字向量，无需密钥。",
+        "Uses the verified E5 encoder for on-device text embeddings. No API key required.",
+      ), "small"));
+      actions.append(button(t("模型 · 1", "Models · 1"), () => open("library", { provider: local.provider })));
+      list.append(item);
+    }
     for (const p of s.data.providers) {
       const { item, meta, actions } = row(p.name, protocols[p.provider]);
       const mark = el(
@@ -402,6 +413,8 @@ window.modelWorkspace = (() => {
     );
     const bar = el("div", undefined, "model-library-filters");
     const choices = { "": t("所有供应商", "All providers") };
+    const local = s.data.local_e5;
+    if (local) choices[local.provider] = localProvider;
     for (const p of s.data.providers) choices[p.id] = p.name;
     if (s.data.models.some((m) => m.provider_id == null)) choices.local = t("独立配置", "Standalone");
     const filter = selectField(bar, t("供应商", "Provider"), "filter", choices, s.filter);
@@ -410,16 +423,21 @@ window.modelWorkspace = (() => {
       placeholder: t("本地名称、模型 ID 或分工", "Name, model ID or role"),
     });
     const list = el("div", undefined, "model-library-list");
+    const models = [...s.data.models];
+    if (local) models.unshift({
+      ...local, provider_id: local.provider, assigned: local.assigned ? ["text_embedding"] : [],
+    });
     function refresh() {
       s.filter = filter.value;
       s.query = search.value;
       list.replaceChildren();
-      for (const m of s.data.models) {
+      for (const m of models) {
         if (s.filter && (m.provider_id || "local") !== s.filter) continue;
+        const builtin = m.provider === "local_e5";
         const assigned = m.assigned.map((v) => roles[v] || v);
-        const info = [providerName(s, m.provider_id), m.model].join(" · ");
+        const info = [builtin ? localProvider : providerName(s, m.provider_id), m.model].join(" · ");
         if (
-          ![m.name, m.model, info, ...assigned, ...m.assigned]
+          ![m.name, m.model, info, ...assigned, ...m.assigned, builtin ? roles.text_embedding : ""]
             .join(" ")
             .toLocaleLowerCase()
             .includes(s.query.trim().toLocaleLowerCase())
@@ -429,6 +447,13 @@ window.modelWorkspace = (() => {
         const tags = el("div", undefined, "model-tags");
         for (const a of assigned) tags.append(el("span", a, "kind"));
         if (tags.childElementCount) meta.append(tags);
+        if (builtin) {
+          meta.append(el("p", m.dimensions + t(" 维 · 跟随本机推理设备", " dimensions · Uses the local inference device"), "small"));
+          actions.append(button(t("设置文字向量", "Set up text embeddings"), () =>
+            open("tasks", { selection: { task: "text_embedding", model: m } })));
+          list.append(item);
+          continue;
+        }
         const params = parameterNote(m.overrides);
         if (params) meta.append(el("p", params, "small"));
         const tune = button(t("参数", "Parameters"), () => window.modelTuning.profile(m, tune));
@@ -442,10 +467,10 @@ window.modelWorkspace = (() => {
       if (!list.childElementCount)
         list.append(
           empty(
-            s.data.models.length
+            models.length
               ? t("没有匹配的模型。", "No matching models.")
               : t("还没有模型。", "No models yet."),
-            hasProviders && !s.data.models.length
+            hasProviders && !models.length
               ? button(t("添加第一个模型", "Add your first model"), () => editModel(s))
               : null,
           ),

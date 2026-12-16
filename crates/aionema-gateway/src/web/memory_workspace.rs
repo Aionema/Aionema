@@ -41,7 +41,7 @@ async fn browse(
     blocking(move || {
         access(&app, &who, &room, false, |db, scope, c| {
             db.check_life_operator(&who, &WallClock)?;
-            let generation = visual_memory::workspace_generation(c, db, scope)?;
+            let generation = visual_memory::workspace_generation(&app, c, db, scope)?;
             let mut page = db.browse_memory_with_visual(
                 scope,
                 &query,
@@ -67,7 +67,7 @@ async fn media_status(
     blocking(move || {
         access(&app, &who, &room, false, |db, scope, c| {
             db.check_life_operator(&who, &WallClock)?;
-            let generation = visual_memory::workspace_generation(c, db, scope)?;
+            let generation = visual_memory::workspace_generation(&app, c, db, scope)?;
             let token = db.workspace_media_token(scope, generation.as_deref(), &WallClock)?;
             Ok(Json(json!({"media_token":token})))
         })
@@ -106,7 +106,7 @@ async fn erase(
     blocking(move || {
         access(&app, &who, &room, true, |db, scope, c| {
             if data.id.starts_with("picture-")
-                && visual_memory::workspace_generation(c, db, scope)?.is_none()
+                && visual_memory::workspace_generation(&app, c, db, scope)?.is_none()
             {
                 return Err(StoreError::Stale.into());
             }

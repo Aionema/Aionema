@@ -326,6 +326,12 @@ impl Snapshot {
                 || self.attention.as_ref().is_some_and(|a| a.needs_plan(id)))
     }
 
+    /// Current Life-wide local binding, without projecting any observations.
+    pub fn active_personality_binding(&self) -> Option<(i64, &str)> {
+        let control = self.subject.personality.as_ref()?;
+        Some((control.version, control.binding_sha256.as_deref()?))
+    }
+
     pub fn personality(&self, scope: &Scope) -> Result<PersonalitySettings> {
         self.subject.grant(scope).ok_or(Error::Scope)?;
         let row = self.subject.personality_control(scope);

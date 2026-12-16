@@ -2,10 +2,7 @@
 //! authority to extend its selected sources, obtain new grants or raise a cap.
 use super::*;
 use aionema_runtime::{
-    provider::{
-        ApiModel,
-        tasks::{Picture, TaskInput, TaskOutput},
-    },
+    provider::tasks::{Picture, TaskInput, TaskOutput},
     store::visual::rebuild::{Input, Output, Work},
 };
 use rusqlite::OpenFlags;
@@ -67,17 +64,18 @@ enum Next {
 
 struct Attempt {
     work: Work,
-    model: ApiModel,
+    model: local_e5::Runner,
     probe: TaskProbe,
 }
 
 impl Attempt {
     fn prepare(
+        app: &App,
         connection: &Connection,
         services: &Services,
         policy: &Policy,
         work: &Work,
-    ) -> Result<(ApiModel, TaskProbe), HostError> {
+    ) -> Result<(local_e5::Runner, TaskProbe), HostError> {
         if !policy.permits(&work.scope) {
             return Err(HostError::Forbidden);
         }
@@ -90,13 +88,13 @@ impl Attempt {
             _ => return Err(HostError::Forbidden),
         };
         let (pin, probe) = target.as_ref().ok_or(StoreError::Stale)?;
-        let model = config::Settings::connect_scopes(
+        let model = local_e5::Runner::connect(
+            app,
             connection,
             services.life,
             pin,
-            vec![work.scope.clone()],
-            Some(task),
-            None,
+            task,
+            Some(&work.scope),
         )?;
         Ok((model, probe.clone()))
     }
@@ -109,7 +107,7 @@ impl Attempt {
         };
         match self
             .model
-            .run_task(&self.work.scope, &self.probe, input)
+            .run_task(&self.work.scope, &self.probe, input, false)
             .map(|result| result.output)
         {
             Ok(TaskOutput::Description(raw)) => {
@@ -152,7 +150,7 @@ fn advance(app: &App) -> Result<Next, HostError> {
     db.recover_rebuild()?;
     let mut settings = app.settings()?;
     let attempt = settings.with_plugin_host(|c| {
-        let services = Services::read(c, &db)?;
+        let services = Services::read(app, c, &db)?;
         let policy = resolve_policy(c, &mut db, &services)?;
         if policy.generation.is_none() || db.rebuild_job()?.is_none_or(|j| j.status != "running") {
             return Ok(None);
@@ -161,7 +159,7 @@ fn advance(app: &App) -> Result<Next, HostError> {
         let Some(work) = db.claim_rebuild(&grant, &WallClock)? else {
             return Ok(None);
         };
-        match Attempt::prepare(c, &services, &policy, &work) {
+        match Attempt::prepare(app, c, &services, &policy, &work) {
             Ok((model, probe)) => Ok(Some(Attempt { work, model, probe })),
             Err(_) => {
                 db.finish_rebuild(&grant, &work, Output::Failed, &WallClock)?;
@@ -172,7 +170,7 @@ fn advance(app: &App) -> Result<Next, HostError> {
     if let Some(ref attempt) = attempt {
         let output = attempt.send();
         settings.with_plugin_host(|c| {
-            let services = Services::read(c, &db)?;
+            let services = Services::read(app, c, &db)?;
             let policy = resolve_policy(c, &mut db, &services)?;
             if policy.permits(&attempt.work.scope) {
                 match db.finish_rebuild(&policy.rebuild_grant()?, &attempt.work, output, &WallClock)

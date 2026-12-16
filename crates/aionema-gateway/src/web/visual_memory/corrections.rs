@@ -15,7 +15,7 @@ fn authorized<T>(
     let mut db = app.ledger()?;
     let scope = resolve(&db, room)?;
     app.settings()?.with_login(who, |c| {
-        let services = Services::read(c, &db)?;
+        let services = Services::read(app, c, &db)?;
         let policy = resolve_policy(c, &mut db, &services)?;
         if !policy.permits(&scope) {
             return Err(HostError::Forbidden);

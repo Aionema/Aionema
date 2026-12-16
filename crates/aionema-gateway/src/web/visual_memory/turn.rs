@@ -63,7 +63,7 @@ impl Source {
     ) -> Result<T, HostError> {
         let mut db = self.app.ledger()?;
         self.app.settings()?.with_plugin_host(|c| {
-            let services = Services::read(c, &db)?;
+            let services = Services::read(&self.app, c, &db)?;
             let policy = resolve_policy(c, &mut db, &services)?;
             if self.life != services.life
                 || policy.generation.as_ref() != Some(&self.generation)
@@ -96,14 +96,8 @@ impl Source {
                 _ => return Ok(None),
             };
             let (pin, probe) = target.as_ref().ok_or(StoreError::Stale)?;
-            let model = config::Settings::connect_scopes(
-                c,
-                self.life,
-                pin,
-                vec![self.scope.clone()],
-                Some(task),
-                None,
-            )?;
+            let model =
+                local_e5::Runner::connect(&self.app, c, self.life, pin, task, Some(&self.scope))?;
             let snapshot = db.snapshot()?;
             let event = snapshot.event(&self.id).ok_or(StoreError::Stale)?;
             let sample = match kind {
@@ -185,7 +179,7 @@ impl Source {
             Sample::Image(bytes) => TaskInput::Vision(bytes),
             Sample::Text(text) => TaskInput::TextEmbedding(text),
         };
-        let outcome = model.run_task(&self.scope, &probe, input);
+        let outcome = model.run_task(&self.scope, &probe, input, kind == "query");
         self.authorized(|db, _, _, policy| {
             if kind == "image" {
                 let generation = self.image_generation.as_deref().ok_or(StoreError::Stale)?;

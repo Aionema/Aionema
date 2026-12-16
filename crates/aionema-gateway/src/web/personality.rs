@@ -226,7 +226,9 @@ async fn set_settings(
                     None
                 };
                 let consent = update.consent(config::Settings::login_expiry(conn, &who)?);
-                Ok(db.set_personality(&who, &scope, consent, pin, &WallClock)?)
+                let saved = db.set_personality(&who, &scope, consent, pin, &WallClock)?;
+                visual_memory::synchronize(&app, conn)?;
+                Ok(saved)
             })?;
         // Consent is durable. A cache miss or a failed local reconstruction
         // must never be reported as a failed grant or trigger a second install.

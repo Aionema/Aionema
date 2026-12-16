@@ -18,6 +18,7 @@ mod intake;
 mod learning_settings;
 mod life_archive;
 mod local_compute;
+mod local_e5;
 mod local_reranker;
 mod logging;
 mod memory_ranker;
