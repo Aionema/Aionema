@@ -272,7 +272,7 @@ pub(super) fn search(
         .iter()
         .cloned()
         .partition(|key| docs[key].origin == Origin::Picture);
-    let mut hits = sparse::search(db, p, query, &regular, regular.len())?;
+    let mut hits = capacity::sparse(db, p, query, &regular, regular.len());
     if !pictures.is_empty() {
         let scratch = Connection::open_in_memory()?;
         scratch.pragma_update(None, "temp_store", "MEMORY")?;

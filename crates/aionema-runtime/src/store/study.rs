@@ -112,7 +112,7 @@ pub(super) fn migrate_tx(tx: &Transaction<'_>) -> Result<()> {
         ledger_rows::migrate(tx)?;
         tx.pragma_update(None, "user_version", ledger_rows::SPLIT)?;
     }
-    if version <= 30 {
+    if version <= 31 {
         super::recall::migrate(tx, version)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

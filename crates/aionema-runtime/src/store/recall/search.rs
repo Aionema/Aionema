@@ -411,20 +411,18 @@ fn ordered(
     let text = sparse::text::Query::parse(&r.query)?;
     let explicit = r.trigger == Trigger::Explicit;
     let mut relevance = HashMap::<RecordRef, u16>::new();
-    if let Ok(rows) = sparse::search(db, partition, &r.query, &public, 48) {
-        for item in rows {
-            let strength = lexical(&text, &docs[&item.key].record, item.score);
-            if strength > 0 {
-                relevance.insert(item.key.clone(), strength);
-                sparse_hits.push(hit(&item.key, strength));
-            }
+    for item in capacity::sparse(db, partition, &r.query, &public, 48) {
+        let strength = lexical(&text, &docs[&item.key].record, item.score);
+        if strength > 0 {
+            relevance.insert(item.key.clone(), strength);
+            sparse_hits.push(hit(&item.key, strength));
         }
     }
     if let Some(q) =
         dense_query.filter(|q| q.event() == ctx.question.id && r.query == ctx.question.text)
     {
         if dense::current(db, partition, q).unwrap_or(false) {
-            if let Ok(rows) = dense::search(db, partition, q, &public, 48) {
+            if let Some(rows) = capacity::dense(db, partition, q, &public, 48) {
                 let mut dense = vec![];
                 for item in rows {
                     if !item.score.is_finite() || item.score < 0.42 {
@@ -556,7 +554,7 @@ fn ordered(
         .collect();
     let mut graph_available = false;
     if !seeds.is_empty() {
-        if let Ok(edges) = network::read(db, partition, visible) {
+        if let Some(edges) = capacity::graph(db, partition, visible) {
             let view = Graph {
                 records,
                 visible,
@@ -655,7 +653,7 @@ fn search(
         historical: r.historical,
         ..Default::default()
     };
-    let mut docs = storage::read(db, s, scope)?;
+    let mut docs = capacity::documents(db, s, scope)?;
     let mut position = BTreeMap::new();
     if let Some((basis, pictures)) =
         images.filter(|_| tool.is_none() && r.target.is_none() && !intent.declined)
@@ -899,7 +897,7 @@ impl Ledger {
         let p = partition(s, &ctx.question.scope);
         // Embeddings and the lexical index are optional at the call boundary.
         // A failed job cannot suppress the external planner.
-        let _ = storage::index(&self.connection, &p, 128);
+        storage::warm(&self.connection, &p, 128);
         let photos = visual.and_then(|basis| {
             basis
                 .sources

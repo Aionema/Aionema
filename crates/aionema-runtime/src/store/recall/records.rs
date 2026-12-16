@@ -163,7 +163,13 @@ fn attach(
     if turn.meta.event != id {
         return Err(StoreError::Stale);
     }
-    let docs = storage::read(db, state, &a.partition.scope)?;
+    // A zero-hit decision has no derived rows to bind. An unavailable
+    // projection cannot suppress the external planner's choice.
+    let docs = if turn.meta.proofs.is_empty() {
+        network::Records::new()
+    } else {
+        storage::read(db, state, &a.partition.scope)?
+    };
     let mut events = vec![];
     let mut answers = vec![];
     let mut catalog = vec![];
@@ -408,7 +414,7 @@ pub(in crate::store) fn report(
     if entries.is_empty() {
         return Ok(json!([]));
     }
-    let docs = storage::read(db, s, scope)?;
+    let docs = capacity::documents(db, s, scope)?;
     let mut out = vec![];
     let view = Transcript::new(&s.subject, scope, None);
     for (mode, _, e) in entries {

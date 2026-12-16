@@ -2,42 +2,48 @@
 //! IDs and source pointers bind complete versions. Jobs contain no source text.
 use super::*;
 
-pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()> {
-    if version <= 26 {
-        tx.execute_batch(
-        "CREATE TABLE lm_views(
+fn prepare_views(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS lm_views(
             partition TEXT PRIMARY KEY, life TEXT NOT NULL REFERENCES ledger_head(life) ON DELETE CASCADE,
             generation INTEGER NOT NULL, authorization INTEGER NOT NULL, revision INTEGER NOT NULL);
-         CREATE TABLE lm_records(
+         CREATE TABLE IF NOT EXISTS lm_records(
             partition TEXT NOT NULL REFERENCES lm_views(partition) ON DELETE CASCADE,
             id TEXT NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL,
             seq INTEGER NOT NULL, recorded_at INTEGER NOT NULL,
             status TEXT NOT NULL, digest TEXT NOT NULL, document TEXT NOT NULL,
             PRIMARY KEY(partition,id,version)) WITHOUT ROWID;
-         CREATE INDEX lm_chronology ON lm_records(partition,recorded_at,seq);
-         CREATE INDEX lm_by_kind ON lm_records(partition,kind,status);
-         CREATE TABLE lm_evidence(
+         CREATE INDEX IF NOT EXISTS lm_chronology ON lm_records(partition,recorded_at,seq);
+         CREATE INDEX IF NOT EXISTS lm_by_kind ON lm_records(partition,kind,status);
+         CREATE TABLE IF NOT EXISTS lm_evidence(
             partition TEXT NOT NULL,id TEXT NOT NULL, version TEXT NOT NULL,
             event TEXT NOT NULL, direction TEXT NOT NULL, amendment TEXT NOT NULL,
             PRIMARY KEY(partition,id,version,event,direction,amendment),
             FOREIGN KEY(partition,id,version) REFERENCES lm_records ON DELETE CASCADE) WITHOUT ROWID;
-         CREATE INDEX lm_reverse ON lm_evidence(event,partition,id,version);
-         CREATE TABLE lm_parents(
+         CREATE INDEX IF NOT EXISTS lm_reverse ON lm_evidence(event,partition,id,version);
+         CREATE TABLE IF NOT EXISTS lm_parents(
             partition TEXT NOT NULL,id TEXT NOT NULL,version TEXT NOT NULL,
             parent TEXT NOT NULL, parent_version TEXT NOT NULL,
             PRIMARY KEY(partition,id,version,parent,parent_version),
             FOREIGN KEY(partition,id,version) REFERENCES lm_records ON DELETE CASCADE) WITHOUT ROWID;
-         CREATE INDEX lm_ancestors ON lm_parents(partition,parent,parent_version);
-         CREATE TABLE lm_index_jobs(
+         CREATE INDEX IF NOT EXISTS lm_ancestors ON lm_parents(partition,parent,parent_version);
+         CREATE TABLE IF NOT EXISTS lm_index_jobs(
             partition TEXT NOT NULL,id TEXT NOT NULL,version TEXT NOT NULL,
             revision INTEGER NOT NULL, digest TEXT NOT NULL, authorization INTEGER NOT NULL,
             PRIMARY KEY(partition,id,version),
             FOREIGN KEY(partition,id,version) REFERENCES lm_records ON DELETE CASCADE) WITHOUT ROWID;"
     )?;
+    Ok(())
+}
+
+pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()> {
+    if version <= 26 {
+        prepare_views(tx)?;
         sparse::prepare(tx)?;
     }
     records::prepare(tx)?;
     dense::prepare(tx)?;
+    capacity::prepare(tx)?;
     rerank::prepare(tx)?;
     if version <= 27 {
         network::prepare(tx)?;
@@ -54,6 +60,7 @@ pub(in crate::store) fn migrate(tx: &Transaction<'_>, version: i64) -> Result<()
 pub(in crate::store) fn clear(tx: &Transaction<'_>) -> Result<()> {
     records::clear(tx)?;
     dense::clear(tx)?;
+    capacity::clear(tx)?;
     rerank::clear(tx)?;
     tx.execute_batch("DELETE FROM lm_views;")?;
     sparse::reset(tx)
@@ -64,10 +71,11 @@ fn keys(db: &Connection, p: &str) -> Result<BTreeMap<RecordRef, String>> {
     let mut cursor = stmt.query([p])?;
     let mut keys = BTreeMap::new();
     while let Some(row) = cursor.next()? {
-        let version = row
-            .get::<_, String>(1)?
-            .parse()
-            .map_err(|_| StoreError::Format)?;
+        let raw: String = row.get(1)?;
+        let version = raw.parse::<u64>().map_err(|_| StoreError::Format)?;
+        if version == 0 || version.to_string() != raw {
+            return Err(StoreError::Format);
+        }
         keys.insert(
             RecordRef {
                 id: row.get(0)?,
@@ -137,7 +145,16 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool)
     let p = serde_json::to_string(&partition)?;
     let access = state.source_access(scope)?;
     let allowed = access.mode != access::Mode::Disabled;
-    let mut stored = keys(tx, &p)?;
+    let mut stored = match keys(tx, &p) {
+        Ok(keys) => keys,
+        Err(error) if capacity::cause(&error).is_some() => {
+            // A malformed derived key cannot identify an authoritative
+            // revision. Quarantine this read view until the owner rebuilds it.
+            capacity::mark(tx, &p, "records", "version")?;
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     let mut changed = false;
     let previous: Option<i64> = tx
         .query_row(
@@ -173,7 +190,7 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool)
             if digest == old && previous == Some(access.version) {
                 continue;
             }
-            sparse::remove(tx, &partition, key)?;
+            capacity::guard(tx, &p, "fts", || sparse::remove(tx, &partition, key))?;
             delete.execute(params![p, key.id, key.version.to_string()])?;
         }
         changed = true;
@@ -189,33 +206,41 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool)
     }
     for key in stored.into_keys() {
         changed = true;
-        sparse::remove(tx, &partition, &key)?;
+        capacity::guard(tx, &p, "fts", || sparse::remove(tx, &partition, &key))?;
         delete.execute(params![p, key.id, key.version.to_string()])?;
     }
     if rebuild || changed || previous != Some(access.version) {
-        network::write(tx, state, &p, &docs)?;
+        if rebuild {
+            network::write(tx, state, &p, &docs)?;
+        } else {
+            capacity::guard(tx, &p, "graph", || network::write(tx, state, &p, &docs))?;
+        }
         tx.execute(
             "UPDATE lm_views SET generation=?2 WHERE partition=?1",
             params![p, state.revision],
         )?;
     }
-    if tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lm_dense_grants WHERE part=?1)",
-        [&p],
-        |r| r.get::<_, bool>(0),
-    )? {
+    if capacity::exists(tx, "lm_dense_grants")?
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lm_dense_grants WHERE part=?1)",
+            [&p],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
         let current = docs
             .values()
             .filter(|d| d.recommendable(state))
             .map(|d| d.record.clone())
             .collect::<Vec<_>>();
-        dense::reconcile(
-            tx,
-            state,
-            &partition,
-            &current,
-            access.mode == access::Mode::Active && !state.is_shadow(),
-        )?;
+        if access.mode != access::Mode::Active || state.is_shadow() {
+            // Revocation does not depend on deserializing a damaged grant.
+            tx.execute("DELETE FROM lm_dense_grants WHERE part=?1", [&p])?;
+        } else {
+            capacity::guard(tx, &p, "dense", || {
+                dense::reconcile(tx, state, &partition, &current, true)
+            })?;
+            dense::suspend_fault(tx, &p)?;
+        }
     }
     records::retire(tx, state, &partition, &docs, allowed)?;
     if !allowed {
@@ -261,7 +286,22 @@ pub(in crate::store) fn synchronize(
     );
     for grant in state.grants() {
         if global || room.is_none_or(|s| s == &grant.scope) {
-            refresh(tx, state, &grant.scope, operation == "migrate")?;
+            let id = serde_json::to_string(&partition(state, &grant.scope))?;
+            if state.source_access(&grant.scope)?.mode != access::Mode::Active
+                && capacity::exists(tx, "lm_dense_grants")?
+            {
+                tx.execute("DELETE FROM lm_dense_grants WHERE part=?1", [&id])?;
+            }
+            if operation == "migrate" {
+                refresh(tx, state, &grant.scope, true)?;
+            } else {
+                capacity::guard(tx, &id, "records", || {
+                    refresh(tx, state, &grant.scope, false)
+                })?;
+                if capacity::fault(tx, &id, "records")?.is_some() {
+                    capacity::isolate(tx, &id, global)?;
+                }
+            }
         }
     }
     Ok(())
@@ -300,7 +340,7 @@ pub(super) fn read(
         docs.insert(d.record.key.clone(), d);
     }
     VisualDependencies::new(state).restrict(&mut docs);
-    let life = network::lifecycles(db, &partition)?;
+    let life = network::lifecycles(db, &partition).unwrap_or_default();
     let display = docs
         .iter()
         .map(|(key, d)| {
@@ -327,67 +367,167 @@ pub(super) fn read(
 /// the record digest, source generation and job revision are still current.
 pub(super) fn index(db: &Connection, p: &Partition, limit: usize) -> Result<usize> {
     let id = serde_json::to_string(p)?;
+    let limit = limit.min(capacity::ROWS);
     let jobs = {
         let mut stmt = db.prepare(
-            "SELECT j.revision,j.authorization,j.digest,r.document FROM lm_index_jobs j
+            "SELECT j.revision,j.authorization,j.digest,r.document,r.id,r.version FROM lm_index_jobs j
              JOIN lm_records r USING(partition,id,version) JOIN lm_views v USING(partition)
              WHERE j.partition=?1 AND j.authorization=v.authorization AND j.digest=r.digest
+               AND length(CAST(r.document AS BLOB))<=?3
              ORDER BY j.revision DESC, r.seq DESC LIMIT ?2",
         )?;
-        stmt.query_map(
-            params![id, i64::try_from(limit).map_err(|_| StoreError::Format)?],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            },
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?
+        let mut rows = stmt.query(params![id, limit as i64, capacity::BYTES as i64])?;
+        let mut jobs = Vec::new();
+        let mut total = 0usize;
+        while let Some(row) = rows.next()? {
+            let raw = row.get_ref(3)?.as_str().map_err(|_| StoreError::Format)?;
+            if raw.len() > capacity::BYTES {
+                return Err(StoreError::Budget("index payload"));
+            }
+            total += raw.len();
+            if total > capacity::BYTES {
+                break;
+            }
+            jobs.push((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                raw.to_owned(),
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ));
+        }
+        jobs
     };
     if jobs.is_empty() {
         return Ok(0);
     }
     let mut prepared = Vec::with_capacity(jobs.len());
-    for (revision, auth, digest, source) in jobs {
+    for (revision, auth, digest, source, key, version) in jobs {
         if archive::sha(source.as_bytes()) != digest {
             return Err(StoreError::Format);
         }
         let doc: Document = serde_json::from_str(&source)?;
         let r = doc.record;
-        if r.partition != *p || r.validate().is_err() {
+        if r.partition != *p
+            || r.validate().is_err()
+            || r.key.id != key
+            || r.key.version.to_string() != version
+        {
             return Err(StoreError::Format);
         }
         prepared.push((revision, auth, digest, r));
     }
-    let tx = db.unchecked_transaction()?;
-    let count = prepared.len();
-    let state = Ledger::read(&tx)?;
-    let visual = VisualDependencies::new(&state);
-    for (revision, auth, digest, r) in prepared {
-        let changed=tx.execute(
-            "DELETE FROM lm_index_jobs WHERE partition=?1 AND id=?2 AND version=?3 AND revision=?4
-             AND authorization=?5 AND digest=?6 AND EXISTS(SELECT 1 FROM lm_views WHERE partition=?1 AND authorization=?5)",
-             params![id,r.key.id,r.key.version.to_string(),revision,auth,digest])?;
-        if changed == 1 {
-            if visual.allows(&r) {
-                sparse::upsert(&tx, &r)?;
-            } else {
-                sparse::remove(&tx, p, &r.key)?;
+    // A caller may already be inside the normal ledger transaction. Keep
+    // the job removal and FTS publication atomic in either case.
+    db.execute_batch("SAVEPOINT lm_fts_publish")?;
+    let result = (|| -> Result<usize> {
+        let mut count = 0;
+        let state = Ledger::read(db)?;
+        let visual = VisualDependencies::new(&state);
+        for (revision, auth, digest, r) in prepared {
+            let changed=db.execute(
+                "DELETE FROM lm_index_jobs WHERE partition=?1 AND id=?2 AND version=?3 AND revision=?4
+                 AND authorization=?5 AND digest=?6 AND EXISTS(
+                     SELECT 1 FROM lm_views WHERE partition=?1 AND authorization=?5)",
+                params![id,r.key.id,r.key.version.to_string(),revision,auth,digest],
+            )?;
+            if changed == 1 {
+                if visual.allows(&r) {
+                    sparse::upsert(db, &r)?;
+                } else {
+                    sparse::remove(db, p, &r.key)?;
+                }
+                count += 1;
             }
         }
+        Ok(count)
+    })();
+    if result.is_err() {
+        db.execute_batch("ROLLBACK TO lm_fts_publish")?;
     }
-    tx.commit()?;
-    Ok(count)
+    db.execute_batch("RELEASE lm_fts_publish")?;
+    result
+}
+
+/// One bounded attempt on the daily planning path.
+pub(super) fn warm(db: &Connection, p: &Partition, limit: usize) -> usize {
+    if capacity::blocked(db, p, "fts") || capacity::blocked(db, p, "records") {
+        return 0;
+    }
+    match index(db, p, limit) {
+        Ok(count) => count,
+        Err(error) => {
+            if let (Ok(part), Some(reason)) = (serde_json::to_string(p), capacity::cause(&error)) {
+                let _ = capacity::mark(db, &part, "fts", reason);
+            }
+            0
+        }
+    }
+}
+
+/// Limit foreground work to the backlog observed at entry. A batch that
+/// stops at the byte ceiling can be shorter than the requested row count.
+pub(super) fn drain(db: &Connection, p: &Partition) -> Result<()> {
+    let partition = serde_json::to_string(p)?;
+    let mut remaining: i64 = db.query_row(
+        "SELECT count(*) FROM lm_index_jobs WHERE partition=?1",
+        [partition],
+        |r| r.get(0),
+    )?;
+    while remaining > 0 {
+        let n = index(db, p, capacity::ROWS)?;
+        if n == 0 {
+            break;
+        }
+        remaining -= n as i64;
+    }
+    Ok(())
 }
 
 pub(super) fn rebuild_room(tx: &Transaction<'_>, state: &Snapshot, p: &Partition) -> Result<()> {
-    let partition = serde_json::to_string(p)?;
-    for key in keys(tx, &partition)?.into_keys() {
-        sparse::remove(tx, p, &key)?;
+    let key = serde_json::to_string(p)?;
+    prepare_views(tx)?;
+    network::prepare(tx)?;
+    let lost_vectors = !capacity::exists(tx, "lm_dense_rows")?;
+    dense::prepare(tx)?;
+    if lost_vectors {
+        // A missing source directory has lost the distinction between live
+        // and historical jobs. Treat every prior observation as historical.
+        tx.execute("DELETE FROM lm_dense_chunks", [])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO lm_dense_holds(generation,start,stop)
+                    SELECT generation,boundary,watermark FROM lm_dense_grants,ledger_head",
+            [],
+        )?;
     }
-    tx.execute("DELETE FROM lm_records WHERE partition=?1", [&partition])?;
-    refresh(tx, state, &p.scope, true)
+    capacity::reset_fts(tx, &key)?;
+    // These are derived rows. Use the partition key directly so that a
+    // malformed numeric version cannot prevent rebuilding from ledger data.
+    for table in [
+        "lm_edge_links",
+        "lm_edges",
+        "lm_lifecycle",
+        "lm_index_jobs",
+        "lm_evidence",
+        "lm_parents",
+        "lm_records",
+    ] {
+        tx.execute(&format!("DELETE FROM {table} WHERE partition=?1"), [&key])?;
+    }
+    capacity::release(tx, &key)?;
+    refresh(tx, state, &p.scope, true)?;
+    capacity::guard(tx, &key, "dense", || {
+        dense::recover_local(tx, &key, state.committed_at)
+    })?;
+    dense::suspend_fault(tx, &key)?;
+    Ok(())
+}
+
+/// Manual local reconstruction is separate from portable-archive clearing.
+pub(super) fn rebuild_all(tx: &Transaction<'_>, state: &Snapshot) -> Result<()> {
+    for grant in state.grants() {
+        rebuild_room(tx, state, &partition(state, &grant.scope))?;
+    }
+    Ok(())
 }

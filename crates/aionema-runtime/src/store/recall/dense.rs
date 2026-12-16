@@ -86,7 +86,7 @@ struct Grant {
 
 impl Grant {
     fn read(db: &Connection, part: &str) -> Result<Option<Self>> {
-        Ok(db
+        let grant = db
             .query_row(
                 "SELECT generation,service,model,dimensions,source_version,boundary,cap,serial,
                     epoch,paused,failed FROM lm_dense_grants WHERE part=?1",
@@ -110,7 +110,19 @@ impl Grant {
                     })
                 },
             )
-            .optional()?)
+            .optional()?;
+        if grant.as_ref().is_some_and(|g| {
+            g.id <= 0
+                || g.epoch <= 0
+                || g.boundary < 0
+                || !(1..=16_384).contains(&g.binding.dimensions)
+                || !(1..=10_000).contains(&g.cap)
+                || g.binding.service.is_empty()
+                || g.binding.model.trim().is_empty()
+        }) {
+            return Err(StoreError::Format);
+        }
+        Ok(grant)
     }
 
     fn check(
@@ -121,7 +133,9 @@ impl Grant {
         binding: &Binding,
         at: i64,
     ) -> Result<()> {
-        if self.paused
+        if super::capacity::fault(db, &self.part, "dense")?.is_some()
+            || super::capacity::fault(db, &self.part, "records")?.is_some()
+            || self.paused
             || self.failed
             || self.binding != *binding
             || self.access != allowed(db, state, scope, at)?
@@ -277,10 +291,12 @@ fn refresh(db: &Connection, g: &Grant, docs: &BTreeMap<String, Source>) -> Resul
                 params![g.id,rid],
             )?;
             db.execute("DELETE FROM lm_dense_rows WHERE rid=?1", [rid])?;
-            db.execute(
-                "DELETE FROM lm_dense_chunks WHERE generation=?1 AND segment=?2",
-                params![g.id, rid / index::SIZE],
-            )?;
+            if super::capacity::exists(db, "lm_dense_chunks")? {
+                db.execute(
+                    "DELETE FROM lm_dense_chunks WHERE generation=?1 AND segment=?2",
+                    params![g.id, rid / index::SIZE],
+                )?;
+            }
         }
     }
     if !g.paused && !g.failed {
@@ -368,4 +384,35 @@ impl Ledger {
         let key = serde_json::to_string(&partition(&state, scope))?;
         Ok(Grant::read(&self.connection, &key)?.is_some_and(|g| !g.paused && !g.failed))
     }
+}
+
+pub(super) fn suspend_fault(db: &Connection, part: &str) -> Result<()> {
+    if super::capacity::fault(db, part, "dense")?.is_some()
+        && super::capacity::exists(db, "lm_dense_grants")?
+    {
+        // Preserve the approved recipient and all usage. A new approval or
+        // explicit resume must be required before another external attempt.
+        db.execute("UPDATE lm_dense_grants SET failed=1 WHERE part=?1", [part])?;
+        if super::capacity::exists(db, "lm_dense_holds")? {
+            db.execute("INSERT OR IGNORE INTO lm_dense_holds(generation,start)
+                SELECT generation,watermark FROM lm_dense_grants,ledger_head WHERE part=?1
+                AND NOT EXISTS(SELECT 1 FROM lm_dense_holds h WHERE h.generation=lm_dense_grants.generation AND h.stop IS NULL)",
+                [part])?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_local(db: &Connection, part: &str) -> Result<()> {
+    if let Some(g) = Grant::read(db, part)? {
+        index::inspect(db, &g)?;
+    }
+    Ok(())
+}
+
+pub(super) fn recover_local(db: &Connection, part: &str, at: i64) -> Result<()> {
+    if let Some(g) = Grant::read(db, part)? {
+        index::repair(db, &g, at)?;
+    }
+    Ok(())
 }

@@ -105,7 +105,7 @@ impl Ledger {
         }
         if !query.q.trim().is_empty() {
             let p = partition(&self.snapshot()?, scope);
-            while storage::index(&self.connection, &p, 256)? == 256 {}
+            capacity::fill(&self.connection, &p);
         }
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
@@ -116,12 +116,12 @@ impl Ledger {
             return Err(Error::Scope.into());
         }
         let p = partition(&state, scope);
-        let mut docs = storage::read(&tx, &state, scope)?;
+        let mut docs = capacity::documents(&tx, &state, scope)?;
         let now = clock.now().max(state.committed_at);
         let token = media::token(&tx, &state, scope, generation, now)?;
         media::extend(&tx, &state, &p, generation, now, query.history, &mut docs)?;
-        let mut index = metrics(&tx, &p, scope, &docs)?;
-        let life = network::lifecycles(&tx, &p)?;
+        let mut index = metrics(&tx, &state, &p, scope, &docs)?;
+        let life = network::lifecycles(&tx, &p).unwrap_or_default();
         let mut stages = BTreeMap::new();
         for (key, d) in &docs {
             let l = life
@@ -287,36 +287,52 @@ impl Ledger {
         let p = partition(&state, scope);
         storage::rebuild_room(&tx, &state, &p)?;
         tx.commit()?;
-        while storage::index(&self.connection, &p, 256)? == 256 {}
+        storage::drain(&self.connection, &p)?;
         Ok(())
     }
 }
 
 fn metrics(
     db: &Connection,
+    state: &Snapshot,
     p: &Partition,
     scope: &Scope,
     docs: &network::Records,
 ) -> Result<Value> {
     let id = serde_json::to_string(p)?;
-    let (generation, pending, unverified): (i64, i64, i64) = db.query_row(
-        "SELECT COALESCE((SELECT generation FROM lm_views WHERE partition=?1),0),
-         (SELECT COUNT(*) FROM lm_index_jobs WHERE partition=?1),
-         (SELECT COUNT(*) FROM archive_reviews WHERE scope=?2 AND event IN
-            (SELECT event FROM archive_objects WHERE status='pending_review'))",
-        params![id, serde_json::to_string(scope)?],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    let generation = db
+        .query_row(
+            "SELECT COALESCE((SELECT generation FROM lm_views WHERE partition=?1),0)",
+            [&id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or_default();
+    let pending = db
+        .query_row(
+            "SELECT count(*) FROM lm_index_jobs WHERE partition=?1",
+            [&id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or_default();
+    let unverified: i64 = db.query_row(
+        "SELECT COUNT(*) FROM archive_reviews WHERE scope=?1 AND event IN
+            (SELECT event FROM archive_objects WHERE status='pending_review')",
+        [serde_json::to_string(scope)?],
+        |r| r.get(0),
     )?;
-    let (active, failed, queued): (i64, i64, i64) = db.query_row(
-        "SELECT count(*) FILTER(WHERE phase='live' AND failed=0 AND paused=0),
+    let (active, failed, queued): (i64, i64, i64) = db
+        .query_row(
+            "SELECT count(*) FILTER(WHERE phase='live' AND failed=0 AND paused=0),
           count(*) FILTER(WHERE phase='failed' OR failed=1),
           count(*) FILTER(WHERE phase IN ('ready','sending','staged'))
          FROM lm_dense_grants g LEFT JOIN lm_dense_rows r USING(generation) WHERE g.part=?1",
-        [&id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or((0, 0, 0));
+    let capacity = capacity::report(db, state, p, docs)?;
     Ok(
-        json!({"records":docs.len(),"generation":generation,"pending":pending+queued,
+        json!({"capacity":capacity,"records":docs.len(),"generation":generation,"pending":pending+queued,
         "unverified":unverified,"vector":active>0,"failed":failed}),
     )
 }

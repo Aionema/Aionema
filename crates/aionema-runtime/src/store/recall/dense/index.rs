@@ -23,17 +23,21 @@ fn space(g: &Grant, segment: i64) -> Space {
 fn original(db: &Connection, g: &Grant, id: &str) -> Result<Vec<f32>> {
     let (bytes, checksum): (Vec<u8>, String) = db.query_row(
         "SELECT vector,checksum FROM lm_dense_rows
-         WHERE generation=?1 AND source=?2 AND phase='live'",
-        params![g.id, id],
+         WHERE generation=?1 AND source=?2 AND phase='live' AND length(vector)=?3 AND length(checksum)=64",
+        params![g.id, id,(g.binding.dimensions*4) as i64],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if bytes.len() != g.binding.dimensions * 4 || hash(&bytes) != checksum {
         return Err(StoreError::Format);
     }
-    Ok(bytes
+    let values: Vec<_> = bytes
         .chunks_exact(4)
         .map(|p| f32::from_le_bytes(p.try_into().expect("four-byte chunk")))
-        .collect())
+        .collect();
+    if values.iter().any(|x| !x.is_finite()) || values.iter().all(|&x| x == 0.) {
+        return Err(StoreError::Format);
+    }
+    Ok(values)
 }
 
 fn members(db: &Connection, g: &Grant, segment: i64) -> Result<Vec<String>> {
@@ -85,6 +89,51 @@ fn build(db: &Connection, g: &Grant, segment: i64, at: i64) -> Result<()> {
     Ok(())
 }
 
+// Even a full 128-row, 16,384-dimensional i8 navigation segment fits
+// comfortably within this envelope. Read the size before allocating.
+const MAX_CHUNK: i64 = 8 * 1024 * 1024;
+
+fn load(db: &Connection, g: &Grant, segment: i64) -> Result<Option<Index>> {
+    let cached: Option<(String, Vec<u8>)> = db
+        .query_row(
+            "SELECT stamp,data FROM lm_dense_chunks WHERE generation=?1 AND segment=?2
+             AND length(data)<=?3 AND length(stamp)<=512",
+            params![g.id, segment, MAX_CHUNK],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(cached.and_then(|(stamp, data)| {
+        let stamp: Stamp = serde_json::from_str(&stamp).ok()?;
+        if stamp.generation == 0 || stamp.generation > g.epoch as u64 {
+            return None;
+        }
+        Index::decode(&space(g, segment), stamp, &data).ok()
+    }))
+}
+
+pub(super) fn inspect(db: &Connection, g: &Grant) -> Result<()> {
+    let mut stmt = db.prepare(
+        "SELECT rid/?2,count(*) FROM lm_dense_rows
+        WHERE generation=?1 AND phase='live' GROUP BY rid/?2",
+    )?;
+    let mut segments = stmt.query(params![g.id, SIZE])?;
+    while let Some(row) = segments.next()? {
+        let segment: i64 = row.get(0)?;
+        if !(0..(i64::MAX / SIZE)).contains(&segment) {
+            return Err(StoreError::Format);
+        }
+        let index = load(db, g, segment)?.ok_or(StoreError::Format)?;
+        if index.len() as i64 != row.get::<_, i64>(1)? {
+            return Err(StoreError::Format);
+        }
+        for id in members(db, g, segment)? {
+            let _: RecordRef = serde_json::from_str(&id)?;
+            original(db, g, &id)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn repair(db: &Connection, g: &Grant, at: i64) -> Result<()> {
     db.execute("DELETE FROM lm_dense_chunks WHERE generation=?1", [g.id])?;
     let mut stmt = db.prepare(
@@ -94,7 +143,31 @@ pub(super) fn repair(db: &Connection, g: &Grant, at: i64) -> Result<()> {
         .query_map(params![g.id, SIZE], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for segment in segments {
-        build(db, g, segment, at)?
+        if !(0..(i64::MAX / SIZE)).contains(&segment) {
+            return Err(StoreError::Format);
+        }
+        for id in members(db, g, segment)? {
+            match row(db, g, id.clone()) {
+                Ok(_) => {}
+                Err(
+                    StoreError::Format
+                    | StoreError::Json(_)
+                    | StoreError::Sql(rusqlite::Error::QueryReturnedNoRows),
+                ) => {
+                    // A corrupted original is not reconstructible locally.
+                    // Keep the source marker, prevent automatic retransmission.
+                    db.execute(
+                        "UPDATE lm_dense_rows SET phase='failed',historical=1,
+                        vector=NULL,checksum=NULL,ticket=NULL WHERE generation=?1 AND source=?2",
+                        params![g.id, id],
+                    )?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if !members(db, g, segment)?.is_empty() {
+            build(db, g, segment, at)?
+        }
     }
     Ok(())
 }
@@ -155,21 +228,15 @@ fn score_segment(
     visible: &BTreeSet<RecordRef>,
     limit: usize,
 ) -> Result<Vec<Hit>> {
-    let cached: Option<(String, Vec<u8>)> = db
-        .query_row(
-            "SELECT stamp,data FROM lm_dense_chunks WHERE generation=?1 AND segment=?2",
-            params![g.id, segment],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
+    if !(0..(i64::MAX / SIZE)).contains(&segment) {
+        return Err(StoreError::Format);
+    }
     let space = space(g, segment);
     let valid = |id: &str, version: u64| {
         serde_json::from_str::<RecordRef>(id)
             .is_ok_and(|key| key.version == version && visible.contains(&key))
     };
-    let index = cached.and_then(|(stamp, data)| {
-        Index::decode(&space, serde_json::from_str(&stamp).ok()?, &data).ok()
-    });
+    let index = load(db, g, segment).ok().flatten();
     let matches = if let Some(index) = index {
         index
             .search_with(&space, &query.values, limit, valid, |id, _| {
@@ -229,7 +296,10 @@ pub fn search(
     let segments = stmt.query_map(params![grant.id, SIZE], |r| r.get::<_, i64>(0))?;
     let mut hits = Vec::new();
     for segment in segments {
-        hits.extend(score_segment(db, &grant, segment?, query, visible, limit)?);
+        let Ok(found) = score_segment(db, &grant, segment?, query, visible, limit) else {
+            continue;
+        };
+        hits.extend(found);
         hits.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
         hits.truncate(limit);
     }

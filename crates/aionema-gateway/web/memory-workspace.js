@@ -552,6 +552,9 @@ window.memoryWorkspace = (() => {
       "summary",
       join([
         t("索引", "Index"),
+        Object.keys(index.capacity?.issues ?? {}).length
+          ? t("部分索引不可用", "Some indexes unavailable")
+          : null,
         index.vector
           ? t("有向量", "Vectors available")
           : t("无向量", "No vectors"),
@@ -568,8 +571,45 @@ window.memoryWorkspace = (() => {
         integer(index[key]) ? amount.format(index[key]) : unknown,
       );
     pair(stats, t("索引代次", "Index generation"), index.generation ?? unknown);
+    const c = index.capacity;
+    if (c) {
+      const labels = {
+        records: t("记录副本", "Record view"),
+        fts: t("全文词项", "Full-text terms"),
+        graph: t("图谱边", "Graph edges"),
+        vectors: t("原始向量", "Original vectors"),
+        chunks: t("向量分段", "Vector segments"),
+      };
+      for (const [field, label] of Object.entries(labels)) {
+        const row = c[field];
+        if (row && integer(row.rows) && integer(row.bytes))
+          pair(stats, label, amount.format(row.rows) + " · " + amount.format(row.bytes) + " B");
+      }
+      pair(stats, t("全文单批上限", "Full-text batch limit"),
+        amount.format(c.max_rows) + t(" 条或 ", " rows or ") + amount.format(c.max_bytes) + " B");
+      if (c.partial)
+        pair(stats, t("校验范围", "Verification"), t(
+          "较大的分区仅汇总占用，实际读取时逐项校验。",
+          "Large partitions show totals. Individual entries are checked when read.",
+        ));
+      const reasons = {
+        missing: t("缺少数据", "Missing data"),
+        corrupt: t("完整性校验失败", "Integrity check failed"),
+        version: t("版本标识无效", "Invalid version"),
+        oversize: t("单条记录超出上限", "Record too large"),
+        unavailable: t("暂不可用", "Unavailable"),
+      };
+      for (const [area, reason] of Object.entries(c.issues ?? {}))
+        pair(stats, labels[area] ?? t("向量索引", "Vector index"), reasons[reason] ?? unknown);
+    }
     s.rebuild.disabled = false;
-    s.index.append(headline, stats, s.rebuild);
+    s.index.append(headline, stats);
+    if (c)
+      s.index.append(el("p", t(
+        "字节数仅统计本会话的内容，不含 SQLite 页面和日志。重建仅使用本机资料，原始向量损坏时跳过该项。",
+        "Byte counts cover this chat’s payloads, excluding SQLite pages and logs. Local rebuilds skip damaged original vectors.",
+      ), "small"));
+    s.index.append(s.rebuild);
   }
 
   async function rebuild(s) {

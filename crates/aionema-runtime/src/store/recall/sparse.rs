@@ -51,6 +51,15 @@ pub(super) fn reset(db: &Connection) -> Result<()> {
     })
 }
 
+pub(super) fn retire(db: &Connection, p: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM lm_fts WHERE rowid IN (SELECT rid FROM lm_fts_records WHERE partition=?1)",
+        [p],
+    )?;
+    db.execute("DELETE FROM lm_fts_records WHERE partition=?1", [p])?;
+    Ok(())
+}
+
 pub(super) fn remove(db: &Connection, partition: &Partition, key: &RecordRef) -> Result<()> {
     let partition = serde_json::to_string(partition)?;
     write(db, |db| {
@@ -66,6 +75,32 @@ pub(super) fn remove(db: &Connection, partition: &Partition, key: &RecordRef) ->
     })
 }
 
+fn fields(record: &MemoryRecord) -> impl Iterator<Item = &String> + Clone {
+    [&record.title, &record.body]
+        .into_iter()
+        .chain(&record.participants)
+        .chain(&record.subject)
+        .chain(&record.claimant)
+}
+
+fn fingerprint(record: &MemoryRecord) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"lm-fts-v1");
+    for field in fields(record) {
+        digest.update((field.len() as u64).to_le_bytes());
+        digest.update(field);
+    }
+    digest.finalize().into()
+}
+
+pub(super) fn verified(record: &MemoryRecord, pin: &[u8], length: i64, stream: &str) -> bool {
+    if pin.len() == 32 {
+        let (expected, n) = text::document(fields(record));
+        return pin == fingerprint(record) && n as i64 == length && expected == stream;
+    }
+    pin.len() == 64 && pin[..32] == fingerprint(record) && pin[32..] == checksum(stream, length)
+}
+
 pub(super) fn upsert(db: &Connection, record: &MemoryRecord) -> Result<()> {
     if matches!(
         record.status,
@@ -78,18 +113,8 @@ pub(super) fn upsert(db: &Connection, record: &MemoryRecord) -> Result<()> {
     let key = &record.key;
     // Fact values, accepted captions and OCR arrive through title/body.
     // Evidence identifiers, version keys and branch metadata are never terms.
-    let fields = [&record.title, &record.body]
-        .into_iter()
-        .chain(&record.participants)
-        .chain(&record.subject)
-        .chain(&record.claimant);
-    let mut digest = Sha256::new();
-    digest.update(b"lm-fts-v1");
-    for field in fields.clone() {
-        digest.update((field.len() as u64).to_le_bytes());
-        digest.update(field);
-    }
-    let fingerprint: [u8; 32] = digest.finalize().into();
+    let fields = fields(record);
+    let source = fingerprint(record);
     write(db, |db| {
         let old = db.query_row(
             "SELECT rid,fingerprint FROM lm_fts_records WHERE partition=?1 AND id=?2 AND version=?3",
@@ -98,12 +123,14 @@ pub(super) fn upsert(db: &Connection, record: &MemoryRecord) -> Result<()> {
         ).optional()?;
         if old
             .as_ref()
-            .is_some_and(|(_, stored)| stored == &fingerprint)
+            .is_some_and(|(_, stored)| stored.len() == 64 && stored[..32] == source)
         {
             return Ok(());
         }
         let (terms, length) = text::document(fields);
         let length = i64::try_from(length).map_err(|_| StoreError::Format)?;
+        let mut fingerprint = source.to_vec();
+        fingerprint.extend_from_slice(&checksum(&terms, length));
         if let Some((rid, _)) = old {
             db.execute(
                 "UPDATE lm_fts_records SET fingerprint=?2,length=?3 WHERE rid=?1",
@@ -135,12 +162,19 @@ pub(super) fn upsert(db: &Connection, record: &MemoryRecord) -> Result<()> {
     })
 }
 
+fn checksum(stream: &str, length: i64) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(length.to_le_bytes());
+    digest.update(stream);
+    digest.finalize().into()
+}
+
 // A single snapshot binds lengths, corpus size and candidate rows to the
 // same visible versions. FTS5 only locates postings. Its built-in rank and
 // corpus-wide statistics must never reach the host.
 const SEARCH: &str = "
     WITH allowed AS MATERIALIZED (
-        SELECT d.rid,d.id,d.version,d.length
+        SELECT d.rid,d.id,d.version,d.length,d.fingerprint
         FROM json_each(?1) AS v
         JOIN lm_fts_records AS d ON d.partition=?2
             AND d.id=json_extract(v.value,'$[0]')
@@ -148,7 +182,7 @@ const SEARCH: &str = "
     ), corpus AS (
         SELECT count(*) AS n,sum(length) AS total FROM allowed
     )
-    SELECT a.id,a.version,a.length,lm_fts.terms,c.n,c.total
+    SELECT a.id,a.version,a.length,lm_fts.terms,c.n,c.total,a.fingerprint
     FROM allowed AS a JOIN lm_fts ON lm_fts.rowid=a.rid
     CROSS JOIN corpus AS c WHERE lm_fts MATCH ?3";
 
@@ -208,6 +242,12 @@ pub(super) fn search(
         }
         let length: f64 = row.get(2)?;
         let stream = row.get_ref(3)?.as_str().map_err(|_| StoreError::Format)?;
+        let pin = row.get_ref(6)?.as_blob().map_err(|_| StoreError::Format)?;
+        // Legacy rows carry only the 32-byte source digest. A local rebuild
+        // adds an independent digest over the stored FTS token stream.
+        if pin.len() != 32 && (pin.len() != 64 || pin[32..] != checksum(stream, row.get(2)?)) {
+            return Err(StoreError::Format);
+        }
         if documents == 0. {
             documents = row.get(4)?;
             average = row.get::<_, f64>(5)? / documents;

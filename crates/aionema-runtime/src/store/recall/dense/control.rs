@@ -50,7 +50,12 @@ pub(super) fn status(
     at: i64,
 ) -> Result<Status> {
     let part = serde_json::to_string(&partition(s, scope))?;
-    let grant = Grant::read(db, &part)?;
+    // Retain the owner's revoke path if any numeric field is unreadable.
+    let (grant, invalid) = match Grant::read(db, &part) {
+        Ok(g) => (g, false),
+        Err(e) if super::super::capacity::cause(&e).is_some() => (None, true),
+        Err(e) => return Err(e),
+    };
     let used = db.query_row(
         "SELECT COALESCE((SELECT spent FROM lm_dense_meter WHERE source=?1 AND day=?2),0)",
         params![hash(&part), day(at)],
@@ -59,6 +64,11 @@ pub(super) fn status(
     // Even an enable request observed before a revoke must not be replayable.
     let serial = match &grant {
         Some(g) => g.serial.clone(),
+        None if invalid => db.query_row(
+            "SELECT CAST(generation AS TEXT)||':'||hex(serial) FROM lm_dense_grants WHERE part=?1",
+            [&part],
+            |r| r.get(0),
+        )?,
         None => db
             .query_row(
                 "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='lm_dense_grants'),0)",
@@ -75,10 +85,10 @@ pub(super) fn status(
     ))?);
     let mut view = Status {
         token,
-        enabled: grant.is_some(),
-        paused: false,
-        failed: false,
-        daily_limit: 100,
+        enabled: grant.is_some() || invalid,
+        paused: invalid,
+        failed: invalid,
+        daily_limit: if invalid { 0 } else { 100 },
         used,
         ready: 0,
         sending: 0,
@@ -93,6 +103,11 @@ pub(super) fn status(
         view.failed = g.failed;
         view.daily_limit = g.cap;
         view.epoch = g.epoch;
+        if !super::super::capacity::exists(db, "lm_dense_rows")? {
+            view.paused = true;
+            view.failed = true;
+            return Ok(view);
+        }
         (
             view.ready,
             view.sending,
@@ -190,6 +205,12 @@ impl Ledger {
         match action {
             Action::Revoke => {
                 tx.execute("DELETE FROM lm_dense_grants WHERE part=?1", [&part])?;
+                if super::super::capacity::exists(&tx, "lm_index_faults")? {
+                    tx.execute(
+                        "DELETE FROM lm_index_faults WHERE partition=?1 AND component='dense'",
+                        [&part],
+                    )?;
+                }
             }
             Action::Enable { daily_limit } => {
                 let b = binding.ok_or(StoreError::Stale)?;

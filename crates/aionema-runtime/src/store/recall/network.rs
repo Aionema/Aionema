@@ -9,21 +9,21 @@ use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn prepare(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE lm_edges(
+        "CREATE TABLE IF NOT EXISTS lm_edges(
           partition TEXT NOT NULL, id TEXT NOT NULL, version TEXT NOT NULL,
           digest TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
           payload TEXT NOT NULL, PRIMARY KEY(partition,digest),
           FOREIGN KEY(partition,id,version) REFERENCES lm_records ON DELETE CASCADE) WITHOUT ROWID;
-         CREATE INDEX lm_edges_owner ON lm_edges(partition,id,version);
-         CREATE INDEX lm_edges_out ON lm_edges(partition,source);
-         CREATE INDEX lm_edges_in ON lm_edges(partition,target);
-         CREATE TABLE lm_edge_links(
+         CREATE INDEX IF NOT EXISTS lm_edges_owner ON lm_edges(partition,id,version);
+         CREATE INDEX IF NOT EXISTS lm_edges_out ON lm_edges(partition,source);
+         CREATE INDEX IF NOT EXISTS lm_edges_in ON lm_edges(partition,target);
+         CREATE TABLE IF NOT EXISTS lm_edge_links(
           partition TEXT NOT NULL,digest TEXT NOT NULL,ref TEXT NOT NULL,ref_version TEXT NOT NULL,
           PRIMARY KEY(partition,digest,ref,ref_version),
           FOREIGN KEY(partition,digest) REFERENCES lm_edges ON DELETE CASCADE,
           FOREIGN KEY(partition,ref,ref_version) REFERENCES lm_records ON DELETE CASCADE) WITHOUT ROWID;
-         CREATE INDEX lm_edges_dependency ON lm_edge_links(partition,ref,ref_version);
-         CREATE TABLE lm_lifecycle(
+         CREATE INDEX IF NOT EXISTS lm_edges_dependency ON lm_edge_links(partition,ref,ref_version);
+         CREATE TABLE IF NOT EXISTS lm_lifecycle(
           partition TEXT NOT NULL,id TEXT NOT NULL,version TEXT NOT NULL,state TEXT NOT NULL,
           PRIMARY KEY(partition,id,version),
           FOREIGN KEY(partition,id,version) REFERENCES lm_records ON DELETE CASCADE) WITHOUT ROWID;"
@@ -33,7 +33,7 @@ pub(super) fn prepare(tx: &Transaction<'_>) -> Result<()> {
 
 pub(super) type Records = BTreeMap<RecordRef, Document>;
 
-fn edges(state: &Snapshot, docs: &Records) -> impl Iterator<Item = Edge> {
+pub(super) fn edges(state: &Snapshot, docs: &Records) -> impl Iterator<Item = Edge> {
     let mut by_event = HashMap::new();
     let mut by_claim = HashMap::new();
     let mut prev = HashMap::new();
@@ -201,16 +201,30 @@ pub(super) fn read(
     approved: &BTreeSet<RecordRef>,
 ) -> Result<Vec<Edge>> {
     let mut q =
-        db.prepare("SELECT digest,payload FROM lm_edges WHERE partition=?1 ORDER BY digest")?;
+        db.prepare("SELECT digest,payload,id,version,source,target FROM lm_edges WHERE partition=?1 ORDER BY digest")?;
     let mut rows = q.query([serde_json::to_string(partition)?])?;
     let mut result = vec![];
+    let mut remaining = capacity::BYTES;
     while let Some(row) = rows.next()? {
         let payload: String = row.get(1)?;
         if archive::sha(payload.as_bytes()) != row.get::<_, String>(0)? {
             return Err(StoreError::Format);
         }
         let edge: Edge = serde_json::from_str(&payload)?;
-        if edge.partition == *partition && edge.dependencies().all(|k| approved.contains(k)) {
+        if edge.partition != *partition
+            || row.get::<_, String>(2)? != edge.owner.id
+            || row.get::<_, String>(3)? != edge.owner.version.to_string()
+            || row.get::<_, String>(4)? != archive::digest(&edge.from)?
+            || row.get::<_, String>(5)? != archive::digest(&edge.to)?
+        {
+            return Err(StoreError::Format);
+        }
+        if edge.dependencies().all(|k| approved.contains(k)) {
+            // Only eligible edges consume this local traversal allowance.
+            if result.len() >= 4096 || payload.len() > remaining {
+                break;
+            }
+            remaining -= payload.len();
             result.push(edge);
         }
     }
@@ -409,7 +423,7 @@ pub(super) fn neighborhood(
     focus: &[RecordRef],
 ) -> Result<Map> {
     let visible = docs.keys().cloned().collect();
-    let mut list = read(db, p, &visible)?;
+    let mut list = capacity::graph(db, p, &visible).unwrap_or_default();
     // Visual rows and their edges are scoped to this grant and this page.
     list.extend(media::edges(docs)?);
     // Archive-only annotations are available for this local operator view,

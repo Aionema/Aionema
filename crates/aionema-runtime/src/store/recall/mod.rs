@@ -7,6 +7,7 @@ use aionema_memory::{learning::claims::Claim, long_term::*};
 use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
+mod capacity;
 mod chronicle;
 pub mod dense;
 pub mod inspect;
@@ -177,7 +178,7 @@ impl Ledger {
     ) -> Result<Vec<Document>> {
         if !query.trim().is_empty() {
             let p = partition(&self.snapshot()?, scope);
-            while storage::index(&self.connection, &p, 256)? == 256 {}
+            capacity::fill(&self.connection, &p);
         }
         let tx = self.connection.unchecked_transaction()?;
         let state = Self::read(&tx)?;
@@ -186,7 +187,7 @@ impl Ledger {
         {
             return Err(Error::Scope.into());
         }
-        let mut docs = storage::read(&tx, &state, scope)?;
+        let mut docs = capacity::documents(&tx, &state, scope)?;
         if !history {
             docs.retain(|_, d| d.record.status != Status::Superseded);
         }
@@ -203,7 +204,7 @@ impl Ledger {
             rows
         } else {
             let approved = docs.keys().cloned().collect();
-            sparse::search(&tx, &partition(&state, scope), query, &approved, limit)?
+            capacity::sparse(&tx, &partition(&state, scope), query, &approved, limit)
                 .into_iter()
                 .filter_map(|hit| docs.remove(&hit.key))
                 .collect()
@@ -222,8 +223,7 @@ impl Ledger {
         if expected != state.birth().life_id || state.lifecycle == Lifecycle::Terminated {
             return Err(StoreError::Stale);
         }
-        clear(&tx)?;
-        synchronize(&tx, &state, "rebuild", None)?;
+        storage::rebuild_all(&tx, &state)?;
         tx.commit()?;
         Ok(())
     }

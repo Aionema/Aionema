@@ -152,14 +152,21 @@
   padding-bottom: 1rem;
 }
 .mem-index .mem-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 0.8rem;
+  grid-template-columns: minmax(0, 40%) minmax(0, 1fr);
+  gap: 0.55rem 0.8rem;
   margin: 0 0 1rem;
 }
 .mem-index .mem-meta dd {
   font-variant-numeric: tabular-nums;
-  margin-right: 0.65rem;
+  overflow-wrap: anywhere;
+}
+.mem-index p {
+  margin: 0 0 0.8rem;
+}
+@container (min-width: 720px) {
+  .mem-index .mem-meta {
+    grid-template-columns: repeat(2, minmax(0, 0.8fr) minmax(0, 1.2fr));
+  }
 }
 .mem-browser,
 .mem-graph {
