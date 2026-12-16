@@ -152,7 +152,7 @@ impl Record<'_> {
                     Outcome::Invalid | Outcome::Unavailable => "unavailable",
                 }
             }
-            Stage::RequiredRetry(call) | Stage::PlannerCall(call) => {
+            Stage::RequiredRetry(call) | Stage::PlannerCall(call) | Stage::ReviewedInput(call) => {
                 self.prior_calls
                     .push((self.request_at.take().unwrap_or(at), usage(&call.usage)));
                 self.planner = "external";

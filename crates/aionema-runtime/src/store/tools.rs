@@ -152,6 +152,40 @@ impl Snapshot {
             && self.turn_visual_current(tx, &ctx.question.scope, id, model.visual_basis())?)
     }
 
+    /// A writer format error cannot undo a completed input review. Retain
+    /// the incoming assessment only, never a draft or a promised action.
+    fn keep_input_review(
+        &mut self,
+        ctx: &Context,
+        first: &mut DecisionPlan,
+        at: i64,
+        model: &impl Model,
+    ) {
+        let id = &ctx.question.id;
+        let Some(index) = self
+            .subject
+            .trace
+            .iter()
+            .rposition(|row| row.event == *id && matches!(row.stage, Stage::PlannerCall(_)))
+        else {
+            return;
+        };
+        let _ = self
+            .subject
+            .record_interpretation(ctx, first.meaning.take(), &first.learning, at);
+        let learner = if self.subject.hint_permitted(&ctx.question) {
+            self.subject.learn_input(ctx, &first.learning, at)
+        } else {
+            None
+        };
+        let row = &mut self.subject.trace[index];
+        if let Stage::PlannerCall(call) = &row.stage {
+            row.stage = Stage::ReviewedInput(call.clone());
+            row.learner = learner;
+        }
+        self.pin_learning_sources(id, model);
+    }
+
     fn stop_tool(&mut self, id: &str, at: i64, tool: bool, reason: ToolStatus) {
         if let Some(attention) = &mut self.attention {
             attention.claimed_for_delivery(id);
@@ -610,6 +644,19 @@ impl Ledger {
                 )
             }) && self.tool_current(ctx, None, revision, plugin_tool, model, deadline, clock);
         let second = allowed.then(|| model.plan(ctx).ok()).flatten();
+        let writer_error = second.as_ref().and_then(|reply| {
+            if tool
+                || retry
+                || model.replyer().is_none()
+                || !reply
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| same_service(call, m, model, false))
+            {
+                return None;
+            }
+            reply.tool.as_ref()?.reply_error()
+        });
         let status = if !allowed
             || original.is_some_and(|first| {
                 !self.tool_current(
@@ -625,6 +672,8 @@ impl Ledger {
             || !self.tool_current(ctx, None, revision, plugin_tool, model, deadline, clock)
         {
             ToolStatus::Stale
+        } else if let Some(reason) = writer_error {
+            reason
         } else if let Some(reply) = &second {
             if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
                 ToolStatus::Invalid
@@ -706,17 +755,37 @@ impl Ledger {
             clock,
             if tool { "stop_tool" } else { "stop_reply" },
             scope,
-            |_, state, at| {
+            |tx, state, at| {
                 let meter = second.and_then(|plan| plan.model);
+                let mut mismatch = false;
                 if let Some(b) = booking {
-                    b.settle(
-                        state.attention.as_mut().ok_or(StoreError::Stale)?,
-                        scope,
-                        meter.as_ref().map(|m| &m.usage),
-                        allowed,
-                    )?;
+                    mismatch = b
+                        .settle(
+                            state.attention.as_mut().ok_or(StoreError::Stale)?,
+                            scope,
+                            meter.as_ref().map(|m| &m.usage),
+                            allowed,
+                        )?
+                        .0;
                 }
                 if state.event(id).is_some() {
+                    // Only an ordinary, source-facing text plan is independent
+                    // of the rejected writer. Recheck the reservation under the
+                    // same transaction before admitting any input evidence.
+                    if writer_error == Some(status)
+                        && !mismatch
+                        && original.is_none()
+                        && state.revision == revision
+                        && ctx.allows_planner_tools()
+                        && model.visual_basis().is_none()
+                        && matches!(
+                            ctx.question.kind,
+                            crate::EventKind::Message { media: None, .. }
+                        )
+                        && state.tool_allowed(tx, ctx, revision, at, deadline, model)?
+                    {
+                        state.keep_input_review(ctx, first, at, model);
+                    }
                     if let Some(m) = meter {
                         state.subject.log(
                             at,

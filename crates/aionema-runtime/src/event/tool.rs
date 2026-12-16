@@ -98,6 +98,28 @@ impl ToolRequest {
         }
     }
 
+    /// A zero selector never dispatches a tool. Keep only the local
+    /// validation category alongside the metered, unusable writer output.
+    pub(crate) fn rejected_reply(reason: ToolStatus) -> Self {
+        Self {
+            tool: 0,
+            arguments: serde_json::json!(reason),
+        }
+    }
+
+    pub(crate) fn reply_error(&self) -> Option<ToolStatus> {
+        if self.tool != 0 {
+            return None;
+        }
+        match serde_json::from_value(self.arguments.clone()).ok()? {
+            reason @ (ToolStatus::ReplyJson
+            | ToolStatus::ReplyFields
+            | ToolStatus::ReplyEmpty
+            | ToolStatus::ReplyLength) => Some(reason),
+            _ => None,
+        }
+    }
+
     pub fn resolve<'a>(&self, offered: &'a [PlannerTool]) -> Option<&'a PlannerTool> {
         let target = offered.get(self.tool.checked_sub(1)?)?;
         (target.valid() && ToolParameter::valid_arguments(&target.parameters, &self.arguments))
@@ -126,6 +148,10 @@ pub struct ToolEvidence {
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
     Invalid,
+    ReplyJson,
+    ReplyFields,
+    ReplyEmpty,
+    ReplyLength,
     Failed,
     Budget,
     Stale,

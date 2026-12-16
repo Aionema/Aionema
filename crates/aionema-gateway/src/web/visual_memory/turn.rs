@@ -9,42 +9,8 @@ use aionema_runtime::{
     },
     store::personality::PersonalityBasis,
 };
-use std::sync::{Mutex, Weak, mpsc};
-use std::time::Duration;
-
-// A worker can outlive its planning window. A later copy of the same image
-// waits on that worker before checking the cache, so it can also index its own
-// caption. Never hold a database lock while waiting. The ledger still owns
-// deduplication and the call budget across connections.
-#[derive(Default)]
-pub(in crate::web) struct ImageJobs(Mutex<Vec<Weak<ImageJob>>>);
-
-struct ImageJob {
-    scope: Scope,
-    generation: String,
-    digest: String,
-    running: Mutex<()>,
-}
-
-impl ImageJobs {
-    fn join(&self, source: &Source, digest: String) -> Option<Arc<ImageJob>> {
-        let mut jobs = self.0.lock().ok()?;
-        jobs.retain(|job| job.strong_count() > 0);
-        if let Some(job) = jobs.iter().filter_map(Weak::upgrade).find(|j| {
-            j.scope == source.scope && j.generation == source.generation && j.digest == digest
-        }) {
-            return Some(job);
-        }
-        let job = Arc::new(ImageJob {
-            scope: source.scope.clone(),
-            generation: source.generation.clone(),
-            digest,
-            running: Mutex::new(()),
-        });
-        jobs.push(Arc::downgrade(&job));
-        Some(job)
-    }
-}
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 struct Source {
@@ -234,40 +200,35 @@ impl Source {
         })
     }
 
-    fn run(&self, digest: Option<String>, semantic: bool) -> Option<Vec<f32>> {
-        if let Some(digest) = digest {
-            let job = self.app.vision_jobs.join(self, digest)?;
-            let _guard = job.running.lock().ok()?;
-            let reused = self
-                .authorized(|db, _, _, _| {
-                    Ok(db.reuse_picture(&self.generation, &self.scope, &self.id, &WallClock)?)
-                })
-                .ok()?;
-            if !reused {
-                self.perform("describe").ok()?;
-            }
-            if self.image_generation.is_some() {
-                // Image vector failure must not discard a valid caption or
-                // prevent the independently authorized text index from running.
-                let _ = self.perform("image");
-            }
-            if semantic {
-                self.perform("embed").ok()?;
-            }
-            None
-        } else if semantic {
-            self.perform("query").ok().flatten()
-        } else {
-            None
+    fn index(&self, image: bool, semantic: bool) -> Option<Vec<f32>> {
+        if !image {
+            return self.perform("query").ok().flatten();
         }
+        if self.image_generation.is_some() {
+            // The image and caption indexes have independent grants.
+            let _ = self.perform("image");
+        }
+        if semantic {
+            let _ = self.perform("embed");
+        }
+        None
     }
 
-    fn recall(&self, digest: Option<String>, semantic: bool) -> Result<Vec<VisualItem>, HostError> {
+    fn recall(&self, image: bool, semantic: bool) -> Result<Vec<VisualItem>, HostError> {
+        let start = Instant::now();
+        // Incoming turns already run in Life order. Finish the current
+        // description under the vision profile's timeout before planning,
+        // even if all background index workers are busy.
+        if image {
+            let reused = self.authorized(|db, _, _, _| {
+                Ok(db.reuse_picture(&self.generation, &self.scope, &self.id, &WallClock)?)
+            })?;
+            if !reused {
+                self.perform("describe")?;
+            }
+        }
         let mut vector = None;
-        let image = digest.is_some();
-        // A slow worker can finish indexing after the planning window closes.
-        // It never owns a sender and cannot trigger a second planning request.
-        if let Some(slot) = (image || semantic)
+        if let Some(slot) = (semantic || (image && self.image_generation.is_some()))
             .then(|| self.app.vision_slots.clone().try_acquire_owned().ok())
             .flatten()
         {
@@ -275,14 +236,17 @@ impl Source {
             let (tx, rx) = mpsc::sync_channel(1);
             let log = aionema_runtime::provider::diagnostics::collector();
             let worker = std::thread::Builder::new()
-                .name("aionema-vision".into())
+                .name("aionema-vision-index".into())
                 .spawn(move || {
                     let _slot = slot;
-                    let _ = tx.send(log.run(|| source.run(digest, semantic)));
+                    let _ = tx.send(log.run(|| source.index(image, semantic)));
                 });
             if worker.is_ok() {
-                let ms = if image { 3500 } else { 900 };
-                vector = rx.recv_timeout(Duration::from_millis(ms)).ok().flatten();
+                let budget = Duration::from_millis(if image { 3500 } else { 900 });
+                vector = rx
+                    .recv_timeout(budget.saturating_sub(start.elapsed()))
+                    .ok()
+                    .flatten();
             }
         }
         self.authorized(|db, _, _, policy| {
@@ -484,12 +448,9 @@ pub(in crate::web) fn plan(
         .with_plugin_host(|c| Policy::read(c, life))?;
     if state.allows_chat_hooks(id) && policy.permits(scope) {
         if let Some(generation) = policy.generation {
-            let digest = state.event(id).and_then(|e| match &e.kind {
-                EventKind::Message {
-                    media: Some(media), ..
-                } => Some(media.digest.clone()),
-                _ => None,
-            });
+            let image = state
+                .event(id)
+                .is_some_and(|e| matches!(e.kind, EventKind::Message { media: Some(_), .. }));
             let source = Source {
                 app: app.clone(),
                 life,
@@ -498,7 +459,7 @@ pub(in crate::web) fn plan(
                 scope: scope.clone(),
                 id: id.to_owned(),
             };
-            let pictures = source.recall(digest, policy.semantic).unwrap_or_default();
+            let pictures = source.recall(image, policy.semantic).unwrap_or_default();
             if !db.snapshot()?.needs_plan(id) {
                 return Ok(());
             }

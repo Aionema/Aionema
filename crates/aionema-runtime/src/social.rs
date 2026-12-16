@@ -47,6 +47,9 @@ pub struct Use {
     /// one platform member. This is never sent as a name or search key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) member_anchor: Option<String>,
+    /// Repeat the same field selection when revalidating a participant read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) member_predicate: Option<aionema_memory::learning::claims::Predicate>,
     /// Pin the approved projection across planner, writer and delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) member_digest: Option<String>,
@@ -346,6 +349,7 @@ impl Subject {
         let mode = self.knowledge_mode(&e.scope);
         let mut u = Use {
             member_anchor: None,
+            member_predicate: None,
             member_digest: None,
             request: q.id.clone(),
             source: e.id.clone(),

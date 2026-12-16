@@ -60,7 +60,19 @@ impl Timeline {
         self.steps[i]["finished_at_ms"] = json!(at);
     }
 
+    // Discard records retain usage, not provider output. Only pair them
+    // with an adjacent stop recorded by the same transaction.
+    fn explain_discard(&mut self, reason: Value, at: i64) {
+        let Some(step) = self.steps.last_mut() else {
+            return;
+        };
+        if step["status"] == "discarded" && step["finished_at_ms"] == at {
+            step["reason"] = reason;
+        }
+    }
+
     fn interrupt(&mut self, status: &str, at: i64) {
+        self.explain_discard(json!(status), at);
         if let Some(i) = self.model.take() {
             self.finish(i, json!(status), at);
         }
@@ -82,10 +94,14 @@ pub(super) fn steps(
     let mut t = Timeline::default();
     let mut details = extras.iter().peekable();
     let mut sample = None;
+    let mut receive_only = false;
     for row in s.trace().iter().filter(|r| r.event == event.id) {
         let at = row.at;
         match &row.stage {
-            Stage::Observed => sample = row.sampling,
+            Stage::Observed => {
+                sample = row.sampling;
+                receive_only = row.receive_only;
+            }
             Stage::ModelRequested => {
                 if let Some(i) = t.tool.take() {
                     t.finish(i, json!("completed"), at);
@@ -110,7 +126,7 @@ pub(super) fn steps(
                 t.model_result(at, call, details.next(), "completed");
                 t.continuation = false;
             }
-            Stage::PlannerCall(call) => {
+            Stage::PlannerCall(call) | Stage::ReviewedInput(call) => {
                 t.model_result(at, call, details.next(), "completed");
                 t.continuation = true;
             }
@@ -160,6 +176,15 @@ pub(super) fn steps(
                 t.continuation = false;
             }
             Stage::ToolStopped(reason) | Stage::ReplyStopped(reason) => {
+                let detail = if matches!(row.stage, Stage::ReplyStopped(ToolStatus::Invalid))
+                    && t.steps.last().is_some_and(|step| {
+                        step["role"] == "replyer" && step["status"] == "discarded"
+                    }) {
+                    json!("reply_invalid")
+                } else {
+                    json!(reason)
+                };
+                t.explain_discard(detail.clone(), at);
                 if let Some(i) = t.tool.take() {
                     t.finish(i, json!(reason), at);
                 }
@@ -167,7 +192,7 @@ pub(super) fn steps(
                     t.finish(i, json!(reason), at);
                 }
                 let i = t.push("decision", "host", "stopped", at);
-                t.steps[i]["reason"] = json!(reason);
+                t.steps[i]["reason"] = detail;
                 t.steps[i]["signal"] = json!("STOP");
             }
             Stage::PluginRequested => {
@@ -209,7 +234,12 @@ pub(super) fn steps(
                 t.steps[i]["component"] = json!("llm.generate");
                 t.steps[i]["plugin"] = json!(plugin);
             }
-            Stage::DiscardedModelCall(call) => t.model_result(at, call, None, "discarded"),
+            Stage::DiscardedModelCall(call) => {
+                t.model_result(at, call, None, "discarded");
+                // Standalone discards are stale at settlement. A paired
+                // stop below carries a more specific validation reason.
+                t.explain_discard(json!("stale"), at);
+            }
             Stage::Decision {
                 choice, model_call, ..
             } => {
@@ -245,7 +275,7 @@ pub(super) fn steps(
                 t.push("delivery", "host", status, at);
             }
             Stage::ParticipationHeld(_) | Stage::SendDenied => {
-                t.push(
+                let i = t.push(
                     "delivery",
                     "host",
                     if row.stage == Stage::SendDenied {
@@ -255,6 +285,9 @@ pub(super) fn steps(
                     },
                     at,
                 );
+                if receive_only && row.stage == Stage::SendDenied {
+                    t.steps[i]["reason"] = json!("receive_only");
+                }
             }
             Stage::Gated
             | Stage::Cancelled

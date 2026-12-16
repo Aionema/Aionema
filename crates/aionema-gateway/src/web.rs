@@ -85,7 +85,6 @@ pub struct App {
     plugins: Arc<plugins::Host>,
     vision_slots: Arc<tokio::sync::Semaphore>,
     dense_slots: Arc<tokio::sync::Semaphore>,
-    vision_jobs: Arc<visual_memory::ImageJobs>,
     rebuild_ready: Arc<tokio::sync::Notify>,
     initiative_ready: Arc<tokio::sync::Notify>,
     #[cfg(feature = "ethos5m")]
@@ -128,9 +127,9 @@ impl App {
             pending_marker,
             plugins,
             compute: Default::default(),
-            vision_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+            // Reserve the third vision slot for the serialized incoming turn.
+            vision_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             dense_slots: Arc::new(tokio::sync::Semaphore::new(3)),
-            vision_jobs: Default::default(),
             rebuild_ready: Default::default(),
             initiative_ready: Default::default(),
             archive_slots: Arc::new(tokio::sync::Semaphore::new(1)),

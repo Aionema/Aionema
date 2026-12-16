@@ -13,6 +13,10 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
+## Chat fixes on main
+
+With vision enabled, the Planner waits for the current image description before deciding how to respond. Open **View steps** to distinguish a receive-only message, a choice to stay silent and a reply format error. After someone introduces themselves in a group, the Planner can look up their self-reported name by account in other authorized chats.
+
 ## New in Beta RC.2
 
 - **Conversations**　New QQ chats appear automatically in receive-only mode. Enable replies and learning, then set review probability, batch size and maximum wait for each group. Queue messages while the console prepares a reply, or switch the Planner or Replyer directly.

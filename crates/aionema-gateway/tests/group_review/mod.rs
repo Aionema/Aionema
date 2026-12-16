@@ -62,6 +62,11 @@ fn backlog(
     choices: Vec<Value>,
 ) -> (Endpoint, Vec<Value>) {
     let planner = console_planner(h, room, choices);
+    let outcomes = queued(h, room, requests, &planner);
+    (planner, outcomes)
+}
+
+pub(super) fn queued(h: &Host, room: &str, requests: &[Value], planner: &Endpoint) -> Vec<Value> {
     planner.set_hold(true);
     let anchor = submit(h, &message(room, "anchor", "outer", "Opening"));
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -69,7 +74,7 @@ fn backlog(
         assert!(Instant::now() < deadline, "first message was not admitted");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let first = input_at(&planner, 0);
+    let first = input_at(planner, 0);
     assert_eq!(first["question"]["text"], "Opening");
     assert!(first["chat"]["memory_tools"].is_array());
     let sockets = requests
@@ -90,7 +95,7 @@ fn backlog(
             )
         );
     }
-    (planner, outcomes)
+    outcomes
 }
 
 #[test]

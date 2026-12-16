@@ -2,6 +2,7 @@
 //! supply account IDs, namespaces, database keys, permissions or routing.
 use super::*;
 use crate::{RecallTarget, ToolRequest, ToolResult};
+use aionema_memory::learning::claims::Predicate;
 use aionema_memory::long_term::{MemoryKind, Operation};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +42,7 @@ pub struct MemoryQuery {
     pub history: Vec<usize>,
     pub person: Option<PersonSelector>,
     pub across_chats: bool,
+    pub predicate: Option<Predicate>,
     pub origin: Option<aionema_life::Audience>,
     pub known_at_ms: Option<i64>,
     pub from_ms: Option<i64>,
@@ -65,6 +67,7 @@ struct Arguments {
     person: Option<PersonSelector>,
     #[serde(default)]
     across_chats: bool,
+    predicate: Option<Predicate>,
     origin: Option<aionema_life::Audience>,
     known_at_ms: Option<i64>,
     from_ms: Option<i64>,
@@ -163,6 +166,7 @@ impl MemoryQuery {
                 text.trim().is_empty() || text.len() > 1024 || text.chars().any(char::is_control)
             })
             || (operation == Operation::Person && args.person.is_none())
+            || (args.predicate.is_some() && (!args.across_chats || operation != Operation::Person))
             || (!args.across_chats && args.origin.is_some())
             || (args.across_chats
                 && (!matches!(
@@ -199,6 +203,7 @@ impl MemoryQuery {
             history: args.history.unwrap_or_default(),
             person: args.person,
             across_chats: args.across_chats,
+            predicate: args.predicate,
             origin: args.origin,
             known_at_ms: args.known_at_ms,
             kind: args.kind,

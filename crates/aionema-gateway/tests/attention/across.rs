@@ -73,6 +73,171 @@ fn fact(predicate: &str, value: &str, correction: bool) -> Value {
         "claim":{"predicate":predicate,"value":value,"positive":true,"correction":correction}})
 }
 
+fn read_self_name() -> Value {
+    json!({"choice":"memory","operation":"memory.person",
+        "arguments":{"across_chats":true,"person":"self","predicate":"name"}})
+}
+
+#[test]
+fn a_rejected_writer_keeps_the_reviewed_intro_but_cross_chat_recall_still_needs_permission() {
+    use aionema_runtime::{social::Mode, store::Ledger};
+    let dir = tempfile::tempdir().unwrap();
+    let sends = platforms::with_onebot(dir.path(), |h| {
+        let intro = |id| {
+            get(platforms::signed_qq(
+                h,
+                platforms::qq(id, json!("[CQ:at,qq=42]大家好，我叫星砂。")),
+            ))
+        };
+        let inbox = intro(1);
+        let rooms = get(h.get("/api/qq/rooms"));
+        let group = rooms["rooms"][0]["id"].as_str().unwrap();
+        assert_eq!(rooms["rooms"][0]["mode"], "receive_only");
+        crate::sources::set_mode(h, &get(h.get("/api/sources")), group, "active");
+        let trace = |msg: &Value| {
+            get(h.get(&format!(
+                "/api/rooms/{group}/turn-trace?event={}",
+                msg["event"].as_str().unwrap()
+            )))
+        };
+        assert_eq!(trace(&inbox)["steps"][0]["reason"], "receive_only");
+        get(h.post(
+            "/api/rooms",
+            json!({"platform":"onebot","account":"42","conversation":"9","direct":true}),
+        ));
+        let ask = |id| {
+            let mut dm = platforms::qq(id, json!("记得我的名字吗？"));
+            dm["message_type"] = json!("private");
+            get(platforms::signed_qq(h, dm))
+        };
+        let planner = bind(
+            h,
+            group,
+            vec![
+                json!({"choice":"reply","text":"Private outline","meaning":{"source":"self_report"}}),
+                read_self_name(),
+                json!({"choice":"reply","text":"星砂"}),
+                read_self_name(),
+                quiet(),
+            ],
+        );
+        let writer = bindings::Endpoint::scripted(
+            "scribe",
+            vec![],
+            vec![
+                json!({"choice":"reply","text":"Ready"}),
+                json!({"choice":"reply","text":"   "}),
+                json!({"choice":"reply","text":"星砂","memory_citations":[]}),
+            ],
+        );
+        writer.install(h, "scribe");
+        crate::chat_roles::set(h, "replyer", "scribe");
+        let learner = bindings::Endpoint::scripted(
+            "organizer",
+            vec![],
+            vec![
+                json!({"learn":[]}),
+                json!({"learn":[fact("name","星砂",false)]}),
+            ],
+        );
+        learner.install(h, "organizer");
+        crate::chat_roles::set(h, "learner", "organizer");
+        let hello = intro(2);
+        assert!(hello["status"].is_null());
+        let trace = trace(&hello);
+        assert_eq!(trace["steps"][1]["reason"], "reply_empty");
+        assert_eq!(trace["steps"][2]["status"], "stopped");
+        assert!(!trace.to_string().contains("Private outline"));
+        crate::initiative::until(|| {
+            h.catalog(group)
+                .iter()
+                .any(|e| e["kind"] == "person" && e["detail"] == "星砂")
+        });
+        assert!(ask(3)["status"]["delivered"].is_string());
+        let written = writer.last_chat_context();
+        assert_eq!(written["reply_draft"], "星砂");
+        assert!(!written.to_string().contains("大家好"));
+        assert!(!written.to_string().contains("name ="));
+        let result = &input_at(&planner, 2)["chat"]["tool_result"]["excerpts"];
+        assert_eq!(result[0]["text"], "name = 星砂");
+
+        let mut db = Ledger::open(aionema_gateway::life_path(dir.path())).unwrap();
+        let scope = aionema_gateway::resolve(&db, group).unwrap();
+        db.sharing_mode(&scope, Mode::StrictConsent, &aionema_gateway::WallClock)
+            .unwrap();
+        assert!(ask(4)["status"].is_null());
+        assert_eq!(
+            input_at(&planner, 4)["chat"]["tool_result"]["excerpts"],
+            json!([])
+        );
+    });
+    assert_eq!(sends, 0);
+}
+
+#[test]
+fn typed_name_reads_only_the_requesters_live_name_in_groups_and_direct_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = add(&h, "club", false);
+    let other = add(&h, "garden", false);
+    let private = add(&h, "one", true);
+    let planner = bind(
+        &h,
+        &group,
+        vec![
+            json!({"choice":"silence","meaning":{"source":"self_report"},
+                "learn":[fact("name","Mira",false),fact("skill","origami",false)]}),
+            quiet(),
+            read_self_name(),
+            json!({"choice":"reply","text":"Mira"}),
+            read_self_name(),
+            json!({"choice":"reply","text":"Mira"}),
+            read_self_name(),
+            quiet(),
+            read_self_name(),
+            quiet(),
+        ],
+    );
+    say(
+        &h,
+        &group,
+        "intro",
+        "101",
+        "Hello, my name is Mira. I do origami.",
+    );
+    say(&h, &group, "other", "101", "Unrelated moonlight.");
+    let reply = say(&h, &private, "ask", "101", "我叫什么呀？");
+    let request = input_at(&planner, 3);
+    let excerpts = &request["chat"]["tool_result"]["excerpts"];
+    assert_eq!(excerpts.as_array().unwrap().len(), 1);
+    assert_eq!(excerpts[0]["text"], "name = Mira");
+    assert!(!request.to_string().contains("origami"));
+    assert!(!request.to_string().contains("moonlight"));
+    assert_eq!(reply["action"]["text"], "Mira");
+
+    let group_reply = say(&h, &other, "ask-group", "101", "What should you call me?");
+    assert_eq!(group_reply["action"]["text"], "Mira");
+    let group_input = input_at(&planner, 5);
+    assert_eq!(
+        group_input["chat"]["tool_result"]["excerpts"][0]["text"],
+        "name = Mira"
+    );
+    assert!(!group_input.to_string().contains("origami"));
+
+    // Same display label, different participant.
+    say(&h, &private, "stranger", "202", "What's my name?");
+    assert_eq!(
+        input_at(&planner, 7)["chat"]["tool_result"]["excerpts"],
+        json!([])
+    );
+    category(&h, "person", "use", false);
+    say(&h, &private, "off", "101", "What's my name?");
+    assert_eq!(
+        input_at(&planner, 9)["chat"]["tool_result"]["excerpts"],
+        json!([])
+    );
+}
+
 #[test]
 fn corrected_personal_clauses_do_not_resurface_after_withdrawal_or_erasure() {
     use aionema_runtime::{Event, EventKind, store::Ledger};

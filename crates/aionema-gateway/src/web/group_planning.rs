@@ -6,7 +6,7 @@ pub(super) fn window(msg: &turns::Incoming) -> Result<(usize, u16), HostError> {
     let Some(input) = msg
         .input
         .as_ref()
-        .filter(|v| batchable(&msg.scope, msg.access, v))
+        .filter(|v| batchable(&msg.db, &msg.scope, msg.access, v))
     else {
         return Ok((1, 0));
     };
@@ -20,11 +20,15 @@ pub(super) fn window(msg: &turns::Incoming) -> Result<(usize, u16), HostError> {
     Ok((usize::from(target), if immediate { 0 } else { p.wait_ms }))
 }
 
-// Enabled platform interactions keep their typed payload in a full turn.
-// A short text preview would otherwise lose the faces in a mixed message.
-pub(super) fn batchable(scope: &Scope, access: Access, input: &ChatInput) -> bool {
+// Keep the old media marker for text-only installations. With vision
+// enabled the planner needs the actual observation before its first read.
+pub(super) fn batchable(db: &Ledger, scope: &Scope, access: Access, input: &ChatInput) -> bool {
     scope.audience == Audience::Group
         && access.mode == Mode::Active
+        && (input.attachment.is_none()
+            || db
+                .visual_generations()
+                .is_ok_and(|(vision, _)| vision.is_none()))
         && input.interaction.is_none()
         && aionema_runtime::store::personality::ordinary_text(&input.text)
 }

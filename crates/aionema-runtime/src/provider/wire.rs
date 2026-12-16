@@ -15,7 +15,7 @@ pub(super) const INTERPRETATION: &str = r#"Decide whether to participate before 
 
 On the first action only, you may include a compact "meaning" object about the incoming message. Include only supported fields. Use "link" (independent, continuation, correction, duplicate, induced, unknown), "source" (observation, self_report, claim, inference, hypothesis, fiction), "feedback" (follow_up, counter, helpful, kept_promise, broken_promise), "promised_image" (true only for an explicit next-message image promise). For "tags" (up to 8), "goal", "phase", "place", "stage", "benefit" and "confirmed", use short verbatim excerpts of question.text. For measured goal progress you may add "progress":{"step":1,"total":3}. Set link=continuation only when this message directly continues the previous utterance by the same sender. During a configured burst wait this also supersedes their previous unsent draft. Omission leaves the interpretation unknown. Never provide private reasoning.
 
-"privacy" defaults to "scoped". For a request for confidentiality set "privacy" to "hold" (this message), "hold_quoted" (also the sender's quoted item) or "hold_previous" (also this sender's previous item) and omit tools and learning. Use "general" only for an independent impersonal proposition safe to share outside this room. Keep personal details and attributed accounts scoped. On personal questions never propose learning. For a person observation include "claim":{"predicate":"preference","value":"exact words from quote","positive":true}. Choose name, residence, preference, skill, occupation, opinion or statement. Mark third_party or correction explicitly when appropriate. Only choose a sticker from chat.learned with kind sticker. Select its media.digest by the fit of its mood and meaning to this exchange. Never echo a new attachment or a digest from history. If a current attachment is a reaction sticker, you may separately propose one learn entry with kind sticker, label a short mood or reaction name, detail its likely meaning and when it is appropriate, quote the current question.kind.media.digest. Keep the explanation in the conversation language. Do not infer the sender's feelings. A platform presentation of sticker identifies its use. An animation alone does not. Do not turn a photo, screenshot, document or an unavailable attachment into a sticker. When animated is true, any visual evidence covers only the first frame. An interpretation alone does not grant permission."#;
+"privacy" defaults to "scoped". For a request for confidentiality set "privacy" to "hold" (this message), "hold_quoted" (also the sender's quoted item) or "hold_previous" (also this sender's previous item) and omit tools and learning. Use "general" only for an independent impersonal proposition safe to share outside this room. Keep personal details and attributed accounts scoped. On personal questions never propose learning. For a person observation include "claim":{"predicate":"preference","value":"exact words from quote","positive":true}. Choose name, residence, preference, skill, occupation, opinion or statement. Mark third_party or correction explicitly when appropriate. Mark an explicit first-person self-introduction as meaning.source=self_report. When you handle learning, propose a person observation with predicate name, positive true and the exact stated name as label and value. Never derive it from a display name, quoted speech or a question. Only choose a sticker from chat.learned with kind sticker. Select its media.digest by the fit of its mood and meaning to this exchange. Never echo a new attachment or a digest from history. If a current attachment is a reaction sticker, you may separately propose one learn entry with kind sticker, label a short mood or reaction name, detail its likely meaning and when it is appropriate, quote the current question.kind.media.digest. Keep the explanation in the conversation language. Do not infer the sender's feelings. A platform presentation of sticker identifies its use. An animation alone does not. Do not turn a photo, screenshot, document or an unavailable attachment into a sticker. When animated is true, any visual evidence covers only the first frame. An interpretation alone does not grant permission."#;
 pub(super) const REPLY_TARGET: &str = r#"
 
 Only on a final reply or sticker, you may set top-level "reply_to" to "current" to quote the incoming message, "none" for a standalone post, or a one-based integer selecting a visible line in chat.history. Count all history lines in the supplied order. Check the speaker and from_subject even if names coincide. Do not select notices, related messages, topic hints, tool outputs or identifiers. Omit reply_to for the platform default."#;
@@ -93,13 +93,8 @@ pub(super) fn chat_candidate(
     answer: &str,
     offered: Option<&TopicView>,
 ) -> WireResult<ChatCandidate> {
-    let s = answer.trim();
-    let mut obj: Value = serde_json::from_str(
-        s.strip_prefix("```json")
-            .and_then(|s| s.strip_suffix("```"))
-            .unwrap_or(s),
-    )
-    .map_err(|_| ProviderError::Response("expected a chat choice object"))?;
+    let mut obj: Value = serde_json::from_str(json_body(answer))
+        .map_err(|_| ProviderError::Response("expected a chat choice object"))?;
     let fields = obj
         .as_object_mut()
         .ok_or(ProviderError::Response("expected a chat choice object"))?;
@@ -496,13 +491,24 @@ struct Candidate {
     text: Option<String>,
 }
 
-pub(super) fn candidate(answer: &str) -> WireResult<Choice> {
+pub(super) fn json_body(answer: &str) -> &str {
     let answer = answer.trim();
-    let answer = answer
-        .strip_prefix("```json")
+    if let Some(inner) = answer
+        .strip_prefix("```")
         .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(answer);
-    let value: Candidate = serde_json::from_str(answer)
+    {
+        let inner = inner.trim();
+        return inner
+            .strip_prefix("json")
+            .or_else(|| inner.strip_prefix("JSON"))
+            .unwrap_or(inner)
+            .trim();
+    }
+    answer
+}
+
+pub(super) fn candidate(answer: &str) -> WireResult<Choice> {
+    let value: Candidate = serde_json::from_str(json_body(answer))
         .map_err(|_| ProviderError::Response("expected a native choice object"))?;
     match (value.choice.as_str(), value.text) {
         ("reply", Some(text)) if !text.trim().is_empty() => Ok(Choice::Reply(text)),

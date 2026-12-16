@@ -168,11 +168,7 @@ pub(super) fn citations(ctx: &Context, text: &mut String) -> Vec<RecordRef> {
     let Some(read) = ctx.chat.as_ref().and_then(|c| c.recall.as_ref()) else {
         return vec![];
     };
-    let body = text.trim();
-    let body = body
-        .strip_prefix("```json")
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(body);
+    let body = super::wire::json_body(text);
     let Ok(mut object) = serde_json::from_str::<Value>(body) else {
         return vec![];
     };

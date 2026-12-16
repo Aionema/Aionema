@@ -92,7 +92,7 @@ impl Batch {
         } = incoming;
         let ordinary = input
             .as_ref()
-            .is_some_and(|v| group_planning::batchable(&scope, access, v));
+            .is_some_and(|v| group_planning::batchable(&db, &scope, access, v));
         if !self.entries.is_empty()
             && (!ordinary || self.entries[0].scope != scope || self.entries[0].access != access)
         {

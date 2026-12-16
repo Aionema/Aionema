@@ -26,6 +26,11 @@ window.turnTrace = (() => {
   };
   const statuses = {
     requested: t("已请求", "Requested"), completed: t("已完成", "Completed"),
+    reply_invalid: t("回复未通过校验，旧记录未保存具体原因", "Reply validation failed. This earlier record has no further details."),
+    reply_json: t("回复模型返回的 JSON 无法解析", "The reply model returned malformed JSON"),
+    reply_fields: t("回复模型返回的动作或字段不符合格式", "The reply model returned an unsupported action or fields"),
+    reply_empty: t("回复模型未提供正文", "The reply model returned no message text"),
+    reply_length: t("回复正文超过 16 KiB", "Reply text exceeds 16 KiB"),
     invalid: t("参数无效", "Invalid input"), failed: t("失败", "Failed"),
     budget: t("额度不足", "Insufficient budget"), stale: t("依据已变化", "Evidence changed"),
     repeated: t("重复调用", "Repeated call"), unavailable: t("不可用", "Unavailable"),
@@ -36,6 +41,7 @@ window.turnTrace = (() => {
     rest: t("休息", "Rest"), dispatching: t("开始发送", "Sending started"),
     delivered: t("已送达", "Delivered"), rejected: t("已拒收", "Rejected"),
     unknown: t("结果未知", "Outcome unknown"), suppressed: t("跳过发送", "Send suppressed"),
+    receive_only: t("收到消息时仅允许接收，未调用模型", "Receive-only at arrival. No model was called."),
     held: t("已拦下", "Held"), gated: t("未获准回应", "Reply not permitted"),
     cancelled: t("已取消", "Cancelled"), expired: t("已过期", "Expired"),
   };
@@ -183,7 +189,7 @@ window.turnTrace = (() => {
       const badge = el("span", result, "turn-step-state");
       const state = review ? step.review.result : step.status;
       if (["delivered", "completed", "focus"].includes(state)) badge.classList.add("done");
-      if (["failed", "rejected", "budget", "invalid", "stale", "unavailable"].includes(state))
+      if (["failed", "rejected", "budget", "invalid", "stale", "unavailable", "discarded"].includes(state))
         badge.classList.add("issue");
       head.append(badge);
     }
@@ -193,7 +199,8 @@ window.turnTrace = (() => {
     facts(body, [
       lookup(roles, step.role), time && clock.format(step.at_ms),
       elapsed && format.format(step.finished_at_ms - step.at_ms) + " ms",
-      lookup(statuses, step.reason), step.signal === "STOP" && "STOP",
+      lookup(statuses, step.reason),
+      step.signal === "STOP" && "STOP",
     ]);
     facts(body, [samplingSummary(step.sampling)]);
     if (review) facts(body, [

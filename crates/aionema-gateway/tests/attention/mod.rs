@@ -65,6 +65,64 @@ fn mention(h: &Host) {
 }
 
 #[test]
+fn sampled_group_greeting_distinguishes_invalid_writer_silence_and_an_uncited_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let sends = platforms::with_onebot(dir.path(), |h| {
+        let room = get(h.post(
+            "/api/rooms",
+            json!({"platform":"onebot","account":"42","conversation":"77"}),
+        ));
+        let group = room["id"].as_str().unwrap();
+        h.fixed_group_planning(1);
+        let planner = bind(h, group, vec![json!({"choice":"reply","text":"draft"}); 5]);
+        let writer = bindings::Endpoint::scripted(
+            "scribe",
+            vec![],
+            vec![
+                json!({"choice":"reply","text":"Ready"}),
+                json!({"choice":"reply","text":"unsafe","tool":1,"memory_citations":[]}),
+                json!({"choice":"silence","text":null,"memory_citations":[]}),
+                json!({"choice":"reply","text":"你好！","memory_citations":[]}),
+                json!("malformed response"),
+                json!({"choice":"reply","text":"x".repeat(16385)}),
+            ],
+        );
+        writer.install_protocol(h, "scribe", "openai");
+        chat_roles::set(h, "replyer", "scribe");
+        let greet = |id| {
+            let msg = platforms::qq(
+                id,
+                json!([{"type":"at","data":{"qq":"42"}},{"type":"text","data":{"text":"你好"}}]),
+            );
+            let result = get(platforms::signed_qq(h, msg));
+            let event = result["event"].as_str().unwrap();
+            get(h.get(&format!("/api/rooms/{group}/turn-trace?event={event}")))
+        };
+        let report = greet(1);
+        assert_eq!(report["steps"][1]["role"], "replyer");
+        assert_eq!(report["steps"][1]["status"], "discarded");
+        assert_eq!(report["steps"][1]["reason"], "reply_fields");
+        assert_eq!(report["steps"][1]["usage"]["total"], 16);
+        assert_eq!(report["steps"][2]["status"], "stopped");
+        assert!(!report.to_string().contains("unsafe"));
+
+        let quiet = greet(2);
+        assert_eq!(quiet["steps"][1]["status"], "completed");
+        assert_eq!(quiet["steps"][2]["status"], "silence");
+        let sent = greet(3);
+        assert_eq!(sent["steps"][2]["status"], "reply");
+        let format = &writer.request(3)["text"]["format"];
+        assert_eq!(format["strict"], true);
+        assert_eq!(format["schema"]["additionalProperties"], false);
+        assert_eq!(writer.request(0)["text"]["format"], *format);
+        assert_eq!(greet(4)["steps"][1]["reason"], "reply_json");
+        assert_eq!(greet(5)["steps"][1]["reason"], "reply_length");
+        assert_eq!((planner.count(), writer.count()), (5, 6));
+    });
+    assert_eq!(sends, 1);
+}
+
+#[test]
 fn no_tokens_for_unselected_text_but_real_mentions_and_direct_chats_keep_their_turn() {
     let dir = tempfile::tempdir().unwrap();
     let h = Host::start(dir.path());

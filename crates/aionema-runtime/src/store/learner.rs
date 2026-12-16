@@ -273,7 +273,7 @@ impl Snapshot {
             .trace
             .iter_mut()
             .rev()
-            .find(|r| r.event == id && matches!(r.stage, Stage::Decision { .. }))
+            .find(|r| r.event == id && r.learner.is_some())
             .and_then(|r| r.learner.as_mut())
         else {
             return;
@@ -384,6 +384,9 @@ impl Snapshot {
         for row in self.trace().iter().rev().filter(|r| r.event == id) {
             match &row.stage {
                 Stage::Receipt(Receipt::Delivered(_)) => delivered = true,
+                Stage::ReviewedInput(call) => {
+                    return (!row.outdated() && call.provider != "local").then_some(a);
+                }
                 Stage::Decision {
                     choice,
                     model_call: Some(call),

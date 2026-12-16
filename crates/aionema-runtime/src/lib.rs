@@ -678,6 +678,58 @@ impl Subject {
         Ok(self.record_choice(id, at, turn.context, turn.decision, turn.input_bytes, None))
     }
 
+    fn record_interpretation(
+        &mut self,
+        context: &Context,
+        meaning: Option<meaning::Meaning>,
+        learning: &[Hint],
+        at: i64,
+    ) -> Option<store::persona::Proposal> {
+        if let Some(row) = self
+            .trace
+            .iter_mut()
+            .rev()
+            .find(|row| row.event == context.question.id && row.stage == Stage::Observed)
+        {
+            row.reviewed = true;
+        }
+        let mut interpretation = meaning.and_then(|m| m.checked(&context.question));
+        // A targeted personal correction updates only that claim. It
+        // cannot supersede every other fact in the quoted turn.
+        if learning.iter().any(|hint| {
+            hint.kind == LearnedKind::Person && hint.claim.as_ref().is_some_and(|c| c.correction)
+        }) {
+            if let Some(m) = interpretation
+                .as_mut()
+                .filter(|v| v.link == meaning::Link::Correction)
+            {
+                m.link = meaning::Link::Unknown;
+                m.privacy = meaning::Privacy::Scoped;
+            }
+        }
+        let preference = interpretation.as_mut().and_then(|v| v.preference.take());
+        self.social_interpret(&context.question, interpretation, at);
+        preference
+    }
+
+    fn learn_input(
+        &mut self,
+        context: &Context,
+        learning: &[Hint],
+        at: i64,
+    ) -> Option<store::learner::Audit> {
+        if self
+            .learner
+            .as_ref()
+            .is_some_and(|role| role.target.is_some())
+        {
+            self.prepare_learning(context)
+        } else {
+            self.apply_hints(&context.question, learning, at);
+            None
+        }
+    }
+
     fn record_choice(
         &mut self,
         id: &str,
@@ -706,51 +758,18 @@ impl Subject {
         let assessed = model_call.is_some()
             && store::personality::ordinary_message(&context.question)
             && self.external_profile(&context.question.scope).is_some();
-        let mut preference = None;
-        if assessed {
-            if let Some(row) = self
-                .trace
-                .iter_mut()
-                .rev()
-                .find(|row| row.event == id && row.stage == Stage::Observed)
-            {
-                row.reviewed = true;
-            }
-            let mut interpretation = meaning.and_then(|m| m.checked(&context.question));
-            // A targeted personal correction updates only that claim. It
-            // cannot supersede every other fact in the quoted turn.
-            if learning.iter().any(|hint| {
-                hint.kind == LearnedKind::Person
-                    && hint.claim.as_ref().is_some_and(|c| c.correction)
-            }) {
-                if let Some(m) = interpretation
-                    .as_mut()
-                    .filter(|v| v.link == meaning::Link::Correction)
-                {
-                    m.link = meaning::Link::Unknown;
-                    m.privacy = meaning::Privacy::Scoped;
-                }
-            }
-            preference = interpretation.as_mut().and_then(|v| v.preference.take());
-            self.social_interpret(&context.question, interpretation, at);
-        }
+        let preference = if assessed {
+            self.record_interpretation(&context, meaning, &learning, at)
+        } else {
+            None
+        };
         let permitted = assessed
             && !personal
             && context.knowledge.is_empty()
             && self.hint_permitted(&context.question);
         let mut learner = None;
         if permitted {
-            if !self.learning_paused(&context.question.scope) {
-                if self
-                    .learner
-                    .as_ref()
-                    .is_some_and(|role| role.target.is_some())
-                {
-                    learner = self.prepare_learning(&context);
-                } else {
-                    self.apply_hints(&context.question, &learning, at);
-                }
-            }
+            learner = self.learn_input(&context, &learning, at);
             self.save_candidate(&context.question, knowledge);
             if let Some(proposal) = preference {
                 self.propose_preference(&context.question, proposal);

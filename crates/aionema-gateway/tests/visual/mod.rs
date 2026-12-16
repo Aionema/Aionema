@@ -92,7 +92,7 @@ async fn respond(
             let ocr = if image == PNG {
                 if let Some((started, wait)) = calls.pause.take() {
                     started.send(()).unwrap();
-                    wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                    wait.recv_timeout(Duration::from_secs(6)).unwrap();
                 }
                 // The same bytes must be observed independently in another room.
                 if calls.images.len() == 1 {
@@ -114,6 +114,10 @@ async fn respond(
                 assert!(!request.contains(image));
             }
             let context: Value = serde_json::from_str(input.as_str().unwrap()).unwrap();
+            if context["question"]["kind"]["media"].is_object() {
+                let rules = body["messages"][0]["content"].as_str().unwrap();
+                assert!(rules.contains("the image is unread, not empty or missing"));
+            }
             let answer = context["chat"]["pictures"][0]["picture"]["ocr"]
                 .as_str()
                 .unwrap_or("No visual evidence");
@@ -202,7 +206,7 @@ impl Models {
     fn register(&self, h: &Host, name: &str, model: &str) {
         state(h.post("/api/profiles", json!({
             "name":name, "key":SECRET,
-            "config":{"provider":"openai_compatible","model":model,"base_url":self.base,"timeout_seconds":4}
+            "config":{"provider":"openai_compatible","model":model,"base_url":self.base,"timeout_seconds":6}
         })));
     }
 
@@ -842,6 +846,79 @@ fn revocation_during_a_direct_image_request_discards_the_late_result() {
     assert_eq!(models.counts(), (1, 1, 0));
     assert!(models.last_chat().get("pictures").is_none());
     assert_eq!(pictures(&h, &direct, ""), json!([]));
+}
+
+#[test]
+fn a_picture_in_a_backlog_is_described_before_the_first_planning_call_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = state(h.post(
+        "/api/rooms",
+        json!({
+            "platform":"bridge","account":"sky","conversation":"gallery"
+        }),
+    ))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.fixed_group_planning(3);
+    let planner =
+        bindings::Endpoint::scripted("planner", vec![], vec![json!({"choice":"silence"}); 4]);
+    let models = Models::with_planner(&h, &group, Some(&planner));
+    state(h.post(POLICY, change(&state(h.get(POLICY)), true)));
+    let line = |id| json!({"id":id,"room":group,"speaker":"guest","display":"Sky","text":"Look","addressed":true});
+    let mut image = line("pic");
+    image["attachment"] = json!(PNG);
+    crate::group_review::queued(
+        &h,
+        &group,
+        &[line("before"), image, line("after")],
+        &planner,
+    );
+    let view = input_at(&planner, 2);
+    assert_eq!(view["chat"]["pictures"][0]["event"], view["question"]["id"]);
+    assert_eq!(view["chat"]["pictures"][0]["picture"]["ocr"], "NORTH-417");
+    assert_eq!(models.counts().1, 1);
+}
+
+#[test]
+fn signed_onebot_image_only_turn_waits_for_the_current_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let sends = platforms::with_onebot(dir.path(), |h| {
+        let room = state(h.post(
+            "/api/rooms",
+            json!({"platform":"onebot","account":"42","conversation":"77"}),
+        ));
+        let group = room["id"].as_str().unwrap();
+        h.fixed_group_planning(1);
+        let models = Models::install(h, group);
+        state(h.post(POLICY, change(&state(h.get(POLICY)), true)));
+        let (started, arrived) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        models.calls.lock().unwrap().pause = Some((started, wait));
+        thread::scope(|threads| {
+            let pending = threads.spawn(|| {
+                platforms::signed_qq(
+                    h,
+                    platforms::qq(17, json!([{"type":"image","data":{"file":"cached.image"}}])),
+                )
+            });
+            arrived.recv_timeout(Duration::from_secs(3)).unwrap();
+            // Exceed the optional index budget but stay inside the vision timeout.
+            thread::sleep(Duration::from_secs(4));
+            resume.send(()).unwrap();
+            assert_eq!(state(pending.join().unwrap())["accepted"], true);
+        });
+        let calls = models.calls.lock().unwrap();
+        assert_eq!(calls.images.len(), 1);
+        assert_eq!(calls.contexts.len(), 1);
+        let input = &calls.contexts[0];
+        assert_eq!(input["question"]["text"], "");
+        let current = &input["chat"]["pictures"][0];
+        assert_eq!(current["event"], input["question"]["id"]);
+        assert_eq!(current["picture"]["ocr"], "NORTH-417");
+    });
+    assert_eq!(sends, 1);
 }
 
 #[test]

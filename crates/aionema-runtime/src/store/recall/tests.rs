@@ -496,6 +496,7 @@ fn tool_time_filter_applies_to_every_channel_even_without_date_words() {
         let op = MemoryQuery {
             operation: Operation::Timeline,
             across_chats: false,
+            predicate: None,
             origin: None,
             history: vec![],
             person: None,

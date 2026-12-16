@@ -9,7 +9,7 @@ Return exactly {"learn":[]} or up to four objects in learn. Use only allowed kin
 - expression: a reusable way of saying something. Explain its tone, construction and when it fits, without copying the surrounding story.
 - jargon: a term with a distinctive local meaning. Infer its meaning from actual usage or a clarification and explain when the interpretation applies. Keep guesses tentative. Do not label an ordinary turn of phrase as jargon. If current explains a term used earlier, give its exact label and the earlier message's numeric position in anchor, and quote the explanation from current. Omit the term if the evidence is insufficient. Never assign both kinds to the same phrase.
 - memory: a durable episode or concrete arrangement worth recalling later. Quote the relevant clause from current.
-- person: a statement about the speaker. Include "claim":{"predicate":"preference","value":"exact words from quote","positive":true}. Use name, residence, preference, skill, occupation, opinion or statement. Set correction true only for a direct correction of a quoted claim. Preserve negation and attribution.
+- person: a statement about the speaker. Include "claim":{"predicate":"preference","value":"exact words from quote","positive":true}. Use name, residence, preference, skill, occupation, opinion or statement. Set correction true only for a direct correction of a quoted claim. Preserve negation and attribution. For an explicit first-person self-introduction, even within a greeting, propose predicate name with positive true and the exact stated name as label and value. Never infer a name from display metadata, quoted speech or a question.
 - sticker: only for the supplied reaction sticker. Use its digest as quote, a mood or reaction as label, and describe its likely use in detail. Visual information applies only to this sticker, never to personal facts or the sender's emotions. Animated descriptions cover the first frame only."#;
 
 #[derive(Deserialize)]
@@ -19,7 +19,7 @@ struct Output {
 }
 
 fn decode(answer: &str) -> Option<Vec<Proposal>> {
-    let output: Output = serde_json::from_str(answer).ok()?;
+    let output: Output = serde_json::from_str(wire::json_body(answer)).ok()?;
     if output.learn.len() > 4 {
         return None;
     }

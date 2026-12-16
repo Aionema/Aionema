@@ -14,7 +14,7 @@ use model_tasks::TaskBindings;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-pub(super) use turn::{ImageJobs, plan};
+pub(super) use turn::plan;
 
 #[derive(Serialize, Deserialize)]
 struct ImageGrant {

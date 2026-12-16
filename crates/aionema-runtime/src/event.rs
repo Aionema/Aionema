@@ -735,6 +735,9 @@ pub enum Stage {
     GroupReview(Box<crate::store::group_planning::Review>),
     /// The planner chose an ordinary reply. The draft stays in process.
     PlannerCall(Box<ModelCall>),
+    /// The source-facing planner completed its review, but the writer
+    /// returned an invalid message. No action or draft is recorded.
+    ReviewedInput(Box<ModelCall>),
     /// A named/explicit address requires text under this Life's policy.
     RequiredRetry(Box<ModelCall>),
     /// The authorized second model could not produce a usable answer.
@@ -895,7 +898,7 @@ impl Trace {
             Stage::Decision {
                 model_call: Some(_),
                 ..
-            }
+            } | Stage::ReviewedInput(_)
         ) || (self.stage == Stage::Cancelled && self.cancelled_review.is_some())
     }
 

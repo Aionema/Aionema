@@ -15,6 +15,12 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
+## main · 对话修复 / Chat fixes
+
+启用图片理解后，Planner 会等当前图片的识别结果，再决定如何回应。展开消息的「查看过程」，可以区分仅接收、主动沉默和回复格式错误。有人在群里介绍自己后，Planner 可以在其他获准的会话中按账号查询对方自报的姓名。
+
+With vision enabled, the Planner waits for the current image description before deciding how to respond. Open **View steps** to distinguish a receive-only message, a choice to stay silent and a reply format error. After someone introduces themselves in a group, the Planner can look up their self-reported name by account in other authorized chats.
+
 ## Beta RC.2 · 本次更新 / What’s new
 
 QQ 消息抵达时，对话会自动出现在侧栏。启用回复与学习后，可以给每个群设置独立的接话节奏。Planner 能按需查找同一个人在其他会话中获准使用的经历。表情包有自己的心情和释义，插件市场可按 MaiBot SDK 2.x 支持情况筛选。
