@@ -54,6 +54,9 @@ impl Reason {
 struct Receipt {
     record: RecordRef,
     evidence: EvidenceRef,
+    /// The second pointer attests a direct reply. It is not a second vote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<EvidenceRef>,
     reason: Reason,
     recorded_at: i64,
 }
@@ -118,12 +121,38 @@ impl Lifecycle {
         reason: Reason,
         at: i64,
     ) -> Result<bool, MemoryError> {
+        self.record(owner, event, reason, at, None)
+    }
+
+    /// The host has verified the choice, receipt and direction of a native
+    /// follow-up. Count only its new incoming source, never the quoted parent.
+    pub fn reinforce_reply(
+        &mut self,
+        owner: &MemoryRecord,
+        event: &MemoryRecord,
+        reason: Reason,
+        at: i64,
+    ) -> Result<bool, MemoryError> {
+        let [_, link] = event.evidence.as_slice() else {
+            return Ok(false);
+        };
+        self.record(owner, event, reason, at, Some(link))
+    }
+
+    fn record(
+        &mut self,
+        owner: &MemoryRecord,
+        event: &MemoryRecord,
+        reason: Reason,
+        at: i64,
+        link: Option<&EvidenceRef>,
+    ) -> Result<bool, MemoryError> {
         self.check(owner, at)?;
         if owner.status != Status::Current
             || owner.valid.is_none_or(|p| !p.contains(at))
             || reason.increase().is_none()
             || self.receipts.len() == MAX_BOOSTS
-            || !independent(owner, event, at)
+            || !independent(owner, event, at, reason, link)
         {
             return Ok(false);
         }
@@ -138,6 +167,7 @@ impl Lifecycle {
         self.receipts.push(Receipt {
             record: event.key.clone(),
             evidence: source.clone(),
+            link: link.cloned(),
             reason,
             recorded_at: at,
         });
@@ -152,7 +182,12 @@ impl Lifecycle {
     /// Use the same authorized prefix as retrieval. The host can delete
     /// obsolete references by key without retaining old content.
     pub fn retain(&mut self, mut permitted: impl FnMut(&RecordRef, &EvidenceRef) -> bool) {
-        self.receipts.retain(|r| permitted(&r.record, &r.evidence));
+        self.receipts.retain(|r| {
+            permitted(&r.record, &r.evidence)
+                && r.link
+                    .as_ref()
+                    .is_none_or(|link| permitted(&r.record, link))
+        });
     }
 
     pub fn at<'a>(
@@ -174,8 +209,8 @@ impl Lifecycle {
             if event.key == r.record
                 && r.recorded_at <= at
                 && record.valid.is_some_and(|p| p.contains(r.recorded_at))
-                && independent(record, event, r.recorded_at)
-                && independent(record, event, at)
+                && independent(record, event, r.recorded_at, r.reason, r.link.as_ref())
+                && independent(record, event, at, r.reason, r.link.as_ref())
                 && event.evidence[0] == r.evidence
                 && seen.insert(&r.evidence.event)
             {
@@ -211,8 +246,38 @@ fn decay(value: f64, from: i64, to: i64, half: i64) -> f64 {
     FLOOR + (value - FLOOR) * (-(to.saturating_sub(from) as f64) / half as f64).exp2()
 }
 
-fn independent(owner: &MemoryRecord, event: &MemoryRecord, at: i64) -> bool {
-    event.partition == owner.partition
+fn independent(
+    owner: &MemoryRecord,
+    event: &MemoryRecord,
+    at: i64,
+    reason: Reason,
+    link: Option<&EvidenceRef>,
+) -> bool {
+    let valid_source = match link {
+        None => event.evidence.len() == 1,
+        Some(parent) => {
+            event.evidence.len() == 2
+                && event.evidence[1] == *parent
+                && parent.event != event.evidence[0].event
+                && parent.amendment.is_none()
+                && parent.media_sha256.is_none()
+                && parent.span.is_none()
+                && event.provenance == Provenance::Observation
+                && match reason {
+                    Reason::ConfirmedBenefit => {
+                        parent.direction == Direction::Delivery
+                            && owner.evidence.iter().all(|e| e.event != parent.event)
+                    }
+                    Reason::Participation | Reason::AffectChange | Reason::GoalProgress => {
+                        matches!(parent.direction, Direction::Incoming | Direction::Delivery)
+                            && owner.evidence.iter().any(|e| e.event == parent.event)
+                    }
+                    _ => false,
+                }
+        }
+    };
+    valid_source
+        && event.partition == owner.partition
         && event.key.id != owner.key.id
         && event.status == Status::Current
         && event.sequence > owner.sequence
@@ -225,7 +290,6 @@ fn independent(owner: &MemoryRecord, event: &MemoryRecord, at: i64) -> bool {
             event.provenance,
             Provenance::Observation | Provenance::SelfReport
         )
-        && event.evidence.len() == 1
         && event.evidence[0].direction == Direction::Incoming
         && event.evidence[0].amendment.is_none()
         && owner

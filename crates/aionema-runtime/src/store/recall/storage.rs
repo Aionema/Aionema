@@ -341,7 +341,7 @@ pub(super) fn read(
         docs.insert(d.record.key.clone(), d);
     }
     VisualDependencies::new(state).restrict(&mut docs);
-    let life = network::lifecycles(db, &partition).unwrap_or_default();
+    let life = network::active_lifecycles(db, &partition, state, &docs).unwrap_or_default();
     let display = docs
         .iter()
         .map(|(key, d)| {

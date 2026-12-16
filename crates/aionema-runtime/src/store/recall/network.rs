@@ -1,10 +1,12 @@
 //! Evidence-bearing graph and lazy accessibility states. Ownership stays
 //! with the record. Stale edges cannot seed a search or link two visible rows.
+mod evolution;
 use super::*;
 use aionema_memory::long_term::{
     graph::{self, Edge, Node, Relation},
     policy,
 };
+pub(super) use evolution::active_lifecycles;
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn prepare(tx: &Transaction<'_>) -> Result<()> {
@@ -191,7 +193,7 @@ pub(super) fn write(tx: &Transaction<'_>, state: &Snapshot, p: &str, docs: &Reco
             params![p, digest],
         )?;
     }
-    evolution(tx, p, docs)?;
+    evolution::write(tx, state, p, docs)?;
     Ok(())
 }
 
@@ -231,88 +233,6 @@ pub(super) fn read(
         }
     }
     Ok(result)
-}
-
-/// A second account can independently attest to an observation. Reinforcement
-/// is recomputed from still-usable inputs, so a withdrawal reverses the boost.
-fn evolution(tx: &Transaction<'_>, partition: &str, docs: &Records) -> Result<()> {
-    let mut groups: BTreeMap<_, Vec<&MemoryRecord>> = BTreeMap::new();
-    for doc in docs.values() {
-        let r = &doc.record;
-        if r.status == Status::Current
-            && matches!(
-                doc.origin,
-                Origin::Message | Origin::Fact | Origin::Catalog(LearnedKind::Memory)
-            )
-            && r.evidence.len() == 1
-            && r.evidence[0].direction == Direction::Incoming
-            && matches!(
-                r.provenance,
-                Provenance::Observation | Provenance::SelfReport
-            )
-        {
-            groups
-                .entry((
-                    r.kind,
-                    r.title.trim().to_lowercase(),
-                    r.body.trim().to_lowercase(),
-                ))
-                .or_default()
-                .push(r);
-        }
-    }
-    let mut old = {
-        let mut stmt =
-            tx.prepare("SELECT id,version,state FROM lm_lifecycle WHERE partition=?1")?;
-        stmt.query_map([partition], |row| {
-            Ok((
-                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
-                row.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?
-    };
-    let mut write = tx.prepare(
-        "INSERT INTO lm_lifecycle VALUES(?1,?2,?3,?4)
-        ON CONFLICT(partition,id,version) DO UPDATE SET state=excluded.state",
-    )?;
-    for members in groups.values_mut().filter(|v| v.len() > 1) {
-        members.sort_by_key(|r| r.sequence);
-        for (i, &r) in members.iter().enumerate() {
-            let mut life = policy::Lifecycle::new(r);
-            let mut actors = BTreeSet::new();
-            actors.extend(r.claimant.iter());
-            let mut changed = false;
-            for &next in members.iter().skip(i + 1).take(64) {
-                if let Some(person) = next.claimant.as_ref() {
-                    if actors.insert(person) {
-                        changed |= life
-                            .reinforce(
-                                r,
-                                next,
-                                policy::Reason::IndependentConfirmation,
-                                next.known.from,
-                            )
-                            .unwrap_or(false);
-                    }
-                }
-            }
-            if changed {
-                let key = (r.key.id.clone(), r.key.version.to_string());
-                let json = serde_json::to_string(&life)?;
-                if old.remove(&key).as_ref() != Some(&json) {
-                    write.execute(params![partition, key.0, key.1, json])?;
-                }
-            }
-        }
-    }
-    for (id, version) in old.into_keys() {
-        tx.execute(
-            "DELETE FROM lm_lifecycle WHERE partition=?1 AND id=?2 AND version=?3",
-            params![partition, id, version],
-        )?;
-    }
-    Ok(())
 }
 
 pub(super) fn lifecycles(

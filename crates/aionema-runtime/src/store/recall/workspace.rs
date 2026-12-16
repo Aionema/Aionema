@@ -121,7 +121,7 @@ impl Ledger {
         let token = media::token(&tx, &state, scope, generation, now)?;
         media::extend(&tx, &state, &p, generation, now, query.history, &mut docs)?;
         let mut index = metrics(&tx, &state, &p, scope, &docs)?;
-        let life = network::lifecycles(&tx, &p).unwrap_or_default();
+        let life = network::active_lifecycles(&tx, &p, &state, &docs).unwrap_or_default();
         let mut stages = BTreeMap::new();
         for (key, d) in &docs {
             let l = life

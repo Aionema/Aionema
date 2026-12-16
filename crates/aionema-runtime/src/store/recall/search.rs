@@ -762,7 +762,7 @@ fn search(
     meta.filtered = count.saturating_sub(docs.len()) as u32;
     let visible = docs.keys().cloned().collect::<BTreeSet<_>>();
     let records = docs.values().map(|d| d.record.clone()).collect::<Vec<_>>();
-    let lifecycles = network::lifecycles(db, &r.authority.partition)?;
+    let lifecycles = network::active_lifecycles(db, &r.authority.partition, s, &docs)?;
     let recent = records::mentions(db, &r.authority.partition)?;
     for (key, d) in &docs {
         let mut signal = if let Some(index) = position.get(key) {
