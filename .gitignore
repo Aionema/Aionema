@@ -152,6 +152,8 @@
 !/assets/screens/console.png
 !/assets/screens/research.png
 !/LICENSE
+!/CONTRIBUTION.md
+!/AGENTS.md
 !/crates/aionema-gateway/build.rs
 !/Dockerfile
 !/.dockerignore
@@ -164,6 +166,7 @@
 !/packaging/package.py
 !/packaging/smoke.py
 !/.github/
+!/.github/PULL_REQUEST_TEMPLATE.md
 !/.github/workflows/
 !/.github/workflows/preview.yml
 !/.github/workflows/plugin-catalog.yml

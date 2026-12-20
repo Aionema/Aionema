@@ -44,4 +44,10 @@ cargo run --locked -p aionema-research --bin aionema-replay
 
 找到 `chart-question`，沿着 `evidence` 查看 `correction`，再核对模拟回执 `mock/chart-question`。两次回放使用相同的合成事件和固定模型输出。下一步可在同一检查点遮蔽经历或态度，检查实验输入。
 
+## 许可与贡献
+
+恒宇采用 [GNU AGPLv3](LICENSE)（AGPL-3.0-only）。本项目拒绝借助 Anthropic 产品获取、二次开发或再分发恒宇，也不接受以此方式完成的贡献。范围包括 Claude、Claude Code，以及通过 API、编辑器、模型网关或自动化流程调用的 Anthropic 产品。这项协作规则不改变 AGPLv3 授予的权利。
+
+[如何 Fork 和贡献](CONTRIBUTION.md) · [Agent 指南](AGENTS.md)　每次向 PR 分支推送前均须由人类审核，由人类亲自发起 PR。Agent 不得提交 PR，包括草稿。
+
 [研究与开发](docs/README.md) · [实验指南](docs/guides/research.zh-CN.md) · [源码](crates/) · [AGPL-3.0-only](LICENSE)

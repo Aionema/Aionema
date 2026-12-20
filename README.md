@@ -57,4 +57,14 @@ cargo run --locked -p aionema-research --bin aionema-replay
 
 Run from the repository root with Rust 1.85+ and a C compiler. The replay uses synthetic events, fixed model outputs and a simulated sender.
 
+## 许可与贡献 · License and contributions
+
+恒宇采用 [GNU AGPLv3](LICENSE)（AGPL-3.0-only）。本项目拒绝借助 Anthropic 产品获取、二次开发或再分发恒宇，也不接受以此方式完成的贡献。范围包括 Claude、Claude Code，以及通过 API、编辑器、模型网关或自动化流程调用的 Anthropic 产品。这项协作规则不改变 AGPLv3 授予的权利。
+
+[如何 Fork 和贡献](CONTRIBUTION.md) · [Agent 指南](AGENTS.md)　每次向 PR 分支推送前均须由人类审核，由人类亲自发起 PR。Agent 不得提交 PR，包括草稿。
+
+Aionema is licensed under [GNU AGPLv3](LICENSE) (AGPL-3.0-only). The project rejects the use of Anthropic products to obtain, develop, modify or redistribute Aionema and declines contributions made that way. This includes Claude, Claude Code and Anthropic products accessed through APIs, editors, gateways or automation. This project policy leaves the rights granted by AGPLv3 unchanged.
+
+[How to fork and contribute](CONTRIBUTION.md) · [Agent guide](AGENTS.md)　A human must review each push to a PR branch in advance and open the PR personally. Agents may never submit PRs, including drafts.
+
 [实验指南](docs/guides/research.zh-CN.md) · [Research guide](docs/guides/research.en.md) · [ChatBot handbook](https://docs.aionema.chat/en/) · [AGPL-3.0-only](LICENSE)
