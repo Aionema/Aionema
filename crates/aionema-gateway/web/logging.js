@@ -41,6 +41,7 @@ window.loggingPage = (() => {
   const limits = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
   const level = field("level"), size = field("max-mib"), days = field("days");
   const kindFilter = field("filter-level"), roleFilter = field("filter-role");
+  const panel = field("export-panel"), include = field("include"), range = field("range");
   let session;
   for (const [key, label] of Object.entries(roles)) {
     const option = el("option", label);
@@ -83,6 +84,8 @@ window.loggingPage = (() => {
     hideBody(session);
     session?.controller.abort();
     session = null;
+    closeExport();
+    field("format").value = "text";
     field("workspace").hidden = true;
     field("fields").disabled = field("save").disabled = true;
     field("actions").hidden = field("privacy").hidden = field("validation").hidden = true;
@@ -98,6 +101,7 @@ window.loggingPage = (() => {
   function lock(s, message) {
     if (!active(s)) return;
     hideBody(s);
+    closeExport();
     s.stale = true;
     s.view = null;
     field("entries").replaceChildren();
@@ -262,6 +266,8 @@ window.loggingPage = (() => {
       groups.get(key).push(row);
       count++;
     }
+    s.visible = [...groups.values()].flat().map(row => row.id);
+    exportControls(s);
     field("count").textContent = t("显示 " + count + " / " + all.length + " 条", count + " of " + all.length + " shown");
     if (!count) {
       const empty = all.length
@@ -285,6 +291,99 @@ window.loggingPage = (() => {
     }
   }
 
+  function closeExport() {
+    panel.hidden = true;
+    include.checked = false;
+    range.value = "retained";
+    field("export").setAttribute("aria-expanded", "false");
+  }
+  function exportControls(s) {
+    const empty = !s.view?.entries.length;
+    field("export").disabled = !!s.busy || empty || s.stale;
+    panel.disabled = !!s.busy;
+    kindFilter.disabled = roleFilter.disabled = !!s.busy;
+    if (empty || s.stale) closeExport();
+    if (panel.hidden) return;
+    if (!s.busy) {
+      field("include-label").hidden = !canRead(s);
+      if (!canRead(s)) include.checked = false;
+    }
+    const visible = range.value === "visible";
+    field("download").disabled = empty || !!s.busy || (visible && !s.visible.length);
+    const target = visible
+      ? t("当前显示 " + s.visible.length + " 条。", s.visible.length + " visible entries. ")
+      : t("按上方条件筛选保留期内的日志。", "Filters apply to all retained calls. ");
+    field("export-hint").textContent = target + (include.checked
+      ? t("文件可能包含聊天原文和系统指令。", "The file may contain private messages and system instructions.")
+      : t("仅导出调用摘要。", "Metadata only."));
+  }
+  field("export").onclick = () => {
+    const s = session;
+    if (!active(s) || s.busy || s.stale || !s.view) return;
+    if (!panel.hidden) return closeExport();
+    panel.hidden = false;
+    field("export").setAttribute("aria-expanded", "true");
+    exportControls(s);
+    range.focus();
+  };
+  range.onchange = () => {
+    include.checked = false;
+    if (active(session)) exportControls(session);
+  };
+  include.onchange = () => {
+    if (active(session)) exportControls(session);
+  };
+
+  field("download").onclick = async () => {
+    const s = session;
+    if (!active(s) || s.busy || s.stale || !s.view || panel.hidden || field("download").disabled) return;
+    const bodies = include.checked && canRead(s);
+    const format = field("format").value;
+    const selection = {
+      life: s.life, version: s.view.version, format,
+      kind: kindFilter.value, role: roleFilter.value, include_bodies: bodies,
+      ids: range.value === "visible" ? s.visible : null,
+    };
+    hideBody(s);
+    s.busy = true;
+    controls(s);
+    notice(t("正在生成日志文件…", "Preparing log file…"));
+    try {
+      const response = await request(apiPath + "/export", "POST", selection, s.controller.signal);
+      if (!active(s)) return;
+      if (response.status === 204)
+        return notice(t("没有符合条件的日志。", "No logs match these filters."));
+      const count = Number(response.headers.get("x-aionema-log-count"));
+      const file = await response.blob();
+      if (!active(s)) return;
+      if (!number(count) || count === 0 || !file.size ||
+          file.type.split(";")[0] !== (format === "text" ? "text/plain" : "application/x-ndjson"))
+        throw new Error("Invalid log download");
+      const url = URL.createObjectURL(file);
+      try {
+        const link = el("a");
+        link.href = url;
+        const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-") + "Z";
+        link.download = "aionema-logs-" + stamp + (bodies ? "-bodies" : "") +
+          (format === "text" ? ".log" : ".jsonl");
+        link.click();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      notice(t("已交给浏览器下载，共 " + count + " 条。", "Download started for " + count + (count === 1 ? " entry." : " entries.")));
+    } catch (error) {
+      if (!active(s)) return;
+      if ([401, 403, 409, 410].includes(error.status)) return lock(s, expired);
+      notice(t("日志下载失败，请重试。", "Log download failed. Try again."), true);
+    } finally {
+      if (active(s)) {
+        s.busy = false;
+        include.checked = false;
+        controls(s);
+      }
+    }
+  };
+
   function draft() {
     return { level: level.value, max_mib: size.valueAsNumber, days: days.valueAsNumber };
   }
@@ -293,6 +392,7 @@ window.loggingPage = (() => {
   }
   function controls(s) {
     field("refresh").disabled = !!s.busy;
+    exportControls(s);
     page.setAttribute("aria-busy", String(!!s.busy));
     if (!s.view) return;
     const allowed = s.owner && s.view.can_change;
@@ -345,6 +445,7 @@ window.loggingPage = (() => {
 
   async function load(s, update) {
     if (!active(s) || s.busy || (update && !writable(s))) return;
+    include.checked = false;
     const old = s.view;
     const preserve = !update && old && changed(s);
     hideBody(s);
@@ -389,7 +490,7 @@ window.loggingPage = (() => {
     const s = session = {
       controller: new AbortController(), life: $("life-id").textContent,
       operator: $("operator").textContent, owner: store.owner,
-      view: null, body: null, busy: false, stale: false,
+      view: null, body: null, visible: [], busy: false, stale: false,
     };
     field("scope").textContent = lifeName() + t(" · 本机最近 100 条调用记录", " · Last 100 calls on this device");
     void load(s);
@@ -417,6 +518,7 @@ window.loggingPage = (() => {
     return load(s, { life: s.life, version: s.view.version, ...draft() });
   };
   roleFilter.onchange = kindFilter.onchange = () => {
+    include.checked = false;
     if (active(session) && session.view) renderEntries(session);
   };
   document.addEventListener("aionema-session-ended", close);

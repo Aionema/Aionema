@@ -187,6 +187,42 @@
 .logs-filters {
   margin-block: 14px 18px;
 }
+#logs-export-panel {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--well);
+}
+#logs-export-panel .logs-filters {
+  margin: 0 0 12px;
+}
+#logs-include-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  cursor: pointer;
+}
+#logs #logs-include {
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+#logs-export-hint {
+  flex: 1 1 190px;
+}
+@container logs (max-width: 540px) {
+  #logs-export-panel .logs-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #logs-download { width: 100%; }
+}
 .logs-empty {
   padding-block: 32px 22px;
   text-align: center;

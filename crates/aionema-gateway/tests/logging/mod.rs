@@ -4,6 +4,7 @@ use super::*;
 use bindings::{Endpoint, activate_initial};
 
 const LOGS: &str = "/api/logs";
+const EXPORT: &str = "/api/logs/export";
 const MARKER: &str = "diagnostic-only-672f";
 
 fn accepted(response: Response) -> Value {
@@ -181,6 +182,63 @@ fn log_policy_and_bodies_are_local_versioned_and_owner_only_across_restart() {
             .status(),
         403
     );
+    let mut selection = json!({"life":entries["life"],"version":entries["version"],
+        "ids":[latest["id"]],"role":"planner","kind":"info"});
+    let download = |cookie: &str, request: &Value| {
+        h.client
+            .post(format!("{}{EXPORT}", h.url))
+            .header("cookie", cookie)
+            .header("x-aionema-request", "console")
+            .json(request)
+            .send()
+            .unwrap()
+    };
+    let meta = download(&cookie, &selection);
+    assert_eq!(meta.status(), 200);
+    assert_eq!(meta.headers()["cache-control"], "no-store");
+    assert!(
+        meta.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .ends_with(".jsonl\"")
+    );
+    assert_eq!(meta.headers()["x-aionema-log-count"], "1");
+    assert_eq!(accepted(meta), *latest);
+    selection["include_bodies"] = json!(true);
+    assert_eq!(download(&cookie, &selection).status(), 403);
+    assert_eq!(
+        h.client
+            .post(format!("{}{EXPORT}", h.url))
+            .header("cookie", &h.cookie)
+            .json(&selection)
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+    let exported = accepted(h.post(EXPORT, selection.clone()));
+    assert!(exported["request"] == body["request"] && exported["response"] == body["response"]);
+    assert!(exported.get("permit").is_none());
+    selection["format"] = json!("text");
+    let plain = h.post(EXPORT, selection.clone());
+    assert!(
+        plain.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/plain")
+    );
+    let plain = plain.text().unwrap();
+    assert!(
+        plain.contains("role=planner")
+            && plain.contains(MARKER)
+            && plain.contains("Request:")
+            && plain.contains("Response:")
+            && !plain.contains("synthetic-private-key")
+    );
+    selection["kind"] = json!("error");
+    assert_eq!(h.post(EXPORT, selection.clone()).status(), 204);
+    selection["life"] = json!(uuid::Uuid::new_v4());
+    assert_eq!(h.post(EXPORT, selection).status(), 409);
     let archive = h
         .get("/api/life-archive/export")
         .error_for_status()
@@ -300,6 +358,9 @@ fn separate_rooms_and_roles_preserve_call_order_until_confidentiality_or_erasure
     );
     hidden(&h, &planner_path);
     hidden(&h, &writer_path);
+    let export = json!({"life":pair["life"],"version":pair["version"],
+        "include_bodies":true,"kind":"developer"});
+    assert_eq!(h.post(EXPORT, export).status(), 204);
     h.send(room, "erase", "withdraw this diagnostic", None);
     let after = read(&h);
     assert!(

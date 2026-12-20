@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod evidence;
+mod export;
+pub use export::{LogExport, LogFormat};
 #[cfg(test)]
 mod tests;
 

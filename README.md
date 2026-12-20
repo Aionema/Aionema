@@ -15,6 +15,12 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
+## main · 日志下载 / Log downloads
+
+进入「日志」，按记录类型和调用角色筛选，点击「导出日志」。默认下载保留期内所有匹配的调用摘要，也可以只下载当前显示的记录。选择纯文本（.log）便于阅读，选择 JSON Lines（.jsonl）便于逐条分析。仅部署者在开发者模式下可勾选附上仍有权查看的请求体和返回体。正文可能含聊天原文和系统指令。
+
+In **Logs**, filter by entry type and role, then choose **Export logs**. Download summaries of all matching calls still retained or just the visible entries. Choose plain text (.log) for reading or JSON Lines (.jsonl) for analysis. Only the owner with Developer logging enabled can opt in to include accessible request and response bodies. These may contain private messages and system instructions.
+
 ## main · MaiBot 备份导入 / MaiBot import
 
 首次创建生命档案时，点击「从 MaiBot 导入」，选择 WebUI 导出的 ZIP。恒宇会显示上传、数据库恢复、媒体检查、回放、写入和索引进度。ZIP 总大小和消息条数不设固定上限。请为临时副本和新档案预留磁盘空间。

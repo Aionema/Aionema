@@ -742,8 +742,11 @@
             </section>
             <section class="logs-sheet logs-timeline" aria-labelledby="logs-list-title">
               <header class="logs-row">
-                <h2 id="logs-list-title">最近调用</h2>
-                <span class="small" id="logs-count" role="status"></span>
+                <div class="logs-row">
+                  <h2 id="logs-list-title">最近调用</h2>
+                  <span class="small" id="logs-count" role="status"></span>
+                </div>
+                <button type="button" id="logs-export" aria-expanded="false" aria-controls="logs-export-panel">导出日志</button>
               </header>
               <div class="logs-filters">
                 <label for="logs-filter-level">记录类型
@@ -760,6 +763,30 @@
                   </select>
                 </label>
               </div>
+              <fieldset id="logs-export-panel" aria-labelledby="logs-export" hidden>
+                <div class="logs-filters">
+                  <label for="logs-range">导出范围
+                    <select id="logs-range" autocomplete="off">
+                      <option value="retained">所有匹配记录（含更早记录）</option>
+                      <option value="visible">仅当前显示</option>
+                    </select>
+                  </label>
+                  <label for="logs-format">文件格式
+                    <select id="logs-format" autocomplete="off">
+                      <option value="text">纯文本 (.log)</option>
+                      <option value="jsonl">JSON Lines (.jsonl)</option>
+                    </select>
+                  </label>
+                </div>
+                <label id="logs-include-label" hidden>
+                  <input type="checkbox" id="logs-include" autocomplete="off" />
+                  <span>附上可查看的请求体和返回体</span>
+                </label>
+                <div class="logs-row">
+                  <p class="small" id="logs-export-hint"></p>
+                  <button type="button" class="primary" id="logs-download" aria-describedby="logs-export-hint">下载日志</button>
+                </div>
+              </fieldset>
               <p id="logs-privacy" class="small" hidden>正文可能包含聊天原文、系统指令和工具参数。访问凭据已脱敏。</p>
               <div id="logs-entries"></div>
             </section>

@@ -4,7 +4,7 @@ use super::*;
 use aionema_life::LifeId;
 use aionema_runtime::{
     provider::diagnostics::capture,
-    store::diagnostics::{Level, Update},
+    store::diagnostics::{Level, LogExport, LogFormat, Update},
 };
 
 pub(super) fn around<T>(
@@ -111,8 +111,64 @@ async fn body(
     .await
 }
 
+async fn export(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Extension(operator): Extension<config::Operator>,
+    Json(query): Json<LogExport>,
+) -> Result<Response, HostError> {
+    use std::io::{BufWriter, Seek};
+    if query.include_bodies && !operator.owner {
+        return Err(HostError::Forbidden);
+    }
+    blocking(move || {
+        let mut db = app.ledger()?;
+        // Never put a diagnostic download in a public directory or the Life archive.
+        let mut file = tempfile::tempfile()?;
+        let count =
+            db.write_log_export(&query, &who, &mut BufWriter::new(&mut file), &WallClock)?;
+        app.settings()?.with_login(&who, |c| {
+            if query.include_bodies {
+                if !owner(c, &who)? {
+                    return Err(HostError::Forbidden);
+                }
+                db.check_life_operator(&who, &WallClock)?;
+            }
+            Ok(())
+        })?;
+        if count == 0 {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        let len = file.stream_position()?;
+        file.rewind()?;
+        let (mime, extension) = match query.format {
+            LogFormat::Jsonl => ("application/x-ndjson; charset=utf-8", "jsonl"),
+            LogFormat::Text => ("text/plain; charset=utf-8", "log"),
+        };
+        let suffix = if query.include_bodies { "-bodies" } else { "" };
+        let name = format!(
+            "attachment; filename=\"aionema-logs-{}{suffix}.{extension}\"",
+            config::now()
+        );
+        let stream =
+            tokio_util::io::ReaderStream::with_capacity(tokio::fs::File::from_std(file), 64 * 1024);
+        let mut response = Body::from_stream(stream).into_response();
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_str(&name).map_err(|_| HostError::Bad("invalid log filename"))?,
+        );
+        headers.insert(header::CONTENT_LENGTH, len.into());
+        headers.insert("x-aionema-log-count", count.into());
+        Ok(response)
+    })
+    .await
+}
+
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/logs", get(get_logs).post(settings))
+        .route("/api/logs/export", post(export))
         .route("/api/logs/{id}", get(body))
 }

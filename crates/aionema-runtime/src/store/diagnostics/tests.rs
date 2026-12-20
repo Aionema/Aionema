@@ -461,3 +461,102 @@ fn losing_a_native_read_or_rotating_a_visual_grant_invalidates_the_whole_chain()
     assert_eq!(bodies(&db), 0);
     assert!(append(&mut db, &dev, &["next"], chain(), 7).is_err());
 }
+
+#[test]
+fn export_filters_the_full_retained_history_or_exact_selection_in_capture_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir);
+    let policy = update(&mut db, Level::Info, 3);
+    append(&mut db, &policy, &[], vec![call("replyer", false)], 4).unwrap();
+    append(&mut db, &policy, &[], vec![call("planner", true); 105], 5).unwrap();
+    let page = db.log_overview(&Timestamp(5)).unwrap();
+    assert_eq!(page["entries"].as_array().unwrap().len(), 100);
+    let mut download = |extra: Value, at| {
+        let mut query = json!({"life": policy.life, "version":policy.version});
+        query
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let query: LogExport = serde_json::from_value(query).unwrap();
+        let mut buf = vec![];
+        let count = db
+            .write_log_export(&query, &who(), &mut buf, &Timestamp(at))
+            .unwrap();
+        let lines: Vec<Value> = std::str::from_utf8(&buf)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(count as usize, lines.len());
+        lines
+    };
+    let full = download(json!({}), 5);
+    assert_eq!(full.len(), 106);
+    assert!(
+        full.windows(2)
+            .all(|pair| pair[0]["id"].as_i64() < pair[1]["id"].as_i64())
+    );
+    assert!(full.iter().all(|r| r.get("request").is_none()
+        && r.get("response").is_none()
+        && r.get("permit").is_none()));
+    let errors = download(json!({"kind":"error","role":"replyer"}), 5);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["reason"], "http_error");
+    assert_eq!(
+        download(json!({"kind":"info","role":"planner"}), 5).len(),
+        105
+    );
+    assert_eq!(download(json!({"ids":[106,1,1]}), 5).len(), 2);
+    assert!(download(json!({"ids":[]}), 5).is_empty());
+    assert!(download(json!({"kind":"developer"}), 5).is_empty());
+    assert_eq!(download(json!({}), DAY + 4).len(), 105);
+    assert!(download(json!({}), DAY + 5).is_empty());
+}
+
+#[test]
+fn export_rejects_staged_bodies_when_a_read_expires_before_download() {
+    // Drop a native read on a different connection after staging, before publication.
+    struct ExpireOnFlush(Connection);
+    impl std::io::Write for ExpireOnFlush {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let removed = self
+                .0
+                .execute(
+                    "DELETE FROM lm_reads WHERE event='search' AND mode='tool'",
+                    [],
+                )
+                .unwrap();
+            assert_eq!(removed, 1);
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = start(&dir);
+    let dev = update(&mut db, Level::Developer, 3);
+    incoming(&mut db, room(), "search", 4);
+    db.decide_with_binding("search", Some(1), &Timestamp(4), &mut Search)
+        .unwrap();
+    append(
+        &mut db,
+        &dev,
+        &["search"],
+        vec![call("planner", true), call("tool", true)],
+        4,
+    )
+    .unwrap();
+    assert_eq!(bodies(&db), 2);
+    let query: LogExport = serde_json::from_value(json!({
+        "life":dev.life, "version":dev.version, "include_bodies":true
+    }))
+    .unwrap();
+    let mut out = ExpireOnFlush(Connection::open(dir.path().join("life")).unwrap());
+    assert!(matches!(
+        db.write_log_export(&query, &who(), &mut out, &Timestamp(4)),
+        Err(StoreError::Stale)
+    ));
+    assert_eq!(bodies(&db), 0);
+}
