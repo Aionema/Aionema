@@ -154,7 +154,13 @@ fn insert(
     Ok(())
 }
 
-fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool) -> Result<()> {
+fn refresh(
+    tx: &Transaction<'_>,
+    state: &Snapshot,
+    scope: &Scope,
+    rebuild: bool,
+    visual: &VisualDependencies<'_>,
+) -> Result<()> {
     let partition = partition(state, scope);
     let p = serde_json::to_string(&partition)?;
     let access = state.source_access(scope)?;
@@ -188,7 +194,7 @@ fn refresh(tx: &Transaction<'_>, state: &Snapshot, scope: &Scope, rebuild: bool)
         ],
     )?;
     let mut docs = if allowed {
-        projection::Sources::new(state, scope, None).project(tx)?
+        projection::Sources::new(state, scope, None, visual).project(tx)?
     } else {
         BTreeMap::new()
     };
@@ -301,6 +307,9 @@ pub(in crate::store) fn synchronize(
             | "picture_repair"
             | "picture_edit"
     );
+    // All partitions are derived from the same immutable ledger head.
+    // Walk the visual dependencies once, including cross-room parents.
+    let visual = VisualDependencies::new(state);
     for grant in state.grants() {
         if global || room.is_none_or(|s| s == &grant.scope) {
             let id = serde_json::to_string(&partition(state, &grant.scope))?;
@@ -310,10 +319,10 @@ pub(in crate::store) fn synchronize(
                 tx.execute("DELETE FROM lm_dense_grants WHERE part=?1", [&id])?;
             }
             if operation == "migrate" {
-                refresh(tx, state, &grant.scope, true)?;
+                refresh(tx, state, &grant.scope, true, &visual)?;
             } else {
                 capacity::guard(tx, &id, "records", || {
-                    refresh(tx, state, &grant.scope, false)
+                    refresh(tx, state, &grant.scope, false, &visual)
                 })?;
                 if capacity::fault(tx, &id, "records")?.is_some() {
                     capacity::isolate(tx, &id, global)?;
@@ -383,17 +392,29 @@ pub(super) fn read(
 
 /// Fetch work outside the writer transaction. The indexer only publishes if
 /// the record digest, source generation and job revision are still current.
-pub(super) fn index(db: &Connection, p: &Partition, limit: usize) -> Result<usize> {
+fn index(
+    db: &Connection,
+    p: &Partition,
+    limit: usize,
+    backlog: Option<(&str, &VisualDependencies<'_>)>,
+) -> Result<usize> {
     let id = serde_json::to_string(p)?;
     let limit = limit.min(capacity::ROWS);
     let jobs = {
-        let mut stmt = db.prepare(
+        // The daily planner wants the latest rows first. A full rebuild
+        // consumes the queue by primary key instead of sorting every suffix.
+        let order = if backlog.is_some() {
+            "j.id, j.version"
+        } else {
+            "j.revision DESC, r.seq DESC"
+        };
+        let mut stmt = db.prepare(&format!(
             "SELECT j.revision,j.authorization,j.digest,r.document,r.id,r.version FROM lm_index_jobs j
              JOIN lm_records r USING(partition,id,version) JOIN lm_views v USING(partition)
              WHERE j.partition=?1 AND j.authorization=v.authorization AND j.digest=r.digest
                AND length(CAST(r.document AS BLOB))<=?3
-             ORDER BY j.revision DESC, r.seq DESC LIMIT ?2",
-        )?;
+             ORDER BY {order} LIMIT ?2",
+        ))?;
         let mut rows = stmt.query(params![id, limit as i64, capacity::BYTES as i64])?;
         let mut jobs = Vec::new();
         let mut total = 0usize;
@@ -441,15 +462,32 @@ pub(super) fn index(db: &Connection, p: &Partition, limit: usize) -> Result<usiz
     db.execute_batch("SAVEPOINT lm_fts_publish")?;
     let result = (|| -> Result<usize> {
         let mut count = 0;
-        let state = Ledger::read(db)?;
-        let visual = VisualDependencies::new(&state);
+        // The writer may have changed between pages. Only reuse the
+        // visual guard for the same verified ledger head.
+        let state;
+        let fresh;
+        let visual = match backlog {
+            Some((head, guard)) if head == head_checksum(db)? => guard,
+            _ => {
+                state = Ledger::read(db)?;
+                fresh = VisualDependencies::new(&state);
+                &fresh
+            }
+        };
+        let mut remove = db.prepare(
+            "DELETE FROM lm_index_jobs WHERE partition=?1 AND id=?2 AND version=?3 AND revision=?4
+             AND authorization=?5 AND digest=?6 AND EXISTS(
+                 SELECT 1 FROM lm_views WHERE partition=?1 AND authorization=?5)",
+        )?;
         for (revision, auth, digest, r) in prepared {
-            let changed=db.execute(
-                "DELETE FROM lm_index_jobs WHERE partition=?1 AND id=?2 AND version=?3 AND revision=?4
-                 AND authorization=?5 AND digest=?6 AND EXISTS(
-                     SELECT 1 FROM lm_views WHERE partition=?1 AND authorization=?5)",
-                params![id,r.key.id,r.key.version.to_string(),revision,auth,digest],
-            )?;
+            let changed = remove.execute(params![
+                id,
+                r.key.id,
+                r.key.version.to_string(),
+                revision,
+                auth,
+                digest
+            ])?;
             if changed == 1 {
                 if visual.allows(&r) {
                     sparse::upsert(db, &r)?;
@@ -473,7 +511,7 @@ pub(super) fn warm(db: &Connection, p: &Partition, limit: usize) -> usize {
     if capacity::blocked(db, p, "fts") || capacity::blocked(db, p, "records") {
         return 0;
     }
-    match index(db, p, limit) {
+    match index(db, p, limit, None) {
         Ok(count) => count,
         Err(error) => {
             if let (Ok(part), Some(reason)) = (serde_json::to_string(p), capacity::cause(&error)) {
@@ -482,6 +520,14 @@ pub(super) fn warm(db: &Connection, p: &Partition, limit: usize) -> usize {
             0
         }
     }
+}
+
+fn head_checksum(db: &Connection) -> Result<String> {
+    Ok(db.query_row(
+        "SELECT checksum FROM ledger_head WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 /// Limit foreground work to the backlog observed at entry. A batch that
@@ -493,8 +539,22 @@ pub(super) fn drain(db: &Connection, p: &Partition) -> Result<()> {
         [partition],
         |r| r.get(0),
     )?;
+    if remaining == 0 {
+        return Ok(());
+    }
+    // Pin the guard and its checksum in a single read view. Each page
+    // publishes separately so the first search does not monopolize writes.
+    let (state, head) = if db.is_autocommit() {
+        let tx = db.unchecked_transaction()?;
+        let pinned = (Ledger::read(&tx)?, head_checksum(&tx)?);
+        tx.commit()?;
+        pinned
+    } else {
+        (Ledger::read(db)?, head_checksum(db)?)
+    };
+    let guard = VisualDependencies::new(&state);
     while remaining > 0 {
-        let n = index(db, p, capacity::ROWS)?;
+        let n = index(db, p, capacity::ROWS, Some((&head, &guard)))?;
         if n == 0 {
             break;
         }
@@ -534,7 +594,7 @@ pub(super) fn rebuild_room(tx: &Transaction<'_>, state: &Snapshot, p: &Partition
         tx.execute(&format!("DELETE FROM {table} WHERE partition=?1"), [&key])?;
     }
     capacity::release(tx, &key)?;
-    refresh(tx, state, &p.scope, true)?;
+    refresh(tx, state, &p.scope, true, &VisualDependencies::new(state))?;
     capacity::guard(tx, &key, "dense", || {
         dense::recover_local(tx, &key, state.committed_at)
     })?;

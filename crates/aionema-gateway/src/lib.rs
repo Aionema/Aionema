@@ -99,7 +99,7 @@ pub(crate) fn create_initial_life(
     name: &str,
     conn: &rusqlite::Connection,
 ) -> Result<String, HostError> {
-    create_life_with_profile(data, name, conn, None, None, "deployer")
+    create_life_with_profile(data, name, conn, None, None, "deployer", &mut |_, _, _| {})
 }
 
 fn create_reviewed_life(
@@ -107,8 +107,9 @@ fn create_reviewed_life(
     name: &str,
     conn: &rusqlite::Connection,
     reviewed: Option<&aionema_migration::birth::Reviewed>,
+    progress: &mut aionema_migration::birth::Progress<'_>,
 ) -> Result<String, HostError> {
-    create_life_with_profile(data, name, conn, reviewed, None, "deployer")
+    create_life_with_profile(data, name, conn, reviewed, None, "deployer", progress)
 }
 
 fn create_life_with_profile(
@@ -118,6 +119,7 @@ fn create_life_with_profile(
     reviewed: Option<&aionema_migration::birth::Reviewed>,
     preset: Option<aionema_runtime::store::persona::Profile>,
     operator: &str,
+    progress: &mut aionema_migration::birth::Progress<'_>,
 ) -> Result<String, HostError> {
     let name = life_name(name)?;
     let path = life_path(data);
@@ -142,7 +144,7 @@ fn create_life_with_profile(
     let marker = {
         let mut ledger = Ledger::create(&draft, profile, &WallClock, Gate::Relevant)?;
         if let Some(archive) = reviewed {
-            archive.install(&mut ledger, &WallClock)?;
+            archive.install_with_progress(&mut ledger, &WallClock, progress)?;
         } else {
             let profile = preset.unwrap_or_else(|| aionema_runtime::store::persona::Profile {
                 evolve_preferences: true,
@@ -150,12 +152,14 @@ fn create_life_with_profile(
             });
             ledger.initialize_persona(profile, operator, &WallClock)?;
         }
+        progress("activate", 0, 0);
         ledger.transition(Lifecycle::Active, &WallClock)?;
         ledger.sync_model_registry(&config::Settings::registry(conn)?, &WallClock)?;
         launch::instance_marker(data, ledger.snapshot()?.birth().life_id)?
     };
     // Closing SQLite checkpoints the WAL. Validate the main file in isolation
     // before making it the data directory's active Life.
+    progress("verify", 0, 0);
     let check = Ledger::open_read_only(&draft)?;
     let snapshot = check.snapshot()?;
     if snapshot.birth().profile.name != name || snapshot.lifecycle() != Lifecycle::Active {

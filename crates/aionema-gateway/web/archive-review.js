@@ -35,10 +35,53 @@
   function recordName(v) {
     return uiText("原记录 ", "Source record ") + v.source_key;
   }
+  function historyRow(item) {
+    const row = el("article", undefined, "archive-review-row archive-history-entry");
+    row.dataset.event = item.event;
+    const chat = item.category === "legacy-message";
+    const title = chat
+      ? [item.sender, item.direction === "outbound" ? uiText("原机器人", "Previous bot") : null,
+         item.timestamp, item.review ? names[item.review] : uiText("已收件", "Received")]
+      : [archiveKind(item.category), item.persona?.name];
+    row.append(el("strong", title.filter(Boolean).join(" · ")));
+    if (item.persona) {
+      const fields = [
+        [uiText("人设", "Description"), item.persona.description],
+        [uiText("行为", "Behavior"), item.persona.behavior],
+        [uiText("表达", "Style"), item.persona.style],
+        [uiText("群聊", "Group chats"), item.persona.group_guidance],
+        [uiText("私聊", "Direct chats"), item.persona.direct_guidance],
+        [uiText("其他表达", "Alternatives"), item.persona.alternatives?.join("\n")],
+      ];
+      for (const [label, value] of fields)
+        if (value) row.append(el("span", label, "meta"), el("div", value, "detail-text"));
+    } else if (item.text) row.append(el("div", item.text, "detail-text"));
+    if (item.processed) {
+      const details = el("details");
+      details.append(el("summary", uiText("MaiBot 显示文本", "MaiBot display text")),
+        el("div", item.processed, "detail-text"));
+      row.append(details);
+    }
+    for (const m of item.media) {
+      const resource = el("div", undefined, "archive-resource");
+      if (chat) resource.append(el("span", [archiveKind(m.category), m.description].filter(Boolean).join(" · "), "meta"));
+      if (m.has_file) resource.append(originalLink(m.room, m.event, m.status === "thumbnail_only"));
+      else resource.append(el("span", uiText("备份缺少原件", "Original missing from backup"), "meta"));
+      row.append(resource);
+    }
+    if (item.unlinked || (item.resource_status && !item.media.length))
+      row.append(el("span", uiText("没有可用的媒体附件", "Media attachment unavailable"), "meta"));
+    if (item.review)
+      row.append(button(uiText("查看核实记录", "Review receipt"), () => showItem(item.event), "quiet"));
+    return row;
+  }
   async function showList(focus = false) {
     const n = ++sequence,
       filter = $("archive-review-filter").value;
-    $("archive-review-title").textContent = store.continuity
+    const history = filter === "history";
+    $("archive-review-title").textContent = history
+      ? uiText("导入记录", "Imported history")
+      : store.continuity
       ? uiText("收件记录", "Receipt history")
       : uiText("旧档核实", "Review archived messages");
     $("archive-review-index").hidden = false;
@@ -49,10 +92,13 @@
     setStatus(uiText("正在读取本会话的旧档目录…", "Loading archived messages for this chat…"));
     try {
       const result = await api(
-        path() + "?" + new URLSearchParams({ status: filter, offset: String(offset) }),
+        history
+          ? "/api/rooms/" + encodeURIComponent(roomId) + "/archive-history?offset=" + offset
+          : path() + "?" + new URLSearchParams({ status: filter, offset: String(offset) }),
       );
       if (!active(n)) return;
       const rows = result.items.map((v) => {
+        if (history) return historyRow(v);
         const b = button("", () => showItem(v.event), "archive-review-row");
         b.dataset.event = v.event;
         b.append(
@@ -72,7 +118,7 @@
           el(
             "p",
             uiText(
-              "本会话没有" + names[filter] + "的旧消息。",
+              history ? "本会话没有导入记录。" : "本会话没有" + names[filter] + "的旧消息。",
               "No archived messages in this chat match the selected status.",
             ),
             "hint",
@@ -324,15 +370,21 @@
       }
     }
   }
-  $("archive-review-open").onclick = () => {
+  function openArchive(mode) {
     if (store.research) return;
     const room = store.rooms.find((r) => r.id === store.room);
     if (!room) return;
     reset();
     roomId = room.id;
+    $("archive-review-filter").value = mode;
     $("archive-review-room").textContent = roomLabel(room);
     dialog.showModal();
     showList();
+  }
+  $("archive-review-open").onclick = () => openArchive("pending_review");
+  $("chat-history").onclick = () => {
+    $("chat-extras").open = false;
+    openArchive("history");
   };
   $("archive-review-filter").onchange = () => {
     offset = 0;

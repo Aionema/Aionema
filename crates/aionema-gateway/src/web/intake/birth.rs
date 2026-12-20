@@ -1,4 +1,4 @@
-//! Bounded, login-bound MaiBot backup review before a Life exists.
+//! Login-bound MaiBot backup review before a Life exists.
 use super::*;
 use aionema_migration::birth::{self, Reviewed};
 use std::time::Duration;
@@ -43,10 +43,15 @@ fn check(app: &App, op: &config::Operator) -> Result<(), HostError> {
 
 // Read with backpressure into an anonymous file. The worker never parses a
 // partial upload, and dropping the request closes the channel and the spool.
-async fn spool(request: Request) -> Result<birth::Upload, HostError> {
+pub(super) async fn spool(request: Request) -> Result<birth::Upload, HostError> {
     use axum::body::Bytes;
     use futures_util::StreamExt;
-    const SIZE: HostError = HostError::Bad("首次导入的 ZIP 文件上限为 4 GiB。");
+    let tracker = request
+        .extensions()
+        .get::<progress::Tracker>()
+        .cloned()
+        .unwrap_or_default();
+    const SIZE: HostError = HostError::Bad("备份文件长度无效。");
     let declared = request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -57,9 +62,7 @@ async fn spool(request: Request) -> Result<birth::Upload, HostError> {
                 .ok_or(SIZE)
         })
         .transpose()?;
-    if declared.is_some_and(|size| size > birth::STREAM_LIMIT) {
-        return Err(SIZE);
-    }
+    tracker.report("upload", 0, declared.unwrap_or(0));
     let (send, mut input) = tokio::sync::mpsc::channel::<Bytes>(2);
     let worker = tokio::task::spawn_blocking(move || -> Result<_, HostError> {
         let mut upload = birth::Upload::new()?;
@@ -75,10 +78,8 @@ async fn spool(request: Request) -> Result<birth::Upload, HostError> {
         .map_err(|_| HostError::Bad("上传超时，请重新选择 ZIP 文件。"))?
     {
         let mut data = next.map_err(|_| HostError::Bad("无法读取 ZIP 文件。"))?;
-        received = received
-            .checked_add(data.len() as u64)
-            .filter(|n| *n <= birth::STREAM_LIMIT)
-            .ok_or(SIZE)?;
+        received = received.checked_add(data.len() as u64).ok_or(SIZE)?;
+        tracker.report("upload", received, declared.unwrap_or(0));
         while !data.is_empty() {
             let bytes = data.split_to(data.len().min(128 * 1024));
             send.send(bytes)
@@ -101,8 +102,12 @@ async fn inspect(
     request: Request,
 ) -> Result<Json<Value>, HostError> {
     check(&app, &op)?;
-    // Acquire the permit before buffering. A missing or forged Content-Length
-    // cannot bypass the streaming limit.
+    // Bound concurrent spools, independent of the upload length.
+    let tracker = request
+        .extensions()
+        .get::<progress::Tracker>()
+        .cloned()
+        .unwrap_or_default();
     let permit = app
         .archive_slots
         .clone()
@@ -110,7 +115,11 @@ async fn inspect(
         .map_err(|_| HostError::Bad("已有档案正在检查，请稍后再试。"))?;
     let upload = spool(request).await?;
     let (review, permit) = blocking(move || {
-        let reviewed = upload.inspect(default_scope(), &WallClock)?;
+        let reviewed = upload.inspect_with_progress(
+            default_scope(),
+            &WallClock,
+            &mut |stage, done, total| tracker.report(stage, done, total),
+        )?;
         Ok((reviewed, permit))
     })
     .await?;
@@ -156,6 +165,7 @@ async fn create(
     Extension(who): Extension<EditorIdentity>,
     Extension(op): Extension<config::Operator>,
     Extension(slot): Extension<Slot>,
+    Extension(tracker): Extension<progress::Tracker>,
     Json(input): Json<Confirm>,
 ) -> Result<StatusCode, HostError> {
     check(&app, &op)?;
@@ -177,8 +187,13 @@ async fn create(
                 return Err(HostError::Forbidden);
             }
             let reviewed = take(&slot, &who, &input.ticket)?;
-            let marker =
-                crate::create_reviewed_life(&app.data, &input.name, conn, Some(&reviewed))?;
+            let marker = crate::create_reviewed_life(
+                &app.data,
+                &input.name,
+                conn,
+                Some(&reviewed),
+                &mut |stage, done, total| tracker.report(stage, done, total),
+            )?;
             app.instance_marker
                 .set(marker)
                 .map_err(|_| HostError::AlreadyCreated)?;

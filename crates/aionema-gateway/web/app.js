@@ -236,31 +236,40 @@ function renderBirthMethod() {
     ["MaiBot", review.maibot_version || uiText("版本未知", "Unknown version")],
     [uiText("人设", "Persona"), review.persona ? uiText("使用当前人设", "Selected persona") : uiText("未提供", "Not included")],
     [uiText("本地会话", "Local chats"), uiText(review.groups + " 个群聊 · " + review.direct + " 个私聊", review.groups + " groups · " + review.direct + " direct")],
+    [uiText("另存人设", "Saved personas"), review.saved_personas],
+    [uiText("图片原件", "Original photos"), review.images],
+    [uiText("表情包原件", "Original stickers"), review.stickers],
+    [uiText("仅缩略图", "Previews only"), review.thumbnails],
+    [uiText("仅保留描述", "Descriptions only"), review.descriptions_only],
+    [uiText("仅有媒体记录", "Metadata only"), review.metadata_only],
     [uiText("可用资料", "Usable entries"), review.imported],
     [uiText("仅存档", "Archived"), review.archived],
     [uiText("其中待核实", "Pending review"), review.pending_review],
-    [uiText("跳过", "Skipped"), review.skipped],
+    [uiText("跳过", "Skipped"), Object.entries(review.skipped_by_category)
+      .map(([k, n]) => archiveKind(k) + " " + n.toLocaleString(uiLocale())).join(" · ") || "0"],
   ]) items.append(el("dt", label), el("dd", String(value)));
   if (review.messages_total) items.append(
+    el("dt", uiText("可用于回答的消息", "Messages available for replies")),
+    el("dd", review.messages_imported.toLocaleString(uiLocale())),
     el("dt", uiText("检查消息", "Messages checked")),
     el("dd", review.messages_scanned.toLocaleString(uiLocale()) + " / " + review.messages_total.toLocaleString(uiLocale())),
   );
   if (review.media_skipped) items.append(
     el("dt", uiText("未导入媒体", "Media omitted")), el("dd", String(review.media_skipped)),
   );
-  if (review.truncated) {
-    $("birth-summary").append(el("p", uiText(
-      "本次为部分导入。按消息编号从新到旧选取，只处理所列消息和人设。更早的消息及其派生资料不会导入。",
-      "Partial import. Only the persona and the listed messages, starting with the highest message IDs, will be processed. Older messages and their derived records are excluded.",
-    ), "feedback"));
-    $("setup-label").textContent=uiText("确认部分导入并创建","Create with partial import");
-  }
+  if (review.large_originals) items.append(
+    el("dt", uiText("大图原件", "Large originals")),
+    el("dd", uiText("按需下载 ", "Download on demand · ") + review.large_originals),
+  );
   const note = el("p", uiText(
     "原会话分别保存在本机。待核实的消息经管理员确认后才可用于回答。平台账号和插件需重新设置。",
     "Chats stay separate and local. Messages awaiting review enter replies only after an administrator confirms them. Set up accounts and plugins separately."
   ));
   const validity = el("p", uiText("请在 ", "Confirm by ") +
     new Date(review.expires_at).toLocaleTimeString(uiLocale()) + uiText(" 前确认。", "."));
+  if (review.media_library) note.append(" ", uiText(
+    "图片和表情包单独保存在本机媒体库。", "Images and stickers stay in a separate local media library.",
+  ));
   $("birth-summary").append(items, note, validity);
 }
 
@@ -307,10 +316,9 @@ $("birth-file").onchange = async () => {
   try {
     if (last) await api("/api/setup/maibot/cancel","POST",{ticket:last}).catch(()=>{});
     if (!active()) return;
-    if (!/\.zip$/i.test(file.name) || !file.size || file.size > 4 * 1024 ** 3)
-      throw new Error(uiText("请选择不超过 4 GiB 的 ZIP 备份。","Choose a ZIP backup up to 4 GiB."));
-    const response = await request("/api/setup/maibot/inspect", "POST", file, controller.signal);
-    const review = await response.json();
+    if (!/\.zip$/i.test(file.name) || !file.size)
+      throw new Error(uiText("请选择 MaiBot ZIP 备份。", "Select a MaiBot ZIP backup."));
+    const review = await trackImport("birth", "/api/setup/maibot/inspect", file, controller.signal);
     if (!active()) return;
     if (!review.ticket || !Number.isSafeInteger(review.expires_at))
       throw new Error(uiText("无法读取预检结果。", "Couldn’t read the backup review."));
@@ -480,7 +488,7 @@ function date(ms) {
     minute: "2-digit",
   });
 }
-async function request(path, method = "GET", body, signal) {
+async function request(path, method = "GET", body, signal, progressKey) {
   if (store.continuity && method !== "GET" && path !== "/api/logout")
     throw new Error(uiText("离线影子仅供查阅。", "This offline shadow is read-only."));
   const opts = {
@@ -499,6 +507,7 @@ async function request(path, method = "GET", body, signal) {
   }
   if (path.endsWith("/research/prompts") || path === "/api/logs" || path.startsWith("/api/logs/"))
     opts.cache = "no-store";
+  if (progressKey) opts.headers["X-Aionema-Progress"] = progressKey;
   if (body instanceof Blob) {
     opts.headers["Content-Type"] = path.endsWith("/plugins/import")
       ? "application/json"
@@ -530,6 +539,74 @@ async function request(path, method = "GET", body, signal) {
 async function api(path, method = "GET", body) {
   const result = await request(path, method, body);
   return result.status === 204 ? null : result.json();
+}
+// One tracker per request. A progress lookup never retries the import itself.
+async function trackImport(section, path, body, signal) {
+  const panel = $(section + "-progress");
+  const key = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    b => b.toString(16).padStart(2, "0")).join("");
+  const names = {
+    upload: uiText("正在上传备份", "Uploading backup"),
+    directory: uiText("正在核对 ZIP 目录", "Checking the ZIP directory"),
+    database: uiText("正在还原数据库和写入日志", "Restoring the database and its write-ahead log"),
+    messages: uiText("正在读取聊天记录", "Reading chat history"),
+    media: uiText("正在核对图片和表情包", "Checking images and stickers"),
+    mapping: uiText("正在整理人设和会话", "Organizing personas and chats"),
+    replay: uiText("正在隔离副本中回放", "Replaying in an isolated copy"),
+    write: uiText("正在写入档案", "Writing the archive"),
+    index: uiText("正在建立记忆索引", "Building the memory index"),
+    activate: uiText("正在启用生命档案", "Activating your Life"),
+    verify: uiText("正在核验新档案", "Verifying the new archive"),
+    complete: uiText("导入完成", "Import complete"),
+  };
+  const title = el("strong"), detail = el("span"), meter = el("progress");
+  title.setAttribute("role", "status");
+  const line = el("div");
+  line.append(title, detail);
+  panel.dataset.job = key;
+  panel.replaceChildren(line, meter);
+  panel.hidden = false;
+  function paint({stage, done, total}) {
+    if (!names[stage] || panel.dataset.job !== key) return;
+    if (title.textContent !== names[stage]) title.textContent = names[stage];
+    meter.setAttribute("aria-label", names[stage]);
+    if (stage === "upload" && !total) total = body.size;
+    if (total > 0) {
+      const format = n => stage === "upload"
+        ? (n / 1048576).toLocaleString(uiLocale(), {maximumFractionDigits: 1}) + " MiB"
+        : n.toLocaleString(uiLocale());
+      meter.max = total;
+      meter.value = done;
+      detail.textContent = format(done) + " / " + format(total) + " · " +
+        Math.floor(100 * Math.min(done, total) / total) + "%";
+    } else {
+      meter.removeAttribute("value");
+      detail.textContent = "";
+    }
+  }
+  paint({stage: body instanceof Blob ? "upload" : "mapping", done: 0, total: body.size});
+  const polling = new AbortController();
+  let timer;
+  async function poll() {
+    try {
+      const res = await request("/api/intake/progress", "GET", undefined, polling.signal, key);
+      if (res.status === 200) paint(await res.json());
+    } catch { /* The main request reports any failure. */ }
+    if (!polling.signal.aborted) timer = setTimeout(poll, 650);
+  }
+  timer = setTimeout(poll, 300);
+  try {
+    const response = await request(path, "POST", body, signal, key);
+    return response.status === 204 ? null : await response.json();
+  } finally {
+    clearTimeout(timer);
+    polling.abort();
+    if (panel.dataset.job === key) {
+      delete panel.dataset.job;
+      panel.hidden = true;
+      panel.replaceChildren();
+    }
+  }
 }
 async function initialize() {
   const generation = store.request;
@@ -768,6 +845,12 @@ function navigate(view, push = true) {
   window.sourceAccess?.sync();
   window.memoryWorkspace?.sync();
 }
+function originalLink(room, event, preview = false) {
+  const link = el("a", preview ? uiText("下载缩略图", "Download preview") : uiText("下载原件", "Download original"));
+  link.href = "/api/rooms/" + encodeURIComponent(room) + "/archive-original?" + new URLSearchParams({ event });
+  link.download = "";
+  return link;
+}
 function mediaUrl(m, branch = false) {
   return (
     "/api/rooms/" +
@@ -777,6 +860,8 @@ function mediaUrl(m, branch = false) {
   );
 }
 function media(m, alt, branch = false) {
+  if (m.mime === "application/octet-stream")
+    return el("span", uiText("大图原件可在导入记录中下载。", "Download large originals from Imported history."), "meta");
   const img = el("img", undefined, "media");
   img.src = mediaUrl(m, branch);
   img.alt = alt || uiText("会话图片", "Chat image");
@@ -803,6 +888,7 @@ async function reload(savedComposer = null) {
   const room = store.rooms.find((r) => r.id === store.room);
   const generation = ++store.request;
   $("chat").querySelector(".chat-actions").hidden = !room;
+  $("chat-history").hidden = true;
   if (!room) {
     clearEditorSession();
     store.messages = [];
@@ -1041,7 +1127,11 @@ function renderTimeline() {
   if (!nodes.length) {
     const empty = el("div", undefined, "empty");
     empty.append(el("span", "✦", "star"));
-    if (window.chatThreads.canCompose()) empty.append(
+    if (!$("chat-history").hidden) empty.append(
+      el("h2", uiText("此会话已有导入记录", "This chat has imported history")),
+      button(uiText("查看导入记录", "Imported history"), () => $("chat-history").click(), "primary"),
+    );
+    else if (window.chatThreads.canCompose()) empty.append(
       el("h2", uiText("与 " + lifeName() + " 开始对话", "Start a chat with " + lifeName())),
       el("p", uiText("介绍自己、分享表情，或解释群里常用的说法。", "Introduce yourself, share a sticker or explain a phrase your group uses.")),
     );
@@ -1131,7 +1221,7 @@ function renderCatalog() {
         s.toLocaleLowerCase().includes(query),
       ),
   );
-  const nodes = items.map((i) => {
+  const render = (i) => {
     const b = button("", () => inspect(i.id), "learn-row");
     const title = el("span");
     title.append(el("strong", i.label), el("span", i.detail, "preview"));
@@ -1148,8 +1238,12 @@ function renderCatalog() {
       ),
     );
     return b;
-  });
-  if (!nodes.length) {
+  };
+  if (items.length) {
+    const list = el("div");
+    replace("library-list", list);
+    pagedRows(list, items, render);
+  } else {
     const e = el("div", undefined, "empty");
     e.append(
       el("h2", query ? uiText("未找到匹配资料", "No matching items") : uiText("这里还没有资料", "No items yet")),
@@ -1162,9 +1256,8 @@ function renderCatalog() {
             : uiText("本会话学到的内容会保存在这里。", "Items learned in this chat will appear here."),
       ),
     );
-    nodes.push(e);
+    replace("library-list", e);
   }
-  replace("library-list", ...nodes);
 }
 async function inspect(id) {
   const generation = store.request,
@@ -1190,7 +1283,9 @@ async function inspect(id) {
       el("h2", i.label),
       el("p", i.detail, "detail-text"),
     );
-    if (i.media) body.append(media(i.media, i.label, !!editorSession()));
+    if (i.media?.mime === "application/octet-stream" && i.evidence.length && !editorSession()) {
+      body.append(originalLink(room, i.evidence[0]));
+    } else if (i.media) body.append(media(i.media, i.label, !!editorSession()));
     if (store.maintenance) addEditForm(body, i, data.edits || []);
     body.append(
       el(
@@ -2732,7 +2827,8 @@ async function setupLife(create) {
             renderBirthMethod();
             return setupNotice(uiText("请重新选择备份并核对内容。", "Select and review the backup again."), true);
           }
-          await api("/api/setup/maibot/create", "POST", { ticket: session.review.ticket, name, confirm: true });
+          clearTimeout(session.timer);
+          await trackImport("birth", "/api/setup/maibot/create", { ticket: session.review.ticket, name, confirm: true });
         } else await api("/api/setup/life", "POST", { name, persona });
       } catch (error) {
         // Another tab can finish setup between the state read and the submission.
@@ -2911,6 +3007,7 @@ function acceptDialogue(dialogue) {
   dialogueRevision = dialogue.revision;
   store.dialogueVersion = dialogue.version;
   store.messages = dialogue.messages;
+  $("chat-history").hidden = !!store.research || !dialogue.has_archive;
   chatOutbox.merge(dialogue);
   updateBurstWait(dialogue.burst_wait_ms);
   return true;
@@ -4053,6 +4150,7 @@ const archiveKinds = {
   "legacy-person": uiText("原平台人物", "People on the source platform"),
   "legacy-individual": uiText("旧库人物", "People in the archive"),
   "legacy-image": uiText("旧库图片", "Archived images"),
+  "legacy-emoji": uiText("旧库表情包", "Archived stickers"),
   persona: uiText("人设", "Persona"),
   expression: uiText("表达", "Expressions"),
   jargon: uiText("黑话", "Slang"),
@@ -4100,8 +4198,15 @@ const archiveNotes = {
 function archiveKind(key) {
   return archiveKinds[key] || key;
 }
-function clearIntake() {
+function releaseIntake() {
+  const d = intakeDraft;
   intakeDraft = null;
+  d?.controller.abort();
+  if (d?.file?.upload)
+    api("/api/intake/backup/cancel", "POST", d.file).catch(() => {});
+}
+function clearIntake() {
+  releaseIntake();
   $("intake-selection").hidden = false;
   $("intake-title").textContent = uiText("从旧档导入", "Import from an archive");
   $("intake-file").value = "";
@@ -4129,10 +4234,31 @@ function importMapping(d) {
     life: $("life-id").textContent,
     namespace: d.namespace.value.trim(),
     routes,
-    only: [...d.selected].sort(),
+    only: null,
     exclude: [...d.keys].filter((k) => !d.selected.has(k)).sort(),
     birth_persona: null,
   };
+}
+// Render only the visible page, even for an entire deployment's archive.
+function pagedRows(container, items, render, size = 80) {
+  const pages = Math.ceil(items.length / size);
+  const pager = el("div", undefined, "intake-actions");
+  let page = 0;
+  const previous = button(uiText("上一页", "Previous"), () => view(page - 1));
+  const next = button(uiText("下一页", "Next"), () => view(page + 1));
+  const position = el("span", "", "meta");
+  pager.append(previous, position, next);
+  if (pages > 1) container.before(pager);
+  function view(i) {
+    page = Math.max(0, Math.min(i, pages - 1));
+    previous.disabled = page === 0;
+    next.disabled = page + 1 >= pages;
+    position.textContent = (page + 1) + " / " + pages;
+    container.replaceChildren(...items.slice(page * size, (page + 1) * size).map(render));
+    container.scrollTop = 0;
+  }
+  view(0);
+  return () => view(page);
 }
 function drawIntake(d, info) {
   const config = $("intake-config");
@@ -4145,6 +4271,14 @@ function drawIntake(d, info) {
           : ""),
     ),
   );
+  const stats = info.summary;
+  if (stats) config.append(el("p", [
+    uiText("消息 ", "Messages ") + stats.messages_scanned,
+    uiText("图片 ", "Images ") + stats.images,
+    uiText("表情包 ", "Stickers ") + stats.stickers,
+    uiText("缩略图 ", "Previews ") + stats.thumbnails,
+    uiText("保存的人设 ", "Saved personas ") + stats.saved_personas,
+  ].join(" · "), "meta"));
   const label = el("label", uiText("来源实例名称", "Source instance name"));
   d.namespace = el("input");
   d.namespace.placeholder = uiText("例如：原天文社机器人", "e.g. Original astronomy club bot");
@@ -4163,7 +4297,9 @@ function drawIntake(d, info) {
           ? uiText("来源文件未指定会话", "No chat specified in the source file")
           : origin === "persona-library"
             ? uiText("旧档人设库", "Archived persona database")
-            : origin,
+            : origin === "maibot-media"
+              ? uiText("图片和表情包", "Images and stickers")
+              : info.source.manifest?.rooms?.[origin] || origin,
       ),
     );
     const aLabel = el("label", uiText("来源会话类型", "Source chat type")),
@@ -4217,11 +4353,22 @@ function drawIntake(d, info) {
   count();
   selection.append(summary);
   const checks = el("div", undefined, "intake-checks");
-  for (const item of info.items) {
+  const toggle = (select) => {
+    d.selected = new Set(select ? d.keys : []);
+    count();
+    refresh();
+    invalidateImport(d);
+  };
+  selection.append(
+    button(uiText("全部选择", "Select all"), () => toggle(true)),
+    button(uiText("全部取消", "Clear selection"), () => toggle(false)),
+    checks,
+  );
+  const refresh = pagedRows(checks, info.items, (item) => {
     const label = el("label"),
       box = el("input");
     box.type = "checkbox";
-    box.checked = true;
+    box.checked = d.selected.has(item.key);
     box.onchange = () => {
       if (box.checked) d.selected.add(item.key);
       else d.selected.delete(item.key);
@@ -4236,17 +4383,16 @@ function drawIntake(d, info) {
           (item.title !== item.category ? " · " + item.title : ""),
       ),
     );
-    checks.append(label);
-  }
-  selection.append(checks);
+    return label;
+  });
   config.append(selection);
   if (info.source.notes.length) {
     const notes = el("details");
     notes.append(el("summary", uiText("文件核验说明", "File verification notes")));
-    for (const n of info.source.notes)
-      notes.append(
-        el("p", (archiveNotes[n.code] || n.code) + " · " + n.subject, "meta"),
-      );
+    const list = el("div");
+    notes.append(list);
+    pagedRows(list, info.source.notes, n =>
+      el("p", (archiveNotes[n.code] || n.code) + " · " + n.subject, "meta"));
     config.append(notes);
   }
   d.namespace.oninput = () => invalidateImport(d);
@@ -4269,24 +4415,16 @@ function intakeResults(impact, omitted, d) {
   const details = el("details");
   details.open = rows.length <= 8;
   details.append(el("summary", uiText("逐项结果", "Item results")));
-  for (const [key, s, scope] of rows) {
+  const records = el("div");
+  details.append(records);
+  pagedRows(records, rows, ([key, s, scope]) => {
     const item = d.objects.get(key);
     const label = item
-      ? item.title === item.category
-        ? archiveKind(item.category)
-        : item.title
+      ? item.title === item.category ? archiveKind(item.category) : item.title
       : key;
-    details.append(
-      el(
-        "p",
-        (intakeLabels[s] || s) +
-          " · " +
-          label +
-          (scope ? " → " + roomLabel({ scope }) : ""),
-        "meta",
-      ),
-    );
-  }
+    return el("p", (intakeLabels[s] || s) + " · " + label +
+      (scope ? " → " + roomLabel({ scope }) : ""), "meta");
+  });
   return [
     el(
       "p",
@@ -4318,10 +4456,9 @@ async function reviewIntake(d) {
   }
   $("intake-status").textContent = uiText("正在隔离副本中回放…", "Replaying in an isolated copy…");
   try {
-    const x = await api("/api/intake/preview", "POST", {
-      file: d.file,
-      mapping,
-    });
+    const x = await trackImport("intake", "/api/intake/preview", {
+      file: d.file, mapping,
+    }, d.controller.signal);
     if (intakeDraft !== d || n !== d.sequence) return;
     d.confirmation = {
       mapping,
@@ -4372,10 +4509,10 @@ async function commitIntake(d) {
   const n = d.sequence;
   $("intake-status").textContent = uiText("正在写入已确认的资料…", "Importing confirmed items…");
   try {
-    const result = await api("/api/intake/apply", "POST", {
-      file: d.file,
-      ...c,
+    const result = await trackImport("intake", "/api/intake/apply", {
+      file: d.file, ...c,
     });
+    d.file = null;
     if (intakeDraft !== d || n !== d.sequence) {
       if (!$("workspace").hidden) await reload();
       return;
@@ -4427,7 +4564,9 @@ $("intake-open").onclick = () => {
 $("intake-dialog").addEventListener("close", clearIntake);
 $("intake-file").onchange = async () => {
   const f = $("intake-file").files[0];
+  releaseIntake();
   const d = {
+    controller: new AbortController(),
     routes: [],
     selected: new Set(),
     sequence: 0,
@@ -4438,13 +4577,21 @@ $("intake-file").onchange = async () => {
   replace("intake-result");
   $("intake-status").textContent = "";
   if (!f) return;
-  if (f.size > 2 * 1024 * 1024) {
+  const backup = /\.zip$/i.test(f.name);
+  if (!backup && f.size > 2 * 1024 * 1024) {
     $("intake-status").textContent = uiText("超过 2 MiB，请改用本地 aionema-import。", "This file exceeds 2 MiB. Use aionema-import locally.");
     return;
   }
   try {
-    d.file = { name: f.name, data: await attachmentData(f) };
-    const info = await api("/api/intake/inspect", "POST", d.file);
+    let info;
+    if (backup) {
+      info = await trackImport("intake", "/api/intake/backup", f, d.controller.signal);
+      d.file = { upload: info.upload };
+    } else {
+      d.file = { name: f.name, data: await attachmentData(f) };
+      if (intakeDraft !== d) return;
+      info = await api("/api/intake/inspect", "POST", d.file);
+    }
     if (intakeDraft !== d) return;
     d.objects = new Map(info.items.map((i) => [i.key, i]));
     d.keys = [...d.objects.keys()];

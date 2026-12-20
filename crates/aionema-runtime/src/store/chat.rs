@@ -32,9 +32,18 @@ pub struct ChatInput {
     pub attachment: Option<Vec<u8>>,
 }
 
-pub(super) fn inspect(bytes: &[u8]) -> Result<MediaRef> {
-    use image::{ImageFormat, ImageReader, Limits};
-    if bytes.is_empty() || bytes.len() > MAX_MEDIA {
+/// Validate a live attachment using the ordinary chat limits.
+pub fn validate_image(bytes: &[u8]) -> Result<MediaRef> {
+    inspect(bytes)
+}
+
+pub(crate) fn inspect(bytes: &[u8]) -> Result<MediaRef> {
+    inspect_bounded(bytes, MAX_MEDIA, 4096)
+}
+
+pub(super) fn inspect_bounded(bytes: &[u8], max_bytes: usize, max_edge: u32) -> Result<MediaRef> {
+    use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
+    if bytes.is_empty() || bytes.len() > max_bytes {
         return Err(Error::InvalidEvent.into());
     }
     let format = image::guess_format(bytes).map_err(|_| Error::InvalidEvent)?;
@@ -46,15 +55,29 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<MediaRef> {
         _ => return Err(Error::InvalidEvent.into()),
     };
     let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
+    limits.max_image_width = Some(max_edge);
+    limits.max_image_height = Some(max_edge);
     limits.max_alloc = Some(64 * 1024 * 1024);
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits.clone());
-    reader.decode().map_err(|_| Error::InvalidEvent)?;
+    // A tall screenshot may use the same pixel budget as a square photo.
+    // Charge the output buffer before decoding, as ImageReader::decode does.
+    let mut decoder = reader.into_decoder().map_err(|_| Error::InvalidEvent)?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > 4096 * 4096 {
+        return Err(Error::InvalidEvent.into());
+    }
+    let mut remaining = limits.clone();
+    remaining
+        .reserve(decoder.total_bytes())
+        .map_err(|_| Error::InvalidEvent)?;
+    decoder
+        .set_limits(remaining)
+        .map_err(|_| Error::InvalidEvent)?;
+    image::DynamicImage::from_decoder(decoder).map_err(|_| Error::InvalidEvent)?;
     let animated = match format {
         ImageFormat::Gif => {
-            use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder};
+            use image::{AnimationDecoder, codecs::gif::GifDecoder};
             let mut decoder =
                 GifDecoder::new(Cursor::new(bytes)).map_err(|_| Error::InvalidEvent)?;
             decoder
@@ -67,7 +90,7 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<MediaRef> {
                 .map_err(|_| Error::InvalidEvent)?
                 .is_some()
         }
-        ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+        ImageFormat::Png => image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits)
             .and_then(|d| d.is_apng())
             .map_err(|_| Error::InvalidEvent)?,
         ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
@@ -513,8 +536,12 @@ impl Ledger {
         let row = self
             .connection
             .query_row(
-                "SELECT mime,data FROM chat_media WHERE scope=?1 AND digest=?2",
-                params![serde_json::to_string(scope)?, digest],
+                "SELECT mime,data FROM chat_media WHERE scope=?1 AND digest=?2 AND mime<>?3",
+                params![
+                    serde_json::to_string(scope)?,
+                    digest,
+                    archive::ORIGINAL_ONLY
+                ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;

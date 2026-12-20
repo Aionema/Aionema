@@ -114,30 +114,70 @@ fn from_config(text: &str, hash: String) -> Result<Intake> {
     config_profiles(&doc, hash)
 }
 
-// An incomplete persona must not prevent importing an otherwise valid
-// database. Ignore saved profiles and every other configuration section.
-pub(super) fn birth_config(bytes: &[u8]) -> (Option<String>, Option<Entry>) {
+// Parse the active profile and each named profile independently so a malformed
+// optional entry cannot discard the selected persona or the message database.
+pub(super) fn birth_config(bytes: &[u8]) -> (Option<String>, Vec<Entry>) {
     let Some(mut doc) = std::str::from_utf8(bytes)
         .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(text).ok())
+        .and_then(|s| toml::from_str::<toml::Value>(s).ok())
     else {
-        return (None, None);
+        return (None, Vec::new());
     };
     let nickname = doc
         .get("bot")
-        .and_then(|bot| bot.get("nickname"))
+        .and_then(|t| t.get("nickname"))
         .and_then(toml::Value::as_str)
         .map(str::to_owned);
-    if let Some(personality) = doc
+    let Some(section) = doc
         .get_mut("personality")
         .and_then(toml::Value::as_table_mut)
+    else {
+        return (nickname, Vec::new());
+    };
+    let saved = section.remove("profiles");
+    let selected = section
+        .get("selected_profile")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut all = config_profiles(&doc, String::new())
+        .unwrap_or_else(|_| Intake::new(String::new(), "maibot.bot_config", 1));
+    let mut names = BTreeSet::new();
+    for raw in saved
+        .as_ref()
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
     {
-        personality.remove("profiles");
+        let Ok(value) = serde_json::to_value(raw) else {
+            continue;
+        };
+        let Ok(profile) = persona(&pick(&value, FIELDS)) else {
+            continue;
+        };
+        if !names.insert(profile.name.clone()) {
+            continue;
+        }
+        let key = key("persona-saved", &sha(profile.name.as_bytes()));
+        put_persona(&mut all, key, profile, json!({"role":"saved"}));
     }
-    let profile = config_profiles(&doc, String::new())
-        .ok()
-        .and_then(|mut profiles| profiles.entries.pop());
-    (nickname, profile)
+    if !all
+        .entries
+        .iter()
+        .any(|e| e.item.key == "persona-config/current")
+    {
+        if let Some(mut current) = all
+            .entries
+            .iter()
+            .find(|e| e.item.title == selected)
+            .cloned()
+        {
+            current.item.key = "persona-config/current".into();
+            current.item.metadata = json!({"role":"current","selected_profile":selected});
+            all.entries.insert(0, current);
+        }
+    }
+    (nickname, all.entries)
 }
 
 fn config_profiles(doc: &toml::Value, hash: String) -> Result<Intake> {

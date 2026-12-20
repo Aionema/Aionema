@@ -1,4 +1,4 @@
-//! Administrator-only review of legacy messages with unproven receipt.
+//! Administrator archive browsing and review of unproven message receipts.
 use super::*;
 use aionema_runtime::store::archive::{ArchiveReview, ReviewAction, ReviewChange, ReviewStatus};
 use hmac::{Hmac, Mac};
@@ -55,6 +55,72 @@ async fn list(
     })
     .await
 }
+#[derive(Deserialize)]
+struct HistoryPage {
+    #[serde(default)]
+    offset: u64,
+}
+
+async fn history(
+    State(app): State<App>,
+    Route(room): Route<String>,
+    Query(query): Query<HistoryPage>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || {
+        let db = Ledger::open_read_only(life_path(&app.data))?;
+        let scope = resolve(&db, &room)?;
+        let mut rows = db.archive_history(&scope, query.offset, PAGE + 1)?;
+        let has_more = rows.len() > PAGE as usize;
+        rows.truncate(PAGE as usize);
+        let items: Vec<_> = rows.into_iter().map(|row|{
+            let item = row.item;
+            let meta = &item.metadata;
+            let sender = ["user_cardname","user_nickname","user_id"].into_iter()
+                .filter_map(|field| meta[field].as_str()).find(|s| !s.trim().is_empty());
+            let media: Vec<_> = row.attachments.into_iter().map(|m|json!({
+                "room":room_id(&m.scope),"event":m.event,"category":m.category,
+                "status":m.status,"description":m.description,"has_file":m.has_file
+            })).collect();
+            json!({"event":row.event,"category":item.category,"text":item.text,"review":row.review,
+                "sender":sender,"direction":meta["direction"],"timestamp":meta["timestamp"],
+                "processed":meta["processed_plain_text"],"persona":item.persona,
+                "media":media,"resource_status":meta["resource_status"],
+                "unlinked":meta["media_refs"].as_array().map_or(0,Vec::len).saturating_sub(media.len())})
+        }).collect();
+        Ok(Json(json!({"items":items,"offset":query.offset,"has_more":has_more})))
+    }).await
+}
+
+async fn original(
+    State(app): State<App>,
+    Route(room): Route<String>,
+    Query(q): Query<Item>,
+) -> Result<Response, HostError> {
+    blocking(move || {
+        let db = Ledger::open_read_only(life_path(&app.data))?;
+        let scope = resolve(&db, &room)?;
+        let (mime, bytes) = db
+            .archived_original(&scope, &q.event)?
+            .ok_or(HostError::NotFound)?;
+        let file = match mime.as_str() {
+            "image/jpeg" => "attachment; filename=archive.jpg",
+            "image/png" => "attachment; filename=archive.png",
+            "image/webp" => "attachment; filename=archive.webp",
+            "image/gif" => "attachment; filename=archive.gif",
+            _ => return Err(HostError::NotFound),
+        };
+        Ok((
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CONTENT_DISPOSITION, file),
+            ],
+            Body::from(bytes),
+        )
+            .into_response())
+    })
+    .await
+}
+
 async fn detail(
     State(app): State<App>,
     Extension(who): Extension<EditorIdentity>,
@@ -111,6 +177,8 @@ async fn change(
 }
 pub(super) fn routes(shadow: bool) -> Router<App> {
     let queries = Router::new()
+        .route("/api/rooms/{room}/archive-history", get(history))
+        .route("/api/rooms/{room}/archive-original", get(original))
         .route("/api/rooms/{room}/archive-reviews", get(list))
         .route("/api/rooms/{room}/archive-reviews/item", get(detail));
     if shadow {

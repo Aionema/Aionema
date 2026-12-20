@@ -46,7 +46,7 @@ impl<'a> VisualDependencies<'a> {
                         EventKind::Inherited { category, parents }
                         | EventKind::Continued { category, parents } => {
                             category.starts_with("image-")
-                                || category == "legacy-image"
+                                || matches!(category.as_str(), "legacy-image" | "legacy-emoji")
                                 || parents.iter().any(|parent| guard.visual_input(parent))
                         }
                         EventKind::Initiative { anchor, .. } => {

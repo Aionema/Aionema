@@ -298,6 +298,7 @@ async fn admin(
             | "/api/setup/maibot/inspect"
             | "/api/setup/maibot/create"
             | "/api/setup/maibot/cancel"
+            | "/api/intake/progress"
     );
     let op = blocking({
         let app = app.clone();
@@ -440,6 +441,7 @@ async fn create_life(
                 None,
                 profile,
                 &who.operator,
+                &mut |_, _, _| {},
             )?;
             app.instance_marker
                 .set(marker)
@@ -602,6 +604,8 @@ async fn conversation(
         if query.after.is_some() {
             let access = state.source_access(&scope)?;
             dialogue["mode"] = json!(access.mode);
+            dialogue["has_archive"] =
+                json!(access.mode != Mode::Disabled && ledger.has_archive_history(&scope)?);
             dialogue["version"] = json!(access.version);
             dialogue["can_send"] = json!(access.mode == Mode::Active);
             dialogue["cursor"] = json!(cursor(state.revision())?);

@@ -46,12 +46,17 @@ fn member_count(bytes: &[u8]) -> Result<usize> {
     Ok(count as usize)
 }
 pub(crate) mod backup;
+mod wal;
+
+enum Profile {
+    Buffered,
+    WebUiBackup,
+}
 
 fn inventory<R: Read + std::io::Seek>(
     zip: &mut ZipArchive<R>,
     count: usize,
-    max_total: u64,
-    max_database: u64,
+    profile: Profile,
 ) -> Result<BTreeMap<String, u64>> {
     if zip.len() != count || zip.offset() != 0 {
         return Err(bad("ambiguous ZIP member directory"));
@@ -86,13 +91,15 @@ fn inventory<R: Read + std::io::Seek>(
         ) {
             return Err(bad("unsupported ZIP compression"));
         }
-        let limit = if name == crate::instance::DATABASE {
-            max_database
-        } else {
-            MAX_MEMBER
-        };
-        if item.size() > limit {
+        if matches!(profile, Profile::Buffered) && item.size() > MAX_MEMBER {
             return Err(bad("ZIP member exceeds the supported size"));
+        }
+        if matches!(profile, Profile::WebUiBackup)
+            && (item.name() != name
+                || (item.compression() == CompressionMethod::Stored
+                    && item.compressed_size() != item.size()))
+        {
+            return Err(bad("ambiguous backup ZIP member"));
         }
         let end = item
             .data_start()
@@ -103,7 +110,7 @@ fn inventory<R: Read + std::io::Seek>(
         }
         ranges.push((item.header_start(), end));
         sum = sum.checked_add(item.size()).ok_or(Error::Zip)?;
-        if sum > max_total {
+        if matches!(profile, Profile::Buffered) && sum > MAX_TOTAL {
             return Err(bad("ZIP members exceed the expansion limit"));
         }
         if !item.is_dir() && members.insert(name.into(), item.size()).is_some() {
@@ -113,6 +120,9 @@ fn inventory<R: Read + std::io::Seek>(
     // Include each local header. Sorting keeps the overlap check O(n log n)
     // even for backups with tens of thousands of unrelated media files.
     ranges.sort_unstable();
+    if matches!(profile, Profile::WebUiBackup) && ranges.first().is_none_or(|r| r.0 != 0) {
+        return Err(bad("unsupported backup ZIP prefix"));
+    }
     if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(bad("overlapping archive members"));
     }
@@ -130,7 +140,7 @@ impl<'a> Archive<'a> {
 
     fn open_counted(bytes: &'a [u8], count: usize) -> Result<Self> {
         let mut zip = ZipArchive::new(Cursor::new(bytes))?;
-        let members = inventory(&mut zip, count, MAX_TOTAL, MAX_MEMBER)?;
+        let members = inventory(&mut zip, count, Profile::Buffered)?;
         Ok(Self { zip, members })
     }
     /// Native V1 uses two regular entries with complete, matching local headers.

@@ -440,7 +440,7 @@ impl Ledger {
         }
         match connection.pragma_query_value(None, "user_version", |r| r.get(0))? {
             ledger_rows::LEGACY => ledger_rows::legacy_snapshot(connection),
-            ledger_rows::SPLIT..=SCHEMA_VERSION => Ok(ledger_rows::load(connection)?.0),
+            ledger_rows::SPLIT..=SCHEMA_VERSION => ledger_rows::snapshot(connection),
             _ => Err(StoreError::Format),
         }
     }

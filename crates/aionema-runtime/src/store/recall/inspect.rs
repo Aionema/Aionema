@@ -157,8 +157,15 @@ fn view(
         .collect();
     // Never use the live text index or the research drafts as a substitute
     // for a revoked or corrected source. Validate both complete projections.
-    let mut docs = projection::Sources::new(&checkpoint, scope, None).project(tx)?;
-    let current = projection::Sources::new(&state, scope, None).project(tx)?;
+    let mut docs = projection::Sources::new(
+        &checkpoint,
+        scope,
+        None,
+        &VisualDependencies::new(&checkpoint),
+    )
+    .project(tx)?;
+    let current = projection::Sources::new(&state, scope, None, &VisualDependencies::new(&state))
+        .project(tx)?;
     docs.retain(|key, doc| {
         approved(doc, &allowed)
             && doc.recommendable(&checkpoint)

@@ -664,3 +664,5 @@ fn room_cleanup_erases_pending_and_verified_imports_and_fences_reimport() {
     )
     .unwrap();
 }
+
+mod streamed;

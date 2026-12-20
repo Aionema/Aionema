@@ -286,17 +286,34 @@ impl Library {
 
     /// Record the projection of an archive item with its explicitly assigned history basis.
     pub fn import_attributed(&mut self, item: Learned) -> Result<(), &'static str> {
-        if !item.valid_claims()
-            || item.version != 1
-            || !matches!(item.basis, Basis::Inherited | Basis::Continued)
-            || item.evidence.is_empty()
-            || self.get(&item.scope, &item.id).is_some()
-        {
+        if !item.valid_import() || self.get(&item.scope, &item.id).is_some() {
             return Err("invalid or duplicate archive projection");
         }
         self.versions.push(item);
         Ok(())
     }
+
+    /// Check the entire group before appending. A short-lived index covers
+    /// prior versions and duplicates within this group without copying the text.
+    pub fn import_attributed_batch(&mut self, items: Vec<Learned>) -> Result<(), &'static str> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut keys = std::collections::HashSet::with_capacity(self.versions.len() + items.len());
+        keys.extend(self.versions.iter().map(|row| (&row.scope, &row.id)));
+        for row in &items {
+            if !row.valid_import() || !keys.insert((&row.scope, &row.id)) {
+                return Err("invalid or duplicate archive projection");
+            }
+        }
+        if self.versions.is_empty() {
+            self.versions = items;
+        } else {
+            self.versions.extend(items);
+        }
+        Ok(())
+    }
+
     pub fn erase_derived(
         &mut self,
         scope: &Scope,
@@ -790,6 +807,13 @@ impl Library {
 }
 
 impl Learned {
+    fn valid_import(&self) -> bool {
+        self.valid_claims()
+            && self.version == 1
+            && matches!(self.basis, Basis::Inherited | Basis::Continued)
+            && !self.evidence.is_empty()
+    }
+
     /// Keep a typed field synchronized in both a branch preview and the
     /// authoritative repair. A free-form replacement has no clause mapping.
     pub fn set_editor_detail(&mut self, detail: String) {

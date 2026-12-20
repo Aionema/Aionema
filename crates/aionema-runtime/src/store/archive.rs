@@ -1,4 +1,10 @@
 //! Offline evidence intake. A reviewed batch can add attributed records; only a staged birth may adopt a persona.
+mod history;
+pub use history::{ArchiveAttachment, ArchiveEntry};
+mod originals;
+pub use originals::validate_original;
+pub(super) use originals::{ORIGINAL_ONLY, original_only};
+
 mod review;
 mod semantics;
 pub use review::{
@@ -176,10 +182,14 @@ fn check_batch(s: &Snapshot, b: &Batch) -> Result<()> {
     }
     let all: BTreeSet<_> = b.items.iter().map(|r| &r.item.key).collect();
     let mut keys = BTreeSet::new();
+    let mut checked = std::collections::HashSet::new();
     for row in &b.items {
         let v = &row.item;
         review::validate_message(v)?;
-        if s.subject.grant(&row.scope).is_none() || s.room_deleted(&row.scope) {
+        original_only(v)?;
+        if checked.insert(&row.scope)
+            && (s.subject.grant(&row.scope).is_none() || s.room_deleted(&row.scope))
+        {
             return Err(Error::Scope.into());
         }
         if v.key.is_empty()
@@ -270,9 +280,19 @@ pub(super) fn evaluate(db: &Connection, s: &Snapshot, b: &Batch) -> Result<Impac
     }
     check_batch(s, b)?;
     let schema: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let review_schema = schema >= 10;
-    let schema = schema >= 9;
-    validate_origin(db, s, b, schema)?;
+    validate_origin(db, s, b, schema >= 9)?;
+    // A staged birth typically has no archive. Probe these tables once
+    // inside the same read view instead of issuing an empty lookup per row.
+    let has_sources = schema >= 10
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM archive_message_sources)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?;
+    let has_objects = schema >= 9
+        && db.query_row("SELECT EXISTS(SELECT 1 FROM archive_objects)", [], |r| {
+            r.get::<_, bool>(0)
+        })?;
     let all: BTreeSet<_> = b.items.iter().map(|r| r.item.key.as_str()).collect();
     let mut review_only = BTreeSet::new();
     let mut file_rows = BTreeSet::new();
@@ -287,13 +307,13 @@ pub(super) fn evaluate(db: &Connection, s: &Snapshot, b: &Batch) -> Result<Impac
         }
     }
     let mut retired = BTreeSet::<String>::new();
-    let mut results = Vec::new();
+    let mut results = Vec::with_capacity(b.items.len());
     for row in &b.items {
         let v = &row.item;
         let k = key(&b.namespace, &v.key)?;
         let hash = digest(&row)?;
         let sc = serde_json::to_string(&row.scope)?;
-        let old = seen(db, schema, &b.namespace, &v.key)?;
+        let old = seen(db, has_objects, &b.namespace, &v.key)?;
         if v.status == Status::PendingReview
             || old.as_ref().is_some_and(|o| o.status == "pending_review")
         {
@@ -327,7 +347,7 @@ pub(super) fn evaluate(db: &Connection, s: &Snapshot, b: &Batch) -> Result<Impac
         };
         let identities = review::source_fingerprints(&b.sources, v)?;
         for fingerprint in &identities {
-            if review_schema {
+            if has_sources {
                 if let Some((owner, status)) = review::file_owner(db, fingerprint)? {
                     if status == "erased" {
                         action = Decision::Erased;
@@ -355,7 +375,7 @@ pub(super) fn evaluate(db: &Connection, s: &Snapshot, b: &Batch) -> Result<Impac
                 } else if all.contains(parent.as_str()) {
                     false
                 } else {
-                    seen(db, schema, &b.namespace, parent)?.is_some_and(|p| {
+                    seen(db, has_objects, &b.namespace, parent)?.is_some_and(|p| {
                         p.scope == sc
                             && p.status != "pending_review"
                             && p.event.as_ref().is_some_and(|e| !retired.contains(e))
@@ -420,8 +440,12 @@ pub(super) fn evaluate(db: &Connection, s: &Snapshot, b: &Batch) -> Result<Impac
         replayed: false,
     })
 }
+/// Per-file ceiling for imported originals. Live chat and provider inputs
+/// retain their own byte and dimension limits. All use the same pixel and allocation budgets.
+pub const MAX_ARCHIVE_MEDIA: usize = 32 * 1024 * 1024;
+
 pub fn validate_image(bytes: &[u8]) -> Result<MediaRef> {
-    chat::inspect(bytes)
+    chat::inspect_bounded(bytes, MAX_ARCHIVE_MEDIA, 65_535)
 }
 impl Ledger {
     pub fn import_lineage(&self) -> Result<Option<Lineage>> {
@@ -506,18 +530,46 @@ impl Ledger {
         operator: Option<&editor::EditorIdentity>,
         clock: &impl Clock,
     ) -> Result<Impact> {
-        self.change(clock, "import_archive", |tx, state, at| {
+        self.apply_import_streamed(
+            batch,
+            &mut from_images(images),
+            confirmed,
+            operator,
+            clock,
+            &mut |_, _| {},
+        )
+    }
+
+    /// Apply a reviewed selection atomically, loading original image bytes
+    /// by digest only when needed. Progress reports processed and total rows.
+    /// The final count is reported only after the transaction commits.
+    pub fn apply_import_streamed(
+        &mut self,
+        batch: &Batch,
+        load: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
+        receipt: &str,
+        operator: Option<&editor::EditorIdentity>,
+        clock: &impl Clock,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<Impact> {
+        let impact = self.change(clock, "import_archive", |tx, state, at| {
             let mut plan = evaluate(tx, state, batch)?;
-            if recorded(tx, confirmed, &plan.batch_sha256)? {
+            if recorded(tx, receipt, &plan.batch_sha256)? {
                 plan.replayed = true;
                 return Ok((plan, false));
             }
-            if plan.receipt != confirmed {
+            if plan.receipt != receipt {
                 return Err(StoreError::Stale);
             }
-            let changed = write_plan(tx, state, batch, images, &plan, operator, at)?;
+            let mut input = ArchiveInput::new(load, progress);
+            let changed = write_plan(tx, state, batch, &mut input, &plan, operator, at)?;
+            progress(batch.items.len(), batch.items.len());
             Ok((plan, changed))
-        })
+        })?;
+        if impact.replayed {
+            progress(batch.items.len(), batch.items.len());
+        }
+        Ok(impact)
     }
 
     /// Check the receipt before opening an older ledger for schema migration.
@@ -539,11 +591,96 @@ impl Ledger {
     }
 }
 
+pub(super) fn from_images(
+    images: &BTreeMap<String, Vec<u8>>,
+) -> impl FnMut(&str) -> Result<Vec<u8>> + '_ {
+    |h| {
+        images
+            .get(h)
+            .cloned()
+            .ok_or_else(|| bad("selected image is unavailable"))
+    }
+}
+
+pub(super) struct ArchiveInput<'a> {
+    load: &'a mut dyn FnMut(&str) -> Result<Vec<u8>>,
+    progress: &'a mut dyn FnMut(usize, usize),
+    stored: BTreeMap<(String, String), MediaRef>,
+    projections: Vec<Learned>,
+}
+
+impl<'a> ArchiveInput<'a> {
+    pub(super) fn new(
+        load: &'a mut dyn FnMut(&str) -> Result<Vec<u8>>,
+        progress: &'a mut dyn FnMut(usize, usize),
+    ) -> Self {
+        Self {
+            load,
+            progress,
+            stored: BTreeMap::new(),
+            projections: Vec::new(),
+        }
+    }
+
+    fn media(
+        &mut self,
+        tx: &Transaction<'_>,
+        scope: &str,
+        digest: &str,
+        archive_only: bool,
+    ) -> Result<MediaRef> {
+        // Only metadata survives between items. A different scope requires
+        // its own authorized storage row even when the file is identical.
+        let key = (scope.to_owned(), digest.to_owned());
+        if let Some(media) = self.stored.get(&key) {
+            if archive_only != (media.mime == ORIGINAL_ONLY) {
+                return Err(StoreError::Stale);
+            }
+            return Ok(media.clone());
+        }
+        let bytes = (self.load)(digest)?;
+        let media = if archive_only {
+            MediaRef {
+                mime: ORIGINAL_ONLY.into(),
+                ..validate_original(&bytes)?
+            }
+        } else {
+            validate_image(&bytes)?
+        };
+        if media.digest != digest {
+            return Err(StoreError::Stale);
+        }
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO chat_media VALUES(?1,?2,?3,?4)",
+            params![scope, digest, media.mime, &bytes],
+        )?;
+        if inserted == 0
+            && !tx.query_row(
+                "SELECT mime=?3 AND data=?4 FROM chat_media WHERE scope=?1 AND digest=?2",
+                params![scope, digest, media.mime, &bytes],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(StoreError::Stale);
+        }
+        self.stored.insert(key, media.clone());
+        Ok(media)
+    }
+
+    fn flush(&mut self, state: &mut Snapshot) -> Result<()> {
+        state
+            .subject
+            .library
+            .import_attributed_batch(std::mem::take(&mut self.projections))
+            .map_err(bad)
+    }
+}
+
 pub(super) fn write_plan(
     tx: &Transaction<'_>,
     state: &mut Snapshot,
     batch: &Batch,
-    images: &BTreeMap<String, Vec<u8>>,
+    input: &mut ArchiveInput<'_>,
     plan: &Impact,
     operator: Option<&editor::EditorIdentity>,
     at: i64,
@@ -556,8 +693,12 @@ pub(super) fn write_plan(
         )?;
         changed = added > 0;
     }
-    let mut checked = BTreeSet::new();
-    for (row, result) in batch.items.iter().zip(&plan.results) {
+    let mut checked = std::collections::HashSet::new();
+    let mut add_source = tx.prepare(
+        "INSERT OR IGNORE INTO archive_message_sources(fingerprint,key_hash) VALUES(?1,?2)",
+    )?;
+    for (index, (row, result)) in batch.items.iter().zip(&plan.results).enumerate() {
+        (input.progress)(index, batch.items.len());
         let writes_item = result.decision.adds() || result.decision == Decision::Tombstone;
         let duplicate_message = result.decision == Decision::Duplicate
             && row.item.category == "legacy-message"
@@ -565,14 +706,14 @@ pub(super) fn write_plan(
         if !writes_item && !duplicate_message {
             continue;
         }
-        if checked.insert(serde_json::to_string(&row.scope)?) {
+        if checked.insert(&row.scope) {
             editor::writable(tx, &row.scope, at)?;
             if let Some(who) = operator {
                 editor::importable(tx, state, who, &row.scope, at)?;
             }
         }
         if writes_item {
-            apply_item(tx, state, batch, images, row, result, at)?;
+            apply_item(tx, state, batch, input, row, result, at)?;
             changed = true;
         }
         // A later backup can contain the very same row. Its file fingerprint must
@@ -581,13 +722,11 @@ pub(super) fn write_plan(
         if !identities.is_empty() {
             let owner = key(&batch.namespace, &row.item.key)?;
             for fingerprint in identities {
-                changed |= tx.execute(
-                    "INSERT OR IGNORE INTO archive_message_sources(fingerprint,key_hash) VALUES(?1,?2)",
-                    params![fingerprint,owner],
-                )? != 0;
+                changed |= add_source.execute(params![fingerprint, owner])? != 0;
             }
         }
     }
+    input.flush(state)?;
     if let Some(k) = batch
         .genesis
         .as_ref()
@@ -639,7 +778,7 @@ fn apply_item(
     tx: &Transaction<'_>,
     state: &mut Snapshot,
     batch: &Batch,
-    images: &BTreeMap<String, Vec<u8>>,
+    input: &mut ArchiveInput<'_>,
     row: &Placed,
     result: &ItemResult,
     at: i64,
@@ -649,6 +788,9 @@ fn apply_item(
     let scope = serde_json::to_string(&row.scope)?;
     if matches!(result.decision, Decision::Retire | Decision::Tombstone) {
         if let Some(event) = seen(tx, true, &batch.namespace, &item.key)?.and_then(|r| r.event) {
+            // Erasure must see earlier projections and may remove stored media.
+            input.flush(state)?;
+            input.stored.clear();
             governance::erase_in(tx, state, state.birth().life_id, &row.scope, &event, at)?;
         }
     }
@@ -706,22 +848,11 @@ fn apply_item(
         .subject
         .log(at, event, Stage::Imported, evidence.clone());
     if let Some(kind) = projection {
-        let media = if let Some(h) = &item.image {
-            let bytes = images
-                .get(h)
-                .ok_or_else(|| bad("selected image is unavailable"))?;
-            let media = chat::inspect(bytes)?;
-            if &media.digest != h {
-                return Err(StoreError::Stale);
-            }
-            tx.execute(
-                "INSERT OR IGNORE INTO chat_media VALUES(?1,?2,?3,?4)",
-                params![scope, h, media.mime, bytes],
-            )?;
-            Some(media)
-        } else {
-            None
-        };
+        let media = item
+            .image
+            .as_deref()
+            .map(|h| input.media(tx, &scope, h, original_only(item)?))
+            .transpose()?;
         let learned = Learned {
             basis,
             claims: vec![],
@@ -736,11 +867,7 @@ fn apply_item(
             evidence,
             media,
         };
-        state
-            .subject
-            .library
-            .import_attributed(learned)
-            .map_err(bad)?;
+        input.projections.push(learned);
     }
     Ok(())
 }
@@ -767,15 +894,16 @@ fn persist_source(
     scope: &str,
     event: &str,
 ) -> Result<()> {
+    let encoded = serde_json::to_string(row)?;
     tx.execute(
         "INSERT OR REPLACE INTO archive_objects VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             native_key,
             scope,
-            digest(row)?,
+            sha(encoded.as_bytes()),
             semantic_status(row.item.status),
             event,
-            serde_json::to_string(row)?,
+            encoded,
             batch.namespace,
             serde_json::to_string(&batch.sources)?
         ],

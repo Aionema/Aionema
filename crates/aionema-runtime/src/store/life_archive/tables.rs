@@ -89,7 +89,7 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 fn decode(s: &str) -> Result<Vec<u8>> {
-    if s.len() > 2 * chat::MAX_MEDIA || s.len() % 2 != 0 {
+    if s.len() > 2 * archive::MAX_ARCHIVE_MEDIA || s.len() % 2 != 0 {
         return Err(StoreError::Format);
     }
     fn digit(c: u8) -> Result<u8> {
@@ -139,7 +139,7 @@ pub(super) fn capture(db: &Connection) -> Result<Records> {
                                 .map_err(|_| StoreError::Format)?
                                 .into(),
                         ),
-                        ValueRef::Blob(b) if t == b'B' && b.len() <= chat::MAX_MEDIA => {
+                        ValueRef::Blob(b) if t == b'B' && b.len() <= archive::MAX_ARCHIVE_MEDIA => {
                             Cell::Text(hex(b))
                         }
                         _ => return Err(StoreError::Format),

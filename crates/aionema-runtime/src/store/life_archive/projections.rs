@@ -11,6 +11,11 @@ pub(super) fn verify(db: &Connection, s: &Snapshot) -> Result<()> {
     let mut rows = q.query([])?;
     let mut imports = BTreeSet::new();
     let mut entries = BTreeSet::new();
+    // Look up each original projection once, even after subsequent edits.
+    let mut first = std::collections::HashMap::new();
+    for row in s.subject.library.versions() {
+        first.entry((&row.scope, row.id.as_str())).or_insert(row);
+    }
     let mut persona_seen = false;
     while let Some(r) = rows.next()? {
         let key: String = r.get(0)?;
@@ -43,6 +48,7 @@ pub(super) fn verify(db: &Connection, s: &Snapshot) -> Result<()> {
         let raw = event.ok_or(StoreError::Format)?;
         let item = &placed.item;
         archive::validate_message(item)?;
+        let original_only = archive::original_only(item)?;
         require(
             !files.is_empty()
                 && files
@@ -127,11 +133,8 @@ pub(super) fn verify(db: &Connection, s: &Snapshot) -> Result<()> {
         )?;
         if let Some(kind) = projection {
             let catalog_id = format!("archive-{key}");
-            let entry = s
-                .subject
-                .library
-                .history(&placed.scope, &catalog_id)
-                .next()
+            let entry = first
+                .get(&(&placed.scope, catalog_id.as_str()))
                 .ok_or(StoreError::Format)?;
             require(
                 entry.version == 1
@@ -141,7 +144,12 @@ pub(super) fn verify(db: &Connection, s: &Snapshot) -> Result<()> {
                     && entry.speaker == e.speaker
                     && entry.label == item.title
                     && entry.detail == item.text
-                    && entry.media.as_ref().map(|m| &m.digest) == item.image.as_ref(),
+                    && entry.media.as_ref().map(|m| &m.digest) == item.image.as_ref()
+                    && entry
+                        .media
+                        .as_ref()
+                        .is_some_and(|m| m.mime == archive::ORIGINAL_ONLY)
+                        == original_only,
             )?;
             entries.insert(catalog_id);
         }

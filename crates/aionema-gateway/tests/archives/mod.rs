@@ -142,3 +142,89 @@ fn legacy_review_is_room_scoped_and_bound_to_the_admin_who_inspected_the_origina
     assert_eq!(archived["review"]["status"], "revoked");
     assert_eq!(archived["history"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn streamed_backup_reuses_one_login_bound_selection_and_keeps_history_out_of_dialogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let state = host.info();
+    let group = &state["rooms"][0];
+    let room = group["id"].as_str().unwrap();
+    let progress = "e49f973df55d4bfeb722b875e2e8b583";
+    let report: Value = host
+        .client
+        .post(format!("{}/api/intake/backup", host.url))
+        .header("cookie", &host.cookie)
+        .header("x-aionema-request", "console")
+        .header("x-aionema-progress", progress)
+        .header("content-type", "application/octet-stream")
+        .body(SAMPLE)
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(!report.to_string().contains(MARKER));
+    let upload = json!({"upload":report["upload"]});
+    let origins = report["origins"].as_object().unwrap();
+    let key = origins
+        .iter()
+        .find(|(k, v)| k.starts_with("chat/") && *v == "group")
+        .unwrap()
+        .0;
+    let mapping = json!({"life":state["life"],"namespace":"streamed",
+        "routes":{key:{"source_audience":"group","to":group["scope"]}},
+        "only":["instance/mai_messages/2"]});
+    let body = json!({"file":upload,"mapping":mapping});
+    let other = host.login(ADMIN);
+    let res = host
+        .client
+        .post(format!("{}/api/intake/preview", host.url))
+        .header("cookie", other)
+        .header("x-aionema-request", "console")
+        .json(&body)
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    let preview: Value = host
+        .post("/api/intake/preview", body.clone())
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let commit = json!({"file":upload,"mapping":mapping,"receipt":preview["review"]["impact"]["receipt"],"ticket":preview["ticket"]});
+    host.post("/api/intake/apply", commit)
+        .error_for_status()
+        .unwrap();
+    assert_eq!(host.post("/api/intake/preview", body).status(), 409);
+    let history = format!("/api/rooms/{room}/archive-history");
+    let rows: Value = host
+        .get(&history)
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(rows["items"][0]["text"], MARKER);
+    assert_eq!(rows["items"][0]["review"], "pending_review");
+    assert_eq!(rows["has_more"], false);
+    assert!(host.catalog(room).is_empty());
+    assert_eq!(
+        host.client
+            .get(format!("{}{history}", host.url))
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        host.client
+            .get(format!("{}/api/intake/progress", host.url))
+            .header("cookie", &host.cookie)
+            .header("x-aionema-progress", progress)
+            .send()
+            .unwrap()
+            .status(),
+        204
+    );
+}

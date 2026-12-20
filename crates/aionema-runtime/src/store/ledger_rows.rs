@@ -333,6 +333,14 @@ pub(super) fn install(tx: &Transaction<'_>, snapshot: &Snapshot, floor: i64) -> 
 }
 
 pub(super) fn load(db: &Connection) -> Result<(Snapshot, Rows)> {
+    read_history(db, true)
+}
+
+pub(super) fn snapshot(db: &Connection) -> Result<Snapshot> {
+    Ok(read_history(db, false)?.0)
+}
+
+fn read_history(db: &Connection, keep_rows: bool) -> Result<(Snapshot, Rows)> {
     let (header, life, revision, watermark, checksum): (String, String, i64, i64, String) = db
         .query_row(
             "SELECT l.snapshot,h.life,h.revision,h.watermark,h.checksum
@@ -374,13 +382,27 @@ pub(super) fn load(db: &Connection) -> Result<(Snapshot, Rows)> {
     if rows.checksum(&Sha256::digest(&expanded)) != checksum {
         return Err(StoreError::Format);
     }
+    let sizes = (
+        rows.events.len(),
+        rows.facts.len(),
+        rows.catalog.len(),
+        rows.trace.len(),
+    );
+    // Readers need the verified actor only. Release the serialized rows
+    // before allocating all of its events, trace and catalog a second time.
+    if !keep_rows {
+        rows = Rows::default();
+    }
     let snapshot = Ledger::decode(std::str::from_utf8(&expanded).map_err(|_| StoreError::Format)?)?;
     if snapshot.birth().life_id.to_string() != life
         || snapshot.revision != revision
-        || snapshot.subject.events.len() != rows.events.len()
-        || snapshot.subject.memory.versions().count() != rows.facts.len()
-        || snapshot.subject.library.versions().count() != rows.catalog.len()
-        || snapshot.trace().len() != rows.trace.len()
+        || sizes
+            != (
+                snapshot.subject.events.len(),
+                snapshot.subject.memory.versions().count(),
+                snapshot.subject.library.versions().count(),
+                snapshot.trace().len(),
+            )
     {
         return Err(StoreError::Format);
     }

@@ -1,6 +1,9 @@
 //! Offline adapter for the fixed MaiBot primary database. Keys name the upstream table and primary key.
+mod media;
 mod plain;
 mod sql;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::bundle::string;
 use sql::Snapshot;
@@ -153,7 +156,7 @@ fn message(
     current: bool,
     source_conflict: Option<&str>,
 ) -> Result<()> {
-    let raw = r
+    let mut raw = r
         .as_object_mut()
         .unwrap()
         .remove("raw_content")
@@ -163,9 +166,25 @@ fn message(
         .unwrap()
         .remove("processed_plain_text")
         .unwrap_or(Value::Null);
-    let original = raw["text"].as_str();
+    let raw_text = string(&raw, "text");
     let rendered = flattened.as_str().unwrap_or("");
-    let text = original.unwrap_or(rendered);
+    let raw_supported = raw["plain"] == true && !raw_text.trim().is_empty();
+    let (text, field) = if raw_supported {
+        (raw_text, "raw_content")
+    } else if !rendered.trim().is_empty() {
+        (rendered, "processed_plain_text")
+    } else if !raw_text.trim().is_empty() {
+        (raw_text, "raw_text_components")
+    } else {
+        // The archive requires nonempty text. A type marker carries no
+        // interpretation of the image and never qualifies as a receipt.
+        let marker = match raw["media"][0]["type"].as_str() {
+            Some("image") => "[image]",
+            Some("emoji") => "[emoji]",
+            _ => "[unavailable message]",
+        };
+        (marker, "placeholder")
+    };
     let mut m = record(
         &r,
         "mai_messages",
@@ -174,16 +193,11 @@ fn message(
         text,
         Kind::Memory,
     )?;
-    let raw_supported = original.is_some();
-    if !raw_supported {
+    if !raw_supported && raw["media"].as_array().is_none_or(Vec::is_empty) {
         out.note("unmapped_message_payload", &m.key);
     }
-    if text.trim().is_empty() {
+    if field == "placeholder" {
         out.note("missing_message_text", &m.key);
-        return Ok(());
-    }
-    if text.len() > 256 * 1024 {
-        return Err(bad("SQLite message exceeds 256 KiB"));
     }
     let session = sessions.get(string(&r, "session_id"));
     let scope = session.and_then(session_origin);
@@ -214,7 +228,9 @@ fn message(
         || string(&r, "message_id").is_empty()
     {
         "unverified_route"
-    } else if !raw_supported || !rendered.is_empty() && text != rendered {
+    } else if !raw_supported {
+        "unverified_content"
+    } else if !rendered.is_empty() && text != rendered {
         "conflict"
     } else {
         "received"
@@ -233,16 +249,18 @@ fn message(
     } else {
         "unknown"
     });
+    if !rendered.is_empty() && text != rendered {
+        m.metadata["processed_plain_text"] = json!(rendered);
+    }
+    if raw["media"].as_array().is_some_and(|v| !v.is_empty()) {
+        m.metadata["media_refs"] = raw["media"].take();
+    }
     m.metadata["raw_content"] = if raw.is_null() {
         Value::Null
     } else {
         json!({"sha256":raw["sha256"],"bytes":raw["bytes"],"text_components_decoded":raw_supported})
     };
-    m.metadata["text_field"] = json!(if raw_supported {
-        "raw_content"
-    } else {
-        "processed_plain_text"
-    });
+    m.metadata["text_field"] = json!(field);
     let lookup = (
         string(&r, "platform").to_owned(),
         string(&r, "message_id").to_owned(),
@@ -388,26 +406,6 @@ fn jargon(out: &mut Intake, sessions: &Sessions, evidence: &Evidence, r: Value) 
     Ok(())
 }
 
-fn image_path(s: &str) -> bool {
-    let path = s
-        .strip_prefix("data/emoji/")
-        .or_else(|| s.strip_prefix("data/image/"))
-        .or_else(|| s.strip_prefix("data/images/"));
-    path.is_some_and(|p| {
-        !p.is_empty()
-            && p.len() <= 1024
-            && !p.contains(['\\', ':'])
-            && !p.chars().any(char::is_control)
-            && p.split('/').all(|v| !matches!(v, "" | "." | ".."))
-            && matches!(
-                p.rsplit_once('.')
-                    .map(|x| x.1.to_ascii_lowercase())
-                    .as_deref(),
-                Some("png" | "jpg" | "jpeg" | "gif" | "webp")
-            )
-    })
-}
-
 pub(super) fn scan(
     bytes: &[u8],
     current: bool,
@@ -416,7 +414,7 @@ pub(super) fn scan(
 ) -> Result<Intake> {
     let mut out = Intake::new(sha(bytes), "maibot-instance-db", 1);
     let mut db = Snapshot::open(bytes, &mut out, max_rows)?;
-    project(&mut db, out, current, file)
+    project(&mut db, out, current, file, &mut |_, _| {})
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -433,17 +431,27 @@ pub(super) fn scan_private(
     current: bool,
     limit: usize,
 ) -> Result<(Intake, Window)> {
+    scan_private_with_progress(dir, digest, current, limit, &mut |_, _| {})
+}
+
+pub(super) fn scan_private_with_progress(
+    dir: tempfile::TempDir,
+    digest: String,
+    current: bool,
+    limit: usize,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<(Intake, Window)> {
     let mut out = Intake::new(digest, "maibot-instance-db", 1);
     let mut db = Snapshot::open_private(
         dir,
         &mut out,
-        50_000,
+        usize::MAX,
         Some(Window {
             limit,
             ..Window::default()
         }),
     )?;
-    let result = project(&mut db, out, current, |_| Ok(None))?;
+    let result = project(&mut db, out, current, |_| Ok(None), progress)?;
     Ok((result, db.sample.ok_or(Error::Zip)?))
 }
 
@@ -451,7 +459,8 @@ fn project(
     db: &mut Snapshot,
     mut out: Intake,
     current: bool,
-    mut file: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
+    file: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
+    progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Intake> {
     let before = out.source.notes.len();
     let mut copies = BTreeMap::new();
@@ -469,12 +478,41 @@ fn project(
     }
     let checked_copy_ledger = before == out.source.notes.len();
     let mut sessions = Sessions::new();
+    let mut rooms = serde_json::Map::new();
     for r in db.rows(
         &mut out,
         "chat_sessions",
         &["id", "session_id", "platform"],
-        &["group_id", "user_id", "scope", "account_id"],
+        &[
+            "group_id",
+            "user_id",
+            "scope",
+            "account_id",
+            "group_name",
+            "user_nickname",
+        ],
     )? {
+        if db.sample.is_some() {
+            if let Some(origin) = session_origin(&r) {
+                let field = if origin.audience == Some(Audience::Group) {
+                    "group_name"
+                } else {
+                    "user_nickname"
+                };
+                let name: String = string(&r, field)
+                    .trim()
+                    .chars()
+                    .filter(|c| {
+                        !c.is_control()
+                            && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                    })
+                    .take(64)
+                    .collect();
+                if !name.trim().is_empty() {
+                    rooms.insert(origin.key, Value::String(name));
+                }
+            }
+        }
         if sessions
             .insert(string(&r, "session_id").to_owned(), r)
             .is_some()
@@ -482,8 +520,12 @@ fn project(
             return Err(bad("duplicate source session identifier"));
         }
     }
+    if db.sample.is_some() {
+        // Local setup only. The caller consumes these labels before review.
+        out.source.manifest["rooms"] = Value::Object(rooms);
+    }
     let mut evidence = Evidence::default();
-    let messages = db.rows(
+    db.visit_rows(
         &mut out,
         "mai_messages",
         &[
@@ -500,43 +542,46 @@ fn project(
             "scope",
             "received_at",
             "reply_to",
+            "user_cardname",
+            "user_nickname",
             "processed_plain_text",
             "raw_content",
         ],
+        progress,
+        |out, r, duplicate| {
+            let key = source_key("mai_messages", &r["id"].to_string());
+            let conflict = if copies.contains_key(&key) {
+                Some("upstream_chat_migration_copy")
+            } else if duplicate {
+                Some("duplicate_source_message")
+            } else {
+                None
+            };
+            message(
+                out,
+                &sessions,
+                &mut evidence,
+                r,
+                current && checked_copy_ledger,
+                conflict,
+            )
+        },
     )?;
-    let identity = |r: &Value| {
-        ["session_id", "platform", "account_id", "message_id"].map(|f| string(r, f).to_owned())
-    };
-    let mut seen = BTreeSet::new();
-    let mut ambiguous = BTreeSet::new();
-    for r in &messages {
-        let id = identity(r);
-        if !seen.insert(id.clone()) {
-            ambiguous.insert(id);
+    // SQLite IDs are insertion order, which can differ from conversation
+    // order. Keep the upstream local timestamp intact, even without an offset.
+    out.entries.sort_by_cached_key(|row| {
+        let metadata = &row.item.metadata;
+        let timestamp = &metadata["timestamp"];
+        let mut order = [u8::MAX; 26];
+        if local_datetime(timestamp) {
+            let bytes = string(metadata, "timestamp").as_bytes();
+            order = [b'0'; 26];
+            order[..bytes.len()].copy_from_slice(bytes);
+            order[10] = b' ';
+            order[19] = b'.';
         }
-    }
-    if let Some(first) = messages.first() {
-        db.check_older(first, &seen, &mut ambiguous)?;
-    }
-    drop(seen);
-    for r in messages {
-        let key = source_key("mai_messages", &r["id"].to_string());
-        let conflict = if copies.contains_key(&key) {
-            Some("upstream_chat_migration_copy")
-        } else if ambiguous.contains(&identity(&r)) {
-            Some("duplicate_source_message")
-        } else {
-            None
-        };
-        message(
-            &mut out,
-            &sessions,
-            &mut evidence,
-            r,
-            current && checked_copy_ledger,
-            conflict,
-        )?;
-    }
+        (order, metadata["row_id"].as_i64())
+    });
     if db.sample.is_some_and(|window| window.truncated) {
         // Partial histories cannot establish complete provenance for derived
         // tables, including jargon with evidence outside the selected window.
@@ -646,63 +691,7 @@ fn project(
                 .collect(),
         ));
     }
-    let mut resource_bytes = 0usize;
-    for r in db.rows(
-        &mut out,
-        "images",
-        &["id", "image_hash", "full_path", "description"],
-        &[
-            "image_type",
-            "is_registered",
-            "is_banned",
-            "is_locked",
-            "no_file_flag",
-            "record_time",
-            "register_time",
-            "last_used_time",
-        ],
-    )? {
-        let mut m = record(
-            &r,
-            "images",
-            "legacy-image",
-            "Imported image description",
-            string(&r, "description"),
-            Kind::Sticker,
-        )?;
-        if r["is_banned"] == 1 {
-            m.status = Status::Inactive;
-        }
-        let path = string(&r, "full_path");
-        let hash = string(&r, "image_hash");
-        let issue = if !image_path(path) {
-            Some("unsupported_image_path")
-        } else if r["no_file_flag"] == 1 {
-            Some("upstream_missing_image")
-        } else if let Some(data) = file(path)? {
-            resource_bytes = resource_bytes
-                .checked_add(data.len())
-                .filter(|n| *n <= 64 * 1024 * 1024)
-                .ok_or_else(|| bad("SQLite image resources exceed 64 MiB"))?;
-            if sha(&data) != hash {
-                Some("image_digest_mismatch")
-            } else if aionema_runtime::store::archive::validate_image(&data).is_err() {
-                Some("unsupported_image_bytes")
-            } else {
-                m.image = Some(hash.into());
-                out.images.insert(hash.into(), data);
-                None
-            }
-        } else {
-            Some("missing_image_resource")
-        };
-        let mut e = entry(m, vec![]);
-        if let Some(code) = issue {
-            out.note(code, &e.item.key);
-            e.unresolved.push(code.into());
-        }
-        out.entries.push(e);
-    }
+    media::inventory(db, &mut out, file)?;
     for e in &mut out.entries {
         if let Some(copy) = copies.get(&e.item.key) {
             e.item.metadata["upstream_copy"] =
@@ -717,6 +706,6 @@ fn project(
         "source_time_basis",
         "SQLite DATETIME values use upstream local time without a UTC offset",
     );
-    out.note("inventory_only_columns","message additional_config, non-text MessagePack components, expression excerpts and individual profile_sources_json");
+    out.note("inventory_only_columns","message additional_config, quoted and forwarded payloads, expression excerpts and individual profile_sources_json");
     Ok(out)
 }

@@ -1561,7 +1561,21 @@ fn first_run_reviews_a_maibot_zip_over_the_authenticated_setup_route() {
     );
     assert_eq!(response.status(), 204);
     let state = host.info();
-    assert_eq!(state["rooms"].as_array().unwrap().len(), 3);
+    let rooms = state["rooms"].as_array().unwrap();
+    assert_eq!(rooms.len(), 4);
+    assert_eq!(review["media_library"], true);
+    let media = rooms
+        .iter()
+        .find(|r| r["scope"]["conversation"] == "MaiBot · Media")
+        .unwrap();
+    let page: Value = host
+        .get(&format!(
+            "/api/rooms/{}/archive-history",
+            media["id"].as_str().unwrap()
+        ))
+        .json()
+        .unwrap();
+    assert!(!page["items"].as_array().unwrap().is_empty());
     assert_eq!(state["name"], "明月");
     assert_eq!(state["platforms"], json!({"onebot":null,"telegram":null}));
     assert_eq!(upload().status(), 409);

@@ -117,7 +117,7 @@ fn snapshot_digest(source: &Intake) -> Result<String> {
         "maibot-continuity-snapshot-v1",
         sha256,
         records,
-        source.images.keys().collect::<Vec<_>>(),
+        source.media_ids(),
     ))?)
 }
 
@@ -192,9 +192,7 @@ impl Request {
             birth_persona: None,
         };
         let transfer::Prepared {
-            mut batch,
-            omitted,
-            images,
+            mut batch, omitted, ..
         } = transfer::prepare(&self.intake, &mapping)?;
         batch.lineage = Some(Lineage {
             mode: IdentityMode::Continue,
@@ -223,11 +221,11 @@ impl Request {
             )
         });
         if !blocked {
-            staged.apply_continuity(
+            staged.apply_continuity_streamed(
                 revision,
                 &advance,
                 &batch,
-                &images,
+                &mut |id| self.intake.load_image(id),
                 &preview.receipt,
                 clock,
             )?;
@@ -273,11 +271,11 @@ impl Request {
                     return Err(stale());
                 }
                 let mut native = Ledger::open(path)?;
-                native.apply_continuity(
+                native.apply_continuity_streamed(
                     revision,
                     &advance,
                     &batch,
-                    &images,
+                    &mut |id| self.intake.load_image(id),
                     &preview.receipt,
                     clock,
                 )?

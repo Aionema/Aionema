@@ -8,7 +8,6 @@ pub(super) struct Snapshot {
     _dir: tempfile::TempDir,
     tables: BTreeMap<String, bool>,
     remaining_rows: usize,
-    remaining_bytes: usize,
     pub sample: Option<Window>,
 }
 impl Snapshot {
@@ -54,7 +53,6 @@ impl Snapshot {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 4 * 1024 * 1024)?;
         conn.set_limit(Limit::SQLITE_LIMIT_COLUMN, 256)?;
         conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
         conn.execute_batch(
@@ -88,8 +86,7 @@ impl Snapshot {
             conn,
             _dir: dir,
             tables,
-            remaining_rows: max_rows.min(50_000),
-            remaining_bytes: 64 * 1024 * 1024,
+            remaining_rows: max_rows,
             sample,
         })
     }
@@ -100,15 +97,34 @@ impl Snapshot {
         required: &[&str],
         optional: &[&str],
     ) -> Result<Vec<Value>> {
-        // The image inventory has no source evidence, so it cannot produce
-        // a projection in a first-run import. Never decompress its payloads.
-        if self.sample.is_some() && table == "images" {
-            return Ok(vec![]);
-        }
+        let mut values = Vec::new();
+        self.visit_rows(
+            out,
+            table,
+            required,
+            optional,
+            &mut |_, _| {},
+            |_, row, _| {
+                values.push(row);
+                Ok(())
+            },
+        )?;
+        Ok(values)
+    }
+
+    pub fn visit_rows(
+        &mut self,
+        out: &mut Intake,
+        table: &'static str,
+        required: &[&str],
+        optional: &[&str],
+        progress: &mut dyn FnMut(usize, usize),
+        mut visit: impl FnMut(&mut Intake, Value, bool) -> Result<()>,
+    ) -> Result<()> {
         // Every table and column name supplied by the caller is a literal from this adapter.
         if self.tables.get(table) != Some(&true) {
             out.note("missing_or_unsupported_table", table);
-            return Ok(vec![]);
+            return Ok(());
         }
         let mut info = self
             .conn
@@ -120,7 +136,7 @@ impl Snapshot {
             let name: String = row.get(0)?;
             if row.get::<_, i64>(1)? != 0 {
                 out.note("unsupported_generated_columns", table);
-                return Ok(vec![]);
+                return Ok(());
             }
             if row.get::<_, i64>(2)? > 0 {
                 pk.push(name.clone());
@@ -129,7 +145,7 @@ impl Snapshot {
         }
         if pk != [required[0]] || !required.iter().all(|field| cols.contains(*field)) {
             out.note("unsupported_table_schema", table);
-            return Ok(vec![]);
+            return Ok(());
         }
         let fields: Vec<_> = required.iter().chain(optional).copied().collect();
         let selected = fields
@@ -143,116 +159,95 @@ impl Snapshot {
             })
             .collect::<Vec<_>>()
             .join(",");
-        let recent = table == "mai_messages" && self.sample.is_some();
-        let (limit, order) = if let Some(window) = self.sample.as_mut().filter(|_| recent) {
+        let messages = table == "mai_messages";
+        let window = self.sample.as_mut().filter(|_| messages);
+        let (limit, order) = if let Some(window) = window {
             let total: i64 = self.conn.query_row(
                 "SELECT count(*) FROM mai_messages NOT INDEXED",
                 [],
                 |row| row.get(0),
             )?;
             window.total = total.try_into().map_err(|_| bad("invalid message count"))?;
-            (window.limit.min(self.remaining_rows), "DESC")
+            progress(0, window.total);
+            (window.limit.min(window.total) as i64, "DESC")
         } else {
-            (self.remaining_rows + 1, "ASC")
+            // The caller can still set an explicit object budget for small uploads.
+            (-1, "ASC")
+        };
+        let duplicates = if messages {
+            self.duplicate_messages(cols.contains("account_id"))?
+        } else {
+            BTreeSet::new()
         };
         let query = format!(
             "SELECT {selected} FROM \"{table}\" NOT INDEXED ORDER BY \"{}\" {order} LIMIT ?",
             required[0]
         );
         let mut stmt = self.conn.prepare(&query)?;
-        let mut rows = stmt.query([limit as i64])?;
-        let mut values = vec![];
-        'rows: while let Some(row) = rows.next()? {
+        let mut rows = stmt.query([limit])?;
+        while let Some(row) = rows.next()? {
             self.remaining_rows = self
                 .remaining_rows
                 .checked_sub(1)
                 .ok_or_else(|| bad("SQLite source exceeds adapter row limit"))?;
             let mut item = serde_json::Map::new();
             for (i, &f) in fields.iter().enumerate() {
-                let value = row.get_ref(i)?;
-                let size = match value {
-                    ValueRef::Text(s) | ValueRef::Blob(s) => s.len(),
-                    _ => 8,
-                };
-                if recent && size > self.remaining_bytes {
-                    break 'rows;
-                }
-                self.remaining_bytes = self
-                    .remaining_bytes
-                    .checked_sub(size)
-                    .ok_or_else(|| bad("selected SQLite data exceeds 64 MiB"))?;
-                let v = match value {
+                let v = match row.get_ref(i)? {
                     ValueRef::Null => Value::Null,
                     ValueRef::Integer(x) => json!(x),
                     ValueRef::Real(x) => json!(x),
                     ValueRef::Text(s) if f != "raw_content" => {
-                        if s.len() > 256 * 1024 {
-                            return Err(bad("SQLite text field exceeds 256 KiB"));
-                        }
                         json!(std::str::from_utf8(s).map_err(|_| bad("SQLite text must be UTF-8"))?)
                     }
                     ValueRef::Blob(s) if f == "raw_content" => {
-                        json!({"sha256":sha(s),"bytes":s.len(),"text":plain::decode(s)})
+                        let mut raw = json!({"sha256":sha(s),"bytes":s.len()});
+                        if let Some(decoded) = plain::decode(s) {
+                            raw["plain"] = Value::Bool(decoded.plain);
+                            raw["text"] = Value::String(decoded.text);
+                            raw["media"] = Value::Array(decoded.media);
+                        }
+                        raw
                     }
                     _ => return Err(bad("unexpected SQLite field type")),
                 };
                 item.insert(f.into(), v);
             }
-            values.push(Value::Object(item));
-        }
-        if let Some(window) = self.sample.as_mut().filter(|_| recent) {
-            window.scanned = values.len();
-            window.truncated = window.scanned < window.total;
-            values.reverse();
-        }
-        Ok(values)
-    }
-
-    /// Check identity collisions with *older* messages without materializing
-    /// message bodies or trusting an index supplied by the archive.
-    pub fn check_older(
-        &self,
-        first: &Value,
-        selected: &BTreeSet<[String; 4]>,
-        ambiguous: &mut BTreeSet<[String; 4]>,
-    ) -> Result<()> {
-        if !self.sample.is_some_and(|s| s.truncated) {
-            return Ok(());
-        }
-        let id = first["id"]
-            .as_i64()
-            .ok_or_else(|| bad("invalid SQLite row identity"))?;
-        let has_account: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('mai_messages')
-             WHERE name='account_id')",
-            [],
-            |row| row.get(0),
-        )?;
-        let mut stmt = self.conn.prepare(if has_account {
-            "SELECT session_id,platform,account_id,message_id
-             FROM mai_messages NOT INDEXED WHERE id < ?1"
-        } else {
-            "SELECT session_id,platform,NULL,message_id
-             FROM mai_messages NOT INDEXED WHERE id < ?1"
-        })?;
-        let mut rows = stmt.query([id])?;
-        while let Some(row) = rows.next()? {
-            let mut key: [String; 4] = Default::default();
-            for (i, piece) in key.iter_mut().enumerate() {
-                match row.get_ref(i)? {
-                    ValueRef::Null => {}
-                    ValueRef::Text(s) if s.len() <= 256 * 1024 => {
-                        *piece = std::str::from_utf8(s)
-                            .map_err(|_| bad("SQLite text must be UTF-8"))?
-                            .to_owned();
-                    }
-                    _ => return Err(bad("unexpected message identity field")),
+            let duplicate = messages && duplicates.contains(&row.get::<_, i64>(0)?);
+            visit(out, Value::Object(item), duplicate)?;
+            if let Some(window) = self.sample.as_mut().filter(|_| messages) {
+                window.scanned += 1;
+                if window.scanned % 256 == 0 {
+                    progress(window.scanned, window.total);
                 }
             }
-            if selected.contains(&key) {
-                ambiguous.insert(key);
+        }
+        if let Some(window) = self.sample.as_mut().filter(|_| messages) {
+            window.truncated = window.scanned < window.total;
+            if window.scanned % 256 != 0 {
+                progress(window.scanned, window.total);
             }
         }
         Ok(())
+    }
+
+    // Check *all* source identities, including records outside an explicitly
+    // requested window. Only colliding IDs need to survive the first pass.
+    fn duplicate_messages(&self, has_account: bool) -> Result<BTreeSet<i64>> {
+        let account = if has_account { "account_id" } else { "NULL" };
+        let query = format!(
+            "SELECT id FROM (
+                SELECT id, COUNT(*) OVER (PARTITION BY
+                    coalesce(session_id, '') COLLATE BINARY,
+                    coalesce(platform, '') COLLATE BINARY,
+                    coalesce({account}, '') COLLATE BINARY,
+                    coalesce(message_id, '') COLLATE BINARY
+                ) AS copies
+                FROM mai_messages NOT INDEXED
+            ) WHERE copies > 1"
+        );
+        let mut stmt = self.conn.prepare(&query)?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 }

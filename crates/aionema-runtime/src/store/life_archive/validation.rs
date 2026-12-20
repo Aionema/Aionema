@@ -253,6 +253,7 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
         }
     }
     let references = media_references(head)?;
+    let native = referenced_media(head, false)?;
     let mut originals = picture_receipts(db, head)?;
     let mut q = db.prepare("SELECT scope,digest,mime,data FROM chat_media")?;
     let mut cur = q.query([])?;
@@ -260,13 +261,26 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
         let room = row.get::<_, String>(0)?;
         let scope: Scope = serde_json::from_str(&room)?;
         let bytes = row.get_ref(3)?.as_blob().map_err(|_| StoreError::Format)?;
-        let media = chat::inspect(bytes)?;
-        let key = (room, media.digest.clone());
+        let key = (room, row.get::<_, String>(1)?);
+        // Keep the stricter live-chat bounds if any native source also
+        // references these bytes, even when a historical copy exists.
+        let mime = row.get::<_, String>(2)?;
+        let media = if mime == archive::ORIGINAL_ONLY {
+            require(!native.contains(&key))?;
+            crate::MediaRef {
+                mime: mime.clone(),
+                ..archive::validate_original(bytes)?
+            }
+        } else if native.contains(&key) {
+            chat::inspect(bytes)?
+        } else {
+            archive::validate_image(bytes)?
+        };
         require(
             head.subject.grant(&scope).is_some()
                 && references.contains(&key)
-                && media.digest == row.get::<_, String>(1)?
-                && media.mime == row.get::<_, String>(2)?
+                && media.digest == key.1
+                && media.mime == mime
                 && (!originals.remove(&key) || crate::provider::tasks::supports_task_image(bytes)),
         )?;
     }
@@ -346,6 +360,13 @@ pub(super) fn verify(db: &Connection, head: &Snapshot) -> Result<()> {
 }
 
 pub(super) fn media_references(state: &Snapshot) -> Result<BTreeSet<(String, String)>> {
+    referenced_media(state, true)
+}
+
+fn referenced_media(
+    state: &Snapshot,
+    include_archives: bool,
+) -> Result<BTreeSet<(String, String)>> {
     let messages = state.subject.events.values().filter_map(|e| match &e.kind {
         EventKind::Message { media: Some(m), .. } => Some((&e.scope, m)),
         _ => None,
@@ -354,6 +375,7 @@ pub(super) fn media_references(state: &Snapshot) -> Result<BTreeSet<(String, Str
         .subject
         .library
         .versions()
+        .filter(|v| include_archives || !v.id.starts_with("archive-"))
         .filter_map(|v| Some((&v.scope, v.media.as_ref()?)));
     messages
         .chain(state.subject.output_images())

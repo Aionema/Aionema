@@ -132,6 +132,14 @@ pub fn prepare(source: &Intake, map: &Mapping) -> Result<Prepared> {
     let needed = collect_needed(map, &by_key)?;
     let mut children = BTreeMap::<&str, Vec<&str>>::new();
     let mut degrees = BTreeMap::<&str, usize>::new();
+    // Stable topological order keeps the original message chronology,
+    // including the difference between row 2 and row 10.
+    let order: BTreeMap<_, _> = source
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.item.key.as_str(), i))
+        .collect();
     let mut ready = BTreeSet::new();
     for (&k, e) in &by_key {
         let mut degree = 0;
@@ -142,13 +150,13 @@ pub fn prepare(source: &Intake, map: &Mapping) -> Result<Prepared> {
             }
         }
         if degree == 0 {
-            ready.insert(k);
+            ready.insert((order[k], k));
         }
         degrees.insert(k, degree);
     }
     let mut placed = BTreeMap::<&str, BTreeMap<String, Option<Audience>>>::new();
     let mut visited = BTreeSet::new();
-    while let Some(k) = ready.pop_first() {
+    while let Some((_, k)) = ready.pop_first() {
         visited.insert(k);
         let row = by_key[k];
         if let Some(list) = children.get(k) {
@@ -156,7 +164,7 @@ pub fn prepare(source: &Intake, map: &Mapping) -> Result<Prepared> {
                 let n = degrees.get_mut(child).expect("known dependent");
                 *n -= 1;
                 if *n == 0 {
-                    ready.insert(*child);
+                    ready.insert((order[child], *child));
                 }
             }
         }
@@ -202,7 +210,10 @@ pub fn prepare(source: &Intake, map: &Mapping) -> Result<Prepared> {
             .as_ref()
             .filter(|_| row.item.status.available())
         {
-            if !images.contains_key(h) {
+            if !source.has_image(h) {
+                return Err(bad("selected image unavailable"));
+            }
+            if source.images.contains_key(h) && !images.contains_key(h) {
                 let bytes = source
                     .images
                     .get(h)
@@ -263,6 +274,16 @@ fn check_destination(db: &Ledger, map: &Mapping) -> Result<()> {
     Ok(())
 }
 pub fn review(path: &Path, source: &Intake, map: &Mapping, clock: &impl Clock) -> Result<Review> {
+    review_with_progress(path, source, map, clock, &mut |_, _| {})
+}
+
+pub fn review_with_progress(
+    path: &Path,
+    source: &Intake,
+    map: &Mapping,
+    clock: &impl Clock,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Review> {
     let prepared = prepare(source, map)?;
     let native = Ledger::open_read_only(path)?;
     check_destination(&native, map)?;
@@ -272,7 +293,14 @@ pub fn review(path: &Path, source: &Intake, map: &Mapping, clock: &impl Clock) -
     let mut staged = Ledger::open(&copy)?;
     check_destination(&staged, map)?;
     let impact = staged.preview_import(&prepared.batch)?;
-    staged.apply_import(&prepared.batch, &prepared.images, &impact.receipt, clock)?;
+    staged.apply_import_streamed(
+        &prepared.batch,
+        &mut |id| source.load_image(id),
+        &impact.receipt,
+        None,
+        clock,
+        progress,
+    )?;
     Ok(Review {
         impact,
         omitted: prepared.omitted,
@@ -310,7 +338,14 @@ pub fn apply(
     drop(native);
     let mut db = Ledger::open(path)?;
     check_destination(&db, map)?;
-    let impact = db.apply_import(&prepared.batch, &prepared.images, receipt, clock)?;
+    let impact = db.apply_import_streamed(
+        &prepared.batch,
+        &mut |id| source.load_image(id),
+        receipt,
+        None,
+        clock,
+        &mut |_, _| {},
+    )?;
     Ok(Review {
         impact,
         omitted: prepared.omitted,

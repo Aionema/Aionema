@@ -543,3 +543,44 @@ fn native_bundle_preserves_shadow_receipts_review_boundaries_and_retirement() {
     );
     assert!(copy.archive_review(&room, raw).unwrap().is_none());
 }
+
+#[test]
+fn streamed_continuation_loads_only_confirmed_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = shadow(&dir.path().join("shadow"));
+    let (advance, mut batch) = fixture();
+    let bytes = streamed::png(3, 5);
+    let hash = sha(&bytes);
+    batch
+        .items
+        .push(streamed::picture("photo", Some(&hash), false));
+    let revision = db.head_revision().unwrap();
+    let plan = db.preview_continuity(revision, &advance, &batch).unwrap();
+    assert!(
+        db.apply_continuity_streamed(
+            revision,
+            &advance,
+            &batch,
+            &mut |_| panic!("stale receipt loaded media"),
+            "stale",
+            &Timestamp(10)
+        )
+        .is_err()
+    );
+    db.apply_continuity_streamed(
+        revision,
+        &advance,
+        &batch,
+        &mut |h| {
+            assert_eq!(h, hash);
+            Ok(bytes.clone())
+        },
+        &plan.receipt,
+        &Timestamp(10),
+    )
+    .unwrap();
+    assert_eq!(
+        db.chat_media(&scope("first"), &hash).unwrap().unwrap().1,
+        bytes
+    );
+}

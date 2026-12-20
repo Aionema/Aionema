@@ -327,8 +327,12 @@ impl Ledger {
         }
         Ok(tx
             .query_row(
-                "SELECT mime,data FROM chat_media WHERE scope=?1 AND digest=?2",
-                params![serde_json::to_string(scope)?, digest],
+                "SELECT mime,data FROM chat_media WHERE scope=?1 AND digest=?2 AND mime<>?3",
+                params![
+                    serde_json::to_string(scope)?,
+                    digest,
+                    archive::ORIGINAL_ONLY
+                ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)

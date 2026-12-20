@@ -46,13 +46,30 @@ pub struct ArchiveLink {
     pub value: ArchiveValue,
 }
 
-fn verified(scope: &Scope, event: &str, namespace: &str, stored: &str) -> Result<Placed> {
+pub(super) fn verified(
+    scope: &Scope,
+    event: &str,
+    namespace: &str,
+    stored: &str,
+) -> Result<Placed> {
+    let row = checked_record(scope, event, namespace, stored)?;
+    if !row.item.status.available() {
+        return Err(StoreError::Format);
+    }
+    Ok(row)
+}
+
+// An administrator can inspect an unconfirmed record without admitting it
+// into the semantic projection used for chat.
+pub(super) fn checked_record(
+    scope: &Scope,
+    event: &str,
+    namespace: &str,
+    stored: &str,
+) -> Result<Placed> {
     let row: Placed = serde_json::from_str(stored)?;
     let id = key(namespace, &row.item.key)?;
-    if row.scope != *scope
-        || !row.item.status.available()
-        || event != format!("archive/{id}/{}", digest(&row)?)
-    {
+    if row.scope != *scope || event != format!("archive/{id}/{}", digest(&row)?) {
         return Err(StoreError::Format);
     }
     Ok(row)

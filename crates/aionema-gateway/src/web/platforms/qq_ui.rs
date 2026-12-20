@@ -200,7 +200,7 @@ async fn avatar(
             return Err(HostError::NotFound);
         }
         let content = bytes(reply, 256 * 1024)?;
-        let media = aionema_runtime::store::archive::validate_image(&content)
+        let media = aionema_runtime::store::chat::validate_image(&content)
             .map_err(|_| HostError::NotFound)?;
         if profile(&app, &id, &query)?.1.id() != connection.id() {
             return Err(HostError::NotFound);

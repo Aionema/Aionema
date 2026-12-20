@@ -181,6 +181,26 @@ impl Ledger {
         confirmed: &str,
         clock: &impl Clock,
     ) -> Result<Impact> {
+        self.apply_continuity_streamed(
+            expected_revision,
+            advance,
+            batch,
+            &mut archive::from_images(images),
+            confirmed,
+            clock,
+        )
+    }
+
+    /// Apply a reviewed continuation without retaining the source image collection.
+    pub fn apply_continuity_streamed(
+        &mut self,
+        expected_revision: i64,
+        advance: &Advance,
+        batch: &Batch,
+        load: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
+        confirmed: &str,
+        clock: &impl Clock,
+    ) -> Result<Impact> {
         self.change(clock, "continue_archive", |tx, state, at| {
             let Reviewed { impact: plan, binding, input_hash } =
                 evaluate(tx, state, expected_revision, advance, batch)?;
@@ -197,7 +217,9 @@ impl Ledger {
                     "resolve conflicts and missing evidence before advancing the snapshot",
                 ));
             }
-            archive::write_plan(tx, state, batch, images, &plan, None, at)?;
+            let mut progress = |_, _| {};
+            let mut input = archive::ArchiveInput::new(load, &mut progress);
+            archive::write_plan(tx, state, batch, &mut input, &plan, None, at)?;
             tx.execute(
                 "INSERT INTO continuity_advances(proposal,binding,input_hash,source_hash,snapshot_hash,receipt)
                  VALUES(?1,?2,?3,?4,?5,?6)",

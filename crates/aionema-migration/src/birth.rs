@@ -1,6 +1,5 @@
-//! First-run intake of a MaiBot WebUI backup. The HTTP upload selects the
-//! current persona and scoped database records. Unscoped media stays outside
-//! the review ledger and the operator's confirmed Life.
+//! Read a complete WebUI backup into a private, content-addressed selection.
+//! No application credentials, service bindings or plugin code are imported.
 use super::*;
 use aionema_life::{BirthProfile, Grant, Scope};
 use aionema_runtime::{
@@ -9,14 +8,14 @@ use aionema_runtime::{
 };
 use transfer::{Mapping, Route};
 
-pub const UPLOAD_LIMIT: usize = 128 * 1024 * 1024;
-const EXPANDED_LIMIT: u64 = 512 * 1024 * 1024;
-const MAX_ROOMS: usize = 1024;
-pub const STREAM_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
-const MESSAGE_LIMIT: usize = 10_000;
-
+pub(crate) mod media;
 mod upload;
+pub(crate) use media::Media;
 pub use upload::Upload;
+pub(crate) use upload::webui as is_webui_file;
+
+/// The optional total is zero while a phase has no measurable sequence.
+pub type Progress<'a> = dyn FnMut(&'static str, u64, u64) + 'a;
 
 /// Restrict the directory itself before SQLite creates the database and
 /// any transient journal files. The archive never supplies a local path.
@@ -46,11 +45,25 @@ pub struct Summary {
     pub archived: usize,
     pub pending_review: usize,
     pub skipped: usize,
+    pub skipped_by_category: BTreeMap<String, usize>,
     pub truncated: bool,
     pub message_limit: usize,
     pub messages_total: usize,
     pub messages_scanned: usize,
     pub media_skipped: usize,
+    pub image_records: usize,
+    pub emoji_records: usize,
+    pub images: usize,
+    pub stickers: usize,
+    pub thumbnails: usize,
+    pub large_originals: usize,
+    pub descriptions_only: usize,
+    pub metadata_only: usize,
+    pub saved_personas: usize,
+    pub wal_recovered: bool,
+    pub messages_imported: usize,
+    pub messages_archived: usize,
+    pub media_library: bool,
 }
 
 /// The reviewed selection is immutable and travels only within this process.
@@ -77,92 +90,41 @@ fn version(value: &str) -> Option<String> {
     .then(|| value.to_owned())
 }
 
-/// A small, already-buffered input. The first-run HTTP route uses [Upload]
-/// and never forwards an entire archive to this convenience function.
+/// Convenience adapter for callers that already own the bytes.
 pub fn inspect(bytes: &[u8], studio: Scope, clock: &impl Clock) -> Result<Reviewed> {
-    if bytes.len() > UPLOAD_LIMIT || !bytes.starts_with(b"PK") {
-        return Err(bad("expected a MaiBot WebUI ZIP of at most 128 MiB"));
-    }
-    if studio.platform != "console" || studio.audience != Audience::Group {
-        return Err(bad("a local group workspace is required"));
-    }
-    let mut archive = portable_zip::Archive::open(bytes)?;
-    if archive.members.values().sum::<u64>() > EXPANDED_LIMIT {
-        return Err(bad("expanded backup exceeds 512 MiB"));
-    }
-    let manifest: Value = serde_json::from_slice(&archive.read("manifest.json", 2 * 1024 * 1024)?)?;
-    if manifest["format"] != "maibot-data-archive" || manifest["format_version"] != 1 {
-        return Err(bad("expected a MaiBot WebUI data backup, format version 1"));
-    }
-    let (nickname, profile) = if archive.members.contains_key("config/bot_config.toml") {
-        let config = archive.read("config/bot_config.toml", 2 * 1024 * 1024)?;
-        exchange::birth_config(&config)
-    } else {
-        (None, None)
-    };
-    let source = backup::scan_birth(archive, sha(bytes), &manifest)?;
-    let scanned = source
-        .entries
-        .iter()
-        .filter(|row| row.item.category == "legacy-message")
-        .count();
-    let window = instance::Window {
-        total: scanned,
-        scanned,
-        limit: 50_000,
-        truncated: false,
-    };
-    assemble(source, nickname, profile, studio, clock, window, 0)
+    let mut upload = Upload::new()?;
+    upload.push(bytes)?;
+    upload.inspect(studio, clock)
 }
 
 fn assemble(
     mut source: Intake,
-    nickname: Option<String>,
-    profile: Option<Entry>,
     studio: Scope,
     clock: &impl Clock,
-    window: instance::Window,
-    media_skipped: usize,
+    mut summary: Summary,
+    progress: &mut Progress<'_>,
 ) -> Result<Reviewed> {
     if studio.platform != "console" || studio.audience != Audience::Group {
         return Err(bad("a local group workspace is required"));
     }
-    let suggested_name = nickname
-        .as_deref()
-        .and_then(name)
-        .or_else(|| name(profile.as_ref()?.item.metadata["selected_profile"].as_str()?));
-    let mut summary = Summary {
-        sha256: source.source.sha256.clone(),
-        maibot_version: version(bundle::string(&source.source.manifest, "maibot_version")),
-        message_limit: window.limit,
-        messages_total: window.total,
-        messages_scanned: window.scanned,
-        truncated: window.truncated,
-        media_skipped,
-        suggested_name,
-        persona: profile.is_some(),
-        ..Summary::default()
-    };
-    // The intake need not retain any inventory-only file names, manifest
-    // extension fields, or raw ZIP contents during the confirmation window.
     source.source.notes.clear();
     source.source.components.clear();
+    let names = source.source.manifest["rooms"].take();
     source.source.manifest = json!({"database":source.source.manifest["database"]});
     let mut grants = vec![Grant {
         scope: studio.clone(),
         can_send: true,
     }];
     let mut routes = BTreeMap::new();
-    if let Some(persona) = profile {
+    if summary.persona || summary.saved_personas > 0 {
         routes.insert(
-            "persona-library".to_string(),
+            "persona-library".into(),
             Route {
                 source_audience: Audience::Group,
                 to: studio.clone(),
                 actors: BTreeMap::new(),
             },
         );
-        source.entries.push(persona);
     }
     let mut origins = BTreeMap::new();
     for row in &source.entries {
@@ -173,9 +135,6 @@ fn assemble(
                 }
             }
         }
-    }
-    if origins.len() > MAX_ROOMS {
-        return Err(bad("backup exceeds 1024 local source conversations"));
     }
     for (key, audience) in origins {
         let label = match audience {
@@ -188,9 +147,10 @@ fn assemble(
                 format!("MaiBot · Direct {}", summary.direct)
             }
         };
+        let title = names.get(&key).and_then(Value::as_str).and_then(name);
         let to = Scope {
             audience: audience.clone(),
-            conversation: label,
+            conversation: title.map_or_else(|| label.clone(), |title| format!("{label} · {title}")),
             ..studio.clone()
         };
         grants.push(Grant {
@@ -207,6 +167,25 @@ fn assemble(
         );
     }
     summary.rooms = summary.groups + summary.direct;
+    if summary.image_records + summary.emoji_records != 0 {
+        let to = Scope {
+            conversation: "MaiBot · Media".into(),
+            ..studio.clone()
+        };
+        grants.push(Grant {
+            scope: to.clone(),
+            can_send: true,
+        });
+        routes.insert(
+            media::LIBRARY.into(),
+            Route {
+                source_audience: Audience::Group,
+                to,
+                actors: BTreeMap::new(),
+            },
+        );
+        summary.media_library = true;
+    }
     let mut reviewed = Reviewed {
         source,
         routes,
@@ -220,7 +199,7 @@ fn assemble(
         clock,
         Gate::Relevant,
     )?;
-    reviewed.summary = reviewed.replay(&mut draft, clock)?;
+    reviewed.summary = reviewed.replay(&mut draft, clock, true, progress)?;
     if !reviewed.summary.persona && reviewed.summary.imported + reviewed.summary.archived == 0 {
         return Err(bad(
             "this backup contains no supported persona or scoped records",
@@ -244,13 +223,27 @@ impl Reviewed {
 
     /// The caller publishes this private staging ledger only after success.
     pub fn install(&self, db: &mut Ledger, clock: &impl Clock) -> Result<()> {
-        if self.replay(db, clock)? != self.summary {
+        self.install_with_progress(db, clock, &mut |_, _, _| {})
+    }
+    pub fn install_with_progress(
+        &self,
+        db: &mut Ledger,
+        clock: &impl Clock,
+        progress: &mut Progress<'_>,
+    ) -> Result<()> {
+        if self.replay(db, clock, false, progress)? != self.summary {
             return Err(bad("backup review changed"));
         }
         Ok(())
     }
 
-    fn replay(&self, db: &mut Ledger, clock: &impl Clock) -> Result<Summary> {
+    fn replay(
+        &self,
+        db: &mut Ledger,
+        clock: &impl Clock,
+        review: bool,
+        progress: &mut Progress<'_>,
+    ) -> Result<Summary> {
         let snapshot = db.snapshot()?;
         if snapshot.lifecycle() != Lifecycle::Staged
             || snapshot.revision() != 1
@@ -269,17 +262,51 @@ impl Reviewed {
                 .persona
                 .then(|| "persona-config/current".into()),
         };
+        progress("mapping", 0, 0);
         let prepared = transfer::prepare(&self.source, &map)?;
         let plan = db.preview_import(&prepared.batch)?;
-        let impact = db.apply_import(&prepared.batch, &prepared.images, &plan.receipt, clock)?;
+        let stage = if review { "replay" } else { "write" };
+        let impact = db.apply_import_streamed(
+            &prepared.batch,
+            &mut |id| self.source.load_image(id),
+            &plan.receipt,
+            None,
+            clock,
+            &mut |done, total| {
+                if done == total {
+                    progress("index", 0, 0)
+                } else {
+                    progress(stage, done as u64, total as u64)
+                }
+            },
+        )?;
         let mut summary = Summary {
             imported: 0,
+            messages_imported: 0,
+            messages_archived: 0,
             archived: 0,
             pending_review: 0,
             skipped: prepared.omitted.len(),
+            skipped_by_category: BTreeMap::new(),
             ..self.summary.clone()
         };
+        let omitted: BTreeSet<_> = prepared.omitted.iter().map(|o| o.key.as_str()).collect();
+        let mut count_skipped = |category: &str| {
+            *summary
+                .skipped_by_category
+                .entry(category.to_owned())
+                .or_default() += 1;
+        };
+        for entry in &self.source.entries {
+            if omitted.contains(entry.item.key.as_str()) {
+                count_skipped(&entry.item.category);
+            }
+        }
         for (row, result) in prepared.batch.items.iter().zip(&impact.results) {
+            if row.item.category == "legacy-message" {
+                summary.messages_imported += usize::from(result.decision == Decision::Add);
+                summary.messages_archived += usize::from(result.decision == Decision::Archive);
+            }
             match result.decision {
                 Decision::Add => summary.imported += 1,
                 Decision::Archive if row.item.persona.is_none() => {
@@ -287,7 +314,10 @@ impl Reviewed {
                     summary.pending_review += usize::from(row.item.status == Status::PendingReview);
                 }
                 Decision::Archive => {}
-                _ => summary.skipped += 1,
+                _ => {
+                    summary.skipped += 1;
+                    count_skipped(&row.item.category);
+                }
             }
         }
         Ok(summary)

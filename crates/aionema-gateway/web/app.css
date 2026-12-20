@@ -4686,3 +4686,51 @@ dialog::backdrop {
     font-size: 16px;
   }
 }
+
+.import-progress {
+  margin-block: .85rem;
+  padding: .8rem 1rem;
+  border-radius: .75rem;
+  color: var(--ink);
+  background: var(--well);
+}
+.import-progress > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .15rem .6rem;
+  font-size: .9rem;
+}
+.import-progress span {
+  color: var(--muted);
+  font-size: .82rem;
+  font-variant-numeric: tabular-nums;
+}
+.import-progress progress {
+  display: block;
+  width: 100%;
+  height: .6rem;
+  margin-top: .55rem;
+  accent-color: var(--accent);
+}
+.archive-history-entry {
+  overflow-wrap: anywhere;
+  gap: .45rem;
+}
+.archive-history-entry strong {
+  font-size: .88rem;
+  color: var(--muted);
+}
+.archive-history-entry button {
+  justify-self: start;
+}
+.archive-resource {
+  display: grid;
+  gap: .3rem;
+}
+.archive-resource a,
+.archive-history-entry summary {
+  color: var(--accent);
+  font-size: .9rem;
+}

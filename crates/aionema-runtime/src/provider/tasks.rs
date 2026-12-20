@@ -468,7 +468,7 @@ fn task_image<'a>(
 }
 
 fn image_part(provider: Provider, bytes: &[u8]) -> Result<Value, ProviderError> {
-    let media = crate::store::archive::validate_image(bytes)
+    let media = crate::store::chat::inspect(bytes)
         .map_err(|_| ProviderError::Config("invalid or oversized task image"))?;
     let (mime, image) = task_image(&media.mime, bytes)?;
     let data = STANDARD.encode(image);

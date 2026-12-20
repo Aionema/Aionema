@@ -15,6 +15,16 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
+## main · MaiBot 备份导入 / MaiBot import
+
+首次创建生命档案时，点击「从 MaiBot 导入」，选择 WebUI 导出的 ZIP。恒宇会显示上传、数据库恢复、媒体检查、回放、写入和索引进度。ZIP 总大小和消息条数不设固定上限。请为临时副本和新档案预留磁盘空间。
+
+创建时沿用当前人设，其他人设保存在工作室。群聊与私聊分开保留，图片和表情包进入本机媒体库。打开会话的「更多操作 → 查看导入记录」可翻阅原文和下载可用附件。收件情况不明确的消息须经管理员核实后才可用于回答。
+
+Choose **Import from MaiBot** and select a ZIP exported from the WebUI. Follow upload, database recovery, media checks, replay, writing and indexing in the console. There is no fixed cap on ZIP size or message count. Leave disk space for temporary copies and the new Life.
+
+The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments. Messages without clear receipt evidence require administrator review before use in replies.
+
 ## main · 对话修复 / Chat fixes
 
 启用图片理解后，Planner 会等当前图片的识别结果，再决定如何回应。展开消息的「查看过程」，可以区分仅接收、主动沉默和回复格式错误。有人在群里介绍自己后，Planner 可以在其他获准的会话中按账号查询对方自报的姓名。

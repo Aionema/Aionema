@@ -13,6 +13,12 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
+## MaiBot import on main
+
+Choose **Import from MaiBot** and select a ZIP exported from the WebUI. Follow upload, database recovery, media checks, replay, writing and indexing in the console. There is no fixed cap on ZIP size or message count. Leave disk space for temporary copies and the new Life.
+
+The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments. Messages without clear receipt evidence require administrator review before use in replies.
+
 ## Chat fixes on main
 
 With vision enabled, the Planner waits for the current image description before deciding how to respond. Open **View steps** to distinguish a receive-only message, a choice to stay silent and a reply format error. After someone introduces themselves in a group, the Planner can look up their self-reported name by account in other authorized chats.

@@ -109,6 +109,9 @@ pub struct Intake {
     pub source: Source,
     pub entries: Vec<Entry>,
     pub images: BTreeMap<String, Vec<u8>>,
+    // The full WebUI path keeps only content-addressed handles here. Cloning
+    // an intake does not duplicate its original archive or decoded images.
+    media: Option<std::sync::Arc<birth::Media>>,
 }
 impl Intake {
     fn new(hash: String, format: &str, version: u64) -> Self {
@@ -124,13 +127,67 @@ impl Intake {
             },
             entries: vec![],
             images: BTreeMap::new(),
+            media: None,
         }
+    }
+    // Keep the convenient byte map for small standalone imports. The
+    // file-backed API remains identical for arbitrarily large libraries.
+    fn finish(mut self) -> Result<Self> {
+        if let Some(media) = &self.media {
+            let mut size = 0u64;
+            for id in &media.ids {
+                size = size.saturating_add(media.dir.path().join(id).metadata()?.len());
+                if size > 4 * 1024 * 1024 {
+                    return Ok(self);
+                }
+            }
+            for id in &media.ids {
+                let bytes = self.load_image(id)?;
+                self.images.insert(id.clone(), bytes);
+            }
+            self.media = None;
+        }
+        Ok(self)
     }
     fn note(&mut self, code: &str, subject: &str) {
         self.source.notes.push(Note {
             code: code.into(),
             subject: subject.into(),
         });
+    }
+    pub(crate) fn media_ids(&self) -> BTreeSet<&str> {
+        self.images
+            .keys()
+            .map(String::as_str)
+            .chain(
+                self.media
+                    .iter()
+                    .flat_map(|m| m.ids.iter().map(String::as_str)),
+            )
+            .collect()
+    }
+    pub fn has_image(&self, id: &str) -> bool {
+        self.images.contains_key(id) || self.media.as_ref().is_some_and(|m| m.ids.contains(id))
+    }
+    pub fn load_image(&self, id: &str) -> aionema_runtime::store::Result<Vec<u8>> {
+        if let Some(data) = self.images.get(id) {
+            return Ok(data.clone());
+        }
+        let store = self
+            .media
+            .as_ref()
+            .filter(|v| v.ids.contains(id))
+            .ok_or(aionema_runtime::store::StoreError::Stale)?;
+        // Only generated SHA-256 names from the private store are accepted.
+        let path = store.dir.path().join(id);
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(aionema_runtime::store::archive::MAX_ARCHIVE_MEDIA as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > aionema_runtime::store::archive::MAX_ARCHIVE_MEDIA || sha(&bytes) != id {
+            return Err(aionema_runtime::store::StoreError::Stale);
+        }
+        Ok(bytes)
     }
     pub fn coverage(&self) -> Coverage {
         let keys: BTreeSet<_> = self.entries.iter().map(|e| &e.item.key).collect();
@@ -164,10 +221,11 @@ impl Intake {
                 .iter()
                 .filter(|key| !keys.contains(key))
                 .count();
-            if item
-                .image
-                .as_ref()
-                .is_some_and(|id| !self.images.contains_key(id))
+            if item.image.as_ref().is_some_and(|id| !self.has_image(id))
+                || matches!(
+                    item.metadata["resource_status"].as_str(),
+                    Some("missing_image_resource" | "upstream_missing_image" | "thumbnail_only")
+                )
                 || row
                     .unresolved
                     .iter()
@@ -260,10 +318,15 @@ fn read_bounded(input: impl Read, limit: u64) -> Result<Vec<u8>> {
 }
 pub fn inspect_file(path: &Path) -> Result<Intake> {
     if path.is_dir() {
-        return backup::directory(path);
+        return backup::directory(path)?.finish();
     }
     if !path.is_file() {
         return Err(bad("expected a regular source file"));
+    }
+    if birth::is_webui_file(path)? {
+        return birth::Upload::from_file(path, &mut |_, _, _| {})?
+            .source(&mut |_, _, _| {})?
+            .finish();
     }
     let file = std::fs::File::open(path)?;
     if file.metadata()?.len() > MAX_INPUT {
@@ -276,8 +339,24 @@ pub fn inspect_file(path: &Path) -> Result<Intake> {
         &read_bounded(file, MAX_INPUT)?,
     )
 }
-/// Operator-console upload limits also account for bundles nested inside a WebUI archive.
+fn backup_bytes(bytes: &[u8]) -> Result<Option<Intake>> {
+    if !bytes.starts_with(b"PK") {
+        return Ok(None);
+    }
+    let mut upload = birth::Upload::new()?;
+    upload.push(bytes)?;
+    if !upload.recognizes()? {
+        return Ok(None);
+    }
+    Ok(Some(upload.source(&mut |_, _, _| {})?.finish()?))
+}
+
+/// Ordinary JSON and exchange bundles use the inline request path. A
+/// WebUI ZIP is always handled by the file-backed backup reader.
 pub fn inspect_upload(name: &str, bytes: &[u8]) -> Result<Intake> {
+    if let Some(source) = backup_bytes(bytes)? {
+        return Ok(source);
+    }
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(bad("browser upload exceeds 2 MiB; use the local importer"));
     }
@@ -314,6 +393,9 @@ pub fn inspect_upload(name: &str, bytes: &[u8]) -> Result<Intake> {
     Ok(intake)
 }
 pub fn inspect(name: &str, bytes: &[u8]) -> Result<Intake> {
+    if let Some(source) = backup_bytes(bytes)? {
+        return Ok(source);
+    }
     if bytes.is_empty() || bytes.len() as u64 > MAX_INPUT {
         return Err(bad("invalid source size"));
     }

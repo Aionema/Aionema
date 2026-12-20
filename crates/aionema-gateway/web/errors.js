@@ -3,6 +3,8 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["备份文件长度无效。", "The backup has an invalid length."],
+    ["请使用完整的 MaiBot ZIP 备份。", "Select a complete MaiBot ZIP backup."],
     ["请检查搜索服务、密钥和使用限制。", "Check the search service, API key and usage limits."],
     ["今天的搜索次数已用完，额度按 UTC 日期更新。", "The daily search limit has been reached. It resets at midnight UTC."],
     ["请检查供应商名称、协议、API 地址与密钥。","Check the provider name, protocol, API base URL and key."],
@@ -16,7 +18,6 @@
     ["请检查供应商和模型字段。","Check the provider and model fields."],
     ["请选择实时检修，或为独立实验填写名称。", "Choose live editing or enter a name for an isolated experiment."],
     ["上传超时，请重新选择 ZIP 文件。", "Upload timed out. Select the ZIP again."],
-    ["首次导入的 ZIP 文件上限为 4 GiB。", "Select a ZIP no larger than 4 GiB."],
     ["无法读取 ZIP 文件。", "Could not read the backup ZIP."],
     ["档案暂存失败。", "Could not stage the backup."],
     ["无法暂存 ZIP，请检查临时目录空间。", "Check the free space in the server’s temporary directory."],
@@ -208,13 +209,8 @@
   const chinese = new Map([
     ["a current maintenance session is required", "检修授权已到期，请重新进入研究模式。"],
     ["invalid maintenance authorization", "当前账号或会话无法开启检修，请核对来源权限。"],
-    ["invalid or oversized backup ZIP directory", "请使用完整的 MaiBot ZIP 备份，最多 100,000 个文件。"],
-    ["backup upload exceeds 4 GiB", "首次导入的 ZIP 文件上限为 4 GiB。"],
-    ["SQLite source exceeds adapter row limit", "备份数据行过多，请选择较小的备份。"],
-    ["selected SQLite data exceeds 64 MiB", "所选资料超过 64 MiB，请缩小导入范围。"],
+    ["invalid backup ZIP directory", "请使用完整的 MaiBot ZIP 备份。"],
     ["unrecognized MaiBot SQLite schema", "无法识别备份中的 MaiBot 数据库格式。"],
-    ["expected a MaiBot WebUI ZIP of at most 128 MiB", "请选择不超过 128 MiB 的 MaiBot WebUI 备份。"],
-    ["expanded backup exceeds 512 MiB", "解压后超过 512 MiB，请缩小备份。"],
     ["expected a MaiBot WebUI data backup, format version 1", "请选择 MaiBot「数据管理」导出的第 1 版 ZIP 备份。"],
     ["this backup contains no supported persona or scoped records", "备份中没有可用的人设或会话资料。"],
     ["plugin model unavailable", "插件未能生成文本，请检查已绑定的模型服务。"],

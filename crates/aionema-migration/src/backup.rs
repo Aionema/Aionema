@@ -4,14 +4,21 @@ use crate::{bundle::string, portable_zip::Archive};
 
 const PARTS: [&str; 4] = ["config", "data", "plugins", "logs"];
 const MEDIA_LIMIT: u64 = 8 * 1024 * 1024;
-const JOURNALS: [&str; 2] = ["data/MaiBot.db-wal", "data/MaiBot.db-journal"];
+pub(super) const WAL: &str = "data/MaiBot.db-wal";
+pub(super) const ROLLBACK: &str = "data/MaiBot.db-journal";
+const JOURNALS: [&str; 2] = [WAL, ROLLBACK];
 fn open_journal() -> Error {
     bad(
         "unsealed MaiBot database: stop the writer, checkpoint and export a complete offline snapshot",
     )
 }
 
-fn append(out: &mut Intake, keys: &mut BTreeSet<String>, child: Intake, name: &str) -> Result<()> {
+pub(super) fn append(
+    out: &mut Intake,
+    keys: &mut BTreeSet<String>,
+    child: Intake,
+    name: &str,
+) -> Result<()> {
     for mut e in child.entries {
         if !keys.insert(e.item.key.clone()) {
             return Err(bad(
@@ -47,9 +54,9 @@ pub(super) fn inventory(members: &BTreeMap<String, u64>, manifest: &Value) -> Re
             return Err(bad("invalid or duplicate backup part"));
         }
     }
-    if JOURNALS
-        .iter()
-        .any(|name| members.get(*name).is_some_and(|size| *size > 0))
+    if members.get(ROLLBACK).is_some_and(|size| *size > 0)
+        || (members.get(WAL).is_some_and(|size| *size > 0)
+            && !members.contains_key(instance::DATABASE))
     {
         return Err(open_journal());
     }
@@ -63,8 +70,8 @@ pub(super) fn inventory(members: &BTreeMap<String, u64>, manifest: &Value) -> Re
         let stats = parts
             .get_mut(part)
             .ok_or_else(|| bad("undeclared backup part"))?;
-        stats.0 += 1;
-        stats.1 += *size;
+        stats.0 = stats.0.checked_add(1).ok_or(Error::Zip)?;
+        stats.1 = stats.1.checked_add(*size).ok_or(Error::Zip)?;
     }
     for (p, (count, bytes)) in &parts {
         if manifest["parts"][p]["file_count"].as_u64() != Some(*count)
@@ -85,12 +92,6 @@ pub(super) fn scan(
     scan_parts(archive, hash, manifest, max_rows, true)
 }
 
-/// The setup wizard selects only the current persona itself and never
-/// recursively imports third-party memory bundles from the data folder.
-pub(super) fn scan_birth(archive: Archive<'_>, hash: String, manifest: &Value) -> Result<Intake> {
-    scan_parts(archive, hash, manifest, 50_000, false)
-}
-
 fn scan_parts(
     mut archive: Archive<'_>,
     hash: String,
@@ -98,6 +99,16 @@ fn scan_parts(
     max_rows: usize,
     include_exchanges: bool,
 ) -> Result<Intake> {
+    // Only the file-backed WebUI reader replays WAL frames. Never let the
+    // buffered adapters interpret an uncheckpointed main file on its own.
+    for name in JOURNALS {
+        if let Some(size) = archive.members.get(name) {
+            if *size != 0 {
+                return Err(open_journal());
+            }
+            archive.read(name, 0)?;
+        }
+    }
     let parts = inventory(&archive.members, manifest)?;
     let included = &manifest["included"];
     let mut out = Intake::new(hash, "maibot-data-archive", 1);
@@ -213,7 +224,7 @@ fn source_member(root: &Path, relative: &str) -> Result<Option<std::fs::Metadata
     }
     Err(bad("invalid instance member"))
 }
-fn local_read(root: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+pub(super) fn local_read(root: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
     let Some(before) = source_member(root, name)? else {
         return Ok(None);
     };
@@ -243,43 +254,71 @@ fn sealed(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn copy_database(root: &Path, mut sink: impl std::io::Write) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let size = source_member(root, instance::DATABASE)?
+        .ok_or_else(|| bad("instance is missing data/MaiBot.db"))?
+        .len();
+    let mut file = std::fs::File::open(root.join(instance::DATABASE))?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        bytes = bytes
+            .checked_add(n as u64)
+            .ok_or_else(|| bad("instance changed during inspection"))?;
+        if bytes > size {
+            return Err(bad("instance changed during inspection"));
+        }
+        hash.update(&buffer[..n]);
+        sink.write_all(&buffer[..n])?;
+    }
+    if bytes != size {
+        return Err(bad("instance changed during inspection"));
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 pub(super) fn directory(root: &Path) -> Result<Intake> {
     if std::fs::symlink_metadata(root)?.file_type().is_symlink() {
         return Err(bad("linked instance directory"));
     }
     sealed(root)?;
-    let bytes = local_read(root, instance::DATABASE, crate::portable_zip::MAX_MEMBER)?
-        .ok_or_else(|| bad("instance is missing data/MaiBot.db"))?;
+    let dir = birth::private_dir()?;
     let mut hashes = BTreeMap::new();
-    let child = instance::scan(&bytes, true, 50_000, |name| {
-        let result = local_read(root, name, MEDIA_LIMIT)?;
-        if let Some(data) = &result {
-            hashes.insert(name.to_owned(), sha(data));
-        }
-        Ok(result)
-    })?;
-    let db_hash = child.source.sha256.clone();
-    drop(bytes);
+    let db_hash = copy_database(
+        root,
+        std::fs::File::create_new(dir.path().join("snapshot.db"))?,
+    )?;
     hashes.insert(instance::DATABASE.to_owned(), db_hash.clone());
-    let mut out = Intake::new(String::new(), "maibot-instance-directory", 1);
-    let mut keys = BTreeSet::new();
-    append(&mut out, &mut keys, child, instance::DATABASE)?;
+    let (mut out, _) = instance::scan_private(dir, db_hash.clone(), true, usize::MAX)?;
+    out.source.format = "maibot-instance-directory".into();
+    out.source.components.push(instance::DATABASE.into());
     let name = "config/bot_config.toml";
     if let Some(config) = local_read(root, name, 32 * 1024 * 1024)? {
-        let child = crate::inspect("bot_config.toml", &config)?;
-        hashes.insert(name.into(), child.source.sha256.clone());
-        append(&mut out, &mut keys, child, name)?;
+        hashes.insert(name.into(), sha(&config));
+        out.entries.extend(exchange::birth_config(&config).1);
+        out.source.components.push(name.into());
     }
+    birth::media::stage(
+        birth::media::Files::Directory(root, &mut hashes),
+        &mut out,
+        &mut birth::Summary::default(),
+        &mut |_, _, _| {},
+    )?;
     sealed(root)?;
-    // Re-read the primary file to detect a writer that started and finished a transaction during the copy.
-    let verify = local_read(root, instance::DATABASE, crate::portable_zip::MAX_MEMBER)?
-        .ok_or_else(|| bad("instance changed during inspection"))?;
-    if sha(&verify) != db_hash {
+    if copy_database(root, std::io::sink())? != db_hash {
         return Err(bad("instance changed during inspection"));
     }
     sealed(root)?;
     out.source.sha256 = sha(&serde_json::to_vec(&hashes)?);
-    out.source.manifest = json!({"database":{"path":instance::DATABASE,"sha256":db_hash,"snapshot":"sealed"},"component_digests":hashes});
+    out.source.manifest["database"] =
+        json!({"path":instance::DATABASE,"sha256":db_hash,"snapshot":"sealed"});
+    out.source.manifest["component_digests"] = json!(hashes);
     out.note("directory_coverage","primary SQLite database, selected persona and referenced image files; other paths are outside this adapter");
     Ok(out)
 }

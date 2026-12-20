@@ -11,7 +11,7 @@ pub(super) struct Sources<'a> {
     partition: Partition,
     rows: HashMap<&'a str, Input<'a>>,
     view: Transcript<'a>,
-    visual: VisualDependencies<'a>,
+    visual: &'a VisualDependencies<'a>,
 }
 
 fn period(from: i64) -> Period {
@@ -48,10 +48,14 @@ fn origin(e: &Event) -> Direction {
 }
 
 impl<'a> Sources<'a> {
-    pub(super) fn new(state: &'a Snapshot, scope: &Scope, before: Option<&str>) -> Self {
+    pub(super) fn new(
+        state: &'a Snapshot,
+        scope: &Scope,
+        before: Option<&str>,
+        visual: &'a VisualDependencies<'a>,
+    ) -> Self {
         let partition = partition(state, scope);
         let view = Transcript::new(&state.subject, scope, before);
-        let visual = VisualDependencies::new(state);
         let mut rows = HashMap::new();
         for (i, t) in state.trace().iter().enumerate() {
             if Some(t.event.as_str()) == before && t.stage == Stage::Observed {

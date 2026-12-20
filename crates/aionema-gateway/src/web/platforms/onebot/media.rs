@@ -140,7 +140,7 @@ fn shared(root: &Path, file: &str) -> Option<Vec<u8>> {
 }
 
 fn valid(content: &[u8]) -> bool {
-    aionema_runtime::store::archive::validate_image(content).is_ok()
+    aionema_runtime::store::chat::validate_image(content).is_ok()
 }
 
 impl Onebot {

@@ -142,14 +142,11 @@ fn birth_older_receipts_remain_in_review_and_invalid_inputs_fail_closed() {
     for i in headers.into_iter().take(3) {
         zip[i + 24..i + 28].copy_from_slice(&(180_u32 * 1024 * 1024).to_le_bytes());
     }
-    assert!(matches!(
-        inspect(&zip, studio(), &Now),
-        Err(Error::Invalid("expanded backup exceeds 512 MiB"))
-    ));
+    assert!(inspect(&zip, studio(), &Now).is_err());
 }
 
 #[test]
-fn birth_config_only_accepts_a_selected_persona_and_ignores_saved_profiles() {
+fn birth_config_keeps_a_selected_persona_even_if_another_is_incomplete() {
     let config = br#"[personality]
 selected_profile="Sol"
 personality="Current observer"
@@ -201,9 +198,9 @@ fn streamed_birth_samples_the_latest_ids_and_checks_collisions_outside_the_windo
         (5, 3, 3)
     );
     assert_eq!(stats.sha256, sha(FIXTURE));
-    assert_eq!(stats.media_skipped, 1);
+    assert_eq!(stats.stickers + stats.images, 0); // A test-only partial scan stops before dependent tables.
     assert!(review.source.images.is_empty());
-    assert_eq!((stats.imported, stats.pending_review), (1, 2));
+    assert_eq!((stats.messages_imported, stats.pending_review), (1, 2));
     assert!(
         !review
             .source
@@ -292,7 +289,13 @@ fn streamed_birth_accepts_large_inventories_without_opening_media_or_loading_plu
         .collect();
     files.push(("data/MaiBot.db", &db));
     let bytes = archive(&files, "1.4.9");
-    assert!(inspect(&bytes, studio(), &Now).is_err());
+    assert_eq!(
+        inspect(&bytes, studio(), &Now)
+            .unwrap()
+            .summary()
+            .messages_scanned,
+        5
+    );
     let result = stream(&bytes, 10_000).unwrap();
     assert_eq!(result.summary().media_skipped, 4100);
     assert!(!result.summary().truncated);

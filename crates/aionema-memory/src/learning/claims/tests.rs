@@ -523,3 +523,39 @@ fn only_a_pure_source_span_can_become_an_extract() {
             .all(|item| item.basis == Basis::Inference)
     );
 }
+
+#[test]
+fn archive_batch_validates_all_scoped_keys_before_appending() {
+    let mut library = Library::default();
+    let first = Learned {
+        basis: Basis::Inherited,
+        id: "archive-person".into(),
+        kind: Kind::Person,
+        scope: room(),
+        speaker: "speaker".into(),
+        label: "speaker".into(),
+        detail: "Synthetic profile".into(),
+        version: 1,
+        at: 1,
+        evidence: vec!["source".into()],
+        media: None,
+        claims: vec![],
+    };
+    let mut other = first.clone();
+    other.scope.conversation = "other".into();
+    assert!(
+        library
+            .import_attributed_batch(vec![first.clone(), first.clone()])
+            .is_err()
+    );
+    assert_eq!(library.versions().count(), 0);
+    library.import_attributed(first.clone()).unwrap();
+    assert!(
+        library
+            .import_attributed_batch(vec![other.clone(), first])
+            .is_err()
+    );
+    assert_eq!(library.versions().count(), 1);
+    library.import_attributed_batch(vec![other]).unwrap();
+    assert_eq!(library.versions().count(), 2);
+}

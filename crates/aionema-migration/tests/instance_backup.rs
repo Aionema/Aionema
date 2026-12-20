@@ -109,11 +109,14 @@ fn directory_and_upload_preserve_identical_records_and_independent_audiences() {
     assert!(b.origins.is_empty());
     assert_eq!(dir.images.len(), 1);
     assert!(row(&dir, "instance/images/1").item.image.is_some());
-    assert!(
-        row(&dir, "instance/images/2")
-            .unresolved
-            .contains(&"missing_image_resource".into())
+    let missing = row(&dir, "instance/images/2");
+    assert_eq!(
+        missing.item.metadata["resource_status"],
+        "missing_image_resource"
     );
+    assert!(missing.item.image.is_none());
+    assert_eq!(missing.item.projection, Some(Kind::Memory));
+    assert!(!missing.item.text.trim().is_empty());
     assert!(
         dir.source
             .notes

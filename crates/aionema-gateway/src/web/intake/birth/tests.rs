@@ -55,6 +55,7 @@ async fn confirm(
         Extension(who.clone()),
         Extension(op.clone()),
         Extension(slot.clone()),
+        Extension(progress::Tracker::default()),
         Json(Confirm {
             ticket: ticket.into(),
             name: name.into(),
@@ -119,7 +120,13 @@ async fn birth_backup_review_is_private_and_never_activates_external_accounts() 
     assert_eq!(snap.birth().profile.name, "Sky");
     assert_eq!(snap.lifecycle(), Lifecycle::Active);
     let grants = snap.grants();
-    assert_eq!(grants.len(), 3);
+    assert_eq!(grants.len(), 4);
+    assert!(
+        grants
+            .iter()
+            .any(|g| g.scope.conversation == "MaiBot · Media"
+                && snap.catalog(&g.scope).iter().any(|i| i.media.is_some()))
+    );
     assert_eq!(grants[0].scope, default_scope());
     assert!(
         grants
@@ -282,11 +289,11 @@ async fn birth_backup_upload_rejects_bad_sizes_and_never_relies_on_content_lengt
     let review = input.inspect(default_scope(), &WallClock).unwrap();
     let summary = review.summary();
     assert_eq!(summary.sha256, format!("{:x}", Sha256::digest(FIXTURE)));
-    assert_eq!(summary.message_limit, 10_000);
+    assert_eq!(summary.message_limit, 0);
     assert_eq!((summary.messages_total, summary.messages_scanned), (5, 5));
     assert!(!summary.truncated);
-    assert_eq!(summary.media_skipped, 1);
-    for declared in [0, birth::STREAM_LIMIT + 1, FIXTURE.len() as u64 + 1] {
+    assert_eq!(summary.images + summary.stickers, 1);
+    for declared in [0, 5u64 * 1024 * 1024 * 1024, FIXTURE.len() as u64 + 1] {
         let mut req = Request::new(Body::from(FIXTURE));
         req.headers_mut()
             .insert(header::CONTENT_LENGTH, declared.into());

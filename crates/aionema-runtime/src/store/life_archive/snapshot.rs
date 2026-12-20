@@ -165,6 +165,7 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
                 ) && matches!(e.kind, EventKind::Message { .. })
                     && crate::store::plugins::command(&e.text).is_some(),
             )?;
+            require(media.bytes <= chat::MAX_MEDIA as u64)?;
             validation::media_ref(db, &e.scope, media)?;
         }
         if !row.target.is_default() {
@@ -361,6 +362,7 @@ fn events(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
                     )?;
                 }
                 if let Some(m) = media {
+                    require(m.bytes <= chat::MAX_MEDIA as u64)?;
                     validation::media_ref(db, &event.scope, m)?;
                 }
             }
@@ -497,6 +499,7 @@ fn memory(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
             }
         }
         if let Some(m) = &item.media {
+            require(m.bytes <= chat::MAX_MEDIA as u64 || item.id.starts_with("archive-"))?;
             validation::media_ref(db, &item.scope, m)?;
         }
     }
