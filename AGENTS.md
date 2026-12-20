@@ -1,6 +1,6 @@
 # Aionema agent guide
 
-Read [LICENSE](LICENSE) and [CONTRIBUTION.md](CONTRIBUTION.md) before
+Read [LICENSE](LICENSE) and [CONTRIBUTING.md](CONTRIBUTING.md) before
 working on Aionema. Follow any additional local instructions in
 `AGENTS.local.md` when present. Keep that file private.
 
@@ -38,7 +38,7 @@ human review complete on someone else's behalf.
   credentials, chat archives, private prompts and logs out of commits.
 - Document public APIs in English. Update the Chinese and English guides
   together when user-facing behavior changes.
-- Follow the checks in [CONTRIBUTION.md](CONTRIBUTION.md). State what
+- Follow the checks in [CONTRIBUTING.md](CONTRIBUTING.md). State what
   you verified and what remains untested.
 
 ## 中文摘要

@@ -152,7 +152,7 @@
 !/assets/screens/console.png
 !/assets/screens/research.png
 !/LICENSE
-!/CONTRIBUTION.md
+!/CONTRIBUTING.md
 !/AGENTS.md
 !/crates/aionema-gateway/build.rs
 !/Dockerfile

@@ -58,6 +58,6 @@ Find `chart-question`, follow `evidence` to `correction` and check the simulated
 
 Aionema is licensed under [GNU AGPLv3](LICENSE) (AGPL-3.0-only). The project rejects the use of Anthropic products to obtain, develop, modify or redistribute Aionema and declines contributions made that way. This includes Claude, Claude Code and Anthropic products accessed through APIs, editors, gateways or automation. This project policy leaves the rights granted by AGPLv3 unchanged.
 
-[How to fork and contribute](CONTRIBUTION.md) · [Agent guide](AGENTS.md)　A human must review each push to a PR branch in advance and open the PR personally. Agents may never submit PRs, including drafts.
+[How to fork and contribute](CONTRIBUTING.md) · [Agent guide](AGENTS.md)　A human must review each push to a PR branch in advance and open the PR personally. Agents may never submit PRs, including drafts.
 
 [Research and development](docs/README.md) · [Experiment guide](docs/guides/research.en.md) · [Source](crates/) · [AGPL-3.0-only](LICENSE)
