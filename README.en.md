@@ -7,35 +7,37 @@
 
 [Bilingual home](README.md) · [简体中文](README.zh-CN.md) · [ChatBot setup and use](https://docs.aionema.chat/en/)
 
-[Download Beta RC.2](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.2) · [Docker Compose](compose.release.yaml) · [Native plugin SDK](https://github.com/Aionema/Aionema-SDK)
+[Download Beta RC.3](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.3) · [Docker Compose](compose.release.yaml) · [Native plugin SDK](https://github.com/Aionema/Aionema-SDK)
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
-## Images and prompts on main
+## New in Beta RC.3
+
+### Images and prompts
 
 In **Models → Tasks → Image understanding → Output token limit**, set the budget for each vision response (1–131,072 tokens). Leave it blank to inherit the model settings, which default to 1,024 tokens. Descriptions, OCR and tags share the budget. A low limit may leave the JSON response incomplete. Aionema preserves valid descriptions in full. Click an image or sticker in a chat or reply thread to read it locally without another model call.
 
 Open **Research mode → System prompts** to edit this Life’s outbound instructions for planning, writing, group review, learning, vision, memory, search, plugins, reflection and service tests. Preview drafts, restore individual defaults and save across chats. The host enforces source permissions, tool access and response validation independently.
 
-## Chat controls and logs on main
+### Chat controls and logs
 
 **Chat settings → Process new messages** takes effect immediately and stays in sync with **Sources & usage**. Turning it off keeps platform chats in receive-only mode and disables the composer for local chats. It cancels pending replies and commitments and revokes proactive messaging. Turning it back on applies your existing instructions and review probability to new messages only. For a disabled source, restore receiving in **Source access** first.
 
 In **Logs**, filter by entry type and role, then choose **Export logs**. Download summaries of all matching calls still retained or just the visible entries. Choose plain text (.log) for reading or JSON Lines (.jsonl) for analysis. Only the owner with Developer logging enabled can opt in to include accessible request and response bodies. These may contain private messages and system instructions.
 
-## MaiBot import on main
+### MaiBot import
 
 Choose **Import from MaiBot** and select a ZIP exported from the WebUI. Follow upload, database recovery, media checks, replay, writing and indexing in the console. There is no fixed cap on ZIP size or message count. Leave disk space for temporary copies and the new Life.
 
 The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments. Messages without clear receipt evidence require administrator review before use in replies.
 
-## Chat fixes on main
+### Chat fixes
 
 With vision enabled, the Planner waits for the current image description before deciding how to respond. Open **View steps** to distinguish a receive-only message, a choice to stay silent and a reply format error. After someone introduces themselves in a group, the Planner can look up their self-reported name by account in other authorized chats.
 
-## New in Beta RC.2
+## Chat and model roles
 
 - **Conversations**　New QQ chats appear automatically in receive-only mode. Enable replies and learning, then set review probability, batch size and maximum wait for each group. Queue messages while the console prepares a reply, or switch the Planner or Replyer directly.
 - **Recall and stickers**　The Planner can consult a participant’s permitted experiences across chats and decide how to respond. Photos and stickers are handled separately. Edit a sticker’s mood and meaning, or preview which records will be erased when clearing or deleting a chat.

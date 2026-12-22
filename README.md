@@ -9,13 +9,15 @@
   <a href="README.zh-CN.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="docs/README.md">研究文档 / Research</a> · <a href="https://docs.aionema.chat/">ChatBot 手册</a>
 </p>
 
-[Beta RC.2 · 下载 / Downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.2) · [Docker Compose](compose.release.yaml) · [插件 SDK / Plugin SDK](https://github.com/Aionema/Aionema-SDK)
+[Beta RC.3 · 下载 / Downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.3) · [Docker Compose](compose.release.yaml) · [插件 SDK / Plugin SDK](https://github.com/Aionema/Aionema-SDK)
 
 给它起名，写下性格、喜好和厌恶，再接入 QQ 或 Telegram。同一份人格延续在每个会话里，聊天原文按来源授权。外部 Planner 决定何时接话，Replyer 负责表达。你可以调整群聊合批、送审概率和记忆衰减，展开一条消息查看模型调用、工具和引用。
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
-## main · 图片理解与提示词 / Images and prompts
+## Beta RC.3 · 本次更新 / What’s new
+
+### 图片理解与提示词 / Images and prompts
 
 在「模型 → 分工 → 图片理解 → 输出 Token 上限」设置每次视觉调用的输出预算（1–131,072 tokens）。留空沿用模型设置，未配置时为 1,024 tokens。描述、图中文字和标签共用这份额度。上限过低可能导致模型返回不完整的 JSON。恒宇完整保留通过校验的描述，点击对话或引用串中的图片、表情包即可查看，无需再次调用模型。
 
@@ -25,7 +27,7 @@ In **Models → Tasks → Image understanding → Output token limit**, set the 
 
 Open **Research mode → System prompts** to edit this Life’s outbound instructions for planning, writing, group review, learning, vision, memory, search, plugins, reflection and service tests. Preview drafts, restore individual defaults and save across chats. The host enforces source permissions, tool access and response validation independently.
 
-## main · 会话控制与日志 / Chat controls and logs
+### 会话控制与日志 / Chat controls and logs
 
 「对话设置 → 处理新消息」与「适配器 → 来源与用量」即时同步。关闭后，平台会话只收消息，暂停规划、回复、自动学习和插件处理。重新开启后沿用本会话的设置，只处理新消息。
 
@@ -35,7 +37,7 @@ Open **Research mode → System prompts** to edit this Life’s outbound instruc
 
 In **Logs**, filter by entry type and role, then choose **Export logs**. Download summaries of all matching calls still retained or just the visible entries. Choose plain text (.log) for reading or JSON Lines (.jsonl) for analysis. Only the owner with Developer logging enabled can opt in to include accessible request and response bodies. These may contain private messages and system instructions.
 
-## main · MaiBot 备份导入 / MaiBot import
+### MaiBot 备份导入 / MaiBot import
 
 首次创建生命档案时，点击「从 MaiBot 导入」，选择 WebUI 导出的 ZIP。恒宇会显示上传、数据库恢复、媒体检查、回放、写入和索引进度。ZIP 总大小和消息条数不设固定上限。请为临时副本和新档案预留磁盘空间。
 
@@ -45,13 +47,13 @@ Choose **Import from MaiBot** and select a ZIP exported from the WebUI. Follow u
 
 The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments. Messages without clear receipt evidence require administrator review before use in replies.
 
-## main · 对话修复 / Chat fixes
+### 对话修复 / Chat fixes
 
 启用图片理解后，Planner 会等当前图片的识别结果，再决定如何回应。展开消息的「查看过程」，可以区分仅接收、主动沉默和回复格式错误。有人在群里介绍自己后，Planner 可以在其他获准的会话中按账号查询对方自报的姓名。
 
 With vision enabled, the Planner waits for the current image description before deciding how to respond. Open **View steps** to distinguish a receive-only message, a choice to stay silent and a reply format error. After someone introduces themselves in a group, the Planner can look up their self-reported name by account in other authorized chats.
 
-## Beta RC.2 · 本次更新 / What’s new
+## 聊天与模型分工 / Chat and model roles
 
 QQ 消息抵达时，对话会自动出现在侧栏。启用回复与学习后，可以给每个群设置独立的接话节奏。Planner 能按需查找同一个人在其他会话中获准使用的经历。表情包有自己的心情和释义，插件市场可按 MaiBot SDK 2.x 支持情况筛选。
 

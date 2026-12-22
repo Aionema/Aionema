@@ -1,4 +1,4 @@
-name: aionema-beta-rc2
+name: aionema-beta-rc3
 services:
   aionema:
     build:
@@ -6,7 +6,7 @@ services:
       args:
         REVISION: ${AIONEMA_BUILD_REVISION:-unversioned}
         SOURCE_URL: ${AIONEMA_BUILD_SOURCE_URL:-}
-    image: aionema:0.1.0-beta.rc.2
+    image: aionema:0.1.0-beta.rc.3
     ports:
       - "127.0.0.1:${AIONEMA_PORT:-8787}:8787"
     environment:
