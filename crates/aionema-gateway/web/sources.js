@@ -27,6 +27,10 @@ window.sourceAccess = (() => {
     known_tokens: uiText("已知 tokens", "Known tokens"),
   };
   let current = null;
+  const changes = typeof BroadcastChannel === "function" ? new BroadcastChannel("aionema-source-access") : null;
+  const stale = () => Object.assign(new Error(uiText(
+    "来源权限已变化，请刷新后核对。", "Source access changed. Refresh to review it.",
+  )), { status: 409 });
 
   function canRead() {
     return store.dailyReady && !store.continuity && !store.research && !$("workspace").hidden;
@@ -255,7 +259,7 @@ window.sourceAccess = (() => {
     if ((changed && (!edited || edited.mode !== changed.mode || edited.version <= changed.version)) ||
         data.sources.some((source) => !modes.includes(source.mode) || !Number.isSafeInteger(source.version) ||
           source.version < (rooms.get(source.id)?.version ?? 0))) {
-      throw new Error(uiText("来源权限已变化，请刷新后核对。", "Source access changed. Refresh to review it."));
+      throw stale();
     }
     let refreshChat = false;
     for (const source of data.sources) {
@@ -294,11 +298,20 @@ window.sourceAccess = (() => {
     }
   }
 
+  function reconcile(room, data) {
+    if (!canRead() || !store.rooms.includes(room) || room.updatingAccess ||
+        data.life !== $("life-id").textContent || data.operator !== $("operator").textContent) return;
+    const source = data.sources.find((row) => row.id === room.id);
+    if (!source || source.deleted) return;
+    if (source.version > room.version && updateRoomAccess(room, source) && room.id === store.room)
+      renderTimeline();
+  }
+
   async function save(session, change) {
     const room = store.rooms.find((row) => row.id === change.id)
-      ?? session.data.sources.find((row) => row.id === change.id && row.deleted);
+      ?? session.data?.sources.find((row) => row.id === change.id && row.deleted);
     if (!room || room.version !== change.version || room.updatingAccess)
-      throw new Error(uiText("来源权限已变化，请刷新后核对。", "Source access changed. Refresh to review it."));
+      throw stale();
     const redraw = () => {
       if (canRead() && room.id === store.room && store.rooms.includes(room)) {
         renderChatAccess(room);
@@ -317,20 +330,26 @@ window.sourceAccess = (() => {
       delete room.updatingAccess;
       redraw();
     }
-    if (!isCurrent(session) && canRead() && store.rooms.includes(room) &&
-        data.life === session.life && data.operator === session.operator) {
-      const source = data.sources.find((row) => row.id === room.id);
-      if (source && source.version > room.version && updateRoomAccess(room, source)) {
-        renderRoomOptions();
-        if (room.id === store.room) renderTimeline();
-      }
+    if (data.life !== session.life || data.operator !== session.operator) throw stale();
+    if (!isCurrent(session)) {
+      reconcile(room, data);
+      if (isCurrent(current)) void load(null, true);
     }
+    changes?.postMessage({ life: session.life, id: change.id });
     return data;
   }
 
-  async function load(change = null) {
+  async function load(change = null, background = false) {
     const session = current;
-    if (!isCurrent(session) || session.busy) return;
+    if (!isCurrent(session)) return;
+    if (session.busy) {
+      if (background) session.refreshQueued = true;
+      return;
+    }
+    // A change elsewhere must not discard an unsaved radio selection.
+    // Never carry that selection across a change to its own source version.
+    const previous = background && canEdit() ? session.source : null;
+    const draft = field("form").elements.mode.value;
     session.busy = true;
     field("refresh").disabled = true;
     field("content").inert = true;
@@ -343,6 +362,11 @@ window.sourceAccess = (() => {
         return;
       }
       render(session, data, change);
+      if (previous && draft !== previous.mode && canEdit() &&
+          previous.id === session.source.id && previous.version === session.source.version) {
+        field("form").elements.mode.value = draft;
+        describe();
+      }
     } catch (error) {
       if (!isCurrent(session)) return;
       session.source = session.data = null;
@@ -357,6 +381,10 @@ window.sourceAccess = (() => {
         session.busy = false;
         field("content").inert = false;
         field("refresh").disabled = false;
+        if (session.refreshQueued) {
+          session.refreshQueued = false;
+          void load(null, true);
+        }
       }
     }
   }
@@ -447,11 +475,24 @@ window.sourceAccess = (() => {
   });
   document.addEventListener("aionema-participation-context", sync);
   sync();
-  async function enable(room) {
-    if (!canManageLife() || !canRead() || room.id !== store.room ||
-        room.scope.platform !== "onebot" || room.mode !== "receive_only") return;
+  // Notifications only invalidate a view. Always reread permissions from
+  // the authenticated host, never from another tab's message.
+  if (changes) changes.onmessage = async ({ data }) => {
+    if (!canRead() || data?.life !== $("life-id").textContent) return;
+    if (isCurrent(current)) return load(null, true);
+    if (store.view !== "chat-options" || store.room !== data.id) return;
+    const room = store.rooms.find(row => row.id === data.id);
+    if (!room || room.updatingAccess) return;
+    try { reconcile(room, await api("/api/sources")); }
+    catch { /* The next edit still checks the source version. */ }
+  };
+  async function setProcessing(room, enabled, version) {
+    if (!canManageLife() || room.id !== store.room || !store.rooms.includes(room) ||
+        room.version !== version || room.mode !== (enabled ? "receive_only" : "active")) throw stale();
+    const mode = enabled ? "active" : "receive_only";
     await save({ life: $("life-id").textContent, operator: $("operator").textContent },
-      { id: room.id, version: room.version, mode: "active" });
+      { id: room.id, version, mode });
+    if (room.mode !== mode || room.version !== version + 1) throw stale();
   }
-  return { sync, enable, selected: () => current?.source?.id };
+  return { sync, setProcessing, selected: () => current?.source?.id };
 })();

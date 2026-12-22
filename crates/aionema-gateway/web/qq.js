@@ -61,8 +61,9 @@ window.qqInbox = (() => {
       "原文和附件保存在本机。启用后，新消息可交给规划模型和已授权插件处理，可能产生费用。",
       "Messages and attachments stay local. Once enabled, new messages can reach the planner and authorized plugins. Provider charges may apply.",
     )));
+    const version = room.version;
     const enable = button(t("启用回复与学习", "Enable replies and learning"), () => {
-      window.sourceAccess.enable(room).catch(error => {
+      window.sourceAccess.setProcessing(room, true, version).catch(error => {
         if (store.room === room.id && store.rooms.includes(room)) status(error.message);
       });
     }, "primary");

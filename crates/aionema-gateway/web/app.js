@@ -3032,6 +3032,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
       renderChatAccess(room);
       status("");
     }
+    window.chatOptions?.sourceChanged(room);
   }
   return true;
 }

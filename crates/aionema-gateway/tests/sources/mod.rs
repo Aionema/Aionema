@@ -45,6 +45,52 @@ fn transcript(host: &Host, room: &str) -> Value {
 }
 
 #[test]
+fn chat_processing_tracks_the_versioned_source_without_changing_room_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let life = host.info()["life"].clone();
+    let north = accepted(host.post("/api/rooms", room_scope("north", "receive_only", &life)));
+    let other = accepted(host.post("/api/rooms", room_scope("south", "active", &life)));
+    let id = north["id"].as_str().unwrap();
+    let path = format!("/api/rooms/{id}/options");
+    let settings = |view: &Value| {
+        json!({
+            "life": life, "source_version": view["source_version"], "version": view["version"],
+            "options": {"prompt":"Use the atlas.", "group_planning":{"min_probability":17,"max_probability":49},
+                "mode":"addressed", "pause_learning":true}
+        })
+    };
+    let before = accepted(host.get(&path));
+    assert_eq!(before["source_mode"], "receive_only");
+    let saved = accepted(host.post(&path, settings(&before)));
+    assert_eq!(saved["source_mode"], "receive_only");
+    let sources = accepted(host.get(SOURCES));
+    let enabled = set_mode(&host, &sources, id, "active");
+    let on = accepted(host.get(&path));
+    assert_eq!(on["source_mode"], "active");
+    assert_eq!(on["source_version"], source(&enabled, id)["version"]);
+    assert_eq!(on["options"], saved["options"]);
+    assert_eq!(host.post(&path, settings(&saved)).status(), 409);
+    let disabled = set_mode(&host, &enabled, id, "receive_only");
+    let off = accepted(host.get(&path));
+    assert_eq!(off["source_mode"], "receive_only");
+    assert_eq!(off["source_version"], source(&disabled, id)["version"]);
+    assert_eq!(off["version"], saved["version"]);
+    assert_eq!(off["options"], saved["options"]);
+    let sibling = source(&disabled, other["id"].as_str().unwrap());
+    assert_eq!(sibling["mode"], "active");
+    assert_eq!(sibling["version"], other["version"]);
+    let stopped = set_mode(&host, &disabled, id, "disabled");
+    assert_eq!(host.get(&path).status(), 403);
+    assert_eq!(
+        host.post(&format!("{SOURCES}/{id}"), request(&disabled, id, "active"))
+            .status(),
+        409
+    );
+    assert_eq!(source(&stopped, id)["mode"], "disabled");
+}
+
+#[test]
 fn source_modes_keep_history_and_receipts_while_counting_only_accepted_work() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());

@@ -10,11 +10,6 @@ window.chatOptions = (() => {
     learning: t("自动学习", "Learning"),
   };
   const platforms = { onebot: "QQ", telegram: "Telegram", console: t("管理台", "Console"), bridge: t("适配器", "Bridge") };
-  const access = {
-    active: t("正常收发", "Send and receive"),
-    receive_only: t("只收消息", "Receive only"),
-    disabled: t("停收停发", "Paused"),
-  };
   const modes = {
     open: t("自主参与", "Join at discretion"),
     addressed: t("只在被提及时自主决定", "Decide only when mentioned"),
@@ -93,9 +88,6 @@ window.chatOptions = (() => {
       }
     }, "quiet");
     nav.append(s.back);
-    const flag = el("span", access[room.mode] || access.disabled, "chat-options-access");
-    flag.dataset.mode = room.mode;
-    nav.append(flag);
     if (!store.continuity && store.research?.mode !== "experiment") {
       s.access = action(s, "access", t("来源权限", "Source access"), () => {
         store.restoredSource = room.id;
@@ -112,9 +104,103 @@ window.chatOptions = (() => {
     s.title.id = "chat-options-title";
     s.title.tabIndex = -1;
     s.title.textContent = window.chatRail.label(room);
-    header.append(nav, s.title, el("p", identity.join(" · "), "small"));
+    header.append(nav, s.title, el("p", identity.join(" · "), "small"), processingControl(s));
     page.setAttribute("aria-labelledby", s.title.id);
     return header;
+  }
+
+  // Source access is applied immediately. It never becomes a draft option,
+  // so undoing a prompt or restoring pacing defaults cannot reopen a source.
+  function processingControl(s) {
+    const row = el("div", undefined, "chat-processing");
+    const text = el("div");
+    const label = t("处理新消息", "Process new messages");
+    s.flag = el("span", undefined, "chat-options-access");
+    s.processingHint = el("p", undefined, "small");
+    s.processingHint.id = "chat-options-processing-hint";
+    const caption = el("label", label);
+    caption.htmlFor = "chat-options-processing";
+    text.append(caption, s.flag, s.processingHint);
+    const control = el("label", undefined, "learning-switch");
+    const input = s.processing = el("input", undefined, "sr");
+    input.id = caption.htmlFor;
+    input.type = "checkbox";
+    input.autocomplete = "off";
+    input.setAttribute("role", "switch");
+    input.setAttribute("aria-label", label);
+    input.setAttribute("aria-describedby", s.processingHint.id);
+    input.onchange = () => setProcessing(s, input.checked);
+    const track = el("span", undefined, "learning-track");
+    track.setAttribute("aria-hidden", "true");
+    control.append(input, track);
+    row.append(text, control);
+    syncProcessing(s);
+    return row;
+  }
+
+  function syncProcessing(s) {
+    const { mode, scope } = s.room;
+    s.processing.checked = mode === "active";
+    s.processing.disabled = !editable(s) || !!s.saving || !s.data || s.room.version !== s.data.source_version;
+    if (s.flag.dataset.mode === mode) return;
+    s.flag.dataset.mode = mode;
+    s.flag.textContent = sourceModeLabel(mode);
+    const local = scope.platform === "console";
+    if (mode === "disabled") {
+      s.processingHint.textContent = t("请先在「来源权限」恢复收件。", "Restore receiving in Source access first.");
+    } else if (mode === "receive_only") {
+      s.processingHint.textContent = local
+        ? t("开启后可在本会话输入新消息。", "Turn on to use the composer in this chat.")
+        : t("当前只收存消息和附件。开启后按本会话的设置处理新消息，模型调用可能产生费用。",
+          "Messages and attachments are stored locally. Turning this on applies the chat settings to new messages. Model charges may apply.");
+    } else {
+      s.processingHint.textContent = (local
+        ? t("关闭后停用本会话的输入框。", "Turning this off disables the composer in this chat. ")
+        : t("关闭后只收消息，暂停规划、回复、学习和插件。", "Turn off to receive messages without planning, replies, learning or plugins. ")) +
+        t("待发回复和约定会立即取消，主动发言需重新授权。",
+          "Pending replies and commitments are canceled immediately. Proactive messages will need fresh permission.");
+    }
+  }
+
+  async function setProcessing(s, enabled) {
+    if (!active(s) || s.processing.disabled || !editable(s) || s.saving) return;
+    const focused = document.activeElement === s.processing;
+    s.cleanupReset?.();
+    busy(s, true);
+    note(s, t("正在同步来源权限…", "Updating source access…"));
+    try {
+      await window.sourceAccess.setProcessing(s.room, enabled, s.data.source_version);
+      if (!active(s)) return;
+      note(s, enabled ? t("已启用消息处理。", "Message processing enabled.")
+        : t("已关闭消息处理。", "Message processing disabled."));
+    } catch (error) {
+      if (!active(s)) return;
+      s.stale = true;
+      failure(s, error);
+    } finally {
+      if (active(s)) {
+        busy(s, false);
+        if (focused && document.activeElement === document.body) s.processing.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function sourceChanged(room) {
+    const s = current;
+    if (!s || s.room !== room || !active(s) || s.data?.source_version === room.version) return;
+    if (!s.data || room.mode === "disabled") return render();
+    // One active/receive-only transition leaves the saved options intact.
+    // A version gap could also represent a cleared or reopened conversation.
+    if (s.data.source_mode !== room.mode && s.data.source_version + 1 === room.version) {
+      s.data.source_mode = room.mode;
+      s.data.source_version = room.version;
+      s.saved = true;
+      s.cleanupReset?.();
+      if (!s.saving) note(s, t("来源权限已同步。", "Source access updated."));
+    } else if (s.dirty || s.saving) {
+      failure(s, { status: 409 });
+    } else return render();
+    update(s);
   }
   function field(s, section, key, title, type = "text", hint = "") {
     const row = el("div", undefined, "chat-option-field");
@@ -397,13 +483,16 @@ window.chatOptions = (() => {
     add(t("安静时段", "Quiet hours"), quietText(quiet), options.quiet_mode === "inherit");
     add(t("自动学习", "Automatic learning"), options.pause_learning ? t("已暂停", "Paused")
       : t("按主体设置", "Life settings"), !options.pause_learning);
-    s.summary.replaceChildren(el("h2", changed ? t("保存后", "After saving") : t("当前生效", "In effect")), rows);
+    const title = s.room.mode === "receive_only" ? t("恢复处理后", "When processing resumes")
+      : changed ? t("保存后", "After saving") : t("当前生效", "In effect");
+    s.summary.replaceChildren(el("h2", title), rows);
     if (s.data.updated_at != null)
       s.summary.append(el("p", [s.data.operator, new Date(s.data.updated_at).toLocaleString(uiLocale())]
         .filter(Boolean).join(" · "), "small"));
     timeline(s, quiet);
   }
   function update(s) {
+    syncProcessing(s);
     const f = s.fields;
     const options = draft(s);
     const changed = Object.keys(options).filter((key) => differs(options, s.data.options, key));
@@ -506,10 +595,16 @@ window.chatOptions = (() => {
     populate(s, s.data.options);
   }
   function accept(s, data) {
-    if (data.life !== s.life || data.room !== s.room.id || data.source_version !== s.room.version ||
+    if (data.life !== s.life || data.room !== s.room.id || !["active", "receive_only"].includes(data.source_mode) ||
+        !Number.isSafeInteger(data.source_version) || data.source_version < s.room.version ||
+        (data.source_version === s.room.version && data.source_mode !== s.room.mode) ||
         !Number.isSafeInteger(data.version) || data.version < (s.data?.version ?? 0))
       throw Object.assign(new Error(), { status: 409 });
     s.data = data;
+    if (data.source_version > s.room.version) {
+      updateRoomAccess(s.room, { mode: data.source_mode, version: data.source_version, can_send: data.source_mode === "active" });
+      s.saved = true;
+    }
     const { alias, pinned } = data.options;
     if (alias !== s.room.alias || pinned !== s.room.pinned) {
       Object.assign(s.room, { alias, pinned });
@@ -538,6 +633,13 @@ window.chatOptions = (() => {
     }
     s.refresh.hidden = !s.stale;
   }
+  function busy(s, saving) {
+    s.saving = s.back.disabled = saving;
+    if (s.access) s.access.disabled = saving;
+    if (saving) page.setAttribute("aria-busy", "true");
+    else page.removeAttribute("aria-busy");
+    update(s);
+  }
   async function save(s) {
     if (!editable(s) || !s.data || s.saving) return;
     if (s.room.version !== s.data.source_version) {
@@ -546,12 +648,8 @@ window.chatOptions = (() => {
       return;
     }
     const body = { life: s.life, version: s.data.version, source_version: s.data.source_version, options: draft(s) };
-    s.saving = true;
-    s.back.disabled = true;
-    if (s.access) s.access.disabled = true;
-    page.setAttribute("aria-busy", "true");
+    busy(s, true);
     note(s, t("正在保存…", "Saving…"));
-    update(s);
     try {
       const response = await request(s.path, "POST", body, s.controller.signal);
       const data = await response.json();
@@ -566,11 +664,7 @@ window.chatOptions = (() => {
       failure(s, error);
     } finally {
       if (active(s)) {
-        s.saving = false;
-        s.back.disabled = false;
-        if (s.access) s.access.disabled = false;
-        page.removeAttribute("aria-busy");
-        update(s);
+        busy(s, false);
         if (!s.stale) s.notice.focus();
       }
     }
@@ -749,18 +843,14 @@ window.chatOptions = (() => {
     s.title.focus();
     if (store.continuity || room.mode === "disabled" || store.lifecycle !== "active" || !store.dailyReady) {
       note(s, store.continuity ? t("离线影子仅供查阅。", "Offline shadows are read-only.")
-        : room.mode === "disabled" ? t("本会话已暂停收发。恢复来源权限后可设置。", "This source is paused. Restore source access to edit settings.")
+        : room.mode === "disabled" ? ""
         : t("主体运行时可设置对话。", "Chat settings are available when the Life is active."));
       return;
     }
     if (s.readOnly) s.notice.before(el("p", t("实验期间仅供查阅。", "Settings are read-only during an experiment."), "small"));
-    if (room.mode === "receive_only") s.notice.before(el("p", t(
-      "本会话只收消息。回复设置将在恢复收发后生效。",
-      "This chat only receives messages. Reply settings apply when sending resumes.",
-    ), "small"));
     return load(s);
   }
   document.addEventListener("aionema-session-ended", close);
   window.addEventListener("pagehide", close);
-  return { open, render, close };
+  return { open, render, close, sourceChanged };
 })();

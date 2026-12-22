@@ -13,7 +13,9 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
-## Log downloads on main
+## Chat controls and logs on main
+
+**Chat settings → Process new messages** takes effect immediately and stays in sync with **Sources & usage**. Turning it off keeps platform chats in receive-only mode and disables the composer for local chats. It cancels pending replies and commitments and revokes proactive messaging. Turning it back on applies your existing instructions and review probability to new messages only. For a disabled source, restore receiving in **Source access** first.
 
 In **Logs**, filter by entry type and role, then choose **Export logs**. Download summaries of all matching calls still retained or just the visible entries. Choose plain text (.log) for reading or JSON Lines (.jsonl) for analysis. Only the owner with Developer logging enabled can opt in to include accessible request and response bodies. These may contain private messages and system instructions.
 

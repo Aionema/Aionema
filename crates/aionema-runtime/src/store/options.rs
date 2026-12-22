@@ -203,6 +203,8 @@ pub struct View {
     pub life: LifeId,
     pub room: String,
     pub version: i64,
+    /// Current source permission, independent of the participation override.
+    pub source_mode: access::Mode,
     pub source_version: i64,
     pub operator: Option<String>,
     pub updated_at: Option<i64>,
@@ -301,6 +303,7 @@ impl Snapshot {
             life: self.birth().life_id,
             room: crate::social::room_key(scope),
             version: entry.map_or(0, |row| row.version),
+            source_mode: access.mode,
             source_version: access.version,
             operator: entry.map(|row| row.operator.clone()),
             updated_at: entry.map(|row| row.updated_at),

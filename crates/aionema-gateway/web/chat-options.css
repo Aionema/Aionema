@@ -35,6 +35,8 @@
   padding-inline-start: 0;
 }
 .chat-options-access {
+  display: inline-block;
+  margin-inline-start: 10px;
   padding: 4px 10px;
   color: var(--notice-ink);
   background: var(--notice);
@@ -46,6 +48,21 @@
   background: var(--pale);
   color: var(--action);
 }
+.chat-processing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  margin-top: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.chat-processing .small { padding-top: 4px; }
+.chat-processing label[for] { font-weight: 650; cursor: pointer; }
+.chat-processing:has(input:disabled) label[for] { cursor: default; }
+.chat-processing .learning-switch { padding-inline: 5px; }
 #chat-options .chat-options-notice {
   margin-block: 10px;
   font-size: 14px;

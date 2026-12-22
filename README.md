@@ -15,7 +15,11 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
-## main · 日志下载 / Log downloads
+## main · 会话控制与日志 / Chat controls and logs
+
+「对话设置 → 处理新消息」与「适配器 → 来源与用量」即时同步。关闭后，平台会话只收消息，暂停规划、回复、自动学习和插件处理。重新开启后沿用本会话的设置，只处理新消息。
+
+**Chat settings → Process new messages** stays in sync with **Sources & usage**. Turning it off keeps platform chats in receive-only mode and pauses planning, replies, automatic learning and plugins. Turning it back on applies the saved settings to new messages only.
 
 进入「日志」，按记录类型和调用角色筛选，点击「导出日志」。默认下载保留期内所有匹配的调用摘要，也可以只下载当前显示的记录。选择纯文本（.log）便于阅读，选择 JSON Lines（.jsonl）便于逐条分析。仅部署者在开发者模式下可勾选附上仍有权查看的请求体和返回体。正文可能含聊天原文和系统指令。
 
