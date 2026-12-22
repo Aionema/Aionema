@@ -67,6 +67,26 @@ fn sticker_learning_is_scoped_to_the_current_attachment_and_authorized_picture()
             platforms::qq(103, json!("[CQ:at,qq=42]Bye!")),
         ));
         assert!(sent["status"]["delivered"].is_string(), "{sent}");
+        let lines = state(h.get(&format!("/api/rooms/{group}/messages")));
+        let calls = models.counts();
+        for from_subject in [false, true] {
+            let item = lines["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| {
+                    r["from_subject"] == from_subject && r["media"]["digest"] == digest(RELATED_PNG)
+                })
+                .unwrap();
+            let view = state(description(h, group, item));
+            assert_eq!(
+                view["observation"]["picture"]["description"],
+                "A cat waves goodbye"
+            );
+            assert_eq!(view["sticker"]["label"], "开心");
+            assert_eq!(view["sticker"]["detail"], "挥手告别");
+        }
+        assert_eq!(models.counts(), calls);
         let record = state(h.post(POLICY, change(&policy, false)));
         assert_eq!(record["enabled"], false);
         assert!(h.catalog(group).is_empty());
@@ -111,7 +131,13 @@ fn animated_sticker_uses_only_an_authorized_first_frame_and_keeps_original_bytes
     grant["first_frame"] = json!(true);
     let policy = state(h.post(POLICY, grant));
     assert_eq!(policy["first_frame"], true);
-    models.calls.lock().unwrap().next_picture = Some(observation());
+    let long = format!(
+        "{}End of sticker description.",
+        "A cat waves goodbye. ".repeat(30)
+    );
+    let mut scene = observation();
+    scene["description"] = json!(long);
+    models.calls.lock().unwrap().next_picture = Some(scene);
     models.next_choice(json!({"choice":"silence"}));
     h.send(&group, "new", "", Some(&raw));
     assert_eq!(models.counts(), (2, 1, 1));
@@ -119,7 +145,7 @@ fn animated_sticker_uses_only_an_authorized_first_frame_and_keeps_original_bytes
     assert_eq!(catalog.len(), 1);
     assert_eq!(catalog[0]["kind"], "sticker");
     assert_eq!(catalog[0]["label"], "cheerful");
-    assert_eq!(catalog[0]["detail"], "A cat waves goodbye");
+    assert_eq!(catalog[0]["detail"], long);
     assert_eq!(catalog[0]["media"]["animated"], true);
     assert_eq!(catalog[0]["media"]["digest"], digest);
     let png = STANDARD

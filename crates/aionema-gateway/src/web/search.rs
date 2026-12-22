@@ -14,7 +14,6 @@ mod transport;
 
 const BAD: HostError = HostError::Bad("请检查搜索服务、密钥和使用限制。");
 const LIMIT: HostError = HostError::Bad("今天的搜索次数已用完，额度按 UTC 日期更新。");
-const PROBE: &str = "Rust programming language";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -200,11 +199,18 @@ async fn probe(
     let Json(test) = body.map_err(|_| BAD)?;
     blocking(move || {
         let pin = Some(test.version);
-        let b = model_library::owner(&app, &who, Some(test.life), |c, life| {
-            Task::read(c, life, pin)?.reserve(c, life)
+        let (b, prompts) = model_library::owner(&app, &who, Some(test.life), |c, life| {
+            let state = app.ledger()?.snapshot()?;
+            if state.birth().life_id != life {
+                return Err(StoreError::Stale.into());
+            }
+            Ok((
+                Task::read(c, life, pin)?.reserve(c, life)?,
+                state.model_prompts(),
+            ))
         })?;
         let started = std::time::Instant::now();
-        let reply = transport::search(&b, PROBE);
+        let reply = transport::search(&b, prompts.search_sample());
         let latency = started.elapsed().as_millis() as u64;
         model_library::owner(&app, &who, Some(test.life), |c, life| {
             let task = Task::read(c, life, pin)?;

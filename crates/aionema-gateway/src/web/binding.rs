@@ -140,6 +140,7 @@ async fn run(
             app.settings()?
                 .with_registry(&mut ledger, Some(&who), |conn, _, ledger| {
                     let v = ledger.model_review(&who, &scope, id, &WallClock)?;
+                    let prompts = ledger.snapshot()?.model_prompts();
                     let remote = |pin| {
                         config::Settings::connect_pin(
                             conn,
@@ -148,7 +149,7 @@ async fn run(
                             &scope,
                             Some(PROBE_OUTPUT_LIMIT),
                         )
-                        .map(|m| Backend::Remote(Box::new(m)))
+                        .map(|m| Backend::Remote(Box::new(m.with_prompts(prompts.clone()))))
                     };
                     Ok((
                         v.source

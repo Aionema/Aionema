@@ -63,7 +63,8 @@ impl Source {
             };
             let (pin, probe) = target.as_ref().ok_or(StoreError::Stale)?;
             let model =
-                local_e5::Runner::connect(&self.app, c, self.life, pin, task, Some(&self.scope))?;
+                local_e5::Runner::connect(&self.app, c, self.life, pin, task, Some(&self.scope))?
+                    .with_instructions(services.prompts.clone(), policy.vision_output_tokens);
             let snapshot = db.snapshot()?;
             let event = snapshot.event(&self.id).ok_or(StoreError::Stale)?;
             let sample = match kind {
@@ -363,7 +364,7 @@ fn sticker_candidate(ctx: &Context, plan: &DecisionPlan) -> Option<aionema_runti
                 && !h.label.trim().is_empty()
                 && h.label.chars().count() <= 128
                 && !h.detail.trim().is_empty()
-                && h.detail.chars().count() <= 512
+                && h.kind.detail_fits(&h.detail)
         }) {
             return Some(hint.clone());
         }
@@ -372,14 +373,14 @@ fn sticker_candidate(ctx: &Context, plan: &DecisionPlan) -> Option<aionema_runti
     // even on a silent planner turn. Do not copy OCR or uncertain fragments.
     Some(Hint {
         kind: LearnedKind::Sticker,
-        label: picture
-            .tags
-            .first()
-            .unwrap_or(&picture.description)
-            .chars()
-            .take(64)
-            .collect(),
-        detail: picture.description.chars().take(512).collect(),
+        label: picture.tags.first().cloned().unwrap_or_else(|| {
+            if picture.description.chars().count() <= 128 {
+                picture.description.clone()
+            } else {
+                "Sticker".into()
+            }
+        }),
+        detail: picture.description.clone(),
         quote: media.digest.clone(),
         claim: None,
     })

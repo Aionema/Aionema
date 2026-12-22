@@ -95,7 +95,8 @@ impl Attempt {
             pin,
             task,
             Some(&work.scope),
-        )?;
+        )?
+        .with_instructions(services.prompts.clone(), policy.vision_output_tokens);
         Ok((model, probe.clone()))
     }
 

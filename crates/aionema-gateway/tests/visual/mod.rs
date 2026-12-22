@@ -30,6 +30,7 @@ struct Calls {
     next_picture: Option<Value>,
     next_vector: Option<[i32; 2]>,
     images: Vec<String>,
+    vision_prompts: Vec<(String, String, u64)>,
     texts: Vec<String>,
     image_embeddings: Vec<(String, String)>,
     pause: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -89,6 +90,11 @@ async fn respond(
             let url = input[1]["image_url"]["url"].as_str().unwrap();
             let image = url.strip_prefix("data:image/png;base64,").unwrap();
             calls.images.push(image.to_owned());
+            calls.vision_prompts.push((
+                body["messages"][0]["content"].as_str().unwrap().into(),
+                input[0]["text"].as_str().unwrap().into(),
+                body["max_tokens"].as_u64().unwrap(),
+            ));
             let ocr = if image == PNG {
                 if let Some((started, wait)) = calls.pause.take() {
                     started.send(()).unwrap();
@@ -1094,4 +1100,180 @@ fn memory_workspace_reads_visual_metadata_locally_and_drops_it_on_revocation() {
             .contains("NORTH-417")
     );
     assert_eq!(models.counts(), before);
+}
+
+fn description(h: &Host, room: &str, line: &Value) -> Response {
+    let chat = state(h.get(&format!("/api/rooms/{room}/messages?after=")));
+    h.client
+        .get(format!("{}/api/rooms/{room}/media-description", h.url))
+        .header("cookie", &h.cookie)
+        .query(&[
+            ("life", chat["life"].as_str().unwrap().to_string()),
+            ("event", line["event"].as_str().unwrap().to_owned()),
+            ("source_version", chat["version"].to_string()),
+            ("from_subject", line["from_subject"].to_string()),
+            (
+                "digest",
+                line["media"]["digest"].as_str().unwrap().to_owned(),
+            ),
+        ])
+        .send()
+        .unwrap()
+}
+
+#[test]
+fn vision_output_tokens_apply_to_new_requests_and_keep_complete_local_descriptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Host::start(dir.path());
+    let group = room(&h, "gallery", false);
+    let other = room(&h, "other", false);
+    let models = Models::install(&h, &group);
+    let old = state(h.get(POLICY));
+    assert!(old["vision_output_tokens"].is_null());
+    assert_eq!(old["inherited_vision_output_tokens"], 1024);
+    let mut limit = change(&old, false);
+    limit["confirm"] = json!(false);
+    for n in [json!(0), json!(-1), json!(1.5), json!(131073)] {
+        limit["vision_output_tokens"] = n;
+        assert!(h.post(POLICY, limit.clone()).status().is_client_error());
+    }
+    limit["vision_output_tokens"] = json!(213);
+    let preset = state(h.post(POLICY, limit.clone()));
+    assert_eq!(preset["vision_output_tokens"], 213);
+    assert_eq!(preset["enabled"], false);
+    assert_eq!(h.post(POLICY, limit).status(), 409);
+    let mut missing_consent = change(&preset, true);
+    missing_consent["vision_output_tokens"] = json!(244);
+    missing_consent["confirm"] = json!(false);
+    assert_eq!(h.post(POLICY, missing_consent).status(), 403);
+    Models::bind(&h, "vision", "vision");
+    assert_eq!(
+        models
+            .calls
+            .lock()
+            .unwrap()
+            .vision_prompts
+            .last()
+            .unwrap()
+            .2,
+        213
+    );
+    let enabled = state(h.post(POLICY, change(&preset, true)));
+    assert_eq!(enabled["vision_output_tokens"], 213);
+    let tuning = state(h.get("/api/model-tuning"));
+    assert_eq!(tuning["vision_output_tokens"], 213);
+    let profile = tuning["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "vision")
+        .unwrap();
+    assert_eq!(profile["effective"]["vision"]["max_output_tokens"], 213);
+    assert_eq!(profile["effective"]["chat"]["max_output_tokens"], 1024);
+    assert!(
+        profile["effective"]["text_embedding"]
+            .get("max_output_tokens")
+            .is_none()
+    );
+    let root = format!("/api/rooms/{group}/research");
+    let session = state(h.post(&format!("{root}/start"), json!({"mode":"maintenance"})));
+    let url = format!("{root}/prompts");
+    let roles = state(
+        h.client
+            .get(format!("{}{url}", h.url))
+            .header("cookie", &h.cookie)
+            .header(
+                "x-aionema-branch",
+                session["session"]["branch"].as_str().unwrap(),
+            )
+            .send()
+            .unwrap(),
+    );
+    assert!(
+        !roles["templates"]["vision"]
+            .as_str()
+            .unwrap()
+            .contains("1536")
+    );
+    let mut edit = json!({"life":roles["life"],"version":roles["version"],"planner":roles["planner"],"replyer":roles["replyer"],
+        "templates":{"vision":"Local image brief.","vision_query":"Read this picture."}});
+    let saved = state(h.post(&url, edit.clone()));
+    assert_eq!(saved["templates"]["vision"], "Local image brief.");
+    assert_eq!(h.post(&url, edit.clone()).status(), 409);
+    edit["version"] = saved["version"].clone();
+    edit["templates"] = json!({"not_a_host_instruction":"Invalid"});
+    assert!(h.post(&url, edit).status().is_client_error());
+    assert!(
+        h.post(&format!("{root}/close"), json!({}))
+            .status()
+            .is_success()
+    );
+    let long = format!("{}，末尾还有站台信息🚆", "长描述".repeat(90));
+    models.calls.lock().unwrap().next_picture = Some(json!({"description":long,
+        "category":"screenshot","ocr":"NORTH-417","tags":["sign"],"uncertain":[]}));
+    h.send(&group, "schedule", "A platform note", Some(PNG));
+    {
+        let calls = models.calls.lock().unwrap();
+        let (system, query, budget) = calls.vision_prompts.last().unwrap();
+        assert_eq!(*budget, 213);
+        assert_eq!(system, "Local image brief.");
+        assert_eq!(query, "Read this picture.");
+    }
+    assert_eq!(
+        models.last_chat()["pictures"][0]["picture"]["description"],
+        long
+    );
+    let messages = state(h.get(&format!("/api/rooms/{group}/messages")));
+    let original = &messages["messages"][0];
+    let calls = models.counts();
+    let view = state(description(&h, &group, original));
+    assert_eq!(view["observation"]["picture"]["description"], long);
+    assert_eq!(view["observation"]["picture"]["ocr"], "NORTH-417");
+    assert!(view["sticker"].is_null());
+    assert_eq!(description(&h, &other, original).status(), 404);
+    let mut wrong = original.clone();
+    wrong["from_subject"] = json!(true);
+    assert_eq!(description(&h, &group, &wrong).status(), 404);
+    let mut changed = change(&enabled, true);
+    changed["vision_output_tokens"] = json!(2048);
+    changed["confirm"] = json!(false);
+    let next = state(h.post(POLICY, changed));
+    assert_eq!(next["vision_output_tokens"], 2048);
+    assert_eq!(next["enabled"], true);
+    assert_eq!(
+        state(description(&h, &group, original))["observation"]["picture"]["description"],
+        long
+    );
+    assert_eq!(models.counts(), calls);
+    h.send(&group, "another", "second image", Some(RELATED_PNG));
+    assert_eq!(
+        models
+            .calls
+            .lock()
+            .unwrap()
+            .vision_prompts
+            .last()
+            .unwrap()
+            .2,
+        2048
+    );
+    let mut reset = change(&next, true);
+    reset["vision_output_tokens"] = Value::Null;
+    reset["confirm"] = json!(false);
+    let inherited = state(h.post(POLICY, reset));
+    assert!(inherited["vision_output_tokens"].is_null());
+    h.send(&group, "third", "third image", Some(UNRELATED_PNG));
+    assert_eq!(
+        models
+            .calls
+            .lock()
+            .unwrap()
+            .vision_prompts
+            .last()
+            .unwrap()
+            .2,
+        1024
+    );
+    state(h.post(POLICY, change(&inherited, false)));
+    assert!(state(description(&h, &group, original))["observation"].is_null());
 }

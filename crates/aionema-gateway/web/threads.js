@@ -95,7 +95,10 @@ window.chatThreads = (() => {
     if (Array.isArray(emojis)) {
       for (const em of emojis) {
         if (typeof em?.id !== "string" || !em.id || !Number.isSafeInteger(em.count) || em.count < 0) continue;
-        node.append(el("span", uiText("表情 ", "Emoji ") + em.id + " × " + em.count, "chat-emoji"));
+        const info = el("details", undefined, "chat-emoji");
+        info.append(el("summary", uiText("表情 ", "Emoji ") + em.id + " × " + em.count),
+          el("span", em.description || uiText("平台未提供表情说明。", "No description was supplied by the platform.")));
+        node.append(info);
       }
     }
     return node;
@@ -438,7 +441,7 @@ window.chatThreads = (() => {
       const action = interaction(line);
       if (action) row.append(action);
       if (line.text) row.append(el("p", line.text, "thread-line-text"));
-      if (line.media) row.append(media(line.media, uiText("会话图片", "Chat image")));
+      if (line.media) row.append(window.visualMemory.chatMedia(line));
       row.append(button(uiText("在聊天中定位", "Find in chat"), () => goToLine(session, target(line)), "source-link"));
       return row;
     });

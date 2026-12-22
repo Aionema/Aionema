@@ -7,6 +7,7 @@ use aionema_runtime::provider::tasks::ModelTask;
 use rusqlite::Connection;
 
 fn view(c: &Connection, life: LifeId, tuning: &ModelTuning) -> Result<Json<Value>, HostError> {
+    let vision_output_tokens = visual_memory::vision_output_tokens(c, life)?;
     let mut profiles = Vec::new();
     for pin in Settings::registry(c)?.values() {
         let profile = tuning.profile(c, pin)?;
@@ -18,13 +19,19 @@ fn view(c: &Connection, life: LifeId, tuning: &ModelTuning) -> Result<Json<Value
                 Value::Null
             };
         }
+        if let Some(tokens) = vision_output_tokens {
+            if effective["vision"].is_object() {
+                effective["vision"]["max_output_tokens"] = json!(tokens);
+            }
+        }
         profiles.push(json!({
             "name":pin.name,"generation":pin.generation,"model":pin.model,"provider":pin.provider,
             "provider_defaults":profile.provider_defaults,"overrides":profile.overrides,"role_overrides":profile.role_overrides,"effective":effective,"reasoning_efforts":profile.efforts()
         }));
     }
     Ok(Json(json!({
-        "life":life,"version":tuning.version,"defaults":tuning.defaults,"profiles":profiles
+        "life":life,"version":tuning.version,"defaults":tuning.defaults,"profiles":profiles,
+        "vision_output_tokens":vision_output_tokens
     })))
 }
 

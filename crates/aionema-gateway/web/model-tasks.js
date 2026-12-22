@@ -156,7 +156,8 @@ window.modelTasks = (() => {
     if (!task.endsWith("_embedding")) {
       text.push(uiText("温度 ", "Temp ") + (values.temperature == null ? uiText("默认", "default") : number.format(values.temperature)));
       if (values.top_p != null) text.push("Top P " + number.format(values.top_p));
-      text.push(number.format(values.max_output_tokens ?? 1024) + " tokens");
+      const visionBudget = task === "vision" ? s.tuning.vision_output_tokens : null;
+      text.push(number.format(visionBudget ?? values.max_output_tokens ?? 1024) + " tokens");
       if (values.reasoning_effort) text.push(uiText("思考 ", "Effort ") + values.reasoning_effort);
       if (values.reasoning_summary && chatRole(task)) text.push(uiText("请求摘要", "Summary requested"));
     }
@@ -211,17 +212,20 @@ window.modelTasks = (() => {
       const select = $("model-task-" + task + "-service");
       (select.disabled ? $("model-task-" + task + "-library") : select).focus();
     });
+    if (task === "vision" && store.owner && canManageLife()) {
+      footer.append(control(s, task, "output-tokens", uiText("输出 Token 上限", "Output token limit"),
+        () => window.modelWorkspace.visionOutputTokens()));
+    }
     footer.append(edit);
     box.append(footer);
     return box;
   }
   function sampleNote(task) {
-    const sample = chatRole(task) ? uiText("固定的模拟对话", "a fixed sample conversation")
-      : task === "text_embedding" ? uiText("英文短句“A red circle on a blue square.”",
-        "the sample sentence “A red circle on a blue square.”")
+    const sample = chatRole(task) ? uiText("模拟对话", "a sample conversation")
+      : task === "text_embedding" ? uiText("试测短句", "a sample sentence")
       : uiText("蓝底红圆 PNG", "a PNG of a red circle on a blue background");
-    return uiText("试测会向所选服务发送" + sample + "，可能产生费用。",
-      "Testing sends " + sample + " to the selected service. Charges may apply.");
+    return uiText("试测会向所选服务发送" + sample + "和对应的试测指令，可能产生费用。可在研究模式中核对。",
+      "Testing sends " + sample + " and the configured test instructions to this service. Review them in Research mode. Charges may apply.");
   }
   function chatResult(ticket) {
     const result = el("div", undefined, "model-task-result");

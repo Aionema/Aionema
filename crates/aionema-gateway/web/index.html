@@ -1598,23 +1598,20 @@
       </header>
       <form id="research-prompts-form" autocomplete="off" novalidate>
         <div class="rp-body" id="research-prompts-body" hidden>
-          <div class="rp-tabs" role="group" aria-label="选择模型角色">
-            <button type="button" id="research-prompts-tab-planner" aria-controls="research-prompts-planner" aria-pressed="true">规划 · Planner</button>
-            <button type="button" id="research-prompts-tab-replyer" aria-controls="research-prompts-replyer" aria-pressed="false">回复 · Replyer</button>
+          <div class="rp-picker">
+            <label>提示词分组<select id="research-prompts-group"></select></label>
+            <label>选择提示词<select id="research-prompts-template"></select></label>
           </div>
           <p id="research-prompts-role" class="small"></p>
           <div class="rp-columns">
             <div class="rp-column">
               <div class="rp-bar">
-                <label id="research-prompts-label" for="research-prompts-planner">角色正文</label>
-                <button type="button" class="quiet" id="research-prompts-reset">恢复本角色默认</button>
+                <label id="research-prompts-label" for="research-prompts-editor">提示词正文</label>
+                <button type="button" class="quiet" id="research-prompts-reset">恢复此项默认值</button>
               </div>
-              <textarea id="research-prompts-planner" dir="auto" translate="no" autocomplete="off"
-                spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Planner 指令"
+              <textarea id="research-prompts-editor" dir="auto" translate="no" autocomplete="off"
+                spellcheck="false" autocapitalize="off" autocorrect="off"
                 aria-describedby="research-prompts-role research-prompts-count research-prompts-error"></textarea>
-              <textarea id="research-prompts-replyer" dir="auto" translate="no" autocomplete="off"
-                spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Replyer 指令"
-                aria-describedby="research-prompts-role research-prompts-count research-prompts-error" hidden></textarea>
               <div class="rp-meta small">
                 <span id="research-prompts-edits"></span>
                 <span id="research-prompts-count"></span>

@@ -4424,9 +4424,28 @@ dialog::backdrop {
   overflow: auto;
   overscroll-behavior: contain;
 }
-.rp-body > .rp-tabs {
-  border-bottom: 1px solid var(--line);
-  gap: 20px;
+.rp-picker {
+  display: grid;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+  gap: 12px;
+  padding-block: 6px;
+}
+.rp-picker label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: .9rem;
+}
+.rp-picker select {
+  min-width: 0;
+  width: 100%;
+  min-height: 42px;
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+@media (max-width: 580px) {
+  .rp-picker { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }
 .rp-tabs button {
   border: 0;
@@ -4609,6 +4628,9 @@ dialog::backdrop {
 .chat-interaction > span:first-child {
   font-weight: 580;
 }
+.chat-emoji summary { cursor: pointer; }
+.chat-emoji[open] { max-width: 100%; padding: 7px 10px; }
+.chat-emoji[open] summary { margin-bottom: 5px; }
 .chat-emoji {
   padding: 2px 8px;
   border: 1px solid var(--line);

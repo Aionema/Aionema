@@ -1104,7 +1104,7 @@ function renderTimeline() {
     if (line.text) bubble.append(el("div", line.text, "bodytext"));
     window.stickers.decorate(line, bubble);
     if (line.media) {
-      bubble.append(media(line.media, line.text));
+      bubble.append(window.visualMemory.chatMedia(line));
       if (!line.from_subject && !store.continuity) actions.prepend(pictureButton(line.event));
     }
     row.dataset.event = line.event;
@@ -3032,6 +3032,7 @@ function updateRoomAccess(room, { mode, version, can_send }) {
       renderChatAccess(room);
       status("");
     }
+    window.visualMemory?.closeDescription();
     window.chatOptions?.sourceChanged(room);
   }
   return true;
@@ -3639,7 +3640,7 @@ function addEditForm(body, item, edits) {
   label.maxLength = 128;
   if (item.id.startsWith("fact:")) label.readOnly = true;
   const detail = inputField(form, "detail", sticker ? window.stickers.meaning : uiText("内容", "Content"), item.detail, true);
-  detail.maxLength = 512;
+  detail.maxLength = sticker ? 1536 : 512;
   const why = inputField(form, "reason", uiText("修订原因", "Reason for edit"), "");
   why.maxLength = 512;
   let image = null;

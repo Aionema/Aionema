@@ -231,3 +231,32 @@ fn command_models_reserve_and_settle_the_shared_budget() {
     assert_eq!(history["health"]["known_tokens"], 16);
     assert_eq!(model.count(), 1);
 }
+
+#[test]
+fn maintenance_controls_plugin_generation_without_granting_new_model_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    if listing(&host)["python"] != true {
+        return;
+    }
+    let (room, model) = fixture(&host, "openai_compatible");
+    crate::persona::set_prompt_templates(
+        &host,
+        &room,
+        json!({
+            "plugin_system":"Only describe the field note.",
+            "plugin_user":"Field note: {{message}}",
+            "vision":"Do not forward this other template."
+        }),
+    );
+    host.send(&room, "bird-note", "/fieldnote Two swifts", None);
+    assert_eq!(model.count(), 1);
+    let request = model.request(0);
+    assert_eq!(
+        request["messages"][0]["content"],
+        "Only describe the field note."
+    );
+    assert_eq!(request["messages"][1]["content"], "Field note: Two swifts");
+    assert!(!request.to_string().contains("other template"));
+    assert_eq!(request["max_tokens"], 128);
+}

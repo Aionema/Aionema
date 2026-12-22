@@ -13,6 +13,12 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
+## Images and prompts on main
+
+In **Models → Tasks → Image understanding → Output token limit**, set the budget for each vision response (1–131,072 tokens). Leave it blank to inherit the model settings, which default to 1,024 tokens. Descriptions, OCR and tags share the budget. A low limit may leave the JSON response incomplete. Aionema preserves valid descriptions in full. Click an image or sticker in a chat or reply thread to read it locally without another model call.
+
+Open **Research mode → System prompts** to edit this Life’s outbound instructions for planning, writing, group review, learning, vision, memory, search, plugins, reflection and service tests. Preview drafts, restore individual defaults and save across chats. The host enforces source permissions, tool access and response validation independently.
+
 ## Chat controls and logs on main
 
 **Chat settings → Process new messages** takes effect immediately and stays in sync with **Sources & usage**. Turning it off keeps platform chats in receive-only mode and disables the composer for local chats. It cancels pending replies and commitments and revokes proactive messaging. Turning it back on applies your existing instructions and review probability to new messages only. For a disabled source, restore receiving in **Source access** first.

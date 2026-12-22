@@ -16,6 +16,13 @@ pub enum Kind {
     Memory,
 }
 
+impl Kind {
+    /// A sticker meaning may be the complete description of its source picture.
+    pub fn detail_fits(self, text: &str) -> bool {
+        text.chars().count() <= 512 || (self == Self::Sticker && text.len() <= 1536)
+    }
+}
+
 /// Independent controls for automatic catalog writing and ordinary reply recommendations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -469,7 +476,7 @@ impl Library {
             && !label.is_empty()
             && !detail.is_empty()
             && label.chars().count() <= 128
-            && detail.chars().count() <= 512
+            && kind.detail_fits(detail)
     }
 
     /// Match catalog keys only after the planner has supplied the category.

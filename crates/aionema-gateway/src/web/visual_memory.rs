@@ -13,6 +13,7 @@ use aionema_runtime::{
 use model_tasks::TaskBindings;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use std::num::NonZeroU32;
 
 pub(super) use turn::plan;
 
@@ -22,8 +23,17 @@ struct ImageGrant {
     services: String,
 }
 
+pub(super) fn vision_output_tokens(
+    c: &Connection,
+    life: LifeId,
+) -> Result<Option<NonZeroU32>, HostError> {
+    Ok(Policy::read(c, life)?.vision_output_tokens)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Policy {
+    #[serde(default)]
+    vision_output_tokens: Option<NonZeroU32>,
     version: i64,
     generation: Option<String>,
     services: String,
@@ -42,6 +52,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             version: 0,
+            vision_output_tokens: None,
             generation: None,
             services: String::new(),
             image: None,
@@ -97,6 +108,7 @@ impl Policy {
 type Target = (ModelRef, TaskProbe);
 
 struct Services {
+    prompts: aionema_runtime::store::prompts::Instructions,
     life: LifeId,
     planner: Option<ModelRef>,
     planner_version: i64,
@@ -131,6 +143,7 @@ impl Services {
             life,
             planner,
             planner_version: binding.version,
+            prompts: state.model_prompts(),
             learner: learner
                 .target
                 .filter(|m| !learner.invalidated && registry.get(&m.name) == Some(m))
@@ -170,6 +183,16 @@ impl Services {
                 recipients.push(json!({"learner":learner}));
             }
         }
+        if image
+            && self
+                .image_embedding
+                .as_ref()
+                .is_some_and(|(pin, _)| pin.provider == "openai_compatible")
+        {
+            if let Some(query) = self.prompts.image_embedding_override() {
+                recipients.push(json!({"image_query":query}));
+            }
+        }
         if let Some(writer) = &self.replyer {
             recipients.push(json!(writer));
         }
@@ -184,12 +207,21 @@ impl Services {
             && (!policy.semantic || self.embedding.is_some())
             && self.token(policy.semantic, false)? == policy.services)
     }
-    fn view(&self, db: &Ledger, policy: &Policy) -> Result<Json<Value>, HostError> {
+    fn view(&self, c: &Connection, db: &Ledger, policy: &Policy) -> Result<Json<Value>, HostError> {
+        let tuning = config::ModelTuning::read(c, self.life)?;
+        let inherited = self
+            .vision
+            .as_ref()
+            .map(|(pin, _)| tuning.vision_output_tokens(c, pin))
+            .transpose()?;
         let stats = db.visual_stats(policy.generation.as_deref().unwrap_or(""), &WallClock)?;
         Ok(Json(
             json!({"life":self.life,"version":policy.version,"token":self.token(true,true)?,
             "enabled":policy.generation.is_some(),"semantic":policy.semantic,"allow_direct":policy.allow_direct,"first_frame":policy.first_frame,
-            "daily_limit":policy.daily_limit,"vision":self.vision.as_ref().map(|t|&t.0.name),
+            "daily_limit":policy.daily_limit,
+            "vision_output_tokens":policy.vision_output_tokens,
+            "inherited_vision_output_tokens":inherited,
+            "vision":self.vision.as_ref().map(|t|&t.0.name),
             "embedding":self.embedding.as_ref().map(|t|&t.0.name),
             "local_embedding": self.embedding.as_ref().is_some_and(|t|t.0.provider == local_e5::PROVIDER),
             "image_embedding":self.image_embedding.as_ref().map(|t|&t.0.name),
@@ -298,9 +330,16 @@ pub(super) fn synchronize(app: &App, c: &Connection) -> Result<(), HostError> {
     dense_memory::synchronize(app, &mut db, c)
 }
 
+fn token_update<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::<u32>::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Update {
+    // Omission preserves the current override. Explicit null restores inheritance.
+    #[serde(default, deserialize_with = "token_update")]
+    vision_output_tokens: Option<Option<u32>>,
     life: LifeId,
     version: i64,
     token: String,
@@ -340,27 +379,55 @@ fn policy_view(
             if x.version != policy.version || x.token != services.token(true, true)? {
                 return Err(StoreError::Stale.into());
             }
-            if !x.confirm {
-                return Err(HostError::Forbidden);
-            }
             if !(1..=10000).contains(&x.daily_limit) {
                 return Err(HostError::Bad("每日调用上限应为 1 至 10000。"));
             }
+            let output_tokens = match x.vision_output_tokens {
+                None => policy.vision_output_tokens,
+                Some(None) => None,
+                Some(Some(n @ 1..=131072)) => NonZeroU32::new(n),
+                Some(Some(_)) => {
+                    return Err(HostError::Bad(
+                        "图片理解输出上限应为 1 至 131072 个 Token。",
+                    ));
+                }
+            };
             let enabled = policy.generation.is_some();
             let first_frame = x.enabled && x.first_frame.unwrap_or(policy.first_frame);
+            // A budget edit must never renew a grant, add a recipient, or
+            // discard an index. All changes to access still need confirmation.
+            if x.vision_output_tokens.is_some()
+                && x.enabled == enabled
+                && x.semantic == policy.semantic
+                && x.image_semantic == policy.image.is_some()
+                && x.allow_direct == policy.allow_direct
+                && first_frame == policy.first_frame
+                && x.daily_limit == policy.daily_limit
+                && !x.confirm
+            {
+                if policy.vision_output_tokens != output_tokens {
+                    policy.vision_output_tokens = output_tokens;
+                    policy.save(c, services.life)?;
+                }
+                return services.view(c, &db, &policy);
+            }
+            if !x.confirm {
+                return Err(HostError::Forbidden);
+            }
             let reset = enabled != x.enabled
                 || (policy.first_frame && !first_frame)
                 || (enabled
                     && (x.semantic != policy.semantic || x.allow_direct != policy.allow_direct));
             let image_changed = x.image_semantic != policy.image.is_some();
             if !reset
+                && output_tokens == policy.vision_output_tokens
                 && (!enabled
                     || (!image_changed
                         && policy.learner == services.learner
                         && policy.daily_limit == x.daily_limit
                         && first_frame == policy.first_frame))
             {
-                return services.view(&db, &policy);
+                return services.view(c, &db, &policy);
             }
             if x.enabled && x.image_semantic && services.image_embedding.is_none() {
                 return Err(HostError::Bad("请先试测并应用图片向量服务。"));
@@ -369,6 +436,7 @@ fn policy_view(
             policy.allow_direct = x.enabled && x.allow_direct;
             policy.first_frame = first_frame;
             policy.daily_limit = x.daily_limit;
+            policy.vision_output_tokens = output_tokens;
             policy.learner = services.learner.clone();
             policy.services = services.token(policy.semantic, false)?;
             if x.enabled && !services.current(&policy)? {
@@ -407,7 +475,7 @@ fn policy_view(
             }
             policy.save(c, services.life)?;
         }
-        services.view(&db, &policy)
+        services.view(c, &db, &policy)
     })
 }
 
@@ -423,6 +491,89 @@ async fn update(
     Json(data): Json<Update>,
 ) -> Result<Json<Value>, HostError> {
     blocking(move || policy_view(&app, &who, Some(data))).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Description {
+    life: LifeId,
+    source_version: i64,
+    event: String,
+    from_subject: bool,
+    digest: String,
+}
+
+/// Read only the current, authorized observation for this line. A reply
+/// and its incoming message can share an event but carry different media.
+async fn description(
+    State(app): State<App>,
+    Route(room): Route<String>,
+    Extension(who): Extension<EditorIdentity>,
+    Query(q): Query<Description>,
+) -> Result<Json<Value>, HostError> {
+    blocking(move || {
+        let db = Ledger::open_read_only(life_path(&app.data))?;
+        app.settings()?.with_login(&who, |c| {
+            let state = db.snapshot()?;
+            let scope = resolve_state(&state, &room)?;
+            let access = state.source_access(&scope)?;
+            if q.life != state.birth().life_id || q.source_version != access.version {
+                return Err(StoreError::Stale.into());
+            }
+            if state.is_shadow()
+                || state.lifecycle() == Lifecycle::Terminated
+                || access.mode == Mode::Disabled
+                || state.room_deleted(&scope)
+            {
+                return Err(HostError::Forbidden);
+            }
+            let visible = state.dialogue(&scope).iter().any(|line| {
+                line.event == q.event
+                    && line.from_subject == q.from_subject
+                    && !line.quote_unavailable
+                    && line.media.as_ref().is_some_and(|m| m.digest == q.digest)
+            });
+            if !visible {
+                return Err(HostError::NotFound);
+            }
+            let sticker = state.catalog(&scope).into_iter().find(|item| {
+                access.mode == Mode::Active
+                    && item.kind == aionema_runtime::LearnedKind::Sticker
+                    && item
+                        .media
+                        .as_ref()
+                        .is_some_and(|media| media.digest == q.digest)
+                    && (q.from_subject || item.evidence.contains(&q.event))
+            });
+            let mut observed = None;
+            if let Some(generation) = workspace_generation(&app, c, &db, &scope)? {
+                let events: &[String] = if q.from_subject {
+                    sticker.as_ref().map_or(&[], |item| &item.evidence)
+                } else {
+                    std::slice::from_ref(&q.event)
+                };
+                for event in events {
+                    if let Some(item) = db
+                        .lookup_picture(&generation, &scope, event)?
+                        .filter(|item| item.digest == q.digest)
+                    {
+                        observed = Some(json!({"picture": item.picture, "version": item.version}));
+                        break;
+                    }
+                }
+            }
+            if db.head_revision()? != state.revision() {
+                return Err(StoreError::Stale.into());
+            }
+            Ok(Json(json!({
+                "life":q.life, "room":room, "source_version":q.source_version,
+                "event":q.event, "from_subject":q.from_subject, "digest":q.digest,
+                "observation":observed,
+                "sticker":sticker.map(|s| json!({"label":s.label,"detail":s.detail}))
+            })))
+        })
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -482,5 +633,9 @@ pub(super) fn routes() -> Router<App> {
         .merge(corrections::routes())
         .merge(rebuild::routes())
         .route("/api/visual-memory", axum::routing::get(get).post(update))
+        .route(
+            "/api/rooms/{room}/media-description",
+            axum::routing::get(description),
+        )
         .route("/api/rooms/{room}/pictures", axum::routing::get(pictures))
 }

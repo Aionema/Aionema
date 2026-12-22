@@ -601,7 +601,9 @@ pub(super) fn plan(
         let target = pin.as_ref().ok_or(StoreError::Stale)?;
         let model = app.settings()?.with_plugin_host(|c| {
             check(c)?;
+            let prompts = db.snapshot()?.model_prompts();
             config::Settings::connect_pin(c, life, target, scope, None)
+                .map(|m| m.with_prompts(prompts))
         })?;
         let current = || {
             app.settings()

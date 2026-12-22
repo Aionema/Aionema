@@ -135,9 +135,13 @@ fn signed_events_are_opt_in_versioned_structured_and_idempotent() {
         typed(&model, "face")["emojis"],
         json!([{"id":"73","count":1}])
     );
-    push(&h, qq(4, json!("A[CQ:face,id=8]B")));
+    push(&h, qq(4, json!("A[CQ:face,id=8,text=wave]B")));
     let context = model.last_chat_context();
     assert_eq!(context["question"]["text"], "AB");
+    assert_eq!(
+        context["question"]["kind"]["interaction"]["emojis"][0]["description"],
+        "wave"
+    );
     assert_eq!(
         context["question"]["kind"]["interaction"]["emojis"][0]["id"],
         "8"

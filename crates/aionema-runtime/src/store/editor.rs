@@ -544,7 +544,6 @@ impl Ledger {
         if edit.label.trim().is_empty()
             || edit.label.chars().count() > 128
             || edit.detail.trim().is_empty()
-            || edit.detail.chars().count() > 512
             || edit.reason.trim().is_empty()
             || edit.reason.chars().count() > 512
         {
@@ -571,6 +570,11 @@ impl Ledger {
             };
             if item.version != edit.expected_version {
                 return Err(StoreError::Stale);
+            }
+            if !item.kind.detail_fits(&edit.detail) {
+                return Err(denied(
+                    "a bounded label, value and edit reason are required",
+                ));
             }
             if id.starts_with("fact:") && item.label != edit.label {
                 return Err(denied("native fact keys are stable"));

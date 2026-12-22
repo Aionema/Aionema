@@ -40,6 +40,7 @@ window.modelTuning = (() => {
   const numbers = new Intl.NumberFormat(uiLocale(), { maximumFractionDigits: 20 });
   const sources = {
     role: uiText("角色覆盖", "Role override"),
+    vision: uiText("图片理解专用上限", "Vision output override"),
     model: uiText("模型", "Model"),
     provider: uiText("供应商", "Provider"),
     task: uiText("任务", "Task"),
@@ -239,6 +240,7 @@ window.modelTuning = (() => {
         // Keep this order aligned with TunedProfile::chat_parameters. Inheriting
         // a planner task default does not inherit the planner model's overrides.
         const layers = [
+          ["vision", task === "vision" && key === "max_output_tokens" ? data.vision_output_tokens : null],
           ["role", roleOverride ? values[key] : profile?.role_overrides?.[task]?.[key]],
           ["model", model && !roleOverride ? values[key] : profile?.overrides[key]],
           ["provider", profile?.provider_defaults?.[key]],

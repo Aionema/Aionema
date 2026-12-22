@@ -1,17 +1,13 @@
 //! Role instructions belong to one Life. An authorized live maintenance
 //! session can edit the role text, never alter server-side action permissions.
 use super::*;
-use crate::provider::{chat_roles as roles, wire};
+use crate::provider::catalog::Prompt;
 use aionema_life::Scope;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Instructions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) planner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) replyer: Option<String>,
-}
+#[serde(transparent)]
+pub struct Instructions(BTreeMap<Prompt, String>);
 
 fn normalized(text: String) -> Result<String> {
     let text = text.trim().replace("\r\n", "\n");
@@ -27,19 +23,55 @@ fn normalized(text: String) -> Result<String> {
 }
 
 impl Instructions {
-    pub(crate) fn planner(&self) -> &str {
-        self.planner.as_deref().unwrap_or(wire::PLANNER)
+    pub(crate) fn text(&self, key: Prompt) -> &str {
+        self.0
+            .get(&key)
+            .map_or_else(|| key.default_text(), String::as_str)
     }
-    pub(crate) fn replyer(&self) -> &str {
-        self.replyer.as_deref().unwrap_or(roles::REPLYER)
+
+    pub(crate) fn custom(&self, key: Prompt) -> Option<&str> {
+        self.0.get(&key).map(String::as_str)
     }
-    fn from_editor(planner: String, replyer: String) -> Result<Self> {
-        let planner = normalized(planner)?;
-        let replyer = normalized(replyer)?;
-        Ok(Self {
-            planner: (planner != wire::PLANNER).then_some(planner),
-            replyer: (replyer != roles::REPLYER).then_some(replyer),
-        })
+
+    pub(crate) fn append(&self, out: &mut String, key: Prompt) {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(self.text(key));
+    }
+
+    fn set(&mut self, key: Prompt, value: String) -> Result<()> {
+        let value = normalized(value)?;
+        if value == key.default_text() {
+            self.0.remove(&key);
+        } else {
+            if key == Prompt::EmbeddingSample && value.len() > 8192 {
+                return Err(Error::InvalidEvent.into());
+            }
+            self.0.insert(key, value);
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut canonical = Self::default();
+        for (key, value) in &self.0 {
+            canonical.set(*key, value.clone())?;
+        }
+        if *self != canonical {
+            return Err(StoreError::Format);
+        }
+        Ok(())
+    }
+
+    /// The public search connectivity test uses a synthetic query.
+    pub fn search_sample(&self) -> &str {
+        self.text(Prompt::SearchSample)
+    }
+
+    /// Keep a changed multimodal embedding instruction out of an old vector space.
+    pub fn image_embedding_override(&self) -> Option<&str> {
+        self.custom(Prompt::ImageEmbedding)
     }
 }
 
@@ -59,6 +91,8 @@ pub struct Update {
     pub version: i64,
     pub planner: String,
     pub replyer: String,
+    #[serde(default)]
+    templates: BTreeMap<Prompt, String>,
 }
 
 impl Subject {
@@ -78,6 +112,11 @@ impl Subject {
 }
 
 impl Snapshot {
+    /// Host-only configuration. Serialize only the selected instructions to a provider.
+    pub fn model_prompts(&self) -> Instructions {
+        self.subject.prompt_text()
+    }
+
     pub fn custom_system_prompts(&self) -> bool {
         self.subject
             .prompts
@@ -92,13 +131,7 @@ impl Snapshot {
                 || !(self.birth().at..=self.committed_at).contains(&p.at)
                 || p.operator.trim().is_empty()
                 || p.operator.len() > 512
-                || Instructions::from_editor(
-                    p.text.planner().to_owned(),
-                    p.text.replyer().to_owned(),
-                )
-                .ok()
-                .as_ref()
-                    != Some(&p.text)
+                || p.text.validate().is_err()
             {
                 return Err(StoreError::Format);
             }
@@ -110,12 +143,14 @@ impl Snapshot {
         let text = self.subject.prompt_text();
         let saved = self.subject.prompts.as_ref();
         let split = self.replyer().target.is_some();
+        let defaults: BTreeMap<_, _> = Prompt::ALL.iter().map(|&k| (k, k.default_text())).collect();
+        let templates: BTreeMap<_, _> = Prompt::ALL.iter().map(|&k| (k, text.text(k))).collect();
         serde_json::json!({
             "life":self.birth().life_id,"version":self.subject.guidance_revision()[1],"split":split,
             "operator":saved.map(|p|&p.operator),"updated_at":saved.map(|p|p.at),
-            "planner":text.planner(),"replyer":text.replyer(),
-            "defaults":{"planner":wire::PLANNER,"replyer":roles::REPLYER},
-            "protocol":{"planner":wire::PLANNER_PROTOCOL,"replyer":roles::WRITER_PROTOCOL}
+            "planner":text.text(Prompt::Planner),"replyer":text.text(Prompt::Replyer),
+            "defaults":defaults,"templates":templates,
+            "protocol":{"planner":text.text(Prompt::PlannerProtocol),"replyer":text.text(Prompt::ReplyerProtocol)}
         })
     }
 }
@@ -143,7 +178,15 @@ impl Ledger {
             for grant in state.grants() {
                 editor::writable(tx, &grant.scope, at)?;
             }
-            let text = Instructions::from_editor(u.planner, u.replyer)?;
+            let mut text = state.subject.prompt_text();
+            text.set(Prompt::Planner, u.planner)?;
+            text.set(Prompt::Replyer, u.replyer)?;
+            for (key, value) in u.templates {
+                if matches!(key, Prompt::Planner | Prompt::Replyer) {
+                    return Err(Error::InvalidEvent.into());
+                }
+                text.set(key, value)?;
+            }
             if state.subject.prompt_text() == text {
                 return Ok((state.prompt_view(), false));
             }

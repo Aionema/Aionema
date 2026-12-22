@@ -139,6 +139,23 @@ window.visualMemory = (() => {
     limit.value = data.daily_limit ?? 100;
     limitLabel.append(limit, el("span", "1–10,000", "small"));
     controls.append(direct.label, frame.label, semantic.label, imageSemantic.label, limitLabel);
+    const budgetLabel = el("label", uiText("图片理解输出 Token 上限", "Vision output token limit"), "visual-output-budget");
+    const tokens = el("input");
+    const inherited = data.inherited_vision_output_tokens;
+    Object.assign(tokens, { id: "visual-output-tokens", type: "number", min: 1, max: 131072,
+      step: 1, inputMode: "numeric", value: data.vision_output_tokens ?? "",
+      placeholder: inherited == null ? uiText("继承", "Inherit") : String(inherited) });
+    budgetLabel.append(tokens, el("span", "1–131,072 tokens", "small"));
+    const budgetHint = el("p", uiText(
+      "仅覆盖图片理解的单次输出，包含描述、图中文字和标签。上限过低可能导致返回的 JSON 不完整。",
+      "Applies only to vision calls, including descriptions, OCR and tags. A low limit may leave the JSON response incomplete.",
+    ), "small");
+    budgetHint.id = "visual-output-help";
+    const fallback = el("p", inherited == null
+      ? uiText("留空沿用所选视觉模型的输出设置。", "Leave blank to inherit the selected vision model’s output limit.")
+      : uiText("留空沿用当前模型的 " + inherited + " tokens。", "Leave blank to inherit " + inherited + " tokens from the current model."), "small");
+    fallback.id = "visual-output-fallback";
+    tokens.setAttribute("aria-describedby", budgetHint.id + " " + fallback.id);
     const recipients = el("div");
     const missing = el("p", undefined, "feedback");
     options.append(
@@ -172,7 +189,7 @@ window.visualMemory = (() => {
         "日常授权用于主体启用后新收到的普通图片消息，默认限群聊。处理历史图片需另行授权。",
         "Daily permissions cover new image messages this Life receives after authorization. Group chats only by default. Historical images require separate approval.",
       ), "small"),
-      options, approval, feedback,
+      budgetLabel, budgetHint, fallback, options, approval, feedback,
     );
     function sync() {
       const on = enabled.input.checked;
@@ -186,10 +203,13 @@ window.visualMemory = (() => {
       const textChanged = useTextVectors !== data.semantic;
       const imageChanged = useImageVectors !== data.image_semantic;
       const directChanged = privateChats !== data.allow_direct;
-      const dirty = on !== data.enabled || (on && (
-        textChanged || imageChanged || directChanged || firstFrame !== data.first_frame || daily !== data.daily_limit ||
-        (data.learner && !data.learner_current)
+      const outputTokens = tokens.value === "" ? null : tokens.valueAsNumber;
+      const accessChanged = on !== data.enabled || (on && (
+        textChanged || imageChanged || directChanged || firstFrame !== data.first_frame || daily !== data.daily_limit
       ));
+      const budgetChanged = outputTokens !== data.vision_output_tokens;
+      const budgetOnly = !accessChanged && budgetChanged;
+      const dirty = accessChanged || budgetChanged || (on && data.learner && !data.learner_current);
       const ready = !on || (data.vision && data.planner &&
         (!useTextVectors || data.embedding) && (!useImageVectors || data.image_embedding));
       missing.textContent = ready ? "" : uiText(
@@ -198,7 +218,10 @@ window.visualMemory = (() => {
       );
       approval.hidden = !dirty;
       consequences.textContent = "";
-      if (data.enabled && (!on || directChanged || textChanged || (data.first_frame && !firstFrame))) {
+      if (budgetOnly) {
+        consequences.textContent = uiText("下次图片理解调用生效，已有图文记录保持不变。",
+          "Takes effect on the next vision request. Existing records stay intact.");
+      } else if (data.enabled && (!on || directChanged || textChanged || (data.first_frame && !firstFrame))) {
         consequences.textContent = uiText(
           "保存后会清除图文索引和依赖图文识别的表情包条目及其修订。聊天原图保留。",
           "Saving clears the visual index and dependent sticker entries, including edits. Original chat images remain.",
@@ -219,15 +242,17 @@ window.visualMemory = (() => {
           "I authorize these models to process the listed content as described. External services may charge fees.",
         )
         : uiText("确认停用并清除图文索引", "Confirm disabling and clearing the visual index");
-      save.textContent = on
-        ? uiText("授权并保存", "Authorize and save")
+      save.textContent = budgetOnly ? uiText("保存输出上限", "Save output limit")
+        : on ? uiText("授权并保存", "Authorize and save")
         : uiText("停用并清除索引", "Disable and clear index");
-      save.disabled = !dirty || !ready || (on && !limit.validity.valid) || !confirm.input.checked;
+      confirm.label.hidden = budgetOnly;
+      save.disabled = !dirty || !tokens.validity.valid ||
+        (!budgetOnly && (!ready || (on && !limit.validity.valid) || !confirm.input.checked));
       return {
         life: data.life, version: data.version, token: data.token,
         enabled: on, semantic: useTextVectors, image_semantic: useImageVectors,
         allow_direct: privateChats, first_frame: firstFrame,
-        daily_limit: daily, confirm: confirm.input.checked,
+        vision_output_tokens: outputTokens, daily_limit: daily, confirm: !budgetOnly && confirm.input.checked,
       };
     }
     form.oninput = (event) => {
@@ -279,7 +304,7 @@ window.visualMemory = (() => {
       }
     }
   }
-  function render() {
+  function render(focusLimit = false) {
     clearSettings();
     if (!canConfigure()) return;
     const panel = $("visual-settings");
@@ -295,7 +320,14 @@ window.visualMemory = (() => {
     panel.replaceChildren(heading, content);
     panel.hidden = false;
     settings = { life: $("life-id").textContent, room: store.room, content, controller: new AbortController() };
-    return update(settings);
+    const s = settings;
+    return update(s).then(() => {
+      if (focusLimit === true && active(s)) {
+        const input = $("visual-output-tokens");
+        input?.scrollIntoView({block: "center"});
+        input?.focus({preventScroll: true});
+      }
+    });
   }
 
   function clearRebuild(s) {
@@ -968,5 +1000,101 @@ window.visualMemory = (() => {
     (s.branch && eventId ? back : query).focus({ preventScroll: true });
     return pending;
   }
-  return { render, reset, open };
+  // The key includes the side: a delivered sticker and the triggering
+  // image may share an event. Never infer a description from the caption.
+  let reading;
+  function closeDescription() {
+    const current = reading;
+    if (!current) return;
+    reading = null;
+    current.controller.abort();
+    current.dialog.close();
+    current.dialog.remove();
+  }
+  function chatMedia(line) {
+    const img = media(line.media, line.text || uiText("会话图片", "Chat image"));
+    if (store.continuity || line.quote_unavailable || img.tagName !== "IMG") return img;
+    if (store.research && line.from_subject) return img;
+    const link = button("", () => {
+      if (!link.isConnected) return;
+      if (store.research) return open(line.event);
+      void describe(line);
+    }, "chat-picture");
+    const label = uiText("查看图片或表情包描述", "View image or sticker description");
+    link.title = label;
+    link.setAttribute("aria-label", label);
+    link.setAttribute("aria-haspopup", "dialog");
+    link.append(img);
+    return link;
+  }
+  async function describe(line) {
+    closeDescription();
+    const room = store.rooms.find(r => r.id === store.room);
+    if (!room || store.continuity || store.research) return;
+    const life = $("life-id").textContent, version = room.version;
+    const modal = el("dialog", undefined, "chat-picture-dialog");
+    modal.setAttribute("aria-labelledby", "chat-picture-title");
+    const current = reading = { dialog: modal, controller: new AbortController() };
+    const active = () => reading === current && modal.open && room.id === store.room &&
+      store.rooms.includes(room) && room.version === version && $("life-id").textContent === life &&
+      !$("workspace").hidden;
+    modal.onclose = () => { if (reading === current) closeDescription(); };
+    const heading = el("h2", uiText("图片描述", "Image description"));
+    heading.id = "chat-picture-title";
+    const close = button("×", closeDescription, "quiet");
+    close.setAttribute("aria-label", uiText("关闭", "Close"));
+    const header = el("header", undefined, "rowhead");
+    header.append(heading, close);
+    const note = el("p", uiText("正在读取本地描述…", "Reading the local description…"), "small");
+    note.setAttribute("role", "status");
+    const image = media(line.media, line.text);
+    const data = el("div", undefined, "chat-picture-details");
+    modal.append(header, image, note, data);
+    document.body.append(modal);
+    modal.showModal();
+    const params = new URLSearchParams({ life, event: line.event, digest: line.media.digest,
+      from_subject: String(line.from_subject), source_version: String(version) });
+    const add = (title, text) => {
+      if (!text) return;
+      data.append(el("h3", title), el("p", text, "detail-text"));
+    };
+    try {
+      const response = await request("/api/rooms/" + encodeURIComponent(room.id) +
+        "/media-description?" + params, "GET", undefined, current.controller.signal);
+      const result = await response.json();
+      if (!active()) return;
+      if (result.life !== life || result.room !== room.id || result.event !== line.event ||
+          result.from_subject !== line.from_subject || result.source_version !== version ||
+          result.digest !== line.media.digest) return closeDescription();
+      const p = result.observation?.picture, sticker = result.sticker;
+      if (sticker || line.media.presentation === "sticker" || p?.category === "sticker")
+        heading.textContent = uiText("表情包描述", "Sticker description");
+      if (p) {
+        image.alt = p.description;
+        add(result.observation.version > 1 ? uiText("修订后的描述", "Edited description") :
+          uiText("图片理解", "Visual description"), p.description);
+      }
+      if (sticker) {
+        add(window.stickers.mood, sticker.label);
+        if (sticker.detail !== p?.description) add(window.stickers.meaning, sticker.detail);
+      }
+      if (p) {
+        add(uiText("图中文字", "Visible text (OCR)"), p.ocr);
+        add(uiText("标签", "Tags"), p.tags.join(uiText("、", ", ")));
+        add(uiText("不确定内容", "Uncertain details"), p.uncertain.join("\n"));
+      }
+      note.hidden = !!(p || sticker);
+      note.textContent = uiText("这条消息暂无可用的图片描述。", "No description is available for this message yet.");
+      if (!p && !sticker)
+        data.append(button(uiText("重新读取", "Refresh"), () => describe(line)));
+    } catch (error) {
+      if (active()) note.textContent = uiError(error.message);
+    } finally {
+      if (reading === current && !active()) closeDescription();
+    }
+  }
+  document.addEventListener("aionema-session-ended", closeDescription);
+  document.addEventListener("aionema-inspection-reset", closeDescription);
+  window.addEventListener("pagehide", closeDescription);
+  return { render, reset, open, chatMedia, closeDescription };
 })();

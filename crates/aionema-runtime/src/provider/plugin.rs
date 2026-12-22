@@ -1,6 +1,7 @@
 //! Plain text generation for an explicitly authorized plugin command.
 //! The caller cannot supply a destination, credentials, or provider options
 //! beyond the text, a lower output ceiling and an optional temperature.
+use super::catalog::Prompt as PromptKey;
 use super::*;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -77,13 +78,41 @@ impl Request {
             profile.max_output_tokens = profile.max_output_tokens.min(max);
         }
         profile.endpoint()?;
-        let messages = match input.prompt {
+        let mut messages = match input.prompt {
             Prompt::Text(text) => vec![Message {
                 role: "user".to_owned(),
                 content: text,
             }],
             Prompt::Messages(m) => m,
         };
+        // A plugin supplies the dynamic content. A Life may wrap or replace
+        // its system instructions and final user message, never its credentials.
+        if let Some(template) = model.prompts.custom(PromptKey::PluginSystem) {
+            if let Some(first) = messages.first_mut().filter(|m| m.role == "system") {
+                first.content = template.replace("{{system}}", &first.content);
+            } else {
+                let content = template.replace("{{system}}", "");
+                if !content.trim().is_empty() {
+                    messages.insert(
+                        0,
+                        Message {
+                            role: "system".into(),
+                            content,
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(template) = model.prompts.custom(PromptKey::PluginUser) {
+            let last = messages.last_mut().ok_or(ProviderError::Scope)?;
+            last.content = template.replace("{{message}}", &last.content);
+        }
+        if messages.len() > 32
+            || messages.iter().any(|m| m.content.trim().is_empty())
+            || messages.iter().map(|m| m.content.len()).sum::<usize>() > 16384
+        {
+            return Err(ProviderError::Scope);
+        }
         let (system, chat) = match messages.split_first() {
             Some((first, rest)) if first.role == "system" => (Some(&first.content), rest),
             _ => (None, messages.as_slice()),

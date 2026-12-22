@@ -134,7 +134,7 @@ window.modelWorkspace = (() => {
       window.denseMemory.render();
       window.memoryRanker?.render();
       window.localModels?.render();
-      window.visualMemory.render();
+      window.visualMemory.render(intent.visionOutputTokens === true);
       personality.load();
     } else {
       board.hidden = board.inert = false;
@@ -853,5 +853,6 @@ window.modelWorkspace = (() => {
     library: () => open("library"),
     provider: () => open("providers", { newProvider: true }),
     compare: () => open("compare"),
+    visionOutputTokens: () => open("memory", { visionOutputTokens: true }),
   };
 })();

@@ -367,7 +367,15 @@ async fn probe(
         let (model, version) = authorized(&app, &who, Some(x.life), |c, tasks| {
             let pin = tasks.service(x.task, &x.name, &x.generation)?.pin.clone();
             let item = tasks.edit(x.task, x.version)?;
-            let model = local_e5::Runner::connect(&app, c, x.life, &pin, x.task, None)?;
+            let state = app.ledger()?.snapshot()?;
+            if state.birth().life_id != x.life {
+                return Err(StoreError::Stale.into());
+            }
+            let model = local_e5::Runner::connect(&app, c, x.life, &pin, x.task, None)?
+                .with_instructions(
+                    state.model_prompts(),
+                    visual_memory::vision_output_tokens(c, x.life)?,
+                );
             item.last = Some(Attempt {
                 id,
                 name: x.name.clone(),

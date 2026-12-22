@@ -630,7 +630,16 @@ fn learner_runs_after_real_decisions_and_only_uses_the_current_senders_messages(
         json!({"life":tuning["life"],"version":tuning["version"],"task":"learner",
         "name":"organizer","generation":pin["generation"],"values":{"temperature":0.18}}),
     ));
+    crate::persona::set_prompt_templates(
+        &host,
+        &room,
+        json!({"learner":"Use the catalog fixture.","probe_learner":"Test the learner."}),
+    );
     set(&host, "learner", "organizer");
+    assert_eq!(
+        learner.request(0)["messages"][0]["content"],
+        "Test the learner."
+    );
     let logs = read(host.get("/api/logs"));
     read(host.post(
         "/api/logs",
@@ -674,6 +683,15 @@ fn learner_runs_after_real_decisions_and_only_uses_the_current_senders_messages(
     assert!(!input.to_string().contains("private answer"));
     assert!(!input.to_string().contains("foreign source"));
     assert_eq!(learner.request(3)["temperature"], 0.18);
+    assert_eq!(
+        learner.request(3)["messages"][0]["content"],
+        "Use the catalog fixture."
+    );
+    assert!(
+        !learner.request(3)["messages"][1]
+            .to_string()
+            .contains("catalog fixture")
+    );
     let items = host.catalog(&room);
     assert_eq!(items.len(), 4, "{items:?}");
     let slang = items.iter().find(|v| v["kind"] == "jargon").unwrap();

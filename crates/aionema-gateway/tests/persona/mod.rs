@@ -9,6 +9,33 @@ fn read(response: Response) -> Value {
     value
 }
 
+pub(super) fn set_prompt_templates(host: &Host, room: &str, templates: Value) {
+    let path = format!("/api/rooms/{room}/research");
+    let session = read(host.post(&format!("{path}/start"), json!({"mode":"maintenance"})));
+    let url = format!("{path}/prompts");
+    let view = read(
+        host.client
+            .get(format!("{}{url}", host.url))
+            .header("cookie", &host.cookie)
+            .header(
+                "x-aionema-branch",
+                session["session"]["branch"].as_str().unwrap(),
+            )
+            .send()
+            .unwrap(),
+    );
+    read(host.post(
+        &url,
+        json!({"life":view["life"],"version":view["version"],
+        "planner":view["planner"],"replyer":view["replyer"],"templates":templates}),
+    ));
+    assert!(
+        host.post(&format!("{path}/close"), json!({}))
+            .status()
+            .is_success()
+    );
+}
+
 fn new_profile() -> Value {
     json!({"aliases":["小星","Nova"],"description":"A curious night owl.","behavior":"Listen first.","style":"Compact answers.",
         "group_guidance":"Group guidance only","direct_guidance":"Private guidance only",
@@ -134,6 +161,11 @@ fn prompt_editing_requires_live_maintenance_and_changes_only_the_assigned_system
     let mut bad = update.clone();
     bad["planner"] = json!("   ");
     assert!(!h.post(&prompts, bad).status().is_success());
+    update["templates"] = json!({
+        "interpretation":"Check the context. Intent-42", "planner_protocol":"Plan in JSON. Schema-42",
+        "replyer_protocol":"Write in JSON. Writer-42", "search":"Search-42",
+        "group_review":"Short-read-42", "vision":"Image-42"
+    });
     let current = read(h.post(&prompts, update.clone()));
     assert_eq!(current["planner"], p);
     assert_eq!(current["replyer"], w);
@@ -151,6 +183,9 @@ fn prompt_editing_requires_live_maintenance_and_changes_only_the_assigned_system
     let result = h.send(room, "start", "test", None);
     assert_eq!(result["decision"]["reply"], "from writer");
     let a = planner.request(1);
+    assert!(a["instructions"].as_str().unwrap().contains("Intent-42"));
+    assert!(a["instructions"].as_str().unwrap().contains("Schema-42"));
+    assert!(!a.to_string().contains("Image-42") && !a.to_string().contains("Short-read-42"));
     let b = writer.request(1);
     let full = |role: &str| {
         format!(
@@ -182,6 +217,16 @@ fn prompt_editing_requires_live_maintenance_and_changes_only_the_assigned_system
     assert_eq!(writer.count(), 2);
     read(h.post(&format!("{path}/start"), json!({})));
     update["version"] = current["version"].clone();
+    assert_eq!(current["protocol"]["replyer"], "Write in JSON. Writer-42");
+    let keys = update["templates"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    for key in keys {
+        update["templates"][&key] = original["defaults"][&key].clone();
+    }
     update["planner"] = original["defaults"]["planner"].clone();
     update["replyer"] = original["defaults"]["replyer"].clone();
     read(h.post(&prompts, update));

@@ -60,6 +60,7 @@ fn rebuild_previews_one_room_and_restores_historical_evidence() {
 
     let mut grant = change(&state(h.get(POLICY)), true);
     grant["image_semantic"] = json!(true);
+    grant["vision_output_tokens"] = json!(747);
     let policy = state(h.post(POLICY, grant));
     let input = request(&policy, &gallery, 1);
     assert_eq!(
@@ -109,6 +110,17 @@ fn rebuild_previews_one_room_and_restores_historical_evidence() {
     assert_eq!(job["used"], 3);
     assert_eq!(models.counts(), (before.0, 1, 1));
     assert_eq!(models.calls.lock().unwrap().images, [PNG]);
+    assert_eq!(
+        models
+            .calls
+            .lock()
+            .unwrap()
+            .vision_prompts
+            .last()
+            .unwrap()
+            .2,
+        747
+    );
     assert_eq!(
         models.image_embeddings(),
         [("image-vectors".to_owned(), PNG.to_owned())]

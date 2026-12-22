@@ -178,7 +178,7 @@ async fn probe(
                 "INSERT OR REPLACE INTO model_tasks(life,task,version,record) VALUES(?1,?2,?3,?4)",
                 params![x.life.to_string(),x.role.slot(),x.version,serde_json::to_string(&record)?],
             )?;
-                Ok(model)
+                Ok(model.with_prompts(state.model_prompts()))
             })?;
 
         // No session lock, ledger transaction or conversation context during I/O.
@@ -349,6 +349,7 @@ pub(super) fn resolve(
             return Ok((planner.version, None));
         };
         let mut model = Settings::connect_pin(c, life, &pin, scope, None)?
+            .with_prompts(s.model_prompts())
             .with_separate_learner(s.learner().target.is_some());
         if let Some(service) = search::resolve(app, c, &s, scope)? {
             model = model.with_search(service);
@@ -362,7 +363,8 @@ pub(super) fn resolve(
         if writer.invalidated || registry.get(&target.name) != Some(&target) {
             return Err(StoreError::Stale.into());
         }
-        let second = Settings::connect_role("replyer", c, life, &target, vec![scope.clone()])?;
+        let second = Settings::connect_role("replyer", c, life, &target, vec![scope.clone()])?
+            .with_prompts(s.model_prompts());
         model = model
             .with_replyer(writer.clone(), second)
             .map_err(|_| HostError::Forbidden)?;

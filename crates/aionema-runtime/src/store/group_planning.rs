@@ -338,7 +338,10 @@ impl Snapshot {
         }
         Ok(Input {
             scope: scope.clone(),
-            planner: s.prompt_text().planner,
+            planner: s
+                .prompt_text()
+                .custom(crate::provider::catalog::Prompt::Planner)
+                .map(str::to_owned),
             payload,
         })
     }

@@ -104,6 +104,11 @@ fn three_adjacent_messages_share_one_review_and_only_the_focused_request_receive
     let host = Host::start(dir.path());
     host.fixed_group_planning(3);
     let group = room(&host, "north", false);
+    crate::persona::set_prompt_templates(
+        &host,
+        &group,
+        json!({"group_review":"Synthetic short review."}),
+    );
     let mut middle = message(&group, "two", "second-member", "同一句");
     middle["reply_to"] = json!({"event":format!("chat/{group}/one"),"from_subject":false});
     let mut last = message(&group, "three", "first-member", "Third line");
@@ -120,6 +125,16 @@ fn three_adjacent_messages_share_one_review_and_only_the_focused_request_receive
         vec![silent(), json!({"choice":"focus","messages":[2]}), answer()],
     );
     assert_eq!(planner.count(), 3);
+    assert_eq!(
+        planner.request(1)["messages"][0]["content"],
+        "Synthetic short review."
+    );
+    assert!(
+        !planner
+            .request(2)
+            .to_string()
+            .contains("Synthetic short review.")
+    );
     let review = input_at(&planner, 1);
     assert_eq!(review["name"], "Iris");
     assert_eq!(review["recent"][0]["text"], "Opening");

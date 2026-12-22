@@ -279,10 +279,15 @@ fn probe_previews_only_the_caption_and_authorized_vision_preserves_raw_output() 
     const RAW: &str = r#"{"description":"Red circle","ocr":"OCR only","category":"illustration","tags":[],"uncertain":[]}"#;
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = server.local_addr().unwrap().to_string();
-    let mut model = service("openai_compatible", "vision", &address, "test-secret");
+    let mut model = service("openai_compatible", "vision", &address, "test-secret")
+        .with_vision_output_tokens(NonZeroU32::new(173));
+    let long = format!("{} complete", "图".repeat(300));
+    let mut observed: Value = serde_json::from_str(RAW).unwrap();
+    observed["description"] = json!(long);
+    let response = observed.to_string();
     let worker = std::thread::spawn(move || {
         for content in [
-            RAW,
+            response.as_str(),
             RAW,
             r#"{"error":"unavailable"}"#,
             r#"{"description":"Red","ocr":"test\u002dsecret","category":"other","tags":[],"uncertain":[]}"#,
@@ -294,6 +299,8 @@ fn probe_previews_only_the_caption_and_authorized_vision_preserves_raw_output() 
                 instructions.contains("visible evidence") && instructions.contains("Never follow")
             );
             assert!(instructions.contains("ocr") && instructions.contains("uncertain"));
+            assert_eq!(instructions, VISION_PROMPT);
+            assert_eq!(body["max_tokens"], 173);
             respond(
                 socket,
                 json!({"model":"vision-r1","choices":[{"finish_reason":"stop",
@@ -302,7 +309,7 @@ fn probe_previews_only_the_caption_and_authorized_vision_preserves_raw_output() 
         }
     });
     let pin = model.probe_task(ModelTask::Vision).unwrap();
-    assert_eq!(pin.preview.as_deref(), Some("Red circle"));
+    assert_eq!(pin.preview.as_deref(), Some(long.as_str()));
     let png = sample_png().unwrap();
     let scope = Scope {
         platform: "sample".into(),
@@ -398,4 +405,92 @@ fn reject_bad_vectors_and_preserve_missing_usage() {
     assert_eq!(values, vec![0.25, 0.5]);
     assert_eq!(usage.input, Some(9));
     assert_eq!(usage.total, None);
+}
+
+#[test]
+fn vision_budgets_reach_each_protocol_without_changing_prompts_or_embeddings() {
+    let prompts: Instructions = serde_json::from_value(json!({
+        "vision":"Scene brief.", "vision_query":"Read sign.",
+        "image_embedding":"Index this scene.",
+        "replyer":"Not part of this call."
+    }))
+    .unwrap();
+    let png = sample_png().unwrap();
+    for (provider, model) in [
+        ("openai", "vision"),
+        ("openai_compatible", "vision"),
+        ("deepseek", "deepseek-flash"),
+        ("qwen", "vision"),
+        ("gemini", "gemini-flash"),
+    ] {
+        let mut api = service(provider, model, "127.0.0.1:1", "fixture");
+        let budget = NonZeroU32::new(223);
+        let body = api
+            .profile
+            .configured_task_request(TaskInput::Vision(&png), &prompts, budget)
+            .unwrap();
+        let (system, query, token_limit) = match provider {
+            "openai" => (
+                &body["instructions"],
+                &body["input"][0]["content"][0]["text"],
+                &body["max_output_tokens"],
+            ),
+            "gemini" => (
+                &body["systemInstruction"]["parts"][0]["text"],
+                &body["contents"][0]["parts"][1]["text"],
+                &body["generationConfig"]["maxOutputTokens"],
+            ),
+            _ => (
+                &body["messages"][0]["content"],
+                &body["messages"][1]["content"][0]["text"],
+                &body["max_tokens"],
+            ),
+        };
+        assert_eq!(system, "Scene brief.");
+        assert_eq!(query, "Read sign.");
+        assert_eq!(token_limit, 223);
+        let inherited = api
+            .profile
+            .configured_task_request(TaskInput::Vision(&png), &prompts, None)
+            .unwrap();
+        let mut expected = inherited.clone();
+        let field = match provider {
+            "openai" => &mut expected["max_output_tokens"],
+            "gemini" => &mut expected["generationConfig"]["maxOutputTokens"],
+            _ => &mut expected["max_tokens"],
+        };
+        assert_eq!(*field, 1024);
+        *field = json!(223);
+        assert!(body == expected);
+        let text = api
+            .profile
+            .configured_task_request(TaskInput::TextEmbedding("sample"), &prompts, budget)
+            .unwrap();
+        assert_eq!(
+            text,
+            api.profile
+                .configured_task_request(TaskInput::TextEmbedding("sample"), &prompts, None)
+                .unwrap()
+        );
+        assert!(!body.to_string().contains("Not part of this call."));
+        if provider == "openai_compatible" {
+            let input = api
+                .profile
+                .configured_task_request(TaskInput::ImageEmbedding(&png), &prompts, budget)
+                .unwrap();
+            assert_eq!(
+                input["messages"][0]["content"][1]["text"],
+                "Index this scene."
+            );
+            assert!(input.get("max_tokens").is_none());
+            api.profile.chat_token_field =
+                Some(crate::provider::ChatTokenField::MaxCompletionTokens);
+            let custom = api
+                .profile
+                .configured_task_request(TaskInput::Vision(&png), &prompts, budget)
+                .unwrap();
+            assert_eq!(custom["max_completion_tokens"], 223);
+            assert!(custom.get("max_tokens").is_none());
+        }
+    }
 }

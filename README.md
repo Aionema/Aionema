@@ -15,6 +15,16 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
+## main · 图片理解与提示词 / Images and prompts
+
+在「模型 → 分工 → 图片理解 → 输出 Token 上限」设置每次视觉调用的输出预算（1–131,072 tokens）。留空沿用模型设置，未配置时为 1,024 tokens。描述、图中文字和标签共用这份额度。上限过低可能导致模型返回不完整的 JSON。恒宇完整保留通过校验的描述，点击对话或引用串中的图片、表情包即可查看，无需再次调用模型。
+
+进入「研究模式 → 系统 Prompt」，按分组调整本主体的外发提示词，包括规划、回复、短读、学习、看图、记忆、搜索、插件、反思和试测。可以预览草稿、单项恢复默认并一起保存。保存会影响所有会话。会话授权、工具权限和输出校验仍由宿主执行。
+
+In **Models → Tasks → Image understanding → Output token limit**, set the budget for each vision response (1–131,072 tokens). Leave it blank to inherit the model settings, which default to 1,024 tokens. Descriptions, OCR and tags share the budget. A low limit may leave the JSON response incomplete. Aionema preserves valid descriptions in full. Click an image or sticker in a chat or reply thread to read it locally without another model call.
+
+Open **Research mode → System prompts** to edit this Life’s outbound instructions for planning, writing, group review, learning, vision, memory, search, plugins, reflection and service tests. Preview drafts, restore individual defaults and save across chats. The host enforces source permissions, tool access and response validation independently.
+
 ## main · 会话控制与日志 / Chat controls and logs
 
 「对话设置 → 处理新消息」与「适配器 → 来源与用量」即时同步。关闭后，平台会话只收消息，暂停规划、回复、自动学习和插件处理。重新开启后沿用本会话的设置，只处理新消息。

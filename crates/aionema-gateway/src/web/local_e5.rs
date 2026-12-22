@@ -107,6 +107,22 @@ impl Runner {
         Ok(Self::Remote(Box::new(model)))
     }
 
+    pub(super) fn with_instructions(
+        self,
+        prompts: aionema_runtime::store::prompts::Instructions,
+        vision_output_tokens: Option<std::num::NonZeroU32>,
+    ) -> Self {
+        match self {
+            Self::Remote(model) => Self::Remote(Box::new(
+                model
+                    .with_prompts(prompts)
+                    .with_vision_output_tokens(vision_output_tokens),
+            )),
+            #[cfg(feature = "ethos5m")]
+            Self::Local(_) => self,
+        }
+    }
+
     pub(super) fn probe_task(&self, task: ModelTask) -> Result<TaskProbe, ProviderError> {
         match self {
             Self::Remote(model) => model.probe_task(task),

@@ -57,8 +57,8 @@ window.searchService = (() => {
         test.disabled = state.used >= policy.daily_limit;
         test.setAttribute("aria-describedby", "search-test-note");
         const info = el("p", t(
-          "试测仅搜索“Rust programming language”，占用一次额度，服务商可能收费。",
-          "Testing searches for “Rust programming language”. It counts as one request and may incur a charge.",
+          "发送研究模式中设置的试测词，占用一次搜索额度，服务商可能收费。",
+          "Testing sends the query configured in Research mode. It counts as one search and may incur a charge.",
         ), "small");
         info.id = "search-test-note";
         footer.append(test);

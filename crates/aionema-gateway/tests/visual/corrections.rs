@@ -224,6 +224,14 @@ fn confirmed_picture_correction_updates_recall_and_preserves_independent_evidenc
         json!([applied["item"]])
     );
     assert_eq!(pictures(&h, &other, ""), independent);
+    let source = json!({"event":event,"from_subject":false,"media":{"digest":main[0]["digest"]}});
+    let shown = state(description(&h, &gallery, &source));
+    assert_eq!(shown["observation"]["version"], applied["item"]["version"]);
+    assert_eq!(shown["observation"]["picture"]["ocr"], CORRECTED_OCR);
+    assert_eq!(
+        shown["observation"]["picture"]["description"],
+        "A station departure board"
+    );
 
     models.aligned();
     let stale = h.send(&gallery, "semantic-recall", QUERY, None);

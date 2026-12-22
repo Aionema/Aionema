@@ -23,6 +23,14 @@ fn required(v: &Value, names: &[&str]) -> Result<String, HostError> {
     digits(value(v, names).ok_or(INVALID)?)
 }
 
+fn emoji_description(row: &Value) -> Option<String> {
+    value(row, &["emoji_name", "face_name", "name", "summary", "text"])?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 128 && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
 fn reactions(event: &Value) -> Result<Vec<Reaction>, HostError> {
     let rows = match value(event, &["likes", "reactions", "emoji_likes"]) {
         Some(Value::Array(rows)) if (1..=32).contains(&rows.len()) => rows.as_slice(),
@@ -41,7 +49,11 @@ fn reactions(event: &Value) -> Result<Vec<Reaction>, HostError> {
             Some(n) => digits(n)?.parse::<u32>().map_err(|_| INVALID)?,
             None => 1,
         };
-        result.push(Reaction { id, count });
+        result.push(Reaction {
+            id,
+            count,
+            description: emoji_description(row),
+        });
     }
     result.sort_by(|a, b| a.id.cmp(&b.id));
     if result.windows(2).any(|p| p[0].id == p[1].id) {
@@ -53,6 +65,7 @@ fn reactions(event: &Value) -> Result<Vec<Reaction>, HostError> {
 pub(super) fn face(data: &Value) -> Result<Reaction, HostError> {
     Ok(Reaction {
         id: required(data, &["id", "face_id"])?,
+        description: emoji_description(data),
         count: 1,
     })
 }

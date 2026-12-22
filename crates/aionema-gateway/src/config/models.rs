@@ -205,6 +205,18 @@ impl ModelTuning {
         })
     }
 
+    /// The output budget inherited when visual memory has no specific override.
+    pub(crate) fn vision_output_tokens(
+        &self,
+        c: &Connection,
+        pin: &ModelRef,
+    ) -> Result<u32, HostError> {
+        self.profile(c, pin)?
+            .effective(self, Some(ModelTask::Vision))
+            .max_output_tokens
+            .ok_or(INVALID)
+    }
+
     pub fn set_default(&mut self, task: &str, values: Parameters) -> Result<(), HostError> {
         if values.reasoning_summary.is_some() && !matches!(task, "chat" | "replyer") {
             return Err(INVALID);
@@ -568,7 +580,10 @@ impl Settings {
                 .as_ref()
                 .map(|p| Self::connect_pin(conn, snapshot.birth().life_id, p, scope, None))
                 .transpose()?;
-            Ok((current.version, model))
+            Ok((
+                current.version,
+                model.map(|m| m.with_prompts(snapshot.model_prompts())),
+            ))
         })
     }
     pub fn model(&self, scope: &Scope) -> Result<Option<ApiModel>, HostError> {

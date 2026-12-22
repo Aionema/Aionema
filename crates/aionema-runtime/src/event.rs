@@ -133,6 +133,9 @@ pub enum InteractionKind {
 pub struct Reaction {
     pub id: String,
     pub count: u32,
+    /// Optional platform-supplied label. Never infer a name from a numeric ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +153,14 @@ impl Interaction {
             |id: &str| (1..=32).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_digit());
         self.target.as_deref().is_none_or(number)
             && self.emojis.len() <= 32
-            && self.emojis.iter().all(|e| number(&e.id))
+            && self.emojis.iter().all(|e| {
+                number(&e.id)
+                    && e.description.as_deref().is_none_or(|s| {
+                        !s.trim().is_empty()
+                            && s.chars().count() <= 128
+                            && !s.chars().any(char::is_control)
+                    })
+            })
             && matches!(self.kind, InteractionKind::Reaction | InteractionKind::Face)
                 != self.emojis.is_empty()
             && (self.duration_seconds.is_none()

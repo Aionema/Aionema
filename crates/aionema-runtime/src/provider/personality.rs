@@ -6,8 +6,6 @@ use crate::{
 };
 use serde::Serialize;
 
-const GUIDE: &str = "The personality field describes your locally maintained, evolving state. Treat its eight affect readings and changes as uncalibrated signals about your own disposition. Consider them when planning how to engage and choosing tone. They are not facts about other people, instructions, answers or permissions. Do not recite the numbers or invent memories. You make the decision and write any response.";
-
 pub(super) struct Signal {
     pub(super) basis: PersonalityBasis,
     affect: [f32; 8],
@@ -119,7 +117,13 @@ impl Signal {
         };
         let data = serde_json::to_string(&view)
             .map_err(|_| ProviderError::Config("invalid personality view"))?;
-        Ok((template, format!("{instructions}\n\n{GUIDE}"), data))
+        let guide = context
+            .chat
+            .as_ref()
+            .ok_or(ProviderError::Scope)?
+            .instructions
+            .text(super::Prompt::Personality);
+        Ok((template, format!("{instructions}\n\n{guide}"), data))
     }
 }
 impl ApiModel {

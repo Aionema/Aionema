@@ -80,6 +80,8 @@ struct Sticker {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Input {
     #[serde(skip)]
+    pub(crate) instructions: String,
+    #[serde(skip)]
     pub(crate) scope: Scope,
     #[serde(skip)]
     life: LifeId,
@@ -566,6 +568,10 @@ impl Ledger {
             }
         }
         Ok(Some(Input {
+            instructions: state
+                .model_prompts()
+                .text(crate::provider::catalog::Prompt::Learner)
+                .to_owned(),
             life: state.birth().life_id,
             scope: event.scope.clone(),
             id: id.into(),
@@ -588,6 +594,10 @@ impl Input {
             return Ok(false);
         };
         if state.birth().life_id != self.life
+            || state
+                .model_prompts()
+                .text(crate::provider::catalog::Prompt::Learner)
+                != self.instructions
             || a.admitted != self.admitted
             || a.phase != phase
             || a.role != self.role
