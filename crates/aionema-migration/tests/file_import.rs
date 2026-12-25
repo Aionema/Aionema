@@ -694,7 +694,46 @@ fn missing_dependencies_and_conflicts_are_visible_before_placement() {
 }
 
 #[test]
-fn a_pending_webui_message_is_not_a_searchable_archive_source() {
+fn previous_pending_chat_history_is_upgraded_once_without_attesting_receipt() {
+    let source = inspect_file(&fixture("instance-v149.zip")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("life.db");
+    let (mut db, mut map) = setup(&path);
+    let row = source
+        .entries
+        .iter()
+        .find(|r| r.item.key == "instance/mai_messages/2")
+        .unwrap();
+    map.routes = BTreeMap::from([(row.origins[0].key.clone(), route(false))]);
+    map.only = Some(BTreeSet::from([row.item.key.clone()]));
+    let mut prepared = transfer::prepare(&source, &map).unwrap();
+    let item = &mut prepared.batch.items[0].item;
+    item.status = serde_json::from_value(serde_json::json!("pending_review")).unwrap();
+    item.metadata
+        .as_object_mut()
+        .unwrap()
+        .remove("imported_history");
+    let plan = db.preview_import(&prepared.batch).unwrap();
+    db.apply_import(&prepared.batch, &prepared.images, &plan.receipt, &Tick)
+        .unwrap();
+    assert_eq!(db.import_pending_chat_history(&Tick).unwrap(), 1);
+    assert_eq!(db.import_pending_chat_history(&Tick).unwrap(), 0);
+    let history = db.archive_history(&room(false), 0, 10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].item.metadata["received_at"].is_null());
+    assert!(history[0].review.is_none());
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .catalog(&room(false))
+            .iter()
+            .any(|x| x.detail.contains("quiet-orbit"))
+    );
+    db.export_life_archive().unwrap();
+}
+
+#[test]
+fn historical_messages_are_searchable_without_an_original_receipt() {
     let source = inspect_file(&fixture("instance-v149.zip")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("life.db");
@@ -714,28 +753,31 @@ fn a_pending_webui_message_is_not_a_searchable_archive_source() {
     ]));
     let proposal = transfer::review(&path, &source, &map, &Tick).unwrap();
     let applied = transfer::apply(&path, &source, &map, &proposal.impact.receipt, &Tick).unwrap();
-    let pending = applied
-        .impact
-        .results
-        .iter()
-        .find(|r| r.key == "instance/mai_messages/2")
-        .unwrap();
-    assert_eq!(pending.decision, Decision::Archive);
-    let pending_id = pending.event.clone().unwrap();
+    assert!(
+        applied
+            .impact
+            .results
+            .iter()
+            .all(|r| r.decision == Decision::Add)
+    );
     let state = db.snapshot().unwrap();
-    assert!(state.event(&pending_id).is_none());
     let rows = state.catalog(&room(false));
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     let view =
         rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
-    let verified = aionema_runtime::store::archive::semantic_projection(&view, &rows[0])
+    let row = rows
+        .iter()
+        .find(|r| r.detail.contains("quiet-orbit"))
+        .unwrap();
+    let imported = aionema_runtime::store::archive::semantic_projection(&view, row)
         .unwrap()
         .unwrap();
-    assert_eq!(verified.valid_from_ms, None);
-    assert!(!verified.body.contains("quiet-orbit"));
+    assert_eq!(imported.valid_from_ms, None);
+    assert!(imported.body.contains("quiet-orbit"));
+    let other_id = rows[1].evidence[0].clone();
     let mut forged = rows[0].clone();
-    forged.evidence[0] = pending_id;
+    forged.evidence[0] = other_id;
     assert!(
         aionema_runtime::store::archive::semantic_projection(&view, &forged)
             .unwrap()
@@ -761,4 +803,91 @@ fn opposing_evidence_prevents_an_old_claim_from_entering_the_live_catalog() {
     assert_eq!(claim.item.status, Status::Frozen);
     assert_eq!(claim.item.text, "West");
     assert_eq!(claim.item.parents, ["paragraph/one"]);
+}
+
+#[test]
+fn cli_plan_and_apply_use_the_same_chat_and_shared_knowledge_selection() {
+    let source = fixture("instance-v149.zip");
+    let file = source.to_str().unwrap();
+    let listing = cli(&["inspect", file]);
+    let origin = |key: &str| {
+        let row = listing["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == key)
+            .unwrap();
+        assert_eq!(row["status"], "active");
+        assert_eq!(row["origins"].as_array().unwrap().len(), 1);
+        row["origins"][0]["key"].as_str().unwrap().to_owned()
+    };
+    let chat = origin("instance/mai_messages/1");
+    assert_eq!(origin("instance/jargons/2"), "persona-library");
+    assert_eq!(origin("instance/person_info/1"), "persona-library");
+    assert_eq!(origin("instance/person_info/2"), "persona-library");
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("life.db");
+    let profile = tmp.path().join("birth.json");
+    std::fs::write(&profile, serde_json::to_vec(&birth()).unwrap()).unwrap();
+    let init = cli(&["init", path.to_str().unwrap(), profile.to_str().unwrap()]);
+    let map = Mapping {
+        namespace: "legacy test".into(),
+        life: serde_json::from_value(init["life"].clone()).unwrap(),
+        routes: BTreeMap::from([
+            (chat, route(false)),
+            ("persona-library".into(), route(false)),
+        ]),
+        exclude: BTreeSet::new(),
+        birth_persona: None,
+        only: Some(BTreeSet::from([
+            "instance/jargons/1".into(),
+            "instance/jargons/2".into(),
+            "instance/expressions/1".into(),
+            "instance/person_info/1".into(),
+            "instance/person_info/2".into(),
+        ])),
+    };
+    let mapping = tmp.path().join("mapping.json");
+    std::fs::write(&mapping, serde_json::to_vec(&map).unwrap()).unwrap();
+    let path = path.to_str().unwrap();
+    let mapping = mapping.to_str().unwrap();
+    let plan = cli(&["plan", path, file, mapping]);
+    let applied = cli(&[
+        "apply",
+        path,
+        file,
+        mapping,
+        plan["impact"]["receipt"].as_str().unwrap(),
+    ]);
+    assert_eq!(applied["impact"]["results"], plan["impact"]["results"]);
+    let db = Ledger::open_read_only(Path::new(path)).unwrap();
+    let state = db.snapshot().unwrap();
+    let catalog = state.catalog(&room(false));
+    assert_eq!(catalog.len(), 6); // Includes the local term's source message.
+    assert!(
+        catalog
+            .iter()
+            .any(|entry| entry.label == "two-room word" && entry.detail == "a mixed origin")
+    );
+    assert!(
+        catalog
+            .iter()
+            .any(|entry| entry.kind == Kind::Expression && entry.detail == "Raise a lantern.")
+    );
+    let people = catalog
+        .iter()
+        .filter(|entry| entry.kind == Kind::Person)
+        .collect::<Vec<_>>();
+    assert_eq!(people.len(), 2);
+    assert_ne!(people[0].speaker, people[1].speaker);
+    assert!(state.catalog(&room(true)).is_empty());
+    assert_eq!(db.archive_history(&room(false), 0, 100).unwrap().len(), 1);
+    let repeat = cli(&["plan", path, file, mapping]);
+    assert!(
+        repeat["impact"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["decision"] == "duplicate")
+    );
 }

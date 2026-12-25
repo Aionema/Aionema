@@ -83,7 +83,7 @@ fn directory_and_upload_preserve_identical_records_and_independent_audiences() {
         "2025-03-16 13:15:48.123456"
     );
     assert_eq!(group.item.source_time_ms, None);
-    assert_eq!(pending.item.status, Status::PendingReview);
+    assert_eq!(pending.item.status, Status::Active);
     assert_eq!(pending.item.projection, Some(Kind::Memory));
     assert!(pending.item.metadata["received_at"].is_null());
     assert!(pending.item.text.contains("quiet-orbit"));
@@ -93,7 +93,7 @@ fn directory_and_upload_preserve_identical_records_and_independent_audiences() {
     assert_ne!(group.origins, direct.origins);
     for (id, why) in [("4", "outbound"), ("5", "conflict")] {
         let msg = row(&dir, &format!("instance/mai_messages/{id}"));
-        assert_eq!(msg.item.status, Status::PendingReview);
+        assert_eq!(msg.item.status, Status::Active);
         assert_eq!(msg.item.metadata["receipt_evidence"], why);
     }
     let jargon = row(&dir, "instance/jargons/1");
@@ -137,7 +137,7 @@ fn directory_and_upload_preserve_identical_records_and_independent_audiences() {
     }
     assert!(public.contains("amber-meridian"));
     assert_eq!(report["counts"]["legacy-message"], 5);
-    assert_eq!(report["coverage"]["pending_review"], 3);
+    assert_eq!(report["coverage"]["pending_review"], 0);
     assert!(report["coverage"]["missing_media"].as_u64().unwrap() >= 1);
     assert_eq!(fs::read(db).unwrap(), before);
     assert!(!d.path().join("data/MaiBot.db-shm").exists());
@@ -166,10 +166,10 @@ fn old_and_conflicting_records_cannot_produce_received_evidence() {
     drop(db);
     let src = inspect_file(d.path()).unwrap();
     let bad_time = row(&src, "instance/mai_messages/1");
-    assert_eq!(bad_time.item.status, Status::PendingReview);
+    assert_eq!(bad_time.item.status, Status::Active);
     assert_eq!(bad_time.item.metadata["receipt_evidence"], "invalid_time");
     let wrong = row(&src, "instance/mai_messages/3");
-    assert_eq!(wrong.item.status, Status::PendingReview);
+    assert_eq!(wrong.item.status, Status::Frozen);
     assert!(!wrong.unresolved.is_empty());
     assert!(src.source.notes.iter().any(|n|n.code=="unmapped_message_payload" && n.subject=="instance/mai_messages/2"));
     let db = Connection::open(&file).unwrap();
@@ -183,8 +183,10 @@ fn old_and_conflicting_records_cannot_produce_received_evidence() {
         old.entries
             .iter()
             .filter(|e| e.item.category == "legacy-message")
-            .all(|e| e.item.status == Status::PendingReview
-                && e.item.metadata["received_at"].is_null())
+            .all(
+                |e| (e.item.status == Status::Active || !e.unresolved.is_empty())
+                    && e.item.metadata["received_at"].is_null()
+            )
     );
 }
 #[test]
@@ -245,7 +247,7 @@ fn copied_and_ambiguous_evidence_stays_out_of_source_conversations() {
         (3, "upstream_chat_migration_copy"),
     ] {
         let e = row(&src, &format!("instance/mai_messages/{id}"));
-        assert_eq!(e.item.status, Status::PendingReview);
+        assert_eq!(e.item.status, Status::Frozen);
         assert_eq!(e.item.metadata["receipt_evidence"], "conflict");
         assert!(e.unresolved.contains(&why.into()));
     }
@@ -290,7 +292,7 @@ fn sqlite_writer_must_checkpoint_committed_wal_pages_before_reading() {
     let src = inspect_file(root.path()).unwrap();
     assert_eq!(
         row(&src, "instance/mai_messages/1").item.status,
-        Status::PendingReview
+        Status::Active
     );
     assert_eq!(fs::read(file).unwrap(), bytes);
     assert!(!root.path().join("data/MaiBot.db-wal").exists());

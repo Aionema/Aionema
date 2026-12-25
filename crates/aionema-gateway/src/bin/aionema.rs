@@ -7,7 +7,7 @@ use aionema_gateway::{
 };
 use std::{io::Write, net::SocketAddr};
 
-const HELP: &str = "Usage: aionema serve | launch | health | --version | verify-catalog DIRECTORY [PREVIOUS_INDEX] | admin add NAME | admin reset-password NAME | admin revoke NAME | erase-event ROOM_ID EVENT_ID LIFE_ID\nAIONEMA_DATA selects the data directory. AIONEMA_LISTEN defaults to 127.0.0.1:8787.\nOn first launch, set AIONEMA_LIFE_NAME or sign in as the deployer to choose a name.";
+const HELP: &str = "Usage: aionema serve | launch | health | gpu-probe [BACKEND] | mps-bridge SERVER_DIRECTORY (macOS) | --version | verify-catalog DIRECTORY [PREVIOUS_INDEX] | admin add NAME | admin reset-password NAME | admin revoke NAME | erase-event ROOM_ID EVENT_ID LIFE_ID\nAIONEMA_DATA selects the data directory. AIONEMA_LISTEN defaults to 127.0.0.1:8787.\nOn first launch, set AIONEMA_LIFE_NAME or sign in as the deployer to choose a name.";
 async fn stopping() {
     #[cfg(unix)]
     {
@@ -43,6 +43,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 previous.first().map(std::path::Path::new),
             )?;
             println!("Verified {count} native plugin releases");
+            return Ok(());
+        }
+    }
+    if let [op, backend @ ..] = args.as_slice() {
+        if op == "gpu-probe" && backend.len() <= 1 {
+            use aionema_life::compute::{self, GpuBackend};
+            let setting = backend
+                .first()
+                .cloned()
+                .or_else(|| std::env::var("AIONEMA_GPU").ok())
+                .unwrap_or("auto".into());
+            let requested = GpuBackend::from_setting(&setting)
+                .ok_or("choose auto, opencl, cuda, rocm, oneapi or mps")?;
+            let (api, device) = compute::probe_for(requested).map_err(|why| why.code())?;
+            let (output, report) = compute::with_backend(true, api, || {
+                compute::linear(
+                    &[1., 2., -1., -2., 0., 3.],
+                    &[1., 3., -2., 2., -1., 1., -3., 0., 1.],
+                    3,
+                    3,
+                )
+            });
+            if output.as_deref() != Some(&[9., -1., -4., -8., -1., 9.][..])
+                || report.gpu_ops != 1
+                || report.backend != Some(api)
+            {
+                return Err("GPU projection failed verification".into());
+            }
+            println!(
+                "{}",
+                serde_json::json!({"backend":api,"device":device,"gpu_ops":report.gpu_ops})
+            );
+            return Ok(());
+        }
+        #[cfg(all(feature = "ethos5m", target_os = "macos"))]
+        if op == "mps-bridge" && backend.len() == 1 {
+            aionema_life::compute::serve_mps(std::path::Path::new(&backend[0]))?;
             return Ok(());
         }
     }

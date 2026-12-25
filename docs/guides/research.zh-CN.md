@@ -139,38 +139,57 @@ E5="<Your E5 Directory>"
 
 ### 选择本机推理设备
 
-在「模型 → 人格与记忆 → 本机推理设备」打开 GPU，选择后端并保存。设备检查使用合成矩阵。发送一条获准消息后刷新，查看最近一次实际推理的设备、计算次数或 CPU 回退原因。默认使用 CPU。部署者可以用 `AIONEMA_GPU=auto` 设置初始偏好，管理台保存后以本机设置为准。外部模型服务自行决定设备。
+在「模型 → 人格与记忆 → 本机推理设备」打开 GPU，选择后端并保存。设备检查会在所选后端计算一组合成矩阵。发送一条会触发本机模型的消息，再刷新查看实际使用的后端、计算次数和回退原因。默认使用 CPU。`AIONEMA_GPU` 仅提供首次偏好，已保存过设置的实例需要在面板里重新选择。设备不可用时，当前推理回退到 CPU。
 
-| 主机 | 后端 | 运行条件 |
+GPU 用于本机模型的矩阵计算，包括 E5 文字向量和 MemoryRanker4M。启用反思或已有身份记录时，持续人格使用 CPU 编码和重放。外部 Planner、Replyer 和图片理解服务的设备由服务商管理。
+
+| 设备 | 后端 | Docker 配置 |
 | --- | --- | --- |
-| macOS | `mps` | 系统 Metal Performance Shaders。Apple Silicon 直接运行原生程序 |
-| Linux x86_64、Windows x64 | `cuda` | NVIDIA 驱动，CUDA 12 或 13 运行库和同版本 cuBLAS |
-| Linux x86_64 | `rocm` | AMD 驱动，ROCm 6 与 rocBLAS 4 或 ROCm 7 与 rocBLAS 5 |
-| Linux、Windows、macOS | `opencl` | 支持 OpenCL 1.2 的 GPU 与厂商运行库，例如 [Intel Graphics Compute Runtime](https://github.com/intel/compute-runtime) |
+| NVIDIA，Linux x86_64 或 ARM64 SBSA | `cuda`，CUDA 12 或 13 与同代 cuBLAS | [CUDA](../../compose.cuda.yaml) |
+| AMD，Linux x86_64 | `rocm`，ROCm 6 与 rocBLAS 4 或 ROCm 7 与 rocBLAS 5 | [ROCm](../../compose.rocm.yaml) |
+| Intel，Linux x86_64 | `oneapi`，SYCL 和 Level Zero | [oneAPI](../../compose.oneapi.yaml) |
+| Intel，Linux x86_64 | `opencl`，Intel OpenCL ICD | [Intel OpenCL](../../compose.intel.yaml) |
+| 支持 Mesa Rusticl 的 Linux GPU | `opencl`，OpenCL 1.2 或以上 | [Mesa OpenCL](../../compose.opencl.yaml) |
+| Mac 上的 Docker Desktop | `mps`，通过本机服务调用 Apple GPU | [MPS](../../compose.mps.yaml) |
 
-本机 E5 的线性投影可以使用 GPU。启用自主反思或已有身份记录时，持续人格的编码与重放固定在 CPU，避免跨设备浮点差异改变身份历史。更新系统运行库后重启程序。可用以下命令检查本机 E5 的实际推理输出。
+直接运行原生程序时，macOS 使用系统 MPS，Windows x64 支持 CUDA。也可以在 Linux、Windows 和 macOS 上使用带有厂商运行库的 OpenCL。运行 `aionema gpu-probe auto` 检查可用设备，或将 `auto` 换为指定后端。若已经安装权重和 E5 快照，可以用 `aionema-ethos check-gpu auto "$BUNDLE" "$E5"` 检查一次本地文本编码。
+
+#### Linux 容器
+
+在开发版仓库根目录使用 Docker Compose 和 BuildKit 从源码构建。保留原来的 Compose 项目名和数据卷。宿主机负责内核驱动，镜像提供相应的计算库。NVIDIA 主机请先安装 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)。[AMD 设备](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html)需要 `/dev/kfd` 和渲染节点，Intel 和 Mesa 只需要相应的渲染节点。
+
+将 `backend` 设成 `cuda`、`rocm`、`oneapi`、`intel` 或 `opencl`。多卡主机先设置 `AIONEMA_RENDER_NODE`。Mesa 默认启用 `iris,radeonsi`，可用 `AIONEMA_RUSTICL_ENABLE` 选择宿主 GPU 对应的 [Rusticl 驱动](https://docs.mesa3d.org/envvars.html#rusticl-environment-variables)。
 
 ```sh
-./target/debug/aionema-ethos check-gpu auto "$BUNDLE" "$E5"
+backend=cuda
+if [ "$backend" != cuda ]; then
+  export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
+  export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
+fi
+if [ "$backend" = rocm ]; then
+  export AIONEMA_KFD_GID="$(stat -c %g /dev/kfd)"
+fi
+docker compose -f compose.yaml -f "compose.$backend.yaml" up -d --build
+docker compose -f compose.yaml -f "compose.$backend.yaml" exec aionema aionema gpu-probe
 ```
 
-Linux 容器使用下方三组命令中的一组，保留原来的数据卷。先配置 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) 或准备 [AMD 设备](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html)、Intel 渲染节点。多卡时先指定 `AIONEMA_RENDER_NODE`。Apple GPU 走原生 MPS。
+#### Mac 上的 Docker Desktop
+
+Linux 容器通过 [host.docker.internal](https://docs.docker.com/desktop/features/networking/networking-how-tos/) 连接 Mac 上的 [Metal Performance Shaders](https://developer.apple.com/documentation/metalperformanceshaders)。在 Mac 上运行下列命令，保留第一个终端。已有包含 `mps-bridge` 的同版原生程序时，可以直接把它的路径传给脚本。
 
 ```sh
-# NVIDIA
-docker compose -f compose.yaml -f compose.cuda.yaml up -d --build
-
-# AMD
-export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
-export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
-export AIONEMA_KFD_GID="$(stat -c %g /dev/kfd)"
-docker compose -f compose.yaml -f compose.rocm.yaml up -d --build
-
-# Intel
-export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
-export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
-docker compose -f compose.yaml -f compose.intel.yaml up -d --build
+cargo build --release --locked -p aionema-gateway --features ethos5m --bin aionema
+sh packaging/mps-bridge.sh ./target/release/aionema
 ```
+
+在第二个终端运行下列命令。首次启动脚本会生成双向 TLS 证书。容器只读挂载客户端证书目录。默认目录是 `$HOME/.aionema/mps`，服务只监听 Mac 回环地址的 17878 端口。如需更改，在两个终端设定相同的 `AIONEMA_MPS_HOME` 和 `AIONEMA_MPS_PORT`。
+
+```sh
+docker compose -f compose.yaml -f compose.mps.yaml up -d --build
+docker compose -f compose.yaml -f compose.mps.yaml exec aionema aionema gpu-probe mps
+```
+
+设备检测应显示 `mps`、Mac 的设备名和非零 `gpu_ops`。若显示 `runtime_unavailable`，先检查 Mac 终端是否仍在运行，再检查端口、证书路径和 Docker Desktop 的文件共享权限。
 
 ### 复核身份变化
 

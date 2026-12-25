@@ -976,7 +976,7 @@ impl Subject {
             || queued.expected_topic.as_ref()
                 != context.chat.as_ref().and_then(|c| c.topic.as_ref())
             || queued.knowledge.first().is_some_and(|first| {
-                if first.member_anchor.is_some() {
+                if first.is_cross_chat_read() {
                     return !self.member_read_current(&context.question, &queued.knowledge, at);
                 }
                 self.consider_knowledge(&context.question, at, first.purpose)

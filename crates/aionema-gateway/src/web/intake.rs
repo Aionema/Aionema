@@ -26,7 +26,7 @@ impl File {
         let bytes = STANDARD
             .decode(data)
             .map_err(|_| HostError::Bad("invalid file encoding"))?;
-        Ok(Arc::new(inspect_upload(name, &bytes)?))
+        Ok(Arc::new(inspect_upload(name, &bytes)?.for_chat_import()))
     }
     fn resolve(
         &self,

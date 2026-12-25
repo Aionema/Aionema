@@ -8,10 +8,22 @@
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
-#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[cfg(any(
+    all(target_arch = "x86_64", windows),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
 mod blas;
 #[cfg(target_os = "macos")]
 mod mps;
+#[cfg(all(feature = "ethos5m", any(target_os = "macos", target_os = "linux")))]
+mod mps_bridge;
+#[cfg(all(feature = "ethos5m", target_os = "macos"))]
+pub use mps_bridge::serve_mps;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod oneapi;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod opencl;
 
@@ -25,6 +37,23 @@ pub enum GpuBackend {
     Mps,
     Cuda,
     Rocm,
+    #[serde(rename = "oneapi", alias = "one")]
+    OneApi,
+}
+
+impl GpuBackend {
+    /// Parse an operator's device preference. Unset or off means CPU.
+    pub fn from_setting(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "auto" => Some(Self::Auto),
+            "mps" => Some(Self::Mps),
+            "cuda" => Some(Self::Cuda),
+            "rocm" => Some(Self::Rocm),
+            "opencl" => Some(Self::OpenCl),
+            "one" | "oneapi" => Some(Self::OneApi),
+            _ => None,
+        }
+    }
 }
 
 /// Stable, data-free diagnostics. Driver logs and inputs never enter a report.
@@ -137,7 +166,13 @@ const DRIVERS: &[Driver] = &[
         probe: mps::probe,
         linear: mps::linear,
     },
-    #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+    #[cfg(any(
+        all(target_arch = "x86_64", windows),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
     Driver {
         backend: GpuBackend::Cuda,
         probe: blas::cuda::probe,
@@ -149,18 +184,41 @@ const DRIVERS: &[Driver] = &[
         probe: blas::rocm::probe,
         linear: blas::rocm::linear,
     },
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    Driver {
+        backend: GpuBackend::OneApi,
+        probe: oneapi::probe,
+        linear: oneapi::linear,
+    },
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Driver {
         backend: GpuBackend::OpenCl,
         probe: opencl::probe,
         linear: opencl::linear,
     },
+    #[cfg(all(target_os = "linux", feature = "ethos5m"))]
+    Driver {
+        backend: GpuBackend::Mps,
+        probe: mps_bridge::probe,
+        linear: mps_bridge::linear,
+    },
 ];
 
-/// Compiled native backends in automatic preference order. Availability
+fn configured(driver: &Driver) -> bool {
+    // Do not open a host connection on an ordinary Linux deployment.
+    if cfg!(target_os = "linux") && driver.backend == GpuBackend::Mps {
+        return std::env::var_os("AIONEMA_MPS_DIR").is_some_and(|s| !s.is_empty());
+    }
+    true
+}
+
+/// Configured backends in automatic preference order. Availability
 /// still requires a successful probe on this particular machine.
 pub fn backends() -> impl Iterator<Item = GpuBackend> {
-    DRIVERS.iter().map(|driver| driver.backend)
+    DRIVERS
+        .iter()
+        .filter(|driver| configured(driver))
+        .map(|driver| driver.backend)
 }
 
 fn dispatch<T>(
@@ -177,7 +235,7 @@ fn dispatch<T>(
     };
     let mut reason = GpuError::Unsupported;
     for driver in DRIVERS {
-        if backend != GpuBackend::Auto && backend != driver.backend {
+        if (backend != GpuBackend::Auto && backend != driver.backend) || !configured(driver) {
             continue;
         }
         match run(driver) {

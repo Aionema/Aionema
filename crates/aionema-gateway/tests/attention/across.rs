@@ -1,5 +1,5 @@
-//! Synthetic, versioned bridge conversations. The provider chooses the
-//! participant with a visible input position, never a caller-supplied ID.
+//! Synthetic bridge conversations. A planner selects a visible participant
+//! or searches inherited material by topic, never by a supplied source ID.
 use super::*;
 
 fn say(h: &Host, room: &str, id: &str, who: &str, text: &str) -> Value {
@@ -15,6 +15,268 @@ fn cross(person: Value, origin: &str) -> Value {
 }
 fn quiet() -> Value {
     json!({"choice":"silence"})
+}
+
+fn imported_host(dir: &Path) -> Host {
+    let h = Host::with_env(dir, &[("AIONEMA_LIFE_NAME", String::new())]);
+    let review = get(h
+        .client
+        .post(format!("{}/api/setup/maibot/inspect", h.url))
+        .header("cookie", &h.cookie)
+        .header("x-aionema-request", "console")
+        .header("Content-Type", "application/octet-stream")
+        .body(&include_bytes!("../../../aionema-migration/tests/fixtures/instance-v149.zip")[..])
+        .send()
+        .unwrap());
+    assert_eq!(
+        h.post(
+            "/api/setup/maibot/create",
+            json!({"name":"Iris","ticket":review["ticket"],"confirm":true})
+        )
+        .status(),
+        204
+    );
+    h
+}
+
+fn imported(query: &str) -> Value {
+    json!({"choice":"memory","operation":"memory.search",
+        "arguments":{"across_chats":true,"query":query}})
+}
+
+#[test]
+fn an_imported_definition_is_available_across_chats_only_while_authorized() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = imported_host(dir.path());
+    let studio = aionema_gateway::room_id(&aionema_gateway::default_scope());
+    let group = add(&h, "garden", false);
+    let private = add(&h, "private", true);
+    let lookup = || imported("two-room word");
+    let planner = bind(
+        &h,
+        &group,
+        vec![
+            lookup(),
+            json!({"choice":"reply","text":"It had more than one origin."}),
+            imported("two room word"),
+            quiet(),
+            lookup(),
+            quiet(),
+            imported("Same name"),
+            quiet(),
+            lookup(),
+            quiet(),
+        ],
+    );
+    let reply = say(&h, &group, "first", "101", "What did the term mean?");
+    assert_eq!(
+        reply["action"]["text"], "It had more than one origin.",
+        "{reply}"
+    );
+    assert!(
+        planner.request(0)["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("without person")
+    );
+    assert!(!input_at(&planner, 0).to_string().contains("a mixed origin"));
+    let read = input_at(&planner, 1);
+    let result = &read["chat"]["tool_result"];
+    assert_eq!(result["basis"], "inherited");
+    assert!(result.get("person_is_requester").is_none());
+    assert_eq!(result["excerpts"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["excerpts"][0]["kind"], "definition");
+    let text = result["excerpts"][0]["text"].as_str().unwrap();
+    assert!(text.contains("two-room word") && text.contains("a mixed origin"));
+    assert!(!read.to_string().contains(&studio));
+    let trace = get(h.get(&format!(
+        "/api/rooms/{group}/turn-trace?event=chat/{group}/first"
+    )));
+    assert_eq!(trace["cross_chat"], true);
+    assert!(!trace.to_string().contains("a mixed origin"));
+
+    say(&h, &private, "private", "202", "Look it up again.");
+    assert_eq!(input_at(&planner, 3)["chat"]["tool_result"], *result);
+    category(&h, "jargon", "use", false);
+    say(&h, &private, "category", "202", "Check the term.");
+    assert_eq!(
+        input_at(&planner, 5)["chat"]["tool_result"]["excerpts"],
+        json!([])
+    );
+    category(&h, "jargon", "use", true);
+    say(
+        &h,
+        &private,
+        "name",
+        "202",
+        "Is there a note about this name?",
+    );
+    let profile = &input_at(&planner, 7)["chat"]["tool_result"];
+    assert!(profile.get("person_is_requester").is_none());
+    let notes = profile["excerpts"].as_array().unwrap();
+    assert!(!notes.is_empty());
+    assert!(notes.iter().all(|note| note["kind"] == "profile_note"));
+    assert!(!profile.to_string().contains("visitor-"));
+    sources::set_mode(&h, &get(h.get("/api/sources")), &studio, "disabled");
+    say(&h, &private, "source", "202", "And now?");
+    assert_eq!(
+        input_at(&planner, 9)["chat"]["tool_result"]["excerpts"],
+        json!([])
+    );
+    assert!(!input_at(&planner, 9).to_string().contains("a mixed origin"));
+}
+
+#[test]
+fn an_imported_private_message_stays_with_the_planner_and_revocation_stops_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = imported_host(dir.path());
+    let sources = get(h.get("/api/sources"));
+    let private = sources["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["scope"]["audience"] == "direct")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let group = add(&h, "garden", false);
+    let mut wrong_origin = imported("violet-cove");
+    wrong_origin["arguments"]["origin"] = json!("group");
+    let planner = bind(
+        &h,
+        &group,
+        vec![
+            wrong_origin,
+            quiet(),
+            imported("violet-cove"),
+            json!({"choice":"reply","text":"A limited answer."}),
+            imported("violet-cove"),
+            quiet(),
+        ],
+    );
+    say(&h, &group, "wrong", "101", "Anything in the group?");
+    assert_eq!(
+        input_at(&planner, 1)["chat"]["tool_result"]["excerpts"],
+        json!([])
+    );
+    let author = writer(&h);
+    author.set_hold(true);
+    let reply = std::thread::scope(|s| {
+        let pending = s.spawn(|| say(&h, &group, "check", "101", "What about other sources?"));
+        initiative::until(|| author.count() == 1);
+        let changed = sources::set_mode(&h, &sources, private, "receive_only");
+        sources::set_mode(&h, &changed, private, "active");
+        author.set_hold(false);
+        pending.join().unwrap()
+    });
+    let read = input_at(&planner, 3);
+    let excerpts = &read["chat"]["tool_result"]["excerpts"];
+    assert_eq!(excerpts.as_array().unwrap().len(), 1);
+    assert_eq!(excerpts[0]["kind"], "message");
+    assert_eq!(excerpts[0]["source"], "direct");
+    assert!(
+        excerpts[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("violet-cove")
+    );
+    assert!(!read.to_string().contains("visitor-a"));
+    let written = input_at(&author, 0);
+    assert_eq!(written["reply_draft"], "A limited answer.");
+    assert!(!written.to_string().contains("violet-cove"));
+    assert!(reply["action"].is_null(), "{reply}");
+    sources::set_mode(&h, &get(h.get("/api/sources")), private, "receive_only");
+    say(&h, &group, "off", "101", "Check again.");
+    assert_eq!(
+        input_at(&planner, 5)["chat"]["tool_result"]["excerpts"],
+        json!([])
+    );
+}
+
+#[test]
+fn erasing_a_supporting_message_retires_its_imported_definition_across_chats() {
+    use aionema_runtime::{social::Mode, store::Ledger};
+    let dir = tempfile::tempdir().unwrap();
+    let h = imported_host(dir.path());
+    let private = add(&h, "garden", true);
+    let mut db = Ledger::open(aionema_gateway::life_path(dir.path())).unwrap();
+    let state = db.snapshot().unwrap();
+    let group = &state
+        .grants()
+        .iter()
+        .find(|g| g.scope.conversation == "room-a")
+        .unwrap()
+        .scope;
+    let catalog = state.catalog(group);
+    let term = catalog
+        .iter()
+        .find(|item| item.label == "starward")
+        .unwrap();
+    let source = &catalog
+        .iter()
+        .find(|item| item.detail.contains("quiet-orbit"))
+        .unwrap()
+        .evidence[0];
+    assert!(term.evidence.contains(source));
+    let mut before_import = imported("starward");
+    before_import["arguments"]["known_at_ms"] = json!(0);
+    let planner = bind(
+        &h,
+        &private,
+        vec![
+            before_import,
+            quiet(),
+            imported("starward"),
+            quiet(),
+            imported("STARWARD"),
+            json!({"choice":"reply","text":"I remember the term."}),
+            imported("starward"),
+            quiet(),
+            imported("quiet-orbit"),
+            quiet(),
+        ],
+    );
+    let ask = |id| {
+        let n = planner.count();
+        say(&h, &private, id, "101", "Check my sources.");
+        assert_eq!(planner.count(), n + 2);
+        input_at(&planner, n + 1)["chat"]["tool_result"]["excerpts"].clone()
+    };
+    assert_eq!(ask("past"), json!([]));
+    db.sharing_mode(group, Mode::StrictConsent, &aionema_gateway::WallClock)
+        .unwrap();
+    assert_eq!(ask("strict"), json!([]));
+    db.sharing_mode(group, Mode::Autonomous, &aionema_gateway::WallClock)
+        .unwrap();
+    let result = ask("active");
+    assert!(
+        result[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("a synthetic course")
+    );
+    assert!(!result.to_string().contains("quiet-orbit"));
+    let used = db.snapshot().unwrap();
+    let uses = used.social_view(group).unwrap().uses;
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0].evidence, term.evidence);
+    db.erase_evidence(
+        state.birth().life_id,
+        group,
+        source,
+        &aionema_gateway::WallClock,
+    )
+    .unwrap();
+    assert_eq!(ask("retired"), json!([]));
+    assert_eq!(ask("erased"), json!([]));
+    assert!(
+        db.snapshot()
+            .unwrap()
+            .social_view(group)
+            .unwrap()
+            .uses
+            .is_empty()
+    );
 }
 
 fn category(h: &Host, name: &str, key: &str, value: bool) {

@@ -1717,7 +1717,8 @@ fn first_run_reviews_a_maibot_zip_over_the_authenticated_setup_route() {
             .unwrap()
     };
     let review: Value = upload().error_for_status().unwrap().json().unwrap();
-    assert_eq!(review["pending_review"], 3);
+    assert_eq!(review["pending_review"], 0);
+    assert_eq!(review["messages_imported"], 5);
     assert!(!dir.path().join("life.db").exists());
     assert_eq!(host.info()["setup_required"], true);
     let response = host.post(
@@ -1733,7 +1734,7 @@ fn first_run_reviews_a_maibot_zip_over_the_authenticated_setup_route() {
     assert_eq!(review["media_library"], true);
     let media = rooms
         .iter()
-        .find(|r| r["scope"]["conversation"] == "MaiBot · Media")
+        .find(|r| r["scope"]["conversation"] == "媒体库")
         .unwrap();
     let page: Value = host
         .get(&format!(

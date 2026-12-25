@@ -271,8 +271,8 @@ class Console:
             proof = self.call(path+"/reply-sources?"+urllib.parse.urlencode({"event":result["messages"][-1]["event"]}))
             assert any(r["kind"] == "jargon" and r["text"] == "the observation bell" for r in proof["sources"])
 
-    def verify_pending_messages(self, state, seed):
-        name = "Release receipt review"
+    def verify_imported_messages(self, state, seed):
+        name = "Release chat history"
         if seed:
             room = self.call("/api/rooms", {"conversation": name})
         else:
@@ -286,66 +286,25 @@ class Console:
             inspection = self.call("/api/intake/inspect", upload)
             assert marker not in json.dumps(inspection)
             item = next(i for i in inspection["items"] if i["key"] == "instance/mai_messages/2")
-            assert item["status"] == "pending_review"
+            assert item["status"] == "active"
             origin, = item["origins"]
             body = {"file": upload, "mapping": {"life": state["life"], "namespace": "release-old-instance",
                 "routes": {origin["key"]: {"source_audience": "group", "to": room["scope"]}}, "only": [item["key"]]}}
             plan = self.call("/api/intake/preview", body)
             assert marker not in json.dumps(plan)
             self.call("/api/intake/apply", {**body,"receipt":plan["review"]["impact"]["receipt"],"ticket":plan["ticket"]})
-            pending = self.call(reviews+"?status=pending_review")
-            row, = pending["items"]
-            assert not pending["has_more"] and marker not in json.dumps(pending)
-            assert marker not in json.dumps(self.call(path+"/catalog"))
-
-            def ask(message_id, visible):
-                answer = "According to the imported record, the marker was quiet-orbit." if visible else "No source."
-                decision = {"choice": "reply", "text": answer}
-                if visible:
-                    decision["memory_citations"] = [1]
-                turn, (first, second) = self.planned(room["id"], message_id, "What do you remember?",
-                    {"choice": "memory", "operation": "memory.search", "arguments": {
-                        "query": "group marker", "kind": "semantic", "limit": 1}}, decision)
-                assert first["question"]["scope"] == room["scope"] == second["question"]["scope"]
-                assert "memory.search" in first["chat"]["memory_tools"]
-                assert not second["chat"].get("memory_tools")
-                result = second["chat"]["tool_result"]
-                assert result["operation"] == "memory.search" and result["status"] == ("ok" if visible else "empty")
-                rows = second["chat"].get("recollections", [])
-                if visible:
-                    evidence, = rows
-                    assert evidence["ticket"] == 1 and marker in evidence["summary"]
-                else:
-                    assert not rows and marker not in json.dumps([first, second])
-                return turn["messages"][-1]["text"]
-
-            assert marker not in ask("before-receipt-verification", False)
-            suffix = "/item?" + urllib.parse.urlencode({"event": row["event"]})
-            other = f"/api/rooms/{state['rooms'][0]['id']}/archive-reviews"
-            assert marker.encode() not in self.denied(404, other + suffix)
-            detail_path = reviews + suffix
-            detail = self.call(detail_path)
-            assert marker in detail["source"]["text"] and not detail["history"]
-
-            def submission(inspected, action, reason):
-                review = inspected["review"]
-                return {"event": review["event"], "version": review["version"], "action": action,
-                        "reason": reason, "ticket": inspected["ticket"]}
-
-            verify = submission(detail, "verify", "Checked the synthetic reference transcript")
-            result = self.call(reviews + "/item", verify)
-            self.denied(409, reviews + "/item", verify)
-            assert result["review"]["status"] == "verified" and len(result["history"]) == 1
-            reply = ask("after-receipt-verification", True)
-            assert "According to the imported record" in reply and marker in reply
-            latest = self.call(detail_path)
-            revoke = submission(latest, "revoke", "The synthetic intake observation was withdrawn")
-            result = self.call(reviews + "/item", revoke)
-            assert result["review"]["status"] == "revoked" and len(result["history"]) == 2
-            assert marker not in ask("after-receipt-revocation", False)
-        revoked = self.call(reviews+"?status=revoked")["items"]
-        assert len(revoked) == 1 and revoked[0]["version"] == 2
-        assert marker not in json.dumps(self.call(path+"/catalog"))
+            assert self.call(reviews+"?status=pending_review")["items"] == []
+            turn, (first, second) = self.planned(room["id"], "after-import", "What do you remember?",
+                {"choice": "memory", "operation": "memory.search", "arguments": {
+                    "query": "group marker", "kind": "semantic", "limit": 1}},
+                {"choice":"reply","text":"The marker was quiet-orbit.","memory_citations":[1]})
+            assert first["question"]["scope"] == room["scope"] == second["question"]["scope"]
+            assert "memory.search" in first["chat"]["memory_tools"]
+            assert second["chat"]["tool_result"]["status"] == "ok"
+            evidence, = second["chat"]["recollections"]
+            assert evidence["ticket"] == 1 and marker in evidence["summary"]
+            assert marker in turn["messages"][-1]["text"]
+        assert marker in json.dumps(self.call(path+"/catalog"))
 
     def verify_learning_settings(self, state, seed):
         name = "Release learning modes"
@@ -517,7 +476,7 @@ class Console:
         if seed:
             self.verify_binding(room)
         self.verify_import(state, seed)
-        self.verify_pending_messages(state, seed)
+        self.verify_imported_messages(state, seed)
         self.verify_learning_settings(state, seed)
         if restored_parent:
             branch_info = self.call(f"/api/rooms/{room}/branches")
@@ -904,7 +863,7 @@ def native(package):
                 finally:
                     stop(process)
         check_life_file(exe, importer, tmp, identity, data)
-        print(f"Verified launcher, authentication, loopback planning, archive revocation, learning, independent branches, restart and file-only recovery for {package.name}")
+        print(f"Verified launcher, authentication, loopback planning, imported history recall, learning, independent branches, restart and file-only recovery for {package.name}")
 
 
 def check_document_context():

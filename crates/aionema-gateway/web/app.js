@@ -243,11 +243,48 @@ function renderBirthMethod() {
     [uiText("仅保留描述", "Descriptions only"), review.descriptions_only],
     [uiText("仅有媒体记录", "Metadata only"), review.metadata_only],
     [uiText("可用资料", "Usable entries"), review.imported],
+    [uiText("人格共用资料", "Life-wide entries"), review.life_knowledge],
     [uiText("仅存档", "Archived"), review.archived],
-    [uiText("其中待核实", "Pending review"), review.pending_review],
     [uiText("跳过", "Skipped"), Object.entries(review.skipped_by_category)
       .map(([k, n]) => archiveKind(k) + " " + n.toLocaleString(uiLocale())).join(" · ") || "0"],
   ]) items.append(el("dt", label), el("dd", String(value)));
+  for (const [kind,label] of [
+    ["legacy-jargon", uiText("黑话释义", "Slang definitions")],
+    ["legacy-jargon-candidate", uiText("待释义词条", "Terms awaiting interpretation")],
+    ["legacy-expression", uiText("表达方式", "Expressions")],
+    ["legacy-person", uiText("账号资料", "Account records")],
+    ["legacy-individual", uiText("人物画像", "Profiles")],
+  ]) {
+    const n = review.imported_by_category?.[kind];
+    if (n) items.append(el("dt",label),el("dd",n.toLocaleString(uiLocale())));
+  }
+  const archiveReasons = {
+    already_archived: uiText("原库已归档", "Archived in source"),
+    not_jargon: uiText("原库标记为非黑话", "Not slang in source"),
+    duplicate_learning: uiText("重复资料", "Duplicate entries"),
+    source_only: uiText("原始资料", "Source records"),
+  };
+  for (const [reason,n] of Object.entries(review.archived_by_reason || {})) {
+    items.append(el("dt",archiveReasons[reason] || reason), el("dd",String(n)));
+  }
+  const reasons = {
+    duplicate_source_message: uiText("重复消息", "Duplicate messages"),
+    upstream_chat_migration_copy: uiText("原平台的迁移副本", "Source migration copies"),
+    conflicting_session_route: uiText("消息与会话归属冲突", "Conflicting message and chat identifiers"),
+    missing_or_ambiguous_session: uiText("无法确认消息属于哪个会话", "Missing or ambiguous source chat"),
+    unresolved_contributing_session: uiText("找不到来源会话", "Unknown contributing chat"),
+    audience_mismatch: uiText("会话类型不符", "Chat type mismatch"),
+    not_selected: uiText("未选择", "Excluded by selection"),
+    unresolved_source_reference: uiText("来源冲突或重复", "Conflicting or duplicate source"),
+    missing_or_excluded_evidence: uiText("来源记录缺失", "Missing source records"),
+    unknown_source_scope: uiText("没有会话编号", "No chat ID"),
+    multiple_source_scopes: uiText("会话归属冲突", "Conflicting chat mappings"),
+    unmapped_source: uiText("未找到目标会话", "Missing destination"),
+    conflict_or_duplicate: uiText("冲突或重复", "Conflict or duplicate"),
+  };
+  for (const [reason,n] of Object.entries(review.skipped_by_reason || {})) {
+    items.append(el("dt",reasons[reason] || reason), el("dd",String(n)));
+  }
   if (review.messages_total) items.append(
     el("dt", uiText("可用于回答的消息", "Messages available for replies")),
     el("dd", review.messages_imported.toLocaleString(uiLocale())),
@@ -262,8 +299,8 @@ function renderBirthMethod() {
     el("dd", uiText("按需下载 ", "Download on demand · ") + review.large_originals),
   );
   const note = el("p", uiText(
-    "原会话分别保存在本机。待核实的消息经管理员确认后才可用于回答。平台账号和插件需重新设置。",
-    "Chats stay separate and local. Messages awaiting review enter replies only after an administrator confirms them. Set up accounts and plugins separately."
+    "聊天记录保留在原会话。跨会话资料和全局资料归入工作室，可由同一人格按需回忆。平台账号和插件需重新设置。",
+    "Chat history stays in the original conversations. Shared entries live in the studio for recall across chats. Set up accounts and plugins separately."
   ));
   const validity = el("p", uiText("请在 ", "Confirm by ") +
     new Date(review.expires_at).toLocaleTimeString(uiLocale()) + uiText(" 前确认。", "."));
@@ -959,7 +996,7 @@ async function reload(savedComposer = null) {
     renderCatalog();
     return;
   }
-  $("archive-review-open").textContent = uiText("旧档核实", "Verify archived messages");
+  $("archive-review-open").textContent = uiText("查看导入记录", "Imported history");
   const signal = AbortSignal.timeout(15000);
   const read = async (path) => (await request(base + path, "GET", undefined, signal)).json();
   const [dialogue, mode] = await Promise.all([read("/messages?after="), read("/research")]);
@@ -4286,6 +4323,7 @@ const fileFormats = {
 const archiveKinds = {
   "legacy-message": uiText("历史聊天原文", "Original chat messages"),
   "legacy-expression": uiText("旧库表达", "Archived expressions"),
+  "legacy-jargon-candidate": uiText("待释义词条", "Terms awaiting interpretation"),
   "legacy-jargon": uiText("旧库黑话", "Archived slang"),
   "legacy-person": uiText("原平台人物", "People on the source platform"),
   "legacy-individual": uiText("旧库人物", "People in the archive"),
@@ -4436,7 +4474,7 @@ function drawIntake(d, info) {
         origin.startsWith("unscoped/")
           ? uiText("来源文件未指定会话", "No chat specified in the source file")
           : origin === "persona-library"
-            ? uiText("旧档人设库", "Archived persona database")
+            ? uiText("人设与人格共用资料", "Personas and Life-wide knowledge")
             : origin === "maibot-media"
               ? uiText("图片和表情包", "Images and stickers")
               : info.source.manifest?.rooms?.[origin] || origin,
@@ -4473,6 +4511,10 @@ function drawIntake(d, info) {
       }
     };
     options();
+    if (origin === "persona-library") {
+      const studio = store.rooms.find(r => r.scope.platform === "console" && r.scope.audience === "group" && r.scope.account === "local" && r.scope.conversation === "工作室" && !r.scope.topic);
+      if (studio) select.value = studio.id;
+    }
     audience.onchange = () => {
       options();
       invalidateImport(d);
@@ -4744,6 +4786,7 @@ $("intake-file").onchange = async () => {
 
 function roomLabel(room) {
   const s = room.scope;
+  if (s.platform === "console") return window.chatRail.label(room);
   return [
     s.audience === "group" ? uiText("群聊", "Group chat") : uiText("私聊", "Direct chat"),
     s.platform + " / " + s.account,
@@ -4801,7 +4844,7 @@ function drawFinder() {
     uiText("已授权会话", "Authorized chats"),
     rooms,
     (r) => [
-      r.scope.conversation + (r.scope.topic ? " / " + r.scope.topic : ""),
+      window.chatRail.label(r),
       roomLabel(r),
     ],
     async (r) => {

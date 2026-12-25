@@ -23,6 +23,16 @@ On first sign-in with this source build, use `deployer` and the token shown at f
 
 [修改与重置密码](README.zh-CN.md#webui-登录密码开发版) · [Change or reset a password](README.en.md#webui-passwords-in-development-builds)
 
+## 开发版 · 导入和 GPU / Imports and GPU support
+
+从 MaiBot 创建生命档案时，群聊显示群名，私聊显示对方的名字。同名会话各自保留。历史消息导入后即可回忆，原库没有收件时间的消息也不用逐条核实。升级后会自动补入先前待核实的记录，已撤销或擦除的内容保持原状。
+
+When creating a Life from MaiBot, group chats use the group name and private chats use the contact name. Chats with identical names stay separate. Imported messages are available for recall immediately, even when the source has no receipt timestamp. Upgrading admits previously pending messages while preserving revocations and erasures.
+
+Docker 支持 CUDA、ROCm、OpenCL 和 Intel oneAPI。Mac 上的容器可以通过本机服务调用 Apple MPS。[按设备配置 Docker 和检查计算结果](docs/guides/research.zh-CN.md#选择本机推理设备)。
+
+Docker supports CUDA, ROCm, OpenCL and Intel oneAPI. Containers on a Mac can use Apple MPS through a local service. [Configure Docker and check the device](docs/guides/research.en.md#choose-a-local-inference-device).
+
 ## Beta RC.3 · 本次更新 / What’s new
 
 ### 图片理解与提示词 / Images and prompts
@@ -49,11 +59,11 @@ In **Logs**, filter by entry type and role, then choose **Export logs**. Downloa
 
 首次创建生命档案时，点击「从 MaiBot 导入」，选择 WebUI 导出的 ZIP。恒宇会显示上传、数据库恢复、媒体检查、回放、写入和索引进度。ZIP 总大小和消息条数不设固定上限。请为临时副本和新档案预留磁盘空间。
 
-创建时沿用当前人设，其他人设保存在工作室。群聊与私聊分开保留，图片和表情包进入本机媒体库。打开会话的「更多操作 → 查看导入记录」可翻阅原文和下载可用附件。收件情况不明确的消息须经管理员核实后才可用于回答。
+创建时沿用当前人设，其他人设保存在工作室。群聊与私聊分开保留，图片和表情包进入本机媒体库。打开会话的「更多操作 → 查看导入记录」可翻阅原文和下载可用附件。
 
 Choose **Import from MaiBot** and select a ZIP exported from the WebUI. Follow upload, database recovery, media checks, replay, writing and indexing in the console. There is no fixed cap on ZIP size or message count. Leave disk space for temporary copies and the new Life.
 
-The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments. Messages without clear receipt evidence require administrator review before use in replies.
+The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments.
 
 ### 对话修复 / Chat fixes
 

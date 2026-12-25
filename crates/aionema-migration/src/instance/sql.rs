@@ -194,6 +194,22 @@ impl Snapshot {
             for (i, &f) in fields.iter().enumerate() {
                 let v = match row.get_ref(i)? {
                     ValueRef::Null => Value::Null,
+                    ValueRef::Integer(x)
+                        if matches!(
+                            f,
+                            "session_id"
+                                | "account_id"
+                                | "message_id"
+                                | "user_id"
+                                | "group_id"
+                                | "scope_id"
+                                | "person_id"
+                                | "individual_id"
+                                | "target_key"
+                        ) =>
+                    {
+                        json!(x.to_string())
+                    }
                     ValueRef::Integer(x) => json!(x),
                     ValueRef::Real(x) => json!(x),
                     ValueRef::Text(s) if f != "raw_content" => {
@@ -237,12 +253,13 @@ impl Snapshot {
         let query = format!(
             "SELECT id FROM (
                 SELECT id, COUNT(*) OVER (PARTITION BY
-                    coalesce(session_id, '') COLLATE BINARY,
+                    coalesce(CAST(session_id AS TEXT), '') COLLATE BINARY,
                     coalesce(platform, '') COLLATE BINARY,
-                    coalesce({account}, '') COLLATE BINARY,
-                    coalesce(message_id, '') COLLATE BINARY
+                    coalesce(CAST({account} AS TEXT), '') COLLATE BINARY,
+                    CAST(message_id AS TEXT) COLLATE BINARY
                 ) AS copies
                 FROM mai_messages NOT INDEXED
+                WHERE trim(message_id) != ''
             ) WHERE copies > 1"
         );
         let mut stmt = self.conn.prepare(&query)?;

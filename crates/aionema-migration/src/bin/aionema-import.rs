@@ -148,8 +148,12 @@ fn run(a: &[String]) -> Result<Value> {
         ["maibot-preview", file] => maibot(file, None, None),
         ["maibot-create", file, dir] => maibot(file, Some(dir), None),
         ["maibot-create", file, dir, name] => maibot(file, Some(dir), Some(name)),
-        ["inspect", path] => Ok(inspect_file(Path::new(path))?.report(false)),
-        ["inspect", path, "--details"] => Ok(inspect_file(Path::new(path))?.report(true)),
+        ["inspect", path] => Ok(inspect_file(Path::new(path))?
+            .for_chat_import()
+            .report(false)),
+        ["inspect", path, "--details"] => Ok(inspect_file(Path::new(path))?
+            .for_chat_import()
+            .report(true)),
         ["init", path, profile] => {
             let path = Path::new(path);
             let dir = path
@@ -173,7 +177,7 @@ fn run(a: &[String]) -> Result<Value> {
             )
         }
         ["plan", db, file, mapping] => {
-            let src = inspect_file(Path::new(file))?;
+            let src = inspect_file(Path::new(file))?.for_chat_import();
             let map: Mapping = read_json(mapping)?;
             Ok(serde_json::to_value(transfer::review(
                 Path::new(db),
@@ -183,7 +187,7 @@ fn run(a: &[String]) -> Result<Value> {
             )?)?)
         }
         ["apply", db, file, mapping, receipt] => {
-            let src = inspect_file(Path::new(file))?;
+            let src = inspect_file(Path::new(file))?.for_chat_import();
             let map: Mapping = read_json(mapping)?;
             Ok(serde_json::to_value(transfer::apply(
                 Path::new(db),

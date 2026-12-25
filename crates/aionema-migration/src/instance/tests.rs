@@ -98,15 +98,9 @@ fn private_scan_keeps_media_only_messages_scoped_and_unverified() {
     );
     assert_ne!(media.origins, direct.origins);
     assert_eq!(direct.item.status, Status::Active);
-    assert_eq!(
-        row("instance/mai_messages/2").item.status,
-        Status::PendingReview
-    );
-    assert_eq!(
-        row("instance/mai_messages/8").item.status,
-        Status::PendingReview
-    );
-    assert_eq!(media.item.status, Status::PendingReview);
+    assert_eq!(row("instance/mai_messages/2").item.status, Status::Active);
+    assert_eq!(row("instance/mai_messages/8").item.status, Status::Active);
+    assert_eq!(media.item.status, Status::Active);
     assert_eq!(media.item.text, "[emoji]");
     assert!(media.item.image.is_none());
     assert!(media.unresolved.is_empty());

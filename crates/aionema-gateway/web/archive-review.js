@@ -4,6 +4,7 @@
   const dialog = $("archive-review-dialog");
   const names = {
     pending_review: uiText("待核实", "Pending review"),
+    imported: uiText("已导入", "Imported"),
     verified: uiText("已核实", "Verified"),
     revoked: uiText("已撤销", "Revoked"),
   };
@@ -41,7 +42,7 @@
     const chat = item.category === "legacy-message";
     const title = chat
       ? [item.sender, item.direction === "outbound" ? uiText("原机器人", "Previous bot") : null,
-         item.timestamp, item.review ? names[item.review] : uiText("已收件", "Received")]
+         item.timestamp, item.review ? names[item.review] : null]
       : [archiveKind(item.category), item.persona?.name];
     row.append(el("strong", title.filter(Boolean).join(" · ")));
     if (item.persona) {
@@ -211,7 +212,7 @@
       const x = await api(path() + "/item?" + new URLSearchParams({ event }));
       if (!active(n)) return;
       const r = x.review,
-        verified = r.status === "verified",
+        verified = r.status === "verified" || r.status === "imported",
         action = verified ? "revoke" : "verify";
       const head = el("div", undefined, "archive-heading");
       head.append(el("strong", recordName(r)), el("span", names[r.status], "kind"));
@@ -377,11 +378,13 @@
     reset();
     roomId = room.id;
     $("archive-review-filter").value = mode;
+    $("archive-review-filter").hidden = !store.continuity;
+    document.querySelector('label[for="archive-review-filter"]').hidden = !store.continuity;
     $("archive-review-room").textContent = roomLabel(room);
     dialog.showModal();
     showList();
   }
-  $("archive-review-open").onclick = () => openArchive("pending_review");
+  $("archive-review-open").onclick = () => openArchive(store.continuity ? "pending_review" : "history");
   $("chat-history").onclick = () => {
     $("chat-extras").open = false;
     openArchive("history");

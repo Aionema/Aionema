@@ -1,4 +1,5 @@
 //! Offline adapter for the fixed MaiBot primary database. Keys name the upstream table and primary key.
+mod knowledge;
 mod media;
 mod plain;
 mod sql;
@@ -57,12 +58,37 @@ fn record(
     };
     Ok(m)
 }
+pub(super) fn room_name(value: &str) -> Option<String> {
+    let value: String = value
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .take(64)
+        .collect();
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+pub(super) fn chat_title(audience: &Audience, data: &Value) -> Option<String> {
+    match audience {
+        Audience::Group => room_name(string(data, "group_name")),
+        Audience::Direct if data["direction"] != "outbound" => {
+            room_name(string(data, "user_cardname"))
+                .or_else(|| room_name(string(data, "user_nickname")))
+        }
+        Audience::Direct => None,
+    }
+}
+
 fn session_origin(s: &Value) -> Option<Origin> {
     let session = string(s, "session_id");
     let platform = string(s, "platform");
     let group = string(s, "group_id");
     let user = string(s, "user_id");
-    if session.is_empty() || platform.is_empty() || group.is_empty() == user.is_empty() {
+    if session.trim().is_empty()
+        || platform.trim().is_empty()
+        || group.is_empty() == user.is_empty()
+    {
         return None;
     }
     let (a, t, room) = if group.is_empty() {
@@ -78,9 +104,10 @@ fn session_origin(s: &Value) -> Option<Origin> {
         t,
         room,
     ];
-    if parts
-        .iter()
-        .any(|s| s.len() > 255 || s.chars().any(char::is_control))
+    if room.trim().is_empty()
+        || parts
+            .iter()
+            .any(|s| s.len() > 255 || s.chars().any(char::is_control))
     {
         return None;
     }
@@ -199,7 +226,9 @@ fn message(
     if field == "placeholder" {
         out.note("missing_message_text", &m.key);
     }
-    let session = sessions.get(string(&r, "session_id"));
+    let session = sessions
+        .get(string(&r, "session_id"))
+        .filter(|s| !s.is_null());
     let scope = session.and_then(session_origin);
     let sender = string(&r, "user_id");
     let acct = string(&r, "account_id");
@@ -235,13 +264,18 @@ fn message(
     } else {
         "received"
     };
-    m.status = if receipt == "received" {
+    // Historical content can be recalled even when the platform did not log
+    // receipt. Keep the original direction and timestamps as separate evidence.
+    m.status = if scope.is_some() && !wrong_route && source_conflict.is_none() {
         Status::Active
     } else {
-        Status::PendingReview
+        Status::Frozen
     };
     m.actor = (!sender.is_empty()).then(|| composite("actor", &[string(&r, "platform"), sender]));
     m.metadata["receipt_evidence"] = json!(receipt);
+    if receipt != "received" && m.status == Status::Active {
+        m.metadata["imported_history"] = json!(true);
+    }
     m.metadata["direction"] = json!(if sent {
         "outbound"
     } else if receipt == "received" {
@@ -265,11 +299,14 @@ fn message(
         string(&r, "platform").to_owned(),
         string(&r, "message_id").to_owned(),
     );
-    evidence
-        .messages
-        .entry(lookup)
-        .or_default()
-        .push((m.key.clone(), receipt == "received"));
+    // Missing upstream message IDs are not shared evidence identities.
+    if !lookup.0.trim().is_empty() && !lookup.1.trim().is_empty() {
+        evidence
+            .messages
+            .entry(lookup)
+            .or_default()
+            .push((m.key.clone(), receipt == "received"));
+    }
     if let Some(o) = scope
         .as_ref()
         .filter(|_| source_conflict.is_none() && !wrong_route && !sent && !sender.is_empty())
@@ -384,7 +421,7 @@ fn jargon(out: &mut Intake, sessions: &Sessions, evidence: &Evidence, r: Value) 
         .remove("evidence_messages");
     m.parents = refs.into_iter().collect();
     m.metadata["message_evidence_verified"] = json!(confirmed && !m.parents.is_empty());
-    if r["archived"] == 1 {
+    if r["archived"] == 1 || r["is_jargon"] == 0 {
         m.status = Status::Inactive;
     } else if confirmed
         && r["archived"] == 0
@@ -478,7 +515,6 @@ fn project(
     }
     let checked_copy_ledger = before == out.source.notes.len();
     let mut sessions = Sessions::new();
-    let mut rooms = serde_json::Map::new();
     for r in db.rows(
         &mut out,
         "chat_sessions",
@@ -490,39 +526,15 @@ fn project(
             "account_id",
             "group_name",
             "user_nickname",
+            "user_cardname",
         ],
     )? {
-        if db.sample.is_some() {
-            if let Some(origin) = session_origin(&r) {
-                let field = if origin.audience == Some(Audience::Group) {
-                    "group_name"
-                } else {
-                    "user_nickname"
-                };
-                let name: String = string(&r, field)
-                    .trim()
-                    .chars()
-                    .filter(|c| {
-                        !c.is_control()
-                            && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                    })
-                    .take(64)
-                    .collect();
-                if !name.trim().is_empty() {
-                    rooms.insert(origin.key, Value::String(name));
-                }
-            }
-        }
-        if sessions
-            .insert(string(&r, "session_id").to_owned(), r)
-            .is_some()
-        {
-            return Err(bad("duplicate source session identifier"));
-        }
-    }
-    if db.sample.is_some() {
-        // Local setup only. The caller consumes these labels before review.
-        out.source.manifest["rooms"] = Value::Object(rooms);
+        // A non-unique route cannot authorize a message. Keep the rest of the
+        // database usable and never choose between collisions by row order.
+        sessions
+            .entry(string(&r, "session_id").to_owned())
+            .and_modify(|first| *first = Value::Null)
+            .or_insert(r);
     }
     let mut evidence = Evidence::default();
     db.visit_rows(
@@ -542,6 +554,7 @@ fn project(
             "scope",
             "received_at",
             "reply_to",
+            "group_name",
             "user_cardname",
             "user_nickname",
             "processed_plain_text",
@@ -582,6 +595,52 @@ fn project(
         }
         (order, metadata["row_id"].as_i64())
     });
+    if db.sample.is_some() {
+        let mut rooms = serde_json::Map::new();
+        let mut fallback = Vec::new();
+        for session in sessions.values() {
+            let Some(origin) = session_origin(session) else {
+                continue;
+            };
+            let Some(audience) = origin.audience else {
+                continue;
+            };
+            if let Some(name) = chat_title(&audience, session) {
+                rooms.insert(origin.key, Value::String(name));
+            } else {
+                let id = if audience == Audience::Group {
+                    "group_id"
+                } else {
+                    "user_id"
+                };
+                fallback.push((origin.key, string(session, id)));
+            }
+        }
+        // Fill missing session names from the most recent matching message.
+        // Outgoing names and unresolved routes never identify a direct peer.
+        for entry in out.entries.iter().rev() {
+            let [origin] = entry.origins.as_slice() else {
+                continue;
+            };
+            if !entry.unresolved.is_empty() || rooms.contains_key(&origin.key) {
+                continue;
+            }
+            if let Some(title) = origin
+                .audience
+                .as_ref()
+                .and_then(|a| chat_title(a, &entry.item.metadata))
+            {
+                rooms.insert(origin.key.clone(), Value::String(title));
+            }
+        }
+        for (key, id) in fallback {
+            if let Some(label) = room_name(id) {
+                rooms.entry(key).or_insert(Value::String(label));
+            }
+        }
+        // Available to both the local birth preview and the ordinary picker.
+        out.source.manifest["rooms"] = Value::Object(rooms);
+    }
     if db.sample.is_some_and(|window| window.truncated) {
         // Partial histories cannot establish complete provenance for derived
         // tables, including jargon with evidence outside the selected window.
@@ -620,6 +679,8 @@ fn project(
             "is_jargon",
             "scope_kind",
             "scope_id",
+            "is_global",
+            "baseline_id",
             "session_id_dict",
             "evidence_messages",
             "contributing_chats",
@@ -631,66 +692,7 @@ fn project(
     )? {
         jargon(&mut out, &sessions, &evidence, r)?;
     }
-    let mut members: BTreeMap<String, BTreeMap<String, Origin>> = BTreeMap::new();
-    for r in db.rows(
-        &mut out,
-        "person_info",
-        &["id", "platform", "user_id", "person_id"],
-        &[
-            "individual_id",
-            "user_nickname",
-            "person_name",
-            "is_known",
-            "first_known_time",
-            "last_known_time",
-        ],
-    )? {
-        let mut m = record(
-            &r,
-            "person_info",
-            "legacy-person",
-            "Imported account claim",
-            string(&r, "user_nickname"),
-            Kind::Person,
-        )?;
-        m.actor = Some(composite(
-            "actor",
-            &[string(&r, "platform"), string(&r, "user_id")],
-        ));
-        let acct = (
-            string(&r, "platform").to_owned(),
-            string(&r, "user_id").to_owned(),
-        );
-        let scopes = evidence.actors.get(&acct).cloned().unwrap_or_default();
-        members
-            .entry(string(&r, "individual_id").into())
-            .or_default()
-            .extend(scopes.clone());
-        out.entries.push(entry(m, scopes.into_values().collect()));
-    }
-    for r in db.rows(
-        &mut out,
-        "individuals",
-        &["individual_id", "display_name"],
-        &["created_at", "is_known"],
-    )? {
-        let m = record(
-            &r,
-            "individuals",
-            "legacy-individual",
-            "Imported individual claim",
-            string(&r, "display_name"),
-            Kind::Person,
-        )?;
-        out.entries.push(entry(
-            m,
-            members
-                .remove(string(&r, "individual_id"))
-                .unwrap_or_default()
-                .into_values()
-                .collect(),
-        ));
-    }
+    knowledge::people(db, &mut out, &evidence)?;
     media::inventory(db, &mut out, file)?;
     for e in &mut out.entries {
         if let Some(copy) = copies.get(&e.item.key) {
@@ -706,6 +708,6 @@ fn project(
         "source_time_basis",
         "SQLite DATETIME values use upstream local time without a UTC offset",
     );
-    out.note("inventory_only_columns","message additional_config, quoted and forwarded payloads, expression excerpts and individual profile_sources_json");
+    out.note("inventory_only_columns","message additional_config, quoted and forwarded payloads, expression excerpts and unrecognized individual profile fields");
     Ok(out)
 }

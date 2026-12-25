@@ -215,7 +215,9 @@ fn verify_reviews(db: &Connection, s: &Snapshot) -> Result<()> {
                 && !entry.operator.trim().is_empty()
                 && !entry.reason.trim().is_empty()
                 && entry.reason.chars().count() <= 512
-                && projected.is_some() == (entry.action == archive::ReviewAction::Verify)
+                && projected.is_some() == (entry.action != archive::ReviewAction::Revoke)
+                && (entry.action != archive::ReviewAction::Import
+                    || (entry.version == 1 && entry.operator == "system" && !s.is_shadow()))
                 && projected.is_some() == (entry.version % 2 == 1),
         )?;
         if let Some(id) = &projected {

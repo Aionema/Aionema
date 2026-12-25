@@ -82,6 +82,7 @@ pub(super) async fn upload(
             }
             Ok(())
         })?;
+        let source = source.for_chat_import();
         let mut view = listing(&source, true);
         let id = uuid::Uuid::new_v4().simple().to_string();
         let expires = config::now() + 15 * 60 * 1000;

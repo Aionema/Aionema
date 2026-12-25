@@ -4,6 +4,7 @@ services:
     image: aionema:0.1.0-beta.rc.3-cuda
     build:
       args:
+        COMPUTE_VARIANT: cuda
         RUNTIME_IMAGE: ${AIONEMA_CUDA_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04}
     environment:
       AIONEMA_GPU: cuda

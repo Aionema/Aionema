@@ -71,8 +71,10 @@ fn diagnostics_have_stable_wire_names() {
         (GpuBackend::Mps, "mps"),
         (GpuBackend::Cuda, "cuda"),
         (GpuBackend::Rocm, "rocm"),
+        (GpuBackend::OneApi, "oneapi"),
     ] {
         assert_eq!(serde_json::to_value(backend).unwrap(), name);
+        assert_eq!(GpuBackend::from_setting(name), Some(backend));
     }
     for error in [
         GpuError::Unsupported,
@@ -94,8 +96,16 @@ fn diagnostics_have_stable_wire_names() {
 fn unavailable_explicit_backend_does_not_switch_api() {
     #[cfg(target_os = "macos")]
     let unavailable = GpuBackend::Cuda;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     let unavailable = GpuBackend::Mps;
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(all(target_os = "linux", target_arch = "x86_64"))
+    ))]
+    let unavailable = GpuBackend::OneApi;
+    if backends().any(|b| b == unavailable) {
+        return;
+    }
     assert_eq!(probe_for(unavailable), Err(GpuError::Unsupported));
     let (out, report) = with_backend(true, unavailable, || linear(&[1.], &[2.], 1, 1));
     assert_eq!(out, None);
@@ -104,7 +114,7 @@ fn unavailable_explicit_backend_does_not_switch_api() {
 
 #[test]
 fn automatic_selection_preserves_the_most_useful_error() {
-    let Some(first) = DRIVERS.first() else {
+    let Some(first) = DRIVERS.iter().find(|d| configured(d)) else {
         return;
     };
     let run = |driver: &Driver| {
@@ -115,7 +125,7 @@ fn automatic_selection_preserves_the_most_useful_error() {
         }
     };
     assert_eq!(dispatch(GpuBackend::Auto, run), Err(GpuError::Verification));
-    if DRIVERS.len() > 1 {
+    if backends().count() > 1 {
         let next = dispatch(GpuBackend::Auto, |driver| {
             if driver.backend == first.backend {
                 Err(GpuError::Initialization)
@@ -123,7 +133,7 @@ fn automatic_selection_preserves_the_most_useful_error() {
                 Ok(())
             }
         });
-        assert_eq!(next, Ok((DRIVERS[1].backend, ())));
+        assert_eq!(next, Ok((backends().nth(1).unwrap(), ())));
     }
 }
 
@@ -181,7 +191,20 @@ fn mps_fp32() {
     check_gpu(GpuBackend::Mps);
 }
 
-#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+#[ignore = "requires an Intel oneAPI GPU and the SYCL bridge"]
+fn oneapi_fp32() {
+    check_gpu(GpuBackend::OneApi);
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", windows),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
 #[test]
 #[ignore = "requires a CUDA GPU and runtime"]
 fn cuda_fp32() {

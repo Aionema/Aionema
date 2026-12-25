@@ -72,6 +72,7 @@ pub struct App {
     shadow: bool,
     instance_marker: Arc<std::sync::OnceLock<String>>,
     pending_marker: String,
+    imported_titles: Arc<std::collections::HashMap<Scope, String>>,
     archive_slots: Arc<tokio::sync::Semaphore>,
     serial: Arc<tokio::sync::Mutex<()>>,
     waiters: turns::Waiters,
@@ -97,8 +98,26 @@ impl App {
         let instance_marker = Arc::new(std::sync::OnceLock::new());
         let pending_marker = crate::launch::pending_marker(&data)?;
         let path = life_path(&data);
+        let mut imported_titles = std::collections::HashMap::new();
         let shadow = if path.try_exists()? {
-            let snapshot = Ledger::open_read_only(&path)?.snapshot()?;
+            let ledger = Ledger::open_read_only(&path)?;
+            let snapshot = ledger.snapshot()?;
+            if snapshot.birth().profile.source == "maibot/webui-v1"
+                && snapshot.lifecycle() != Lifecycle::Terminated
+            {
+                for grant in snapshot.grants() {
+                    let scope = &grant.scope;
+                    if !snapshot.room_deleted(scope)
+                        && snapshot.source_access(scope)?.mode != Mode::Disabled
+                    {
+                        if let Some(title) =
+                            aionema_migration::birth::previous_room_title(scope, &ledger)?
+                        {
+                            imported_titles.insert(scope.clone(), title);
+                        }
+                    }
+                }
+            }
             let marker = crate::launch::instance_marker(&data, snapshot.birth().life_id)?;
             let _ = instance_marker.set(marker);
             snapshot.is_shadow()
@@ -125,6 +144,7 @@ impl App {
             shadow,
             instance_marker,
             pending_marker,
+            imported_titles: Arc::new(imported_titles),
             plugins,
             compute: Default::default(),
             // Reserve the third vision slot for the serialized incoming turn.

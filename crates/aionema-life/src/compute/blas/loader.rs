@@ -4,7 +4,7 @@ use super::*;
 use std::ffi::{CStr, c_char};
 use std::path::{Path, PathBuf};
 
-pub(super) struct Library(Ptr);
+pub(in super::super) struct Library(Ptr);
 
 // SAFETY: An owned loader reference may be released from any thread. It is
 // immutable, and the API table keeps both libraries alive while in use.
@@ -12,7 +12,7 @@ unsafe impl Send for Library {}
 unsafe impl Sync for Library {}
 
 impl Library {
-    fn open(path: &Path) -> Option<Self> {
+    pub(in super::super) fn open(path: &Path) -> Option<Self> {
         if !path.is_absolute() || !path.is_file() {
             return None;
         }
@@ -20,7 +20,7 @@ impl Library {
         (!ptr.is_null()).then(|| Self(ptr))
     }
 
-    fn symbol(&self, name: &CStr) -> Option<Ptr> {
+    pub(in super::super) fn symbol(&self, name: &CStr) -> Option<Ptr> {
         // SAFETY: The handle is live and name has a terminating NUL.
         let ptr = unsafe { platform::symbol(self.0, name.as_ptr()) };
         (!ptr.is_null()).then_some(ptr)
@@ -50,11 +50,11 @@ fn bind(vendor: Vendor, runtime_path: &Path, blas_path: &Path) -> Option<Api> {
         ($lib:ident, $ty:ty, $cuda:literal, $hip:literal) => {{
             let name = match vendor {
                 Vendor::Cuda => $cuda,
-                #[cfg(unix)]
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 Vendor::Rocm => $hip,
             };
             let ptr = $lib.symbol(name)?;
-            // SAFETY: x86-64 uses the C ABI for both runtime APIs and their
+            // SAFETY: The supported runtimes use the C ABI for their
             // 32-bit-index SGEMM entry points. Library references outlive calls.
             unsafe { std::mem::transmute::<Ptr, $ty>(ptr) }
         }};
@@ -112,13 +112,19 @@ mod platform {
             Vendor::Cuda => (
                 &[
                     "/usr/local/cuda/lib64",
+                    #[cfg(target_arch = "x86_64")]
                     "/usr/local/cuda/targets/x86_64-linux/lib",
+                    #[cfg(target_arch = "aarch64")]
+                    "/usr/local/cuda/targets/sbsa-linux/lib",
+                    #[cfg(target_arch = "aarch64")]
+                    "/usr/local/cuda/targets/aarch64-linux/lib",
                 ],
                 &[
                     ("libcudart.so.13", "libcublas.so.13"),
                     ("libcudart.so.12", "libcublas.so.12"),
                 ],
             ),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Vendor::Rocm => (
                 &["/opt/rocm/lib", "/opt/rocm/lib64"],
                 &[
@@ -129,7 +135,10 @@ mod platform {
         };
         let mut result = Vec::new();
         for dir in directories.iter().copied().chain([
+            #[cfg(target_arch = "x86_64")]
             "/usr/lib/x86_64-linux-gnu",
+            #[cfg(target_arch = "aarch64")]
+            "/usr/lib/aarch64-linux-gnu",
             "/usr/lib64",
             "/usr/lib",
         ]) {
@@ -204,6 +213,34 @@ fn rejects_relative_paths_and_absent_libraries() {
             .iter()
             .all(|(a, b)| { a.is_absolute() && b.is_absolute() && a.parent() == b.parent() })
     );
-    #[cfg(unix)]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     assert!(bind(Vendor::Rocm, Path::new("/dev/null"), Path::new("/dev/null")).is_none());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_images_use_native_matched_pairs() {
+    let cuda = platform::candidates(Vendor::Cuda);
+    for dir in [
+        "/usr/local/cuda/lib64",
+        #[cfg(target_arch = "aarch64")]
+        "/usr/local/cuda/targets/sbsa-linux/lib",
+        #[cfg(target_arch = "aarch64")]
+        "/usr/lib/aarch64-linux-gnu",
+        #[cfg(target_arch = "x86_64")]
+        "/usr/local/cuda/targets/x86_64-linux/lib",
+    ] {
+        let path = Path::new(dir);
+        assert!(cuda.contains(&(path.join("libcudart.so.12"), path.join("libcublas.so.12"))));
+    }
+    #[cfg(target_arch = "aarch64")]
+    assert!(
+        cuda.iter()
+            .all(|(path, _)| !path.to_string_lossy().contains("x86_64"))
+    );
+    #[cfg(target_arch = "x86_64")]
+    assert!(platform::candidates(Vendor::Rocm).contains(&(
+        PathBuf::from("/opt/rocm/lib/libamdhip64.so.6"),
+        PathBuf::from("/opt/rocm/lib/librocblas.so.4"),
+    )));
 }

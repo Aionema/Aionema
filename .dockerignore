@@ -80,6 +80,7 @@
 !assets/brand/aionema.svg
 !packaging/
 !packaging/package.py
+!packaging/oneapi.cpp
 !Dockerfile
 !docs/
 docs/**

@@ -19,6 +19,14 @@ On first sign-in with this source build, use `deployer` and the token shown at f
 
 Use at least eight characters with uppercase and lowercase letters, a digit and a symbol. Under **Web interface → Change password**, enter your current password and the new one. Saving signs that account out on every device. If you lose the password or initial token, run `aionema admin reset-password deployer` on the host with the original data directory selected. The command issues a one-use token. For another administrator, replace `deployer` with their account name.
 
+## Development builds · Chat history and GPU support
+
+When creating a Life from MaiBot, group chats use the group name and private chats use the contact name. Chats with identical names stay separate. Imported messages are available for recall immediately, even when the source has no receipt timestamp. Upgrading admits previously pending messages while preserving revocations and erasures.
+
+The planner can look up imported conversations, expressions, terminology and profile notes across chats for the same Life. Global and multi-chat entries live in the studio. Terms without definitions remain candidates. Entries archived or marked as non-slang in the source stay in the archive. The preview explains which records were imported, archived or skipped.
+
+Docker supports CUDA, ROCm, OpenCL and Intel oneAPI. Containers on a Mac can use Apple MPS through a local service. [Configure Docker and check the device](docs/guides/research.en.md#choose-a-local-inference-device).
+
 ## New in Beta RC.3
 
 ### Images and prompts
@@ -37,7 +45,7 @@ In **Logs**, filter by entry type and role, then choose **Export logs**. Downloa
 
 Choose **Import from MaiBot** and select a ZIP exported from the WebUI. Follow upload, database recovery, media checks, replay, writing and indexing in the console. There is no fixed cap on ZIP size or message count. Leave disk space for temporary copies and the new Life.
 
-The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments. Messages without clear receipt evidence require administrator review before use in replies.
+The current persona seeds the Life. Other personas stay in the studio. Chats remain separate and media has its own local library. In a chat, open **More actions → Imported history** to browse the original records and download available attachments.
 
 ### Chat fixes
 

@@ -1,0 +1,15 @@
+# Mesa Rusticl on a single DRM render node. Select drivers as supported by Mesa.
+services:
+  aionema:
+    image: aionema:0.1.0-beta.rc.3-opencl
+    build:
+      args:
+        COMPUTE_VARIANT: opencl
+        RUNTIME_IMAGE: ubuntu:24.04
+    environment:
+      AIONEMA_GPU: opencl
+      RUSTICL_ENABLE: ${AIONEMA_RUSTICL_ENABLE:-iris,radeonsi}
+    devices:
+      - ${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}:${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}:rw
+    group_add:
+      - "${AIONEMA_RENDER_GID:?Set the host render node group ID}"

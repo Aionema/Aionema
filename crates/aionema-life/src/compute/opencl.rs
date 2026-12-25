@@ -240,8 +240,10 @@ impl Device {
     }
 
     fn verify(&self, api: &Api) -> Result<(), GpuError> {
-        // Exact small integers. Exercise all three tiled tails and the W transpose.
-        let x: Vec<_> = (0..17 * 21).map(|i| (i % 5) as f32 - 2.).collect();
+        // All three tiled tails and the W transpose. The exact binary fraction
+        // catches implementations that silently round the operands to FP16.
+        let mut x: Vec<_> = (0..17 * 21).map(|i| (i % 5) as f32 - 2.).collect();
+        x[0] = 1.0 + 1.0 / 4096.0;
         let w: Vec<_> = (0..19 * 21).map(|i| (i % 8) as f32 - 3.).collect();
         let y = self.multiply(api, &x, &w, 21, 19)?;
         for (i, row) in x.chunks_exact(21).enumerate() {
@@ -336,6 +338,31 @@ impl Device {
                 return Err(GpuError::Execution);
             }
         }
-        Ok(y)
+        if y.iter().all(|v| v.is_finite()) {
+            Ok(y)
+        } else {
+            Err(GpuError::NonFinite)
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn missing_icd_or_gpu_does_not_invent_devices() {
+    for code in [-1001, -1, 0] {
+        assert!(enumerate(|_, _, _| code).unwrap().is_empty());
+    }
+    assert_eq!(enumerate(|_, _, _| -30), Err(GpuError::Initialization));
+    let devices = enumerate(|capacity, ids, count| {
+        // SAFETY: enumerate supplies a live count and space for capacity IDs.
+        unsafe {
+            *count = 40;
+            if capacity > 0 {
+                assert_eq!(capacity, 16);
+                *ids = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+            }
+        }
+        0
+    });
+    assert_eq!(devices.unwrap().len(), 1);
 }

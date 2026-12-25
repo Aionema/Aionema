@@ -55,15 +55,29 @@ fn legacy_review_is_room_scoped_and_bound_to_the_admin_who_inspected_the_origina
     let key = entry["origins"][0]["key"].as_str().unwrap();
     let mapping = json!({"life":state["life"],"namespace":"test-origin","routes":{key:{"source_audience":"group","to":group["scope"]}},
         "only":[entry["key"]]});
-    let preview: Value = host
-        .post(
-            "/api/intake/preview",
-            json!({"file":file,"mapping":mapping}),
-        )
-        .json()
-        .unwrap();
-    let written=host.post("/api/intake/apply",json!({"file":file,"mapping":mapping,"receipt":preview["review"]["impact"]["receipt"],"ticket":preview["ticket"]}));
-    assert_eq!(written.status(), 200);
+    // Construct an old sealed receipt row to keep revocation coverage. New
+    // imports never enter this queue.
+    let source = aionema_migration::inspect_upload("archive.zip", SAMPLE).unwrap();
+    let mut batch =
+        aionema_migration::transfer::prepare(&source, &serde_json::from_value(mapping).unwrap())
+            .unwrap()
+            .batch;
+    batch.items[0].item.status = serde_json::from_value(json!("pending_review")).unwrap();
+    batch.items[0]
+        .item
+        .metadata
+        .as_object_mut()
+        .unwrap()
+        .remove("imported_history");
+    let mut db = aionema_runtime::store::Ledger::open(temp.path().join("life.db")).unwrap();
+    let plan = db.preview_import(&batch).unwrap();
+    db.apply_import(
+        &batch,
+        &Default::default(),
+        &plan.receipt,
+        &aionema_gateway::WallClock,
+    )
+    .unwrap();
     let list: Value = host
         .get(&format!("{path}?status=pending_review"))
         .json()
@@ -141,10 +155,16 @@ fn legacy_review_is_room_scoped_and_bound_to_the_admin_who_inspected_the_origina
     assert_eq!(archived["source"]["text"], MARKER);
     assert_eq!(archived["review"]["status"], "revoked");
     assert_eq!(archived["history"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        db.import_pending_chat_history(&aionema_gateway::WallClock)
+            .unwrap(),
+        0
+    );
+    assert!(host.catalog(room).is_empty());
 }
 
 #[test]
-fn streamed_backup_reuses_one_login_bound_selection_and_keeps_history_out_of_dialogue() {
+fn streamed_backup_makes_history_available_on_import_within_the_selected_chat() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
     let state = host.info();
@@ -206,9 +226,13 @@ fn streamed_backup_reuses_one_login_bound_selection_and_keeps_history_out_of_dia
         .json()
         .unwrap();
     assert_eq!(rows["items"][0]["text"], MARKER);
-    assert_eq!(rows["items"][0]["review"], "pending_review");
+    assert!(rows["items"][0]["review"].is_null());
     assert_eq!(rows["has_more"], false);
-    assert!(host.catalog(room).is_empty());
+    assert!(
+        host.catalog(room)
+            .iter()
+            .any(|r| r["detail"] == MARKER && r["basis"] == "inherited")
+    );
     assert_eq!(
         host.client
             .get(format!("{}{history}", host.url))

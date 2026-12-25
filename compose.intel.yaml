@@ -1,10 +1,11 @@
-# Intel graphics with the OpenCL ICD. No device discovery outside the mapped node.
+# Intel's OpenCL ICD. For SYCL on Level Zero use compose.oneapi.yaml.
 services:
   aionema:
     image: aionema:0.1.0-beta.rc.3-intel
     build:
       args:
         COMPUTE_VARIANT: intel
+        RUNTIME_IMAGE: ubuntu:24.04
     environment:
       AIONEMA_GPU: opencl
     devices:

@@ -187,6 +187,7 @@ pub fn initialize(data: &Path, admin_token: Option<&str>) -> Result<Option<Strin
             if snapshot.lifecycle() == Lifecycle::Staged {
                 ledger.transition(Lifecycle::Active, &WallClock)?;
             }
+            ledger.import_pending_chat_history(&WallClock)?;
             settings.with_registry(&mut ledger, None, |_, _, _| Ok(()))?;
         }
     } else if let Some(raw) = std::env::var_os("AIONEMA_LIFE_NAME") {

@@ -4,6 +4,7 @@ services:
     image: aionema:0.1.0-beta.rc.3-rocm
     build:
       args:
+        COMPUTE_VARIANT: rocm
         RUNTIME_IMAGE: ${AIONEMA_ROCM_IMAGE:-rocm/dev-ubuntu-24.04:6.4.3-complete}
     environment:
       AIONEMA_GPU: rocm

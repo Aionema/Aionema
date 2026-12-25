@@ -361,22 +361,22 @@ impl Ledger {
         let steps = projection::steps(&state, event, &extras, plugin.as_deref());
         // The authorized destination may inspect the fact of a cross-chat
         // read and its metering. Never project the underlying excerpts or
-        // reasoning about a member into that room's operator panel.
-        let personal = state
+        // reasoning about another chat into that room's operator panel.
+        let cross_chat = state
             .subject
             .social
             .uses
             .iter()
-            .any(|u| u.target == *scope && u.request == id && u.member_anchor.is_some());
+            .any(|u| u.target == *scope && u.request == id && u.is_cross_chat_read());
         let mut data = report(
-            if allowed || personal {
+            if allowed || cross_chat {
                 "available"
             } else {
                 "revoked"
             },
             steps,
         );
-        if personal {
+        if cross_chat {
             if let Some(view) = &mut data {
                 view["cross_chat"] = json!(true);
             }

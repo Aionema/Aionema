@@ -34,6 +34,11 @@ impl GroupNames {
 
 pub(in crate::web) fn console_rooms(app: &App, state: &Snapshot) -> Result<Vec<Room>, HostError> {
     let mut rooms = rooms_in(state)?;
+    for room in &mut rooms {
+        if room.mode != Mode::Disabled {
+            room.platform_name = app.imported_titles.get(&room.scope).cloned();
+        }
+    }
     if state.is_shadow() || !rooms.iter().any(|r| r.scope.platform == "onebot") {
         return Ok(rooms);
     }

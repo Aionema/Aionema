@@ -1,0 +1,14 @@
+# Start packaging/mps-bridge.sh on the Mac before bringing up this service.
+services:
+  aionema:
+    environment:
+      AIONEMA_GPU: mps
+      AIONEMA_MPS_DIR: /run/aionema-mps
+      AIONEMA_MPS_PORT: ${AIONEMA_MPS_PORT:-17878}
+    volumes:
+      - type: bind
+        source: ${AIONEMA_MPS_HOME:-${HOME}/.aionema/mps}/client
+        target: /run/aionema-mps
+        read_only: true
+        bind:
+          create_host_path: false

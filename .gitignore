@@ -162,6 +162,11 @@
 !/compose.cuda.yaml
 !/compose.rocm.yaml
 !/compose.intel.yaml
+!/compose.oneapi.yaml
+!/compose.opencl.yaml
+!/compose.mps.yaml
+!/packaging/oneapi.cpp
+!/packaging/mps-bridge.sh
 !/packaging/
 !/packaging/package.py
 !/packaging/smoke.py

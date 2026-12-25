@@ -255,7 +255,7 @@ impl Intake {
             for origin in &e.origins{origins.insert(origin.key.as_str());}
             let mut row=json!({"key":e.item.key,"category":e.item.category,"status":e.item.status,"origins":e.origins,"parents":e.item.parents,"unresolved":e.unresolved});
             if details {
-                if e.item.category.starts_with("legacy-") && !e.item.status.available() {
+                if e.item.category.starts_with("legacy-") && (!e.item.status.available() || e.item.metadata["imported_history"] == true) {
                     row["source_location"] = json!({"path":e.item.metadata["source_path"],"table":e.item.metadata["table"],"row_id":e.item.metadata["row_id"],"receipt_evidence":e.item.metadata["receipt_evidence"]});
                 } else {row["material"]=json!(e.item);}
             }

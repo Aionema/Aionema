@@ -31,16 +31,9 @@ impl Preference {
             return Ok(serde_json::from_str(&data)?);
         }
         // Deployment defaults are consulted only until the first operator edit.
-        let backend = std::env::var("AIONEMA_GPU").ok().and_then(|s| {
-            match s.trim().to_ascii_lowercase().as_str() {
-                "1" | "on" | "true" | "auto" => Some(GpuBackend::Auto),
-                "cuda" => Some(GpuBackend::Cuda),
-                "rocm" => Some(GpuBackend::Rocm),
-                "mps" => Some(GpuBackend::Mps),
-                "opencl" => Some(GpuBackend::OpenCl),
-                _ => None,
-            }
-        });
+        let backend = std::env::var("AIONEMA_GPU")
+            .ok()
+            .and_then(|s| GpuBackend::from_setting(&s));
         Ok(Self {
             enabled: backend.is_some() && cfg!(feature = "ethos5m"),
             backend: backend.unwrap_or_default(),
@@ -197,6 +190,7 @@ fn settings(
         "life":life,"can_change":owner,"enabled":choice.enabled,
         "backend":choice.backend,"version":choice.version,"supported":cfg!(feature="ethos5m"),
         "backends":compute::backends().collect::<Vec<_>>(),
+        "mps_bridge":cfg!(target_os="linux") && compute::backends().any(|b|b==GpuBackend::Mps),
         "probe":probe,"last":last,"canonical_identity":canonical
     })))
 }

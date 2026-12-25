@@ -194,6 +194,19 @@ impl Request {
         let transfer::Prepared {
             mut batch, omitted, ..
         } = transfer::prepare(&self.intake, &mapping)?;
+        // The isolated continuity experiment models what the original instance
+        // received. Its receipt audit is independent of normal chat imports.
+        for row in &mut batch.items {
+            if row.item.category == "legacy-message"
+                && row.item.metadata["receipt_evidence"] != "received"
+                && row.item.status == aionema_memory::archive::Status::Active
+            {
+                row.item.status = aionema_memory::archive::Status::PendingReview;
+                if let Some(fields) = row.item.metadata.as_object_mut() {
+                    fields.remove("imported_history");
+                }
+            }
+        }
         batch.lineage = Some(Lineage {
             mode: IdentityMode::Continue,
             source: self.key.clone(),

@@ -44,6 +44,10 @@ pub struct Summary {
     pub imported: usize,
     pub archived: usize,
     pub pending_review: usize,
+    pub life_knowledge: usize,
+    pub imported_by_category: BTreeMap<String, usize>,
+    pub skipped_by_reason: BTreeMap<String, usize>,
+    pub archived_by_reason: BTreeMap<String, usize>,
     pub skipped: usize,
     pub skipped_by_category: BTreeMap<String, usize>,
     pub truncated: bool,
@@ -90,6 +94,48 @@ fn version(value: &str) -> Option<String> {
     .then(|| value.to_owned())
 }
 
+/// Recover the display title of a pre-v2 import without changing its original
+/// scope, which is part of every evidence and permission key.
+pub fn previous_room_title(scope: &Scope, db: &Ledger) -> Result<Option<String>> {
+    if scope.platform != "console" || scope.account != "local" {
+        return Ok(None);
+    }
+    if scope.audience == Audience::Group && scope.conversation == "MaiBot · Media" {
+        return Ok(Some("媒体库".into()));
+    }
+    let prefix = match scope.audience {
+        Audience::Group => "MaiBot · Group ",
+        Audience::Direct => "MaiBot · Direct ",
+    };
+    let Some(rest) = scope.conversation.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    let (index, label) = rest.split_once(" · ").unwrap_or((rest, ""));
+    if index.parse::<usize>().is_err() {
+        return Ok(None);
+    }
+    if let Some(title) = instance::room_name(label) {
+        return Ok(Some(title));
+    }
+    let mut fallback = None;
+    for entry in db.archive_history(scope, 0, 100)? {
+        let data = &entry.item.metadata;
+        if entry.item.category != "legacy-message" {
+            continue;
+        }
+        let id = match scope.audience {
+            Audience::Group => "group_id",
+            Audience::Direct if data["direction"] != "outbound" => "user_id",
+            _ => continue,
+        };
+        if let Some(title) = instance::chat_title(&scope.audience, data) {
+            return Ok(Some(title));
+        }
+        fallback = fallback.or_else(|| instance::room_name(crate::bundle::string(data, id)));
+    }
+    Ok(fallback.or_else(|| Some(index.into())))
+}
+
 /// Convenience adapter for callers that already own the bytes.
 pub fn inspect(bytes: &[u8], studio: Scope, clock: &impl Clock) -> Result<Reviewed> {
     let mut upload = Upload::new()?;
@@ -107,6 +153,7 @@ fn assemble(
     if studio.platform != "console" || studio.audience != Audience::Group {
         return Err(bad("a local group workspace is required"));
     }
+    source = source.for_chat_import();
     source.source.notes.clear();
     source.source.components.clear();
     let names = source.source.manifest["rooms"].take();
@@ -116,7 +163,11 @@ fn assemble(
         can_send: true,
     }];
     let mut routes = BTreeMap::new();
-    if summary.persona || summary.saved_personas > 0 {
+    if source
+        .entries
+        .iter()
+        .any(|e| e.origins.iter().any(|o| o.key == "persona-library"))
+    {
         routes.insert(
             "persona-library".into(),
             Route {
@@ -136,23 +187,40 @@ fn assemble(
             }
         }
     }
+    let mut occupied = std::collections::HashSet::from([
+        studio.clone(),
+        Scope {
+            conversation: "媒体库".into(),
+            ..studio.clone()
+        },
+    ]);
     for (key, audience) in origins {
-        let label = match audience {
-            Audience::Group => {
-                summary.groups += 1;
-                format!("MaiBot · Group {}", summary.groups)
-            }
-            Audience::Direct => {
-                summary.direct += 1;
-                format!("MaiBot · Direct {}", summary.direct)
-            }
-        };
-        let title = names.get(&key).and_then(Value::as_str).and_then(name);
-        let to = Scope {
+        match audience {
+            Audience::Group => summary.groups += 1,
+            Audience::Direct => summary.direct += 1,
+        }
+        let source: [String; 6] = serde_json::from_str(
+            key.strip_prefix("chat/")
+                .ok_or(bad("invalid chat source"))?,
+        )
+        .map_err(|_| bad("invalid chat source"))?;
+        let title = names
+            .get(&key)
+            .and_then(Value::as_str)
+            .and_then(name)
+            .unwrap_or_else(|| source[5].clone());
+        let mut to = Scope {
             audience: audience.clone(),
-            conversation: title.map_or_else(|| label.clone(), |title| format!("{label} · {title}")),
+            conversation: title,
             ..studio.clone()
         };
+        // Same-name rooms keep separate identities without decorating their titles.
+        if !occupied.insert(to.clone()) {
+            to.account = format!("local-{}", &sha(key.as_bytes())[..24]);
+            if !occupied.insert(to.clone()) {
+                return Err(bad("duplicate imported chat identity"));
+            }
+        }
         grants.push(Grant {
             scope: to.clone(),
             can_send: true,
@@ -169,7 +237,7 @@ fn assemble(
     summary.rooms = summary.groups + summary.direct;
     if summary.image_records + summary.emoji_records != 0 {
         let to = Scope {
-            conversation: "MaiBot · Media".into(),
+            conversation: "媒体库".into(),
             ..studio.clone()
         };
         grants.push(Grant {
@@ -216,7 +284,7 @@ impl Reviewed {
     pub fn profile(&self, name: &str) -> BirthProfile {
         BirthProfile {
             name: name.into(),
-            source: "maibot/webui-v1".into(),
+            source: "maibot/webui-v2".into(),
             grants: self.grants.clone(),
         }
     }
@@ -290,15 +358,32 @@ impl Reviewed {
             skipped_by_category: BTreeMap::new(),
             ..self.summary.clone()
         };
-        let omitted: BTreeSet<_> = prepared.omitted.iter().map(|o| o.key.as_str()).collect();
+        let omitted: BTreeMap<_, _> = prepared
+            .omitted
+            .iter()
+            .map(|o| (o.key.as_str(), o.reason))
+            .collect();
         let mut count_skipped = |category: &str| {
             *summary
                 .skipped_by_category
                 .entry(category.to_owned())
                 .or_default() += 1;
         };
+        summary.imported_by_category.clear();
+        summary.skipped_by_reason.clear();
+        summary.archived_by_reason.clear();
+        summary.life_knowledge = 0;
         for entry in &self.source.entries {
-            if omitted.contains(entry.item.key.as_str()) {
+            if let Some(&reason) = omitted.get(entry.item.key.as_str()) {
+                let reason = if reason == "unresolved_source_reference" {
+                    entry.unresolved.first().map_or(reason, String::as_str)
+                } else {
+                    reason
+                };
+                *summary
+                    .skipped_by_reason
+                    .entry(reason.to_owned())
+                    .or_default() += 1;
                 count_skipped(&entry.item.category);
             }
         }
@@ -308,14 +393,42 @@ impl Reviewed {
                 summary.messages_archived += usize::from(result.decision == Decision::Archive);
             }
             match result.decision {
-                Decision::Add => summary.imported += 1,
+                Decision::Add => {
+                    summary.imported += 1;
+                    *summary
+                        .imported_by_category
+                        .entry(row.item.category.clone())
+                        .or_default() += 1;
+                    summary.life_knowledge +=
+                        usize::from(row.item.metadata["life_knowledge"] == true);
+                }
                 Decision::Archive if row.item.persona.is_none() => {
                     summary.archived += 1;
+                    let data = &row.item.metadata;
+                    let reason = if data["duplicate_of"].is_string() {
+                        "duplicate_learning"
+                    } else if data["archived"] == 1 || data["archived"] == true {
+                        "already_archived"
+                    } else if row.item.category == "legacy-jargon"
+                        && (data["is_jargon"] == 0 || data["is_jargon"] == false)
+                    {
+                        "not_jargon"
+                    } else {
+                        "source_only"
+                    };
+                    *summary
+                        .archived_by_reason
+                        .entry(reason.to_owned())
+                        .or_default() += 1;
                     summary.pending_review += usize::from(row.item.status == Status::PendingReview);
                 }
                 Decision::Archive => {}
                 _ => {
                     summary.skipped += 1;
+                    *summary
+                        .skipped_by_reason
+                        .entry("conflict_or_duplicate".into())
+                        .or_default() += 1;
                     count_skipped(&row.item.category);
                 }
             }

@@ -69,6 +69,7 @@ dependencies = [
  "bytemuck",
  "libm",
  "ndarray",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

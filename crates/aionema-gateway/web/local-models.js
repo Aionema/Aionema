@@ -389,6 +389,7 @@ window.localModels = (() => {
     cuda: "NVIDIA CUDA",
     rocm: "AMD ROCm",
     opencl: "OpenCL",
+    oneapi: "Intel oneAPI / SYCL",
     mps: "Apple Metal / MPS",
   };
   const faults = {
@@ -455,6 +456,11 @@ window.localModels = (() => {
                   "The next local inference will try the selected backend.",
                 );
     body.append(row(title, detail));
+    if (d.mps_bridge && (d.backend === "mps" || d.probe?.backend === "mps")) {
+      body.append(el("p", d.probe?.failure || d.last?.fallback
+        ? t("请在 Mac 上启动 MPS 服务，并确认容器挂载了配套的客户端证书。", "Start the MPS bridge on the Mac and mount its matching client certificates in the container.")
+        : t("本机矩阵计算通过加密连接交给 Mac 上的 Metal 服务。", "Matrix operations use the Mac’s Metal service over an encrypted connection."), "small"));
+    }
     if (!d.supported || !d.backends.length) {
       body.append(
         el(
@@ -490,7 +496,7 @@ window.localModels = (() => {
     const select = el("select");
     select.setAttribute("aria-label", t("推理后端", "Inference backend"));
     for (const id of ["auto", ...d.backends]) {
-      const o = el("option", names[id] || id);
+      const o = el("option", id === "mps" && d.mps_bridge ? t("Apple MPS（Mac 主机）", "Apple MPS (Mac host)") : names[id] || id);
       o.value = id;
       o.selected = id === d.backend;
       select.append(o);

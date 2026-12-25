@@ -1,5 +1,4 @@
 use super::*;
-use aionema_runtime::store::archive::{ReviewAction, ReviewChange};
 
 const FIXTURE: &[u8] =
     include_bytes!("../../../../../aionema-migration/tests/fixtures/instance-v149.zip");
@@ -84,7 +83,7 @@ async fn birth_backup_review_is_private_and_never_activates_external_accounts() 
     assert_eq!(result["direct"], 1);
     assert_eq!(result["rooms"], 2);
     assert_eq!(result["persona"], true);
-    assert_eq!(result["pending_review"], 3);
+    assert_eq!(result["pending_review"], 0);
     assert_eq!(result["maibot_version"], "1.4.9");
     for token in [
         "quiet-orbit",
@@ -122,25 +121,30 @@ async fn birth_backup_review_is_private_and_never_activates_external_accounts() 
         StatusCode::NO_CONTENT
     );
     assert!(!app.setup_required());
-    let mut db = app.ledger().unwrap();
+    let db = app.ledger().unwrap();
     let snap = db.snapshot().unwrap();
     assert_eq!(snap.birth().profile.name, "Sky");
     assert_eq!(snap.lifecycle(), Lifecycle::Active);
     let grants = snap.grants();
     assert_eq!(grants.len(), 4);
-    assert!(
-        grants
-            .iter()
-            .any(|g| g.scope.conversation == "MaiBot · Media"
-                && snap.catalog(&g.scope).iter().any(|i| i.media.is_some()))
-    );
+    assert!(grants.iter().any(|g| g.scope.conversation == "媒体库"
+        && snap.catalog(&g.scope).iter().any(|i| i.media.is_some())));
     assert_eq!(grants[0].scope, default_scope());
     assert!(
         grants
             .iter()
             .all(|g| g.scope.platform == "console" && g.scope.account == "local")
     );
-    assert!(snap.catalog(&default_scope()).is_empty());
+    let global = snap.catalog(&default_scope());
+    assert!(
+        global
+            .iter()
+            .any(|entry| entry.label == "two-room word" && entry.detail == "a mixed origin")
+    );
+    assert!(global.iter().any(|entry| entry.label == "Same name"));
+    assert!(!global.iter().any(
+        |entry| entry.detail.contains("quiet-orbit") || entry.detail.contains("amber-meridian")
+    ));
     let group = &grants
         .iter()
         .skip(1)
@@ -163,30 +167,9 @@ async fn birth_backup_review_is_private_and_never_activates_external_accounts() 
             .iter()
             .any(|e| e.detail.contains("amber-meridian"))
     );
-    assert!(
-        !snap
-            .catalog(group)
-            .iter()
-            .any(|e| e.detail.contains("quiet-orbit"))
-    );
-    let pending = db
-        .archive_reviews(group)
-        .unwrap()
-        .into_iter()
-        .find(|review| review.source_key == "instance/mai_messages/2")
-        .unwrap();
-    db.review_archive_entry(
-        &who,
-        group,
-        &pending.event,
-        ReviewChange {
-            action: ReviewAction::Verify,
-            version: pending.version,
-            reason: "verified synthetic receipt",
-        },
-        &WallClock,
-    )
-    .unwrap();
+    assert!(db.archive_reviews(group).unwrap().is_empty());
+    assert!(!group.conversation.starts_with("MaiBot"));
+    assert!(!direct.conversation.starts_with("MaiBot"));
     assert!(
         db.snapshot()
             .unwrap()

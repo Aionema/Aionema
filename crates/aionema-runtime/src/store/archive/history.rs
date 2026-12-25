@@ -114,8 +114,10 @@ impl Ledger {
         }
         let offset = i64::try_from(offset).map_err(|_| StoreError::Format)?;
         let mut stmt = tx.prepare(
-            "SELECT a.event,a.namespace,a.record,a.files,r.version,r.projection_event
+            "SELECT a.event,a.namespace,a.record,a.files,
+             CASE WHEN json_extract(h.entry,'$.action')='import' THEN NULL ELSE r.version END,r.projection_event
              FROM archive_objects a LEFT JOIN archive_reviews r ON a.event=r.event AND a.scope=r.scope
+             LEFT JOIN archive_review_history h ON h.event=r.event AND h.version=r.version
              WHERE a.scope=?1 AND a.record IS NOT NULL AND a.event IS NOT NULL
              AND json_extract(a.record,'$.item.category') IN ('legacy-message','legacy-image','legacy-emoji','persona')
              ORDER BY a.rowid DESC LIMIT ?2 OFFSET ?3"

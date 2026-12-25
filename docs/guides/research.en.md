@@ -139,38 +139,57 @@ Record the model revision, device and index coverage. E5 encodes queries with `q
 
 ### Choose a local inference device
 
-Under Models → Personality and memory → Local inference device, turn on GPU, select a backend and save. The probe checks a synthetic matrix. After an eligible message, refresh to see which backend ran, how many operations completed or why the host used CPU. CPU is the default. Set `AIONEMA_GPU=auto` for the initial preference. Saved host settings take precedence. External providers manage their own devices.
+Open **Models → Personality and memory → Local inference device**, enable GPU, choose a backend and save. The check runs a synthetic matrix product. After a message that uses a local model, refresh to see the backend, operation count and any fallback reason. CPU is the default. `AIONEMA_GPU` seeds the initial setting. On an existing installation, change a saved preference in the console. If a device fails, the current inference continues on CPU.
 
-| Host | Backend | Runtime |
+Local GPU work includes E5 text embeddings and MemoryRanker4M projections. When reflection is enabled or the identity journal has entries, personality encoding and replay stay on CPU. External providers manage devices for the planner, writer and vision models.
+
+| Hardware | Backend | Docker configuration |
 | --- | --- | --- |
-| macOS | `mps` | System Metal Performance Shaders. Run the native build on Apple Silicon |
-| Linux x86_64, Windows x64 | `cuda` | NVIDIA driver, CUDA 12 or 13 runtime and matching cuBLAS |
-| Linux x86_64 | `rocm` | AMD driver, ROCm 6 with rocBLAS 4 or ROCm 7 with rocBLAS 5 |
-| Linux, Windows, macOS | `opencl` | GPU with OpenCL 1.2 and a vendor runtime such as [Intel Graphics Compute Runtime](https://github.com/intel/compute-runtime) |
+| NVIDIA on Linux x86_64 or ARM64 SBSA | `cuda`, CUDA 12 or 13 and matching cuBLAS | [CUDA](../../compose.cuda.yaml) |
+| AMD on Linux x86_64 | `rocm`, ROCm 6 with rocBLAS 4 or ROCm 7 with rocBLAS 5 | [ROCm](../../compose.rocm.yaml) |
+| Intel on Linux x86_64 | `oneapi`, SYCL and Level Zero | [oneAPI](../../compose.oneapi.yaml) |
+| Intel on Linux x86_64 | `opencl`, Intel OpenCL ICD | [Intel OpenCL](../../compose.intel.yaml) |
+| Linux GPU supported by Mesa Rusticl | `opencl`, OpenCL 1.2 or newer | [Mesa OpenCL](../../compose.opencl.yaml) |
+| Docker Desktop on Mac | `mps`, Apple GPU via a local bridge | [MPS](../../compose.mps.yaml) |
 
-Local E5 projections can use GPU. When reflection is enabled or the identity journal has entries, the persistent personality uses CPU encoding and replay to keep floating-point differences from changing its history. Restart after changing system libraries. To check a real local E5 inference, run the following command.
+Native builds support MPS on macOS, CUDA on Windows x64, and OpenCL on Linux, Windows and macOS with a suitable vendor runtime. Run `aionema gpu-probe auto` or replace `auto` with a specific backend. If the weights and E5 snapshot are installed, use `aionema-ethos check-gpu auto "$BUNDLE" "$E5"` to check a local text inference.
+
+#### Linux containers
+
+Build from the development checkout using Docker Compose and BuildKit. Keep the existing project name and data volume. Install the kernel driver on the host. The image provides the compute libraries. NVIDIA hosts need [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). [AMD GPUs](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html) need `/dev/kfd` and a render node. Intel and Mesa need the selected render node.
+
+Set `backend` to `cuda`, `rocm`, `oneapi`, `intel` or `opencl`. Select `AIONEMA_RENDER_NODE` first on multi-GPU systems. Mesa defaults to `iris,radeonsi`. Use `AIONEMA_RUSTICL_ENABLE` to select the [Rusticl drivers](https://docs.mesa3d.org/envvars.html#rusticl-environment-variables) for your GPU.
 
 ```sh
-./target/debug/aionema-ethos check-gpu auto "$BUNDLE" "$E5"
+backend=cuda
+if [ "$backend" != cuda ]; then
+  export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
+  export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
+fi
+if [ "$backend" = rocm ]; then
+  export AIONEMA_KFD_GID="$(stat -c %g /dev/kfd)"
+fi
+docker compose -f compose.yaml -f "compose.$backend.yaml" up -d --build
+docker compose -f compose.yaml -f "compose.$backend.yaml" exec aionema aionema gpu-probe
 ```
 
-For a Linux container, use one of the three configurations below with the existing data volume. Set up [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), [AMD devices](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html) or the Intel render node. Set `AIONEMA_RENDER_NODE` first on multi-GPU systems. On Apple hardware, use native MPS.
+#### Docker Desktop on Mac
+
+The Linux container connects to [Metal Performance Shaders](https://developer.apple.com/documentation/metalperformanceshaders) on the Mac through [host.docker.internal](https://docs.docker.com/desktop/features/networking/networking-how-tos/). Run these commands on the Mac and keep that terminal open. If you have a matching native build with `mps-bridge`, pass its path to the script and skip the build.
 
 ```sh
-# NVIDIA
-docker compose -f compose.yaml -f compose.cuda.yaml up -d --build
-
-# AMD
-export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
-export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
-export AIONEMA_KFD_GID="$(stat -c %g /dev/kfd)"
-docker compose -f compose.yaml -f compose.rocm.yaml up -d --build
-
-# Intel
-export AIONEMA_RENDER_NODE="${AIONEMA_RENDER_NODE:-/dev/dri/renderD128}"
-export AIONEMA_RENDER_GID="$(stat -c %g "$AIONEMA_RENDER_NODE")"
-docker compose -f compose.yaml -f compose.intel.yaml up -d --build
+cargo build --release --locked -p aionema-gateway --features ethos5m --bin aionema
+sh packaging/mps-bridge.sh ./target/release/aionema
 ```
+
+Run the next commands in another terminal. The bridge script creates mutual TLS credentials on first use. The container mounts only the client directory, read-only. The default directory is `$HOME/.aionema/mps` and the bridge listens on Mac loopback port 17878. To override them, set matching `AIONEMA_MPS_HOME` and `AIONEMA_MPS_PORT` in both terminals.
+
+```sh
+docker compose -f compose.yaml -f compose.mps.yaml up -d --build
+docker compose -f compose.yaml -f compose.mps.yaml exec aionema aionema gpu-probe mps
+```
+
+A successful probe reports `mps`, the Mac device name and a nonzero `gpu_ops` count. For `runtime_unavailable`, check that the host process is running, both ports match, and Docker Desktop can read the client certificate directory.
 
 ### Inspect identity changes
 

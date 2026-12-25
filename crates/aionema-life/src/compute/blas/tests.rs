@@ -166,7 +166,7 @@ fn clean() {
 fn fp32_layout_and_math_mode() {
     for (vendor, mode, ops) in [
         (Vendor::Cuda, 2, (1, 0)),
-        #[cfg(unix)]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         (Vendor::Rocm, 0, (112, 111)),
     ] {
         STATE.replace(State::default());

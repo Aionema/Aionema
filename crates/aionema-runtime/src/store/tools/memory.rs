@@ -172,7 +172,8 @@ impl MemoryQuery {
                 && (!matches!(
                     operation,
                     Operation::Search | Operation::Person | Operation::Timeline
-                ) || args.person.is_none()
+                ) || (args.person.is_none()
+                    && (operation != Operation::Search || args.query.is_none()))
                     || args.kind.is_some()
                     || args.ticket.is_some()
                     || args.history.is_some()

@@ -6,6 +6,8 @@ use rusqlite::Row;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewAction {
+    /// Legacy archive upgrade. Does not attest that a platform delivered the message.
+    Import,
     Verify,
     Revoke,
 }
@@ -20,6 +22,7 @@ pub struct ReviewChange<'a> {
 #[serde(rename_all = "snake_case")]
 pub enum ReviewStatus {
     PendingReview,
+    Imported,
     Verified,
     Revoked,
 }
@@ -83,7 +86,14 @@ pub(in crate::store) fn validate_message(item: &Material) -> Result<()> {
     let evidence = metadata["receipt_evidence"].as_str();
     let documented = match item.status {
         Status::PendingReview => evidence.is_some_and(|v| !v.is_empty() && v != "received"),
-        Status::Active => evidence == Some("received") && !metadata["received_at"].is_null(),
+        Status::Active => match evidence {
+            Some("received") => !metadata["received_at"].is_null(),
+            Some(
+                "missing" | "outbound" | "conflict" | "invalid_time" | "unverified_route"
+                | "unverified_content",
+            ) => metadata["imported_history"] == true,
+            _ => false,
+        },
         // Native withdrawal/tombstone semantics also apply to imported records.
         Status::Deleted => return Ok(()),
         _ => false,
@@ -149,7 +159,11 @@ fn read_review(row: &Row<'_>) -> rusqlite::Result<ArchiveReview> {
         event: row.get(0)?,
         version,
         status: if projection_event.is_some() {
-            ReviewStatus::Verified
+            if row.get::<_, bool>(7)? {
+                ReviewStatus::Imported
+            } else {
+                ReviewStatus::Verified
+            }
         } else if version == 0 {
             ReviewStatus::PendingReview
         } else {
@@ -165,16 +179,18 @@ fn read_review(row: &Row<'_>) -> rusqlite::Result<ArchiveReview> {
 
 fn detail(db: &Connection, scope: &Scope, event: &str) -> Result<Option<ArchiveReviewDetail>> {
     let stored = db.query_row(
-        "SELECT r.event,r.version,r.projection_event,r.namespace,r.source_key,r.actor,r.source_time_ms,a.files,a.record
+        "SELECT r.event,r.version,r.projection_event,r.namespace,r.source_key,r.actor,r.source_time_ms,
+         EXISTS(SELECT 1 FROM archive_review_history h WHERE h.event=r.event AND h.version=r.version AND json_extract(h.entry,'$.action')='import'),
+         a.files,a.record
          FROM archive_reviews r JOIN archive_objects a ON a.event=r.event
          WHERE r.event=?1 AND r.scope=?2",
         params![event,serde_json::to_string(scope)?],
-        |r| Ok((read_review(r)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?)),
+        |r| Ok((read_review(r)?, r.get::<_, String>(8)?, r.get::<_, String>(9)?)),
     ).optional()?;
     let Some((review, files, raw)) = stored else {
         return Ok(None);
     };
-    let row: Placed = serde_json::from_str(&raw)?;
+    let row = semantics::checked_record(scope, event, &review.namespace, &raw)?;
     let archive = Archived {
         event: event.into(),
         namespace: review.namespace.clone(),
@@ -219,6 +235,69 @@ fn can_read(db: &Connection, scope: &Scope) -> Result<bool> {
 }
 
 impl Ledger {
+    /// Bring untouched historical chat rows from older hosts into the same
+    /// recall path as new imports. Previously revoked or erased rows stay out.
+    pub fn import_pending_chat_history(&mut self, clock: &impl Clock) -> Result<usize> {
+        if !self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM archive_reviews WHERE version=0)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(0);
+        }
+        self.transact(clock, "import_chat_history", false, |tx, state, at| {
+            if state.is_shadow() || state.lifecycle() == Lifecycle::Terminated {
+                return Ok((0, false));
+            }
+            // Freeze just the source IDs before writing to the review table.
+            let mut query = tx.prepare(
+                "SELECT r.scope,r.event FROM archive_reviews r
+                 JOIN archive_objects o ON o.event=r.event AND o.scope=r.scope
+                 WHERE r.version=0 AND r.projection_event IS NULL
+                 AND o.status='pending_review' AND o.record IS NOT NULL ORDER BY o.rowid",
+            )?;
+            let pending = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut materials = Vec::with_capacity(pending.len());
+            let mut update = tx.prepare(
+                "UPDATE archive_reviews SET version=1,projection_event=?1 WHERE event=?2 AND version=0",
+            )?;
+            let mut insert = tx.prepare(
+                "INSERT INTO archive_review_history(event,version,entry,verified_event) VALUES(?1,1,?2,?3)",
+            )?;
+            for (scope, event) in pending {
+                let scope: Scope = serde_json::from_str(&scope)?;
+                if state.room_deleted(&scope) || state.subject.grant(&scope).is_none()
+                    || state.source_access(&scope)?.mode == access::Mode::Disabled
+                    || governance::erased(tx, &scope, &event)?
+                {
+                    continue;
+                }
+                let candidate = detail(tx, &scope, &event)?.ok_or(StoreError::Format)?;
+                let (projection, material) = project(tx, state, &scope, &candidate.archive, 1, at)?;
+                materials.push(material);
+                let action = ReviewAction::Import;
+                let operator = "system";
+                let reason = "Imported historical chat";
+                let receipt = digest(&(state.birth().life_id, &scope, &event, 1u64, action,
+                    operator, at, reason, Some(&projection)))?;
+                let entry = ReviewEntry {
+                    version: 1, action, operator: operator.into(), at, reason: reason.into(), receipt,
+                };
+                if update.execute(params![projection,event])? != 1 { return Err(StoreError::Stale); }
+                insert.execute(params![event,serde_json::to_string(&entry)?,projection])?;
+            }
+            let count = materials.len();
+            if count > 0 {
+                state.subject.library.import_attributed_batch(materials).map_err(bad)?;
+                if let Some(policy) = &mut state.attention {
+                    policy.remeasure(&state.subject, tx)?;
+                }
+            }
+            Ok((count,count>0))
+        })
+    }
+
     pub fn archive_reviews(&self, scope: &Scope) -> Result<Vec<ArchiveReview>> {
         self.list_archive_reviews(scope, None, 0, -1)
     }
@@ -255,12 +334,14 @@ impl Ledger {
         let filter = match status {
             None => "",
             Some(ReviewStatus::PendingReview) => " AND version=0",
-            Some(ReviewStatus::Verified) => " AND projection_event IS NOT NULL",
+            Some(ReviewStatus::Verified) => " AND projection_event IS NOT NULL AND NOT auto_import",
+            Some(ReviewStatus::Imported) => " AND auto_import",
             Some(ReviewStatus::Revoked) => " AND version>0 AND projection_event IS NULL",
         };
         let mut query = tx.prepare(&format!(
-            "SELECT event,version,projection_event,namespace,source_key,actor,source_time_ms
-            FROM archive_reviews WHERE scope=?1{filter} ORDER BY rowid LIMIT ?2 OFFSET ?3"
+            "SELECT event,version,projection_event,namespace,source_key,actor,source_time_ms,
+            EXISTS(SELECT 1 FROM archive_review_history h WHERE h.event=r.event AND h.version=r.version AND json_extract(h.entry,'$.action')='import') AS auto_import
+            FROM archive_reviews r WHERE scope=?1{filter} ORDER BY rowid LIMIT ?2 OFFSET ?3"
         ))?;
         let rows = query
             .query_map(
@@ -320,7 +401,10 @@ impl Ledger {
                     if !matches!(state.lifecycle(), Lifecycle::Active | Lifecycle::Staged | Lifecycle::Suspended) {
                         return Err(StoreError::Inactive);
                     }
-                    Some(project(tx, state, scope, &candidate.archive, version, at)?)
+                    let (projection,material) = project(tx, state, scope, &candidate.archive, version, at)?;
+                    state.subject.library.import_attributed(material).map_err(bad)?;
+                    if let Some(policy) = &mut state.attention {policy.remeasure(&state.subject,tx)?;}
+                    Some(projection)
                 }
                 (ReviewAction::Revoke, Some(old)) => {
                     governance::erase_native(tx, state, state.birth().life_id, scope, old, at, false)?;
@@ -359,7 +443,7 @@ fn project(
     archive: &Archived,
     version: u64,
     at: i64,
-) -> Result<String> {
+) -> Result<(String, Learned)> {
     let item = &archive.material;
     validate_message(item)?;
     let native_key = key(&archive.namespace, &item.key)?;
@@ -385,26 +469,19 @@ fn project(
     state
         .subject
         .log(at, &id, Stage::Imported, vec![id.clone()]);
-    state
-        .subject
-        .library
-        .import_attributed(Learned {
-            basis,
-            claims: vec![],
-            id: format!("archive-{native_key}"),
-            scope: scope.clone(),
-            speaker,
-            kind: Kind::Memory,
-            label: item.title.clone(),
-            detail: item.text.clone(),
-            version: 1,
-            at: item.source_time_ms.unwrap_or(at),
-            evidence: vec![id.clone()],
-            media: None,
-        })
-        .map_err(bad)?;
-    if let Some(policy) = &mut state.attention {
-        policy.remeasure(&state.subject, tx)?;
-    }
-    Ok(id)
+    let material = Learned {
+        basis,
+        claims: vec![],
+        id: format!("archive-{native_key}"),
+        scope: scope.clone(),
+        speaker,
+        kind: Kind::Memory,
+        label: item.title.clone(),
+        detail: item.text.clone(),
+        version: 1,
+        at: item.source_time_ms.unwrap_or(at),
+        evidence: vec![id.clone()],
+        media: None,
+    };
+    Ok((id, material))
 }

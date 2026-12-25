@@ -8,6 +8,8 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
 mod loader;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) use loader::Library;
 #[cfg(test)]
 mod tests;
 
@@ -38,7 +40,7 @@ type Sgemm = unsafe extern "C" fn(
 #[derive(Clone, Copy)]
 enum Vendor {
     Cuda,
-    #[cfg(unix)]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Rocm,
 }
 
@@ -91,7 +93,7 @@ impl Backend {
         let previous = verified.take();
         let session = Session::new(api)?;
         if probe || previous != Some(session.device) {
-            session.verify()?;
+            verify_fp32(|x, w, d, n| session.multiply(x, w, d, n))?;
         }
         let output = work(&session)?;
         *verified = Some(session.device);
@@ -123,8 +125,27 @@ macro_rules! backend {
 }
 
 backend!(cuda, Cuda, "CUDA");
-#[cfg(unix)]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 backend!(rocm, Rocm, "ROCm");
+
+pub(super) fn verify_fp32(
+    product: impl FnOnce(&[f32], &[f32], usize, usize) -> Result<Vec<f32>, GpuError>,
+) -> Result<(), GpuError> {
+    // Non-square shapes check transpose and leading dimensions. The small
+    // increment disappears if the inputs are rounded to TF32.
+    let d = 1.0 / 4096.0;
+    let a = 1.0 + d;
+    let result = product(
+        &[a, -1., 0., 0., -1., 3.],
+        &[1., 1., 0., 0., 1., 1., -1., 0., 0., 0., 0., 1., 1., 0., 1.],
+        3,
+        5,
+    )?;
+    if result != [d, -1., -a, 0., a, -1., 2., 0., 3., 3.] {
+        return Err(GpuError::Verification);
+    }
+    Ok(())
+}
 
 struct Session<'a> {
     api: &'a Api,
@@ -167,7 +188,7 @@ impl<'a> Session<'a> {
             };
             let mode = match api.vendor {
                 Vendor::Cuda => 2, // CUBLAS_PEDANTIC_MATH, no TF32
-                #[cfg(unix)]
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 Vendor::Rocm => 0, // rocblas_default_math, no XF32
             };
             if (api.math_mode)(handle, mode) != 0 {
@@ -175,23 +196,6 @@ impl<'a> Session<'a> {
             }
             Ok(session)
         }
-    }
-
-    fn verify(&self) -> Result<(), GpuError> {
-        // Non-square shapes check transpose and leading dimensions. The small
-        // increment disappears if the inputs are rounded to TF32.
-        let d = 1.0 / 4096.0;
-        let a = 1.0 + d;
-        let result = self.multiply(
-            &[a, -1., 0., 0., -1., 3.],
-            &[1., 1., 0., 0., 1., 1., -1., 0., 0., 0., 0., 1., 1., 0., 1.],
-            3,
-            5,
-        )?;
-        if result != [d, -1., -a, 0., a, -1., 2., 0., 3., 3.] {
-            return Err(GpuError::Verification);
-        }
-        Ok(())
     }
 
     fn multiply(
@@ -219,7 +223,7 @@ impl<'a> Session<'a> {
         let y = Buffer::new(self.api, bytes)?;
         let (transpose, straight) = match self.api.vendor {
             Vendor::Cuda => (1, 0),
-            #[cfg(unix)]
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Vendor::Rocm => (112, 111),
         };
         let (m, n, k) = (m as i32, n as i32, k as i32);
