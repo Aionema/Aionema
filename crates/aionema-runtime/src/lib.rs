@@ -80,6 +80,8 @@ struct Queued {
     visual_basis: Option<VisualBasis>,
     #[serde(default)]
     expected_chat: Option<Vec<(String, u64)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_language: Vec<Learned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_topic: Option<TopicView>,
     #[serde(default)]
@@ -723,10 +725,15 @@ impl Subject {
             .as_ref()
             .is_some_and(|role| role.target.is_some())
         {
-            self.prepare_learning(context)
+            self.prepare_learning(context, None)
         } else {
+            let before = self.library.versions().count();
             self.apply_hints(&context.question, learning, at);
-            None
+            if self.library.versions().count() != before {
+                self.prepare_learning(context, Some(before))
+            } else {
+                None
+            }
         }
     }
 
@@ -768,6 +775,7 @@ impl Subject {
             && context.knowledge.is_empty()
             && self.hint_permitted(&context.question);
         let mut learner = None;
+        let catalog_start = self.library.versions().count();
         if permitted {
             learner = self.learn_input(&context, &learning, at);
             self.save_candidate(&context.question, knowledge);
@@ -777,6 +785,13 @@ impl Subject {
         } else {
             commitments.clear();
         }
+        // The reply may cite the exact record this use reinforces. Publishing
+        // the revision before handoff would retire its own recall proof.
+        let pending_language = if choice.message().is_some() {
+            self.library.defer_language_revisions(catalog_start)
+        } else {
+            Vec::new()
+        };
         let personality_sources = self.personality_sources(&context.question);
         let mut evidence = context.evidence();
         let context_evidence_count = (!personality_sources.is_empty()).then_some(evidence.len());
@@ -833,6 +848,7 @@ impl Subject {
                     visual_basis: None,
                     knowledge: context.knowledge.iter().map(|s| s.permit.clone()).collect(),
                     expected_chat,
+                    pending_language,
                     expected_topic: context.chat.as_ref().and_then(|chat| chat.topic.clone()),
                     expected_evidence,
                     decision_cursor: self.trace.len(),
@@ -877,6 +893,18 @@ impl Subject {
                 .unwrap_or_default();
         }
         commitments
+    }
+
+    fn commit_delivered_language(&mut self, id: &str, rows: Vec<Learned>, at: i64) {
+        if rows.is_empty() {
+            return;
+        }
+        let Some(event) = self.events.get(id).filter(|e| self.hint_permitted(e)) else {
+            return;
+        };
+        if let Some(obs) = Self::hint_observation(event, at) {
+            self.library.commit_language_revisions(&obs, rows);
+        }
     }
 
     fn block_delivery(&self, queued: &Queued, at: i64) -> Option<(Stage, Vec<String>)> {
@@ -1020,6 +1048,9 @@ impl Subject {
         let (stage, evidence) = self
             .block_delivery(&queued, at)
             .unwrap_or_else(|| (Stage::Receipt(sender.send(&queued.action)), queued.evidence));
+        if matches!(stage, Stage::Receipt(Receipt::Delivered(_))) {
+            self.commit_delivered_language(id, queued.pending_language, at);
+        }
         self.log(at, id, stage, evidence);
         Ok(())
     }

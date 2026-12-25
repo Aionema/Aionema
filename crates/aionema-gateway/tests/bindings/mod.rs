@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::thread;
 use std::time::Instant;
@@ -11,6 +11,7 @@ pub(super) struct Endpoint {
     url: String,
     calls: Arc<Mutex<Vec<Value>>>,
     hold: Arc<AtomicBool>,
+    pause_at: Arc<AtomicUsize>,
     fail: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
@@ -29,6 +30,8 @@ impl Endpoint {
         let address = socket.local_addr().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let hold = Arc::new(AtomicBool::new(false));
+        let pause_at = Arc::new(AtomicUsize::new(usize::MAX));
+        let pause = pause_at.clone();
         let quit = Arc::new(AtomicBool::new(false));
         let fail = Arc::new(AtomicBool::new(false));
         let reject = fail.clone();
@@ -98,6 +101,9 @@ impl Endpoint {
                     });
                 let index = {
                     let mut log = log.lock().unwrap();
+                    if log.len() == pause.load(Ordering::Acquire) {
+                        wait.store(true, Ordering::Release);
+                    }
                     log.push(body);
                     log.len() - 1
                 };
@@ -138,6 +144,7 @@ impl Endpoint {
         Self {
             url: format!("http://{address}/v1"),
             calls,
+            pause_at,
             hold,
             fail,
             quit,
@@ -146,6 +153,9 @@ impl Endpoint {
     }
     pub(super) fn count(&self) -> usize {
         self.calls.lock().unwrap().len()
+    }
+    pub(super) fn hold_request(&self, index: usize) {
+        self.pause_at.store(index, Ordering::Release);
     }
     pub(super) fn set_hold(&self, hold: bool) {
         self.hold.store(hold, Ordering::Release);

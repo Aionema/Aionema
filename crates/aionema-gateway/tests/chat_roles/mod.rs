@@ -1,6 +1,7 @@
 //! Real console requests, temporary Lives and synthetic loopback model services.
 use super::*;
 use bindings::Endpoint;
+mod language;
 
 const CHAT: &str = "/api/model-tasks/chat";
 const BIND: &str = "/api/model-tasks/chat/bind";

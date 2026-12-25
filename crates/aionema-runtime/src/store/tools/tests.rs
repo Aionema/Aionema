@@ -41,6 +41,7 @@ fn check_usage(state: &Snapshot, calls: u64, tokens: u64) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
+    OneRound,
     Reply,
     Repeat,
     Recall,
@@ -264,16 +265,51 @@ fn scenario(answer: Answer, calls: u64, daily: u64, turn: u64, split: bool) -> S
         &NOW,
     )
     .unwrap();
+    let at_limit = answer == Answer::OneRound && !split;
+    if answer == Answer::OneRound {
+        let mut row = db
+            .snapshot()
+            .unwrap()
+            .learning_settings(&input().scope)
+            .unwrap();
+        row.settings.planning_round_limit = 1;
+        db.set_learning_settings(
+            &editor::EditorIdentity {
+                operator: "owner".into(),
+                login: "tools".into(),
+                expected_branch: None,
+            },
+            &input().scope,
+            row.version,
+            row.settings,
+            &NOW,
+        )
+        .unwrap();
+    }
     assert!(db.receive_chat(input(), &NOW).unwrap());
     db.decide(ID, &NOW, &mut planner).unwrap();
     let state = db.snapshot().unwrap();
     assert!(!state.needs_plan(ID));
-    assert_eq!(planner.reads, u64::from(!split));
+    assert_eq!(planner.reads, u64::from(!split && !at_limit));
     assert!(!db.receive_chat(input(), &NOW).unwrap());
     db.decide(ID, &NOW, &mut planner).unwrap();
     assert_eq!(db.snapshot().unwrap().revision(), state.revision());
-    assert_eq!(planner.quotes.get(), 2);
+    assert_eq!(planner.quotes.get(), if at_limit { 1 } else { 2 });
     state
+}
+
+#[test]
+fn last_planning_round_charges_only_the_planner_unless_it_authorizes_a_writer() {
+    let stopped = run(Answer::OneRound, 2, 23, 23);
+    check_usage(&stopped, 1, 6);
+    assert!(!stopped.queued_reply(ID));
+    assert_eq!(
+        stopped.trace().last().unwrap().stage,
+        Stage::ToolStopped(ToolStatus::PlanningRoundLimit)
+    );
+    let written = scenario(Answer::OneRound, 2, 23, 23, true);
+    check_usage(&written, 2, 20);
+    assert_eq!(written.queued_action(ID).unwrap().text, "Seven.");
 }
 
 #[test]

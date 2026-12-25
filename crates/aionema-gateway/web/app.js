@@ -1247,7 +1247,20 @@ function focusChatMessage(event, fromSubject = false) {
   origin.scrollIntoView({ block: "center", behavior: "instant" });
   return true;
 }
+function catalogUsage(item) {
+  if (item.kind !== "jargon" && item.kind !== "expression") return null;
+  const count = item.usage_count;
+  if (!Number.isSafeInteger(count) || count < 0) return null;
+  const slang = item.kind === "jargon";
+  return {
+    count: uiText("出现 " + count + " 次", count + (count === 1 ? " use" : " uses")),
+    heading: slang ? uiText("推断含义", "Inferred meaning") : uiText("推断用法", "Inferred usage"),
+    interpretation: item.interpretation?.trim(),
+    empty: slang ? uiText("暂无推断含义", "No inferred meaning yet") : uiText("暂无推断用法", "No inferred usage yet"),
+  };
+}
 function renderCatalog() {
+  $("catalog-refresh").hidden = !store.room || !store.dailyReady || !!store.continuity;
   const query = $("search").value.trim().toLocaleLowerCase();
   const kind = $("kind").value;
   const typeButtons = [["", uiText("全部", "All")], ...Object.entries(types)].map(
@@ -1275,25 +1288,31 @@ function renderCatalog() {
   const items = store.items.filter(
     (i) =>
       (!kind || i.kind === kind) &&
-      [i.label, i.detail, i.speaker].some((s) =>
-        s.toLocaleLowerCase().includes(query),
+      [i.label, i.detail, i.speaker, i.interpretation].some((s) =>
+        s?.toLocaleLowerCase().includes(query),
       ),
   );
   const render = (i) => {
     const b = button("", () => inspect(i.id), "learn-row");
     const title = el("span");
-    title.append(el("strong", i.label), el("span", i.detail, "preview"));
+    const meta = el("span",
+      "v" + i.version + " · " + i.evidence.length +
+        uiText(" 条来源", i.evidence.length === 1 ? " source" : " sources"), "small");
+    const usage = catalogUsage(i);
+    title.append(el("strong", i.label));
+    if (usage) {
+      meta.prepend(el("span", usage.count, "catalog-usage"));
+      title.append(usage.interpretation
+        ? el("span", usage.heading + " · " + usage.interpretation, "preview catalog-meaning")
+        : el("span", usage.empty, "preview"));
+    }
+    if (i.detail !== usage?.interpretation) title.append(el("span", i.detail, "preview"));
     b.append(
       i.kind === "sticker" && i.media
         ? window.stickers.preview(i)
         : el("span", types[i.kind] || i.kind, "kind"),
       title,
-      el(
-        "span",
-        "v" + i.version + " · " + i.evidence.length +
-          uiText(" 条来源", i.evidence.length === 1 ? " source" : " sources"),
-        "small",
-      ),
+      meta,
     );
     return b;
   };
@@ -1335,12 +1354,18 @@ async function inspect(id) {
       return;
     const i = data.current,
       body = el("div");
+    const usage = catalogUsage(i);
     if (i.kind === "sticker") window.stickers.info(body, i);
-    else body.append(
-      el("span", types[i.kind], "kind"),
-      el("h2", i.label),
-      el("p", i.detail, "detail-text"),
-    );
+    else {
+      body.append(el("span", types[i.kind], "kind"), el("h2", i.label));
+      if (i.detail !== usage?.interpretation) body.append(el("p", i.detail, "detail-text"));
+      if (usage) body.append(
+        el("h3", usage.heading + " · " + usage.count, "detail-title"),
+        el("p", usage.interpretation || usage.empty, "detail-text"),
+        el("p", uiText("同一条获准消息中重复出现也只计一次。",
+          "Repeated uses in one authorized message count only once."), "small"),
+      );
+    }
     if (i.media?.mime === "application/octet-stream" && i.evidence.length && !editorSession()) {
       body.append(originalLink(room, i.evidence[0]));
     } else if (i.media) body.append(media(i.media, i.label, !!editorSession()));
@@ -3126,6 +3151,16 @@ async function switchRoom(id) {
 }
 $("search").oninput = renderCatalog;
 $("kind").onchange = renderCatalog;
+$("catalog-refresh").onclick = async () => {
+  if (!store.room || !store.dailyReady || store.continuity) return;
+  const refresh = $("catalog-refresh");
+  refresh.disabled = true;
+  try {
+    await refreshChatCatalog("/api/rooms/" + encodeURIComponent(store.room), editorSession());
+  } finally {
+    refresh.disabled = false;
+  }
+};
 $("open-library").onclick = $("mobile-library").onclick = () => {
   $("kind").value = "";
   $("search").value = "";

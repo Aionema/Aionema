@@ -85,7 +85,9 @@ impl Ledger {
                 operator: Some(who.operator.clone()),
                 updated_at: Some(at),
             };
-            if old.settings.group_planning != settings.group_planning {
+            if old.settings.group_planning != settings.group_planning
+                || old.settings.planning_round_limit != settings.planning_round_limit
+            {
                 state.fence_chat_work(at);
             }
             state.subject.library.set_life_settings(row.clone());

@@ -28,19 +28,12 @@ pub(super) fn issue(
     let writer = s.replyer();
     let learning = calls.iter().any(|c| c.role == "learner");
     let learner = s.learner();
-    if learning
-        && (ids.len() != 1
-            || !s.learner_log_current(&ids[0])
-            || learner.invalidated
-            || learner.target.is_none())
-    {
+    if learning && (ids.len() != 1 || !s.learner_log_current(&ids[0]) || learner.invalidated) {
         return None;
     }
     let matches = |c: &Call, p: &binding::ModelRef| c.provider == p.provider && c.model == p.model;
     if !calls.iter().all(|c| match c.role.as_str() {
-        "learner" | "token_count" if learning => {
-            learner.target.as_ref().is_some_and(|p| matches(c, p))
-        }
+        "learner" | "token_count" if learning => matches(c, learner.target.as_ref().unwrap_or(pin)),
         _ if learning => false,
         "group_review" | "planner" => matches(c, pin),
         "token_count" | "replyer" => {

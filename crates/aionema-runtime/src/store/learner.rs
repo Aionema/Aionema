@@ -1,5 +1,6 @@
 //! A learning assignment is local to one Life. It creates no action and
 //! cannot widen the set of sources admitted by the original planning turn.
+mod language;
 use super::*;
 use crate::{
     Context, EventKind, Hint, LearnedKind as Kind, LearningBasis, ModelCall, Receipt, Stage,
@@ -25,6 +26,11 @@ enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Audit {
     phase: Phase,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    terms: Vec<language::Target>,
+    /// Retain the completed organizer's metering when a second job is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<Completed>,
     role: i64,
     planner: i64,
     settings: i64,
@@ -40,7 +46,45 @@ pub struct Audit {
     pub saved: u8,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Completed {
+    started: i64,
+    finished: i64,
+    call: ModelCall,
+    saved: u8,
+}
+
+pub(super) struct Generation<'a> {
+    pub started: i64,
+    pub finished: Option<i64>,
+    pub status: &'static str,
+    pub saved: u8,
+    pub call: Option<&'a ModelCall>,
+    pub interpretation: bool,
+}
+
 impl Audit {
+    pub(super) fn generations(&self) -> impl Iterator<Item = Generation<'_>> {
+        self.first
+            .iter()
+            .map(|g| Generation {
+                started: g.started,
+                finished: Some(g.finished),
+                status: "completed",
+                saved: g.saved,
+                call: Some(&g.call),
+                interpretation: false,
+            })
+            .chain(self.started.map(|started| Generation {
+                started,
+                finished: self.finished,
+                status: self.status(),
+                saved: self.saved,
+                call: self.call.as_ref(),
+                interpretation: !self.terms.is_empty(),
+            }))
+    }
+
     pub(super) fn status(&self) -> &'static str {
         match self.phase {
             Phase::Complete => "completed",
@@ -65,6 +109,8 @@ pub struct Totals {
 struct Line {
     #[serde(skip)]
     id: String,
+    #[serde(skip)]
+    start: usize,
     position: usize,
     text: String,
 }
@@ -97,6 +143,10 @@ pub struct Input {
     admitted: i64,
     #[serde(skip)]
     hooks: Option<String>,
+    #[serde(skip)]
+    planner_review: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    language_review: Vec<language::Term>,
     allowed: Vec<Kind>,
     current: String,
     history: Vec<Line>,
@@ -123,6 +173,10 @@ pub struct Report {
 }
 
 impl Input {
+    /// The model used for an interpretation when no separate Learner is assigned.
+    pub fn uses_planner(&self) -> bool {
+        self.planner_review
+    }
     pub fn target(&self) -> &ModelRef {
         &self.pin
     }
@@ -150,11 +204,27 @@ impl Reservation {
 }
 
 impl Subject {
-    pub(crate) fn prepare_learning(&self, context: &Context) -> Option<Audit> {
-        let role = self
-            .learner
-            .as_ref()
-            .filter(|r| r.target.is_some() && !r.invalidated)?;
+    pub(crate) fn prepare_learning(
+        &self,
+        context: &Context,
+        inline_start: Option<usize>,
+    ) -> Option<Audit> {
+        let binding = self.learner.as_ref();
+        if binding.is_some_and(|r| r.invalidated) {
+            return None;
+        }
+        let role = binding.filter(|r| r.target.is_some()).map(|r| r.version);
+        let terms = match inline_start {
+            None if role.is_some() => vec![],
+            Some(before) if role.is_none() => {
+                let terms = language::due(self, &context.question, before);
+                if terms.is_empty() {
+                    return None;
+                }
+                terms
+            }
+            _ => return None,
+        };
         let c = context.chat.as_ref()?;
         let e = &context.question;
         if c.recall_target.is_some()
@@ -167,8 +237,7 @@ impl Subject {
                 .filter(|row| row.event == e.id)
                 .any(|row| {
                     matches!(row.stage, Stage::ToolCall { .. } | Stage::RequiredRetry(_))
-                        || (row.stage == Stage::Observed
-                            && row.observed_learner != Some(role.version))
+                        || (row.stage == Stage::Observed && row.observed_learner != role)
                 })
         {
             return None;
@@ -188,7 +257,9 @@ impl Subject {
                 && !prior.contains(&line.event)
             {
                 prior.push(line.event.clone());
-                if prior.len() == 6 {
+                if prior.len()
+                    == usize::from(aionema_memory::learning::MemoryPreferences::MAX_HISTORY)
+                {
                     break;
                 }
             }
@@ -196,7 +267,9 @@ impl Subject {
         prior.reverse();
         Some(Audit {
             phase: Phase::Pending,
-            role: role.version,
+            role: binding.map_or(0, |r| r.version),
+            first: None,
+            terms,
             planner: self.model_version(&e.scope),
             settings: self.learning_version(),
             options: self.room_generation(&e.scope),
@@ -223,14 +296,12 @@ impl Snapshot {
             .trace()
             .iter()
             .filter_map(|r| r.learner.as_ref())
-            .filter(|a| {
-                a.started
-                    .is_some_and(|at| at.div_euclid(86_400_000) == now.div_euclid(86_400_000))
-            })
+            .flat_map(Audit::generations)
+            .filter(|a| a.started.div_euclid(86_400_000) == now.div_euclid(86_400_000))
         {
             t.calls += 1;
             t.saved += u64::from(row.saved);
-            if matches!(row.phase, Phase::Failed | Phase::Invalid | Phase::Stale) {
+            if matches!(row.status, "failed" | "invalid" | "stale") {
                 t.failed += 1;
             }
             let n = row.call.as_ref().and_then(|call| {
@@ -261,7 +332,7 @@ impl Snapshot {
     }
 
     pub(super) fn pin_learning_sources(&mut self, id: &str, model: &impl Model) {
-        if self.subject.learner.is_none() {
+        if self.audit(id).is_none() {
             return;
         }
         let Some(access) = self
@@ -298,6 +369,7 @@ impl Snapshot {
         self.trace()
             .iter()
             .rev()
+            .take_while(|r| r.event != id || r.stage != Stage::Observed)
             .find(|r| r.event == id && r.learner.is_some())?
             .learner
             .as_ref()
@@ -308,6 +380,7 @@ impl Snapshot {
             .trace
             .iter_mut()
             .rev()
+            .take_while(|r| r.event != id || r.stage != Stage::Observed)
             .find(|r| r.event == id && r.learner.is_some())?
             .learner
             .as_mut()
@@ -328,23 +401,13 @@ impl Snapshot {
     }
 
     pub fn learner_pending(&self, id: &str) -> bool {
-        self.subject.learner.is_some()
-            && self
-                .eligible_learner(id)
-                .is_some_and(|a| a.phase == Phase::Pending)
+        self.eligible_learner(id)
+            .is_some_and(|a| a.phase == Phase::Pending)
     }
 
     /// Reconstruct one FIFO snapshot from committed decisions. A pending
     /// outbound reply must wait for a successful receipt, even after restart.
     pub fn pending_learning(&self, clock: &impl Clock) -> Vec<(String, Scope, i64)> {
-        if !self
-            .subject
-            .learner
-            .as_ref()
-            .is_some_and(|r| !r.invalidated && r.target.is_some())
-        {
-            return Vec::new();
-        }
         let now = clock.now();
         self.trace()
             .iter()
@@ -367,10 +430,7 @@ impl Snapshot {
     fn eligible_learner(&self, id: &str) -> Option<&Audit> {
         let event = self.event(id)?;
         let a = self.audit(id)?;
-        let binding = self.subject.learner.as_ref()?;
-        if binding.invalidated
-            || binding.target.is_none()
-            || a.role != binding.version
+        if a.model(&self.subject, &event.scope).is_none()
             || a.settings != self.subject.learning_version()
             || a.options != self.subject.room_generation(&event.scope)
             || a.planner != self.subject.model_version(&event.scope)
@@ -540,10 +600,34 @@ impl Ledger {
         if allowed.is_empty() {
             return Ok(None);
         }
+        if !a.terms.is_empty() {
+            let Some(terms) = a.terms_for(&state.subject, event, &[]) else {
+                return Ok(None);
+            };
+            allowed.retain(|kind| terms.iter().any(|t| t.kind == *kind));
+            if allowed.is_empty() {
+                return Ok(None);
+            }
+        }
         let mut history = Vec::new();
         let language = [Kind::Jargon, Kind::Expression];
         if language.iter().any(|kind| allowed.contains(kind)) {
-            for source in &a.prior {
+            // The regular pass sees at most the last six incoming lines.
+            // A review instead selects at most six actual uses from the
+            // original, already bounded planner history.
+            let sources = a
+                .prior
+                .iter()
+                .rev()
+                .filter(|source| {
+                    a.terms.is_empty()
+                        || a.terms
+                            .iter()
+                            .any(|target| target.evidence(&state.subject, event, source))
+                })
+                .take(6)
+                .collect::<Vec<_>>();
+            for source in sources.into_iter().rev() {
                 let Some(prior) = state
                     .event(source)
                     .filter(|e| e.scope == event.scope && e.speaker == event.speaker)
@@ -551,31 +635,41 @@ impl Ledger {
                     continue;
                 };
                 if view.has_source(source)
-                    && state.eligible_learner(source).is_some_and(|v| {
-                        v.phase == Phase::Complete && v.role == a.role && v.hooks == a.hooks
-                    })
+                    && a.allows_prior(&state, source)
                     && language
                         .iter()
                         .filter(|kind| allowed.contains(kind))
                         .all(|kind| state.permitted_kinds(source).contains(kind))
                 {
+                    let start = a
+                        .terms
+                        .iter()
+                        .filter_map(|target| target.focus(&state.subject, event, prior))
+                        .min()
+                        .unwrap_or_default();
                     history.push(Line {
                         id: source.clone(),
+                        start,
                         position: history.len() + 1,
-                        text: prior.text.chars().take(384).collect(),
+                        text: prior.text[start..].chars().take(384).collect(),
                     });
                 }
             }
         }
+        let Some(language_review) = a.terms_for(&state.subject, event, &history) else {
+            return Ok(None);
+        };
         Ok(Some(Input {
-            instructions: state
-                .model_prompts()
-                .text(crate::provider::catalog::Prompt::Learner)
-                .to_owned(),
+            planner_review: a.planner_review(),
+            language_review,
+            instructions: state.model_prompts().text(a.prompt()).to_owned(),
             life: state.birth().life_id,
             scope: event.scope.clone(),
             id: id.into(),
-            pin: state.learner().target.ok_or(StoreError::Stale)?,
+            pin: a
+                .model(&state.subject, &event.scope)
+                .cloned()
+                .ok_or(StoreError::Stale)?,
             role: a.role,
             admitted: a.admitted,
             hooks: a.hooks.clone(),
@@ -594,15 +688,13 @@ impl Input {
             return Ok(false);
         };
         if state.birth().life_id != self.life
-            || state
-                .model_prompts()
-                .text(crate::provider::catalog::Prompt::Learner)
-                != self.instructions
+            || state.model_prompts().text(a.prompt()) != self.instructions
             || a.admitted != self.admitted
             || a.phase != phase
             || a.role != self.role
             || a.hooks != self.hooks
-            || state.learner().target.as_ref() != Some(&self.pin)
+            || a.model(&state.subject, &self.scope) != Some(&self.pin)
+            || a.planner_review() != self.planner_review
             || !Ledger::learning_authorized(db, state, &self.id, at)?
         {
             return Ok(false);
@@ -610,7 +702,11 @@ impl Input {
         let Some(current) = state.event(&self.id) else {
             return Ok(false);
         };
-        if current.scope != self.scope || current.text != self.current {
+        if current.scope != self.scope
+            || current.text != self.current
+            || a.terms_for(&state.subject, current, &self.history).as_ref()
+                != Some(&self.language_review)
+        {
             return Ok(false);
         }
         let view = crate::dialogue::Transcript::new(&state.subject, &self.scope, None);
@@ -622,13 +718,13 @@ impl Input {
                 return Ok(false);
             }
             if !a.prior.contains(&line.id)
-                || !state.eligible_learner(&line.id).is_some_and(|v| {
-                    v.phase == Phase::Complete && v.role == a.role && v.hooks == a.hooks
-                })
+                || !a.allows_prior(state, &line.id)
                 || !state.event(&line.id).is_some_and(|e| {
                     e.scope == self.scope
                         && e.speaker == current.speaker
-                        && e.text.starts_with(&line.text)
+                        && e.text
+                            .get(line.start..)
+                            .is_some_and(|s| s.starts_with(&line.text))
                 })
             {
                 return Ok(false);
@@ -803,6 +899,18 @@ impl Ledger {
                 if !input.allowed.contains(&hint.kind) || hint.kind == Kind::Sticker {
                     return None;
                 }
+                if !input.language_review.is_empty() {
+                    input.interpretation(p)?;
+                    return Some((
+                        index,
+                        Candidate {
+                            kind: hint.kind,
+                            basis: LearningBasis::Inference,
+                            label: hint.label.trim().into(),
+                            detail: hint.detail.trim().into(),
+                        },
+                    ));
+                }
                 let anchor = input.anchor(&state.subject.events, p, now)?;
                 let (label, detail) =
                     state
@@ -866,6 +974,7 @@ impl Ledger {
                 }
             }
             let mut saved = 0;
+            let mut follow_up = vec![];
             let phase = if !input.current(tx, state, at, Phase::Running)? || kept.is_none() {
                 Phase::Stale
             } else if report.is_none() {
@@ -873,41 +982,65 @@ impl Ledger {
             } else if mismatch {
                 Phase::Invalid
             } else if let Some(proposals) = report.as_ref().and_then(|r| r.proposals.as_ref()) {
-                let event = state
-                    .subject
-                    .events
-                    .get(&input.id)
-                    .ok_or(StoreError::Stale)?;
-                let observation = Subject::hint_observation(event, at).ok_or(StoreError::Stale)?;
-                let corrected = state.subject.hint_reference(event);
-                let before = state.subject.library.versions().count();
-                for (i, p) in proposals.iter().enumerate() {
-                    if !input.allowed.contains(&p.hint.kind)
-                        || (p.hint.kind != Kind::Sticker
-                            && !kept.is_some_and(|indices| indices.contains(&i)))
-                    {
-                        continue;
+                if !input.language_review.is_empty() {
+                    for &index in kept.unwrap_or_default() {
+                        if let Some(p) = proposals.get(index) {
+                            saved += u8::from(input.save_interpretation(state, p, at)?);
+                        }
                     }
-                    let Some(prior) = input.anchor(&state.subject.events, p, at) else {
-                        continue;
-                    };
-                    state.subject.library.propose_context(
-                        &observation,
-                        &p.hint,
-                        corrected,
-                        prior.as_ref(),
-                    );
+                } else {
+                    let event = state
+                        .subject
+                        .events
+                        .get(&input.id)
+                        .ok_or(StoreError::Stale)?;
+                    let observation =
+                        Subject::hint_observation(event, at).ok_or(StoreError::Stale)?;
+                    let corrected = state.subject.hint_reference(event);
+                    let before = state.subject.library.versions().count();
+                    for (i, p) in proposals.iter().enumerate() {
+                        if !input.allowed.contains(&p.hint.kind)
+                            || (p.hint.kind != Kind::Sticker
+                                && !kept.is_some_and(|indices| indices.contains(&i)))
+                        {
+                            continue;
+                        }
+                        let Some(prior) = input.anchor(&state.subject.events, p, at) else {
+                            continue;
+                        };
+                        state.subject.library.propose_context(
+                            &observation,
+                            &p.hint,
+                            corrected,
+                            prior.as_ref(),
+                        );
+                    }
+                    saved = (state.subject.library.versions().count() - before) as u8;
+                    if saved > 0 {
+                        follow_up = language::due(&state.subject, event, before);
+                    }
                 }
-                saved = (state.subject.library.versions().count() - before) as u8;
                 Phase::Complete
             } else {
                 Phase::Invalid
             };
             let audit = state.audit_mut(&input.id).ok_or(StoreError::Stale)?;
-            audit.phase = phase;
-            audit.finished = Some(at);
-            audit.call = report.map(|r| r.call);
-            audit.saved = saved;
+            if !follow_up.is_empty() {
+                audit.first = Some(Completed {
+                    started,
+                    finished: at,
+                    call: report.ok_or(StoreError::Stale)?.call,
+                    saved,
+                });
+                audit.terms = follow_up;
+                audit.phase = Phase::Pending;
+                audit.started = None;
+            } else {
+                audit.phase = phase;
+                audit.finished = Some(at);
+                audit.call = report.map(|r| r.call);
+                audit.saved = saved;
+            }
             Ok(((), true))
         })
     }

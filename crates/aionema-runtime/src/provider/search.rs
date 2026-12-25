@@ -73,6 +73,8 @@ struct Trail {
     generation: String,
     provider: String,
     rounds: Vec<Round>,
+    /// Retain the service limit separately from the shorter turn allowance.
+    service_limit: u8,
     limit: u8,
 }
 
@@ -169,7 +171,8 @@ fn parse(result: &ToolResult) -> Option<Trail> {
         return None;
     }
     let trail: Trail = serde_json::from_str(&result.text).ok()?;
-    if !(1..=MAX_ROUNDS).contains(&trail.limit)
+    if !(1..=MAX_ROUNDS).contains(&trail.service_limit)
+        || !(1..=trail.service_limit).contains(&trail.limit)
         || trail.rounds.is_empty()
         || trail.rounds.len() > usize::from(trail.limit)
         || trail.generation.is_empty()
@@ -256,7 +259,7 @@ pub(crate) fn next(
         if result.scope != ctx.question.scope
             || trail.generation != service.generation()
             || trail.provider != service.provider()
-            || trail.limit != service.max_rounds()
+            || trail.service_limit != service.max_rounds()
         {
             return Err(ToolStatus::Stale);
         }
@@ -277,7 +280,11 @@ pub(crate) fn execute(
     ctx: &Context,
     request: &ToolRequest,
     service: &dyn SearchService,
+    remaining_plans: u8,
 ) -> Result<Context, ToolStatus> {
+    if remaining_plans == 0 {
+        return Err(ToolStatus::PlanningRoundLimit);
+    }
     next(ctx, request, Some(service))?;
     let mut answer = ctx.clone();
     let chat = answer.chat.as_mut().ok_or(ToolStatus::Invalid)?;
@@ -287,7 +294,8 @@ pub(crate) fn execute(
         Trail {
             generation: service.generation().into(),
             provider: service.provider().into(),
-            limit: service.max_rounds(),
+            service_limit: service.max_rounds(),
+            limit: service.max_rounds().min(remaining_plans),
             rounds: vec![],
         }
     };

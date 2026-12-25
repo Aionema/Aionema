@@ -265,7 +265,7 @@
     "人物画像": "People",
     "记忆": "Memories",
     "搜索学习资料": "Search learned material",
-    "搜索名称、内容或说话者": "Search by name, content or speaker",
+    "搜索名称、内容、释义或说话者": "Search by name, content, meaning or speaker",
     "实例设置": "Instance settings",
     "插件市场": "Plugin marketplace",
     "同步恒宇插件的版本和发布说明": "Sync Aionema plugin versions and release notes",

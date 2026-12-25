@@ -25,6 +25,7 @@ window.turnTrace = (() => {
     revoked: t("此轮记录已不可查看。", "This turn is no longer available."),
   };
   const statuses = {
+    planning_round_limit: t("已达到思考轮数上限", "Planning round limit reached"),
     requested: t("已请求", "Requested"), completed: t("已完成", "Completed"),
     reply_invalid: t("回复未通过校验，旧记录未保存具体原因", "Reply validation failed. This earlier record has no further details."),
     reply_json: t("回复模型返回的 JSON 无法解析", "The reply model returned malformed JSON"),
@@ -116,6 +117,7 @@ window.turnTrace = (() => {
     }
 
     if (step.role === "learner") {
+      if (step.operation === "language.review") facts(row,[t("根据用例推断黑话和表达方式", "Interpreting usage examples")]);
       if (step.status === "completed" && number(step.saved))
         facts(row, [t("已保存 " + step.saved + " 条学习记录", step.saved === 1 ? "1 item saved" : step.saved + " items saved")]);
       return;
@@ -200,6 +202,8 @@ window.turnTrace = (() => {
       lookup(roles, step.role), time && clock.format(step.at_ms),
       elapsed && format.format(step.finished_at_ms - step.at_ms) + " ms",
       lookup(statuses, step.reason),
+      number(step.planning_rounds) && number(step.planning_round_limit)
+        ? t("规划轮数 ", "Planning rounds ") + step.planning_rounds + "/" + step.planning_round_limit : "",
       step.signal === "STOP" && "STOP",
     ]);
     facts(body, [samplingSummary(step.sampling)]);

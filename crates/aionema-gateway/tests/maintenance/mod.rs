@@ -70,6 +70,8 @@ fn maintenance_saves_immediately_without_a_branch_or_pausing_chat() {
         .json::<Value>()
         .unwrap();
     assert_eq!(value["item"]["detail"], "silver light");
+    assert_eq!(value["item"]["usage_count"], 1);
+    assert!(value["item"]["interpretation"].is_null());
     assert_eq!(h.catalog(room)[0], value["item"]);
     assert_eq!(update(&h.cookie, token).status(), 409);
     assert_eq!(

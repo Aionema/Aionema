@@ -314,6 +314,7 @@ class Console:
         url = "/api/learning-settings"
         route = self.call(url)
         default = {kind: {"learn": True, "use": True} for kind in ("expression", "jargon", "sticker", "person", "memory")}
+        default.update(planning_round_limit=8, interpretation_threshold=3)
         default["group_planning"] = {"min_messages":2,"max_messages":5,"min_probability":60,"max_probability":100,"wait_ms":800,"recent_messages":3,"preview_chars":384}
         default["preferences"] = {"history_limit": 12, "learning_threshold": 1, "half_life_days": 14,
                                   "recall_limit": 4, "cooldown_minutes": 10}

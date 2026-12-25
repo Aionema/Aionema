@@ -154,6 +154,8 @@ pub enum ToolStatus {
     ReplyLength,
     Failed,
     Budget,
+    /// A planner requested another step after spending its last round.
+    PlanningRoundLimit,
     Stale,
     Requested,
     Repeated,

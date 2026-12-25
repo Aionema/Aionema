@@ -323,6 +323,7 @@ pub struct ApiModel {
     writer: Option<chat_roles::Writer>,
     search: Option<std::sync::Arc<dyn search::SearchService>>,
     searched: bool,
+    stopped: bool,
     notes: std::sync::Mutex<turn_notes::Notes>,
     chat_guard: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     separate_learner: bool,
@@ -415,6 +416,7 @@ impl ApiModel {
             writer: None,
             search: None,
             searched: false,
+            stopped: false,
             notes: Default::default(),
             chat_guard: None,
             separate_learner: false,
@@ -556,7 +558,7 @@ impl ApiModel {
     }
 
     pub fn infer(&self, context: &Context) -> Result<(Choice, ModelCall), ProviderError> {
-        let plan = self.proposal(context)?;
+        let (plan, _) = self.proposal(context)?;
         Ok((
             plan.choice,
             plan.model.expect("HTTP responses carry model metadata"),
@@ -663,7 +665,7 @@ impl ApiModel {
         Ok(payload)
     }
 
-    fn proposal(&self, context: &Context) -> Result<DecisionPlan, ProviderError> {
+    fn proposal(&self, context: &Context) -> Result<(DecisionPlan, bool), ProviderError> {
         let (template, instructions, data) = self.planner_payload(context)?;
         let (answer, call) = self.generate(
             &context.question.scope,
@@ -681,6 +683,7 @@ impl ApiModel {
             mut tool,
             mut meaning,
             target,
+            stopped,
         ) = if let Some(chat) = context
             .chat
             .as_ref()
@@ -699,6 +702,7 @@ impl ApiModel {
                     Some(crate::ToolRequest::invalid()),
                     None,
                     None,
+                    false,
                 ),
                 Err(e) => return Err(e),
             }
@@ -712,6 +716,7 @@ impl ApiModel {
                 None,
                 None,
                 None,
+                false,
             )
         };
         if self.separate_learner {
@@ -770,17 +775,20 @@ impl ApiModel {
         let reply_to = crate::ReplyTarget::resolve(context, target)
             .filter(|target| target.is_default() || (choice.message().is_some() && tool.is_none()))
             .ok_or(ProviderError::Response("invalid reply target"))?;
-        Ok(DecisionPlan {
-            reply_to,
-            meaning,
-            tool,
-            commitments,
-            choice,
-            model: Some(call),
-            learning,
-            knowledge,
-            topic,
-        })
+        Ok((
+            DecisionPlan {
+                reply_to,
+                meaning,
+                tool,
+                commitments,
+                choice,
+                model: Some(call),
+                learning,
+                knowledge,
+                topic,
+            },
+            stopped,
+        ))
     }
 
     fn generate(
@@ -933,6 +941,9 @@ impl ApiModel {
 }
 
 impl Model for ApiModel {
+    fn planner_stopped(&self) -> bool {
+        self.stopped
+    }
     fn search_service(&self) -> Option<&dyn search::SearchService> {
         self.search.as_deref()
     }
@@ -957,13 +968,17 @@ impl Model for ApiModel {
     }
 
     fn plan(&mut self, c: &Context) -> Result<DecisionPlan, String> {
+        self.stopped = false;
         self.searched = search::prior(c);
         if !self.chat_current() {
             return Err("chat assignment changed".into());
         }
         match self.active_writer() {
             Some(writer) => self.propose_reply(writer, c),
-            None => self.proposal(c),
+            None => self.proposal(c).map(|(plan, stopped)| {
+                self.stopped = stopped;
+                plan
+            }),
         }
         .map_err(|e| e.to_string())
     }

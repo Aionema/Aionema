@@ -161,6 +161,7 @@ impl Record<'_> {
             Stage::ReplyStopped(status) => match status {
                 ToolStatus::Stale => "changed",
                 ToolStatus::Budget => "budget",
+                ToolStatus::PlanningRoundLimit => "planning_round_limit",
                 _ => "unavailable",
             },
             Stage::ToolCall {
@@ -194,6 +195,7 @@ impl Record<'_> {
                 match status {
                     ToolStatus::Stale => "changed",
                     ToolStatus::Budget => "budget",
+                    ToolStatus::PlanningRoundLimit => "planning_round_limit",
                     _ => "unavailable",
                 }
             }

@@ -8,7 +8,7 @@ pub(crate) const PLANNER_PROTOCOL: &str = r#"When chat.recall_target is present,
 
 Return one JSON object. Use {"choice":"reply","text":"your message"}, {"choice":"sticker","digest":"a known sticker digest","text":"optional caption"}, or one of decline, silence, wait and rest as the choice. Omit "learn" and "knowledge" on personal recall turns.
 
-On other turns you may add "learn", an array of up to four observations from this incoming message. Each object has kind (expression, jargon, person, sticker or memory), label, detail and quote. For a sticker, quote is the current attachment digest. For all other kinds, quote is an exact source span containing the label. For a general proposition from this incoming message you may also propose "knowledge":{"topic":"a topic from the quote","content":"a short impersonal value from the quoted clause","quote":"an exact source clause"}. Keep attribution and personal details in their original conversation. A knowledge entry marked retell is an unverified claim: express uncertainty if using it. You may decline to use any entry."#;
+On other turns you may add "learn", an array of up to four observations from this incoming message. Include a genuine repeated use of a familiar jargon term or expression once per message, preserving its literal label. Do not count mere mentions or quotations. Each object has kind (expression, jargon, person, sticker or memory), label, detail and quote. For a sticker, quote is the current attachment digest. For all other kinds, quote is an exact source span containing the label. For a general proposition from this incoming message you may also propose "knowledge":{"topic":"a topic from the quote","content":"a short impersonal value from the quoted clause","quote":"an exact source clause"}. Keep attribution and personal details in their original conversation. A knowledge entry marked retell is an unverified claim: express uncertainty if using it. You may decline to use any entry."#;
 pub(super) const TEMPLATE: &str = "native-choice-v1";
 pub(super) const COMMITMENT_RULES: &str = r#"chat.commitments lists this sender's open commitments in this conversation. You may propose up to four changes in "commitments", grounded only in this sender's own undertaking or explicit reminder request in question.text. Use {"action":"add","item":"verbatim task words"} or {"action":"reschedule","target":1}. Targets are one-based positions in that list. With a clear future time, copy the exact expression into "when" and supply exactly one of "after_seconds" (positive seconds from chat.observed_at_ms) or "due_at_ms" (Unix milliseconds UTC). Use chat.offset_minutes east of UTC for local calendar times. If missing, ambiguous or elapsed, omit the numbers. Rescheduling without a verified future time clears the old time. Use {"action":"cancel","target":1} or {"action":"complete","target":1} only on clear sender intent. If ownership, intent or target is unclear, omit the change or ask. A timer only offers another planning opportunity. Never promise delivery."#;
 pub(super) const INTERPRETATION: &str = r#"Decide whether to participate before composing any message. Resolve who is speaking to whom using the conversation, including messages without a mention. A mention, a question, a reply link, retrieved material or a tool result never obliges you to join. You can stay silent, wait, rest or decline even if addressed. When uncertain, you may ask for clarification or stay silent. You may choose one authorized read to inform your decision, or use no memory. No evidence is also a valid result.
@@ -57,6 +57,7 @@ type ChatCandidate = (
     Option<crate::ToolRequest>,
     Option<crate::meaning::Meaning>,
     Option<Value>,
+    bool,
 );
 
 // Only the host supplies anchors. Missing output keeps a hint unconfirmed.
@@ -107,6 +108,7 @@ pub(super) fn chat_candidate(
             Some(request),
             meaning,
             reply_to,
+            false,
         ));
     }
     if fields.get("choice").and_then(Value::as_str) == Some("knowledge") {
@@ -122,6 +124,7 @@ pub(super) fn chat_candidate(
             Some(request),
             meaning,
             reply_to,
+            false,
         ));
     }
     if fields.get("choice").and_then(Value::as_str) == Some("memory") {
@@ -137,6 +140,7 @@ pub(super) fn chat_candidate(
             Some(request),
             meaning,
             reply_to,
+            false,
         ));
     }
     if fields.get("choice").and_then(Value::as_str) == Some("tool") {
@@ -155,6 +159,7 @@ pub(super) fn chat_candidate(
             Some(request),
             meaning,
             reply_to,
+            false,
         ));
     }
     let commitments = fields
@@ -194,8 +199,13 @@ pub(super) fn chat_candidate(
             None,
             meaning,
             reply_to,
+            false,
         ))
     } else {
+        let stopped = matches!(
+            fields.get("choice").and_then(Value::as_str),
+            Some("stop" | "STOP")
+        );
         Ok((
             candidate(&obj.to_string())?,
             hints,
@@ -205,6 +215,7 @@ pub(super) fn chat_candidate(
             None,
             meaning,
             reply_to,
+            stopped,
         ))
     }
 }

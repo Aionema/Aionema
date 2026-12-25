@@ -387,6 +387,10 @@ fn sticker_candidate(ctx: &Context, plan: &DecisionPlan) -> Option<aionema_runti
 }
 
 impl Model for VisualPlanner {
+    fn planner_stopped(&self) -> bool {
+        self.model.planner_stopped()
+    }
+
     fn take_turn_notes(&mut self) -> Option<aionema_runtime::provider::turn_notes::Notes> {
         self.model.take_turn_notes()
     }

@@ -277,6 +277,24 @@ fn operator() -> EditorIdentity {
     }
 }
 
+fn round_limit(app: &App, limit: u8) {
+    let mut db = app.ledger().unwrap();
+    let mut row = db
+        .snapshot()
+        .unwrap()
+        .learning_settings(&default_scope())
+        .unwrap();
+    row.settings.planning_round_limit = limit;
+    db.set_learning_settings(
+        &operator(),
+        &default_scope(),
+        row.version,
+        row.settings,
+        &WallClock,
+    )
+    .unwrap();
+}
+
 fn ready(
     app: &App,
     life: LifeId,
@@ -489,6 +507,167 @@ fn group_and_direct_plans_can_refine_search_and_stop_after_the_writer() {
             "Draft based on the retrieved results."
         };
         assert_eq!(state.queued_action(TURN).unwrap().text, text);
+    }
+}
+
+#[test]
+fn single_round_batch_runs_one_full_plan_for_the_addressed_message() {
+    let (_dir, app, life) = fixture();
+    round_limit(&app, 1);
+    let scope = default_scope();
+    let socket = listen();
+    let mut db = ready(&app, life, &scope, &socket, false, 0);
+    db.receive_chat(
+        ChatInput {
+            interaction: None,
+            platform_fingerprint: None,
+            reply_to: None,
+            platform_media: None,
+            id: "following".into(),
+            scope: scope.clone(),
+            speaker: "later-speaker".into(),
+            display: "Pat".into(),
+            text: "unreviewed followup".into(),
+            addressed: false,
+            platform_time: None,
+            attachment: None,
+        },
+        &WallClock,
+    )
+    .unwrap();
+    let batch = [TURN.to_owned(), "following".to_owned()];
+    let (version, model) = chat_roles::resolve(&app, &mut db, &scope).unwrap();
+    // A caller cannot turn an unsampled backlog into a one-round decision.
+    let mut model = model.unwrap();
+    assert!(
+        db.review_group(&scope, &batch, version, true, &WallClock, &mut model)
+            .is_err()
+    );
+    group_planning::review(&app, &mut db, &scope, &batch).unwrap();
+    let selected = db.snapshot().unwrap();
+    assert!(selected.needs_plan(TURN));
+    assert!(!selected.needs_plan("following"));
+    let (state, calls, _) = run_turn(
+        &app,
+        &mut db,
+        &scope,
+        &socket,
+        vec![answer(json!({"choice":"reply","text":"One decision."}))],
+    );
+    assert_eq!(calls.len(), 1);
+    assert!(!view(&calls[0]).to_string().contains("unreviewed followup"));
+    assert_eq!(state.queued_action(TURN).unwrap().text, "One decision.");
+}
+
+#[test]
+fn a_planner_at_its_ceiling_cannot_charge_a_search_or_another_generation() {
+    for (audience, limit) in [(Audience::Group, 1u8), (Audience::Direct, 3)] {
+        let (_dir, app, life) = fixture();
+        round_limit(&app, limit);
+        let scope = Scope {
+            audience,
+            ..default_scope()
+        };
+        let socket = listen();
+        let mut db = ready(&app, life, &scope, &socket, true, 5);
+        let mut replies = Vec::new();
+        for i in 1..=limit {
+            replies.push(answer(
+                json!({"choice":"search","query":format!("{QUERY} {i}")}),
+            ));
+            if i < limit {
+                replies.push(results());
+            }
+        }
+        let (state, calls, report) = run_turn(&app, &mut db, &scope, &socket, replies);
+        assert_eq!(calls.len(), usize::from(limit) * 2 - 1);
+        for i in 1..limit {
+            assert_eq!(
+                view(&calls[usize::from(i) * 2])["chat"]["tool_result"]["remaining"],
+                limit - i - 1
+            );
+        }
+        assert_eq!(used(&app, life), u16::from(limit - 1));
+        assert!(!state.needs_plan(TURN) && !state.queued_reply(TURN));
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(
+            steps.iter().filter(|s| s["role"] == "search").count(),
+            usize::from(limit - 1)
+        );
+        let stop = steps.last().unwrap();
+        assert_eq!(stop["reason"], "planning_round_limit", "{report}");
+        assert_eq!(stop["planning_rounds"], limit);
+        assert_eq!(stop["planning_round_limit"], limit);
+        assert_eq!(stop["signal"], "STOP");
+        round_limit(&app, 8);
+        let restored = db
+            .turn_trace(&operator(), &scope, TURN, None, &WallClock)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["steps"], report["steps"]);
+    }
+}
+
+#[test]
+fn required_address_retries_respect_explicit_stop_and_the_last_round_can_still_write() {
+    use aionema_runtime::store::participation::GroupMode;
+    for (limit, first, next, reason) in [
+        (1, "silence", None, "planning_round_limit"),
+        (2, "STOP", None, "silence"),
+        (2, "silence", Some("stop"), "silence"),
+        (2, "silence", Some("silence"), "planning_round_limit"),
+        (2, "search", Some("STOP"), "silence"),
+        (2, "search", Some("silence"), "planning_round_limit"),
+        (2, "silence", Some("reply"), "reply"),
+        (2, "search", Some("reply"), "reply"),
+        (1, "reply", None, "reply"),
+    ] {
+        let (_dir, app, life) = fixture();
+        round_limit(&app, limit);
+        let scope = default_scope();
+        let socket = listen();
+        let mut row = app
+            .ledger()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .participation()
+            .unwrap();
+        row.policy.group_mode = GroupMode::Required;
+        app.ledger()
+            .unwrap()
+            .set_participation(&operator(), life, row.version, row.policy, &WallClock)
+            .unwrap();
+        let mut db = ready(&app, life, &scope, &socket, true, 5);
+        let mut replies = vec![];
+        for choice in [Some(first), next].into_iter().flatten() {
+            match choice {
+                "search" => {
+                    replies.push(answer(json!({"choice":"search","query":QUERY})));
+                    replies.push(results());
+                }
+                "reply" => {
+                    replies.push(answer(json!({"choice":"reply","text":"Planner draft"})));
+                    replies.push(answer(json!({"choice":"reply","text":"Writer final"})));
+                }
+                _ => replies.push(answer(json!({"choice":choice}))),
+            }
+        }
+        let (state, calls, report) = run_turn(&app, &mut db, &scope, &socket, replies);
+        let stop = report["steps"].as_array().unwrap().last().unwrap();
+        assert!(
+            stop["reason"] == reason || stop["status"] == reason,
+            "{report}"
+        );
+        assert_eq!(
+            calls.iter().filter(|c| c["model"] == "planner").count(),
+            1 + usize::from(next.is_some())
+        );
+        assert_eq!(used(&app, life), u16::from(first == "search"));
+        assert_eq!(
+            state.queued_action(TURN).map(|a| a.text.as_str()),
+            (reason == "reply").then_some("Writer final")
+        );
     }
 }
 

@@ -27,6 +27,23 @@
   const balanced = $("learning-balanced"), immediate = $("learning-immediate");
   const definitions = [
     {
+      key: "interpretation_threshold", topLevel: true, panel: "catalog", min: 1, max: 100, initial: 3,
+      title: t("黑话与表达的推断门槛", "Uses needed to interpret slang and expressions"),
+      help: (uses) => t(
+        "开启自动学习后，每积累 " + uses + " 条用例就在后台推断含义或用法。优先使用学习整理模型，未绑定时使用规划模型。每条消息对同一条目最多计一次。",
+        "With automatic learning on, the Learner reviews context after " +
+          (uses === 1 ? "each new use" : "every " + uses + " new uses") +
+          ". The Planner model handles this in the background if no Learner is assigned. Each message counts at most once per entry."),
+      units: t("条", "uses"), singular: t("条", "use"),
+    },
+    {
+      key: "planning_round_limit", topLevel: true, min: 1, max: 32, initial: 8,
+      title: t("思考轮数上限", "Planner round limit"),
+      help: t("私聊和群聊均生效。群聊短读、首次完整规划和每次重新规划各算一轮。到达上限仍未决定停止或回复时，本次处理结束。最后一轮选定的回复仍可交给回复模型撰写。",
+        "Applies to direct and group chats. A batch review, the first full plan and each replan count as one round each. Processing ends at the limit if the Planner has yet to stop or reply. The Replyer can still write a reply chosen in the final round."),
+      units: t("轮", "rounds"), singular: t("轮", "round"),
+    },
+    {
       key: "history_limit", min: 0, max: 128, initial: 12,
       title: t("近期上下文", "Recent context"),
       help: t("规划时带入的近期消息条数。设为 0 时省略历史消息和引用链。",
@@ -99,7 +116,9 @@
     },
   ];
 
-  const section = (setting) => setting.group ? "group_planning" : "preferences";
+  const section = (settings, setting) => setting.topLevel
+    ? settings : settings?.[setting.group ? "group_planning" : "preferences"];
+  const panel = (setting) => setting.panel ?? (setting.group ? "planning" : "memory");
   const rangeText = ({ min, max, allowZero }) =>
     (allowZero ? t("0 或 ", "0 or ") : "") + min + "–" + max;
 
@@ -155,7 +174,7 @@
     }
     const row = el("div", undefined, "learning-memory-field");
     const text = el("div");
-    const note = el("p", help, "meta");
+    const note = setting.note = el("p", typeof help === "function" ? "" : help, "meta");
     note.id = input.id + "-hint";
     const range = el("span", rangeText(setting) + " " + units, "meta");
     range.id = input.id + "-range";
@@ -164,7 +183,7 @@
     const value = el("div", undefined, "learning-memory-value");
     value.append(input, range);
     row.append(text, value);
-    $(setting.group ? "learning-planning-fields" : "learning-memory-fields").append(row);
+    $("learning-" + panel(setting) + "-fields").append(row);
   }
 
   function valid(setting, value) {
@@ -183,6 +202,8 @@
       const { input } = setting;
       input.disabled = current.busy || current.stale;
       const bad = !valid(setting, input.valueAsNumber);
+      if (typeof setting.help === "function")
+        setting.note.textContent = bad ? "" : setting.help(input.valueAsNumber);
       input.setAttribute("aria-invalid", String(bad));
       return bad;
     });
@@ -194,7 +215,7 @@
     }
     errorNote.hidden = !first && !pair;
     if (first) {
-      const tab = tabs[first.group ? 2 : 1].tab.textContent;
+      const tab = $("learning-tab-" + panel(first)).textContent;
       errorNote.textContent = t(
         "请检查「" + tab + "」中的「" + first.title + "」，可填整数 " + rangeText(first) + "。",
         "In " + tab + ", enter a whole number for “" + first.title + "” (" + rangeText(first) + ").",
@@ -213,7 +234,9 @@
     const recall = limit
       ? t("每轮最多联想 " + limit + " 条", "Up to " + limit + (limit === 1 ? " memory" : " memories") + " per turn")
       : t("仅明确查找", "Explicit requests only");
-    preview.replaceChildren(el("strong", t("默认效果", "Default behavior")), el("span", [recent, recall].join(" · ")));
+    const rounds = settings.planning_round_limit;
+    const planning = t("最多思考 " + rounds + " 轮", "Up to " + rounds + (rounds === 1 ? " Planner round" : " Planner rounds"));
+    preview.replaceChildren(el("strong", t("默认效果", "Default behavior")), el("span", [planning, recent, recall].join(" · ")));
     if (limit) {
       const evidence = t("至少 " + threshold + " 份独立证据",
         "At least " + threshold + " independent " + (threshold === 1 ? "source" : "sources"));
@@ -310,9 +333,10 @@
     for (const setting of definitions) {
       const { input, key, title, units } = setting;
       const value = input.valueAsNumber;
-      const saved = settings[section(setting)][key];
+      const saved = section(settings, setting)[key];
       if (valid(setting, value) && value !== saved) {
-        list.push(el("li", title + " · " + saved + " → " + value + " " + units));
+        const unit = value === 1 && setting.singular ? setting.singular : units;
+        list.push(el("li", title + " · " + saved + " → " + value + " " + unit));
       }
     }
     return list;
@@ -326,7 +350,7 @@
     settings.preferences = {};
     settings.group_planning = {};
     for (const setting of definitions)
-      settings[section(setting)][setting.key] = setting.input.valueAsNumber;
+      section(settings, setting)[setting.key] = setting.input.valueAsNumber;
     return settings;
   }
 
@@ -355,7 +379,7 @@
           "The Life or its learning settings have changed. Refresh to continue.",
         ),
       );
-    if (!definitions.every((setting) => valid(setting, response.settings?.[section(setting)]?.[setting.key])) ||
+    if (!definitions.every((setting) => valid(setting, section(response.settings, setting)?.[setting.key])) ||
         orderError(response.settings.group_planning) ||
         !controls.every(({kind, action}) => typeof response.settings?.[kind]?.[action] === "boolean")) {
       throw new Error(t("学习设置不完整，请重新读取。", "Incomplete learning settings. Refresh to retry."));
@@ -366,7 +390,7 @@
       input.checked = response.settings[kind][action];
     }
     for (const setting of definitions)
-      setting.input.value = response.settings[section(setting)][setting.key];
+      setting.input.value = section(response.settings, setting)[setting.key];
     $("learning-settings-version").textContent =
       response.version === 0
         ? uiText("当前生效 · 内置默认", "Active · Defaults")

@@ -142,9 +142,34 @@ impl GroupPlanning {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+const fn default_planning_round_limit() -> u8 {
+    8
+}
+const fn default_interpretation_threshold() -> u8 {
+    3
+}
+fn default_rounds(value: &u8) -> bool {
+    *value == default_planning_round_limit()
+}
+fn default_threshold(value: &u8) -> bool {
+    *value == default_interpretation_threshold()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LearningSettings {
+    /// Maximum planner decisions for a single incoming turn, including the first.
+    #[serde(
+        default = "default_planning_round_limit",
+        skip_serializing_if = "default_rounds"
+    )]
+    pub planning_round_limit: u8,
+    /// Number of distinct uses required between contextual language reviews.
+    #[serde(
+        default = "default_interpretation_threshold",
+        skip_serializing_if = "default_threshold"
+    )]
+    pub interpretation_threshold: u8,
     #[serde(default, skip_serializing_if = "MemoryPreferences::is_default")]
     pub preferences: MemoryPreferences,
     #[serde(default, skip_serializing_if = "GroupPlanning::is_default")]
@@ -158,9 +183,27 @@ pub struct LearningSettings {
     #[serde(default, skip_serializing_if = "CategorySettings::enabled")]
     pub memory: CategorySettings,
 }
+impl Default for LearningSettings {
+    fn default() -> Self {
+        Self {
+            planning_round_limit: default_planning_round_limit(),
+            interpretation_threshold: default_interpretation_threshold(),
+            preferences: MemoryPreferences::default(),
+            group_planning: GroupPlanning::default(),
+            expression: CategorySettings::default(),
+            jargon: CategorySettings::default(),
+            sticker: CategorySettings::default(),
+            person: CategorySettings::default(),
+            memory: CategorySettings::default(),
+        }
+    }
+}
 impl LearningSettings {
     pub fn valid(self) -> bool {
-        self.preferences.valid() && self.group_planning.valid()
+        (1..=32).contains(&self.planning_round_limit)
+            && (1..=100).contains(&self.interpretation_threshold)
+            && self.preferences.valid()
+            && self.group_planning.valid()
     }
 
     pub fn category(self, kind: Kind) -> CategorySettings {
@@ -218,8 +261,19 @@ pub enum Basis {
     Continued,
 }
 
+/// Uses are distinct grounded observations, independent of catalog edits and reads.
+/// The optional count pins the last interpretation to the uses that informed it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageUse {
+    pub count: u64,
+    pub interpreted_at: Option<u64>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Learned {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<LanguageUse>,
     #[serde(default)]
     pub basis: Basis,
     pub id: String,
@@ -428,6 +482,16 @@ impl Library {
             .ok_or("catalog version exhausted")?;
         item.at = at;
         item.basis = Basis::ResearchEdit;
+        // An operator revision is never an additional use or a model inference.
+        let usage = if old.id.starts_with("archive-") {
+            old.language
+        } else {
+            old.language_usage()
+        };
+        item.language = usage.map(|usage| LanguageUse {
+            count: usage.count,
+            interpreted_at: None,
+        });
         if !item.valid_claims() {
             return Err("invalid edited claim");
         }
@@ -674,6 +738,26 @@ impl Library {
             && hint.detail == hint.quote
             && detail == hint.quote
             && existing.is_none_or(|item| item.basis == Basis::Observation);
+        let language = matches!(hint.kind, Kind::Jargon | Kind::Expression).then(|| {
+            let previous = existing.and_then(Learned::language_usage);
+            let repeated_anchor = anchor.is_some_and(|prior| {
+                existing.is_some_and(|old| old.evidence.iter().any(|id| id == prior.event))
+            });
+            LanguageUse {
+                count: previous
+                    .map_or(0, |v| v.count)
+                    .saturating_add(u64::from(!repeated_anchor)),
+                interpreted_at: if anchor.is_some() {
+                    None
+                } else {
+                    previous.and_then(|v| v.interpreted_at)
+                },
+            }
+        });
+        // A later occurrence does not replace a contextual interpretation.
+        let detail = existing
+            .filter(|_| language.is_some_and(|x| x.interpreted_at.is_some()))
+            .map_or(detail, |v| v.detail.as_str());
         let (id, version, mut evidence) = match existing {
             Some(v) => {
                 let Some(next) = v.version.checked_add(1) else {
@@ -704,6 +788,7 @@ impl Library {
         }
         evidence.push(obs.event.into());
         self.versions.push(Learned {
+            language,
             basis: match &hint.claim {
                 Some(c) if c.third_party => Basis::ThirdPartyClaim,
                 Some(_) => Basis::SelfReport,
@@ -722,6 +807,88 @@ impl Library {
             media: obs.media.filter(|_| hint.kind == Kind::Sticker).cloned(),
             claims: hint.claim.clone().into_iter().collect(),
         });
+    }
+
+    /// Stage revisions of live language entries until a reply built from the
+    /// preceding version has been handed off. First sightings have no preceding
+    /// revision and stay on the ordinary learning path.
+    pub fn defer_language_revisions(&mut self, before: usize) -> Vec<Learned> {
+        if before >= self.versions.len() {
+            return Vec::new();
+        }
+        let mut pending = Vec::new();
+        for row in self.versions.split_off(before) {
+            if row.language.is_some() && row.version > 1 {
+                pending.push(row);
+            } else {
+                self.versions.push(row);
+            }
+        }
+        pending
+    }
+
+    /// Reject a delayed observation if its evidence, authority or preceding
+    /// catalog version changed while the reply was waiting.
+    pub fn commit_language_revisions(&mut self, obs: &Observation<'_>, rows: Vec<Learned>) {
+        for row in rows {
+            let Some(old) = self.get(obs.scope, &row.id) else {
+                continue;
+            };
+            if row.scope != *obs.scope
+                || row.speaker != obs.speaker
+                || row.kind != old.kind
+                || !matches!(row.kind, Kind::Jargon | Kind::Expression)
+                || !matches!(row.basis, Basis::Inference | Basis::Observation)
+                || old.speaker != row.speaker
+                || old.label != row.label
+                || !self.accepts(row.kind, &row.label, &row.detail)
+                || old.version.checked_add(1) != Some(row.version)
+                || row.evidence.len() != old.evidence.len() + 1
+                || !row.evidence.starts_with(&old.evidence)
+                || row.evidence.last().is_none_or(|id| id != obs.event)
+                || !obs.text.contains(&row.label)
+                || row.language.map(|v| v.count)
+                    != old.language_usage().map(|v| v.count.saturating_add(1))
+            {
+                continue;
+            }
+            self.versions.push(row);
+        }
+    }
+
+    /// Save a context-based meaning as a revision of a grounded live entry.
+    /// Reviews preserve both the occurrence count and the original evidence.
+    pub fn interpret_language(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        version: u64,
+        detail: &str,
+        at: i64,
+    ) -> Result<(), &'static str> {
+        let detail = detail.trim();
+        let old = self.get(scope, id).ok_or("missing language entry")?;
+        let mut usage = old.language.ok_or("missing usage evidence")?;
+        if old.version != version
+            || !matches!(old.kind, Kind::Jargon | Kind::Expression)
+            || !matches!(old.basis, Basis::Observation | Basis::Inference)
+            || !self.accepts(old.kind, &old.label, detail)
+            || usage
+                .count
+                .saturating_sub(usage.interpreted_at.unwrap_or(0))
+                < u64::from(self.settings().interpretation_threshold)
+        {
+            return Err("language interpretation is stale");
+        }
+        let mut updated = old.clone();
+        updated.version = version.checked_add(1).ok_or("catalog version exhausted")?;
+        updated.detail = detail.into();
+        updated.at = at;
+        updated.basis = Basis::Inference;
+        usage.interpreted_at = Some(usage.count);
+        updated.language = Some(usage);
+        self.versions.push(updated);
+        Ok(())
     }
 
     /// Constrain by identity and category before applying the ordinary six-entry budget.
@@ -814,6 +981,21 @@ impl Library {
 }
 
 impl Learned {
+    /// Previously stored language entries have no explicit count. Read their
+    /// existing evidence without changing the historical snapshot encoding.
+    pub fn language_usage(&self) -> Option<LanguageUse> {
+        self.language.or_else(|| {
+            matches!(self.kind, Kind::Expression | Kind::Jargon).then(|| LanguageUse {
+                count: if matches!(self.basis, Basis::Inherited | Basis::Continued) {
+                    1
+                } else {
+                    self.evidence.len().max(1) as u64
+                },
+                interpreted_at: None,
+            })
+        })
+    }
+
     fn valid_import(&self) -> bool {
         self.valid_claims()
             && self.version == 1

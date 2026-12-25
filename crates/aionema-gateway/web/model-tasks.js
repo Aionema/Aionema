@@ -14,8 +14,8 @@ window.modelTasks = (() => {
     replyer: uiText("把规划草稿或工具结果写成最终回复，也可以保持沉默。",
       "Writes the final reply from a draft or tool result and can stay silent."),
     planner: uiText("理解消息，决定是否回应、等待或使用工具。", "Interprets messages and decides whether to reply, wait or use a tool."),
-    learner: uiText("结合上下文提炼表达方式、推断黑话含义，并整理长期记忆、人物和表情包。",
-      "Uses context to identify expressions and interpret slang, then organizes lasting memories, people and stickers."),
+    learner: uiText("学习表达和黑话，整理长期记忆、人物和表情包。用例达到学习设置中的门槛后，在后台结合上下文推断含义或用法。",
+      "Learns expressions and slang, and organizes lasting memories, people and stickers. At the usage threshold in Learning settings, the Learner infers meaning or usage from context in the background."),
     vision: uiText("为获准使用的图片生成文字描述。", "Describes images approved for processing."),
     text_embedding: uiText("将文字转为向量，按语义检索记忆。", "Encodes text for semantic memory search."),
     image_embedding: uiText("将图片转为向量，查找相似图片。", "Encodes images to find visually similar ones."),
@@ -299,8 +299,8 @@ window.modelTasks = (() => {
         note.append(el("strong", uiText("先设置规划模型，再应用独立回复。", "Set up the Planner before applying a separate Replyer.")));
     } else if (task === "learner") {
       note.textContent = uiText(
-        "先设置规划模型。启用后，整理模型在沉默等决定或回复送达后单独调用，接收本会话获准的来信、同一发言人的近期原文或表情包描述。表情包描述须在图文记忆页另行授权。按学习开关保存，调用单独计费。停用后由规划模型继续整理。",
-        "Set up the Planner first. After a non-sending decision or a delivered reply, the Learner processes the authorized message, recent messages from that sender in this chat or a sticker description. Authorize sticker descriptions separately in visual memory. Learning settings apply. Calls are billed separately. Disabling restores Planner learning.");
+        "先设置规划模型。启用后，整理模型在沉默等决定或回复送达后单独调用，接收本会话获准的来信、同一发言人的近期原文或已授权的表情包描述。高频用语按学习设置的门槛在后台推断。未绑定时沿用规划模型。每次调用单独计费。",
+        "Set up the Planner first. After a non-sending decision or a delivered reply, the Learner processes the authorized message, recent messages from that sender in this chat or a sticker description. Authorize sticker descriptions separately in visual memory. Learning settings apply. Calls are billed separately. Without a separate Learner, the Planner model handles learning and background interpretation.");
     } else if (planner) {
       note.textContent = uiText("应用后，所有获准会话共用此规划模型。切换会取消旧模型尚未发出的回复。",
         "This Planner applies to all authorized chats. Switching cancels unsent replies from the previous model.");

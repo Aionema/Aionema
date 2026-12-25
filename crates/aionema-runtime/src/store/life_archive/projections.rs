@@ -140,6 +140,9 @@ pub(super) fn verify(db: &Connection, s: &Snapshot) -> Result<()> {
                 entry.version == 1
                     && entry.kind == kind
                     && entry.basis == basis
+                    // Older archives predate counters. A supplied counter must
+                    // reproduce the original observation and carry no inference.
+                    && (entry.language.is_none() || entry.language == archive::imported_language(item))
                     && entry.evidence == evidence
                     && entry.speaker == e.speaker
                     && entry.label == item.title
@@ -170,10 +173,18 @@ pub(super) fn verify(db: &Connection, s: &Snapshot) -> Result<()> {
             LearningBasis::Inherited | LearningBasis::Continued
         ) || entry.id.starts_with("archive-")
         {
-            require(
-                entries.contains(&entry.id)
-                    && (entry.version == 1 || entry.basis == LearningBasis::ResearchEdit),
-            )?;
+            require(entries.contains(&entry.id))?;
+            if entry.version != 1 {
+                // Research edits preserve the original count.
+                let original = first
+                    .get(&(&entry.scope, entry.id.as_str()))
+                    .ok_or(StoreError::Format)?;
+                require(
+                    original.version == 1
+                        && entry.basis == LearningBasis::ResearchEdit
+                        && entry.language == original.language,
+                )?;
+            }
         }
     }
     verify_reviews(db, s)

@@ -13,6 +13,11 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
+## Development builds · Planning limits and language learning
+
+- **Learning settings → Context & memory** sets the planning limit for every chat. The default is 8 rounds and the range is 1–32. A batch review, a full plan and each replan count separately. At the limit the host ends the turn if further lookup would be needed. The Replyer can finish a reply selected in the last round.
+- **Learning settings → Learning & suggestions** sets how often to interpret recurring slang and expressions. The default is every 3 uses and the range is 1–100. Each entry counts distinct authorized messages from the same speaker in the same chat. A background call uses the Learner or, if unassigned, the Planner model. Each call is metered separately. Open the catalog to see counts, meanings and usage.
+
 ## WebUI passwords in development builds
 
 On first sign-in with this source build, use `deployer` and the token shown at first launch, or the initial value of `AIONEMA_ADMIN_TOKEN` if configured. Administrators use their own account names and invitation tokens. When upgrading from RC.3, sign in again with your previous token. Set a password to enter the console. This retires the token.

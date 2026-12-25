@@ -315,6 +315,10 @@ impl<M: Model> Planner<'_, M> {
 }
 
 impl<M: Model> Model for Planner<'_, M> {
+    fn planner_stopped(&self) -> bool {
+        self.model.planner_stopped()
+    }
+
     fn take_turn_notes(&mut self) -> Option<aionema_runtime::provider::turn_notes::Notes> {
         self.model.take_turn_notes()
     }

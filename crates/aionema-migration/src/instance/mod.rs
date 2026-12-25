@@ -676,6 +676,7 @@ fn project(
         &["id", "content", "meaning"],
         &[
             "archived",
+            "count",
             "is_jargon",
             "scope_kind",
             "scope_id",

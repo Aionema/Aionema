@@ -42,6 +42,7 @@ struct AfterRead<'a> {
     original: &'a Context,
     evidence: Option<Evidence>,
     spent: u64,
+    rounds: u8,
 }
 
 pub(super) struct Continuation {
@@ -69,7 +70,7 @@ fn addressed(ctx: &Context, plan: &DecisionPlan) -> bool {
             .is_some_and(|v| v.mention.is_some())
 }
 
-fn retry_duty(ctx: &Context, plan: &DecisionPlan) -> bool {
+fn retry_duty(ctx: &Context, plan: &DecisionPlan, model: &impl Model) -> bool {
     ctx.chat
         .as_ref()
         .is_some_and(|c| !c.required_retry && c.group_mode.is_some_and(|m| m.requires_reply()))
@@ -77,6 +78,7 @@ fn retry_duty(ctx: &Context, plan: &DecisionPlan) -> bool {
         && plan.model.is_some()
         && plan.tool.is_none()
         && plan.choice.message().is_none()
+        && !model.planner_stopped()
         && !plan.meaning.as_ref().is_some_and(|m| m.privacy.private())
         && addressed(ctx, plan)
 }
@@ -84,7 +86,7 @@ fn retry_duty(ctx: &Context, plan: &DecisionPlan) -> bool {
 pub(super) fn needs_continuation(plan: &DecisionPlan, model: &impl Model, ctx: &Context) -> bool {
     let mode = ctx.chat.as_ref().and_then(|c| c.group_mode);
     plan.tool.is_some()
-        || retry_duty(ctx, plan)
+        || retry_duty(ctx, plan, model)
         || (model.replyer().is_some()
             && plan.model.is_some()
             && plan.choice.message().is_some_and(|s| !s.trim().is_empty())
@@ -305,7 +307,7 @@ impl Ledger {
         let plugin_tool = tool && memory.is_none() && shared.is_none() && web.is_none();
         let initial = after.as_ref().map(|r| r.original);
         let spent = after.as_ref().map_or(0, |r| r.spent);
-        let retry = retry_duty(ctx, first);
+        let retry = retry_duty(ctx, first, model);
         if after.is_some()
             && (if tool {
                 web.is_none() || !search::prior(ctx)
@@ -363,6 +365,14 @@ impl Ledger {
             if state.event(id).is_none() {
                 return Ok((None, booking.is_some()));
             }
+            // Each continuation enters here with a completed planner call.
+            // A compact group read counted for every focused message, even
+            // though only one item holds the shared provider meter.
+            let rounds = after.as_ref().map_or_else(
+                || 1 + u8::from(state.subject.group_review_tokens(id).is_some()),
+                |prior| prior.rounds + 1,
+            );
+            let limit = state.subject.library.settings().planning_round_limit;
             let status = if mismatch {
                 ToolStatus::Budget
             } else if let Some(reason) = search_error {
@@ -386,6 +396,17 @@ impl Ledger {
                     .is_err()
             {
                 ToolStatus::Stale
+            } else if (tool || retry) && rounds >= limit {
+                // Settle the completed request above. Do not book a quote,
+                // run a tool, or manufacture a silence decision for learning.
+                state.subject.log(
+                    at,
+                    id,
+                    Stage::DiscardedModelCall(Box::new(call.clone())),
+                    vec![id.clone()],
+                );
+                state.stop_tool(id, at, tool, ToolStatus::PlanningRoundLimit);
+                return Ok((None, true));
             } else {
                 ToolStatus::Requested
             };
@@ -417,9 +438,17 @@ impl Ledger {
                 }
                 return Ok((None, true));
             }
-            Ok((Some((state.revision + 1, spent.saturating_add(used))), true))
+            Ok((
+                Some((
+                    state.revision + 1,
+                    spent.saturating_add(used),
+                    rounds,
+                    limit,
+                )),
+                true,
+            ))
         })?;
-        let Some((revision, used)) = next else {
+        let Some((revision, used, rounds, limit)) = next else {
             return Ok(None);
         };
         model.planning_revision(revision);
@@ -448,6 +477,7 @@ impl Ledger {
                     ctx,
                     request,
                     model.search_service().ok_or(ToolStatus::Unavailable)?,
+                    limit.saturating_sub(rounds),
                 )?;
                 if !self.tool_current(ctx, None, revision, false, model, deadline, clock) {
                     return Err(ToolStatus::Stale);
@@ -677,6 +707,12 @@ impl Ledger {
         } else if let Some(reply) = &second {
             if reply.tool.as_ref().is_some_and(|request| request.tool == 0) {
                 ToolStatus::Invalid
+            } else if (tool || retry)
+                && rounds + 1 >= limit
+                && (reply.tool.is_some()
+                    || (retry && reply.choice.message().is_none() && !model.planner_stopped()))
+            {
+                ToolStatus::PlanningRoundLimit
             } else if reply.tool.is_some()
                 && (web.is_none() || !reply.tool.as_ref().is_some_and(search::is_request))
             {
@@ -694,6 +730,7 @@ impl Ledger {
                 || (!tool && !retry && !reply.reply_to.is_default())
                 || self.snapshot()?.subject.validate_plan(reply, ctx).is_err()
                 || (retry
+                    && !model.planner_stopped()
                     && !matches!(&reply.choice,Choice::Reply(text) if !text.trim().is_empty()))
                 || !reply.learning.is_empty()
                 || reply.knowledge.is_some()
@@ -719,6 +756,7 @@ impl Ledger {
                     original: original.unwrap_or(ctx),
                     evidence,
                     spent: used,
+                    rounds,
                 };
                 return self.generate_stage(
                     ctx,

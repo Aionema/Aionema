@@ -428,7 +428,12 @@ select {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+#library .section-head > div:first-child {
+  flex: 0 0 auto;
+  max-width: min(45%, 25rem);
+}
 #library .section-head .rowhead {
+  min-width: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
 }
@@ -710,12 +715,20 @@ dialog h2 {
 .filters input {
   width: min(360px, 100%);
 }
+#catalog-filters {
+  flex-wrap: wrap;
+}
+#catalog-filters input {
+  flex: 1 1 190px;
+  max-width: 360px;
+}
 .learn-row {
   display: grid;
   grid-template-columns: 90px minmax(0, 1fr) auto;
   gap: 16px;
   align-items: center;
   padding: 16px 10px;
+  overflow-wrap: anywhere;
 }
 .kind {
   font-size: 12px;
@@ -741,6 +754,14 @@ dialog h2 {
   text-overflow: ellipsis;
   color: var(--muted);
   font-size: 13px;
+}
+.catalog-usage {
+  display: block;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.catalog-meaning {
+  color: var(--action);
 }
 .profile-row {
   justify-content: space-between;
@@ -2695,6 +2716,9 @@ dialog::backdrop {
     align-items: flex-start;
     flex-direction: column;
   }
+  #library .section-head > div:first-child {
+    max-width: 100%;
+  }
   #library .section-head .rowhead {
     gap: 6px;
     justify-content: flex-start;
@@ -3001,9 +3025,16 @@ dialog::backdrop {
     width: 100%;
   }
   .learning-tabs button {
-    flex-basis: 50%;
-    padding: 6px;
+    flex: 1 1 auto;
+    padding: 6px 3px;
     min-height: 44px;
+    font-size: 13px;
+    text-wrap: balance;
+  }
+  .learning-actions button {
+    padding-inline: 5px;
+    font-size: 14px;
+    text-wrap: balance;
   }
   .learning-memory-field {
     grid-template-columns: minmax(0, 1fr) 92px;

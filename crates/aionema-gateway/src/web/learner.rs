@@ -24,7 +24,7 @@ impl App {
     pub fn resume_learning(&self) -> Result<(), HostError> {
         if !self.is_shadow() && !self.setup_required() {
             let state = Ledger::open_read_only(life_path(&self.data))?.snapshot()?;
-            if state.learner().target.is_some() {
+            if !state.pending_learning(&WallClock).is_empty() {
                 wake(self);
             }
         }
@@ -68,13 +68,21 @@ fn drain(app: &App) -> Result<(), HostError> {
             id,
             admitted,
         };
-        if job.run(&mut db).is_err() {
-            let _turn = app.serial.blocking_lock();
-            if db
-                .skip_pending_learning(life, &job.id, admitted, &WallClock)
-                .is_err()
-            {
-                eprintln!("A pending learner task could not be retired.");
+        // An organizer may have queued one interpretation of the uses it
+        // just accepted. Both stages independently reserve and settle costs.
+        for stage in 0..2 {
+            if stage == 1 && !db.snapshot()?.learner_pending(&job.id) {
+                break;
+            }
+            if job.run(&mut db).is_err() {
+                let _turn = app.serial.blocking_lock();
+                if db
+                    .skip_pending_learning(life, &job.id, admitted, &WallClock)
+                    .is_err()
+                {
+                    eprintln!("A pending learner task could not be retired.");
+                }
+                break;
             }
         }
     }
@@ -111,7 +119,11 @@ impl Job {
                     return Err(StoreError::Stale.into());
                 }
                 let model = Settings::connect_role(
-                    "learner",
+                    if input.uses_planner() {
+                        "chat"
+                    } else {
+                        "learner"
+                    },
                     c,
                     self.life,
                     input.target(),

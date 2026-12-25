@@ -27,7 +27,7 @@
       image_embedding: t("图片向量 · 兼容接口", "Compatible image embeddings"),
     }],
     [t("学习与人格", "Learning and personality"), {
-      learner: t("学习整理 · Learner", "Learner"), separate_learner: t("独立学习分工", "Separate learner"),
+      learner: t("学习整理 · Learner", "Learner"), language_review: t("黑话释义与表达用法", "Slang meanings and expression usage"), separate_learner: t("独立学习分工", "Separate learner"),
       preferences: t("喜好与厌恶演变", "Preference updates"), personality: t("Ethos5M 人格状态", "Ethos5M state"),
       reflection: t("反思与整理", "Reflection"),
     }],

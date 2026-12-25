@@ -121,16 +121,16 @@ impl Aliases {
 }
 
 impl Subject {
-    pub(super) fn group_review_tokens(&self, id: &str) -> u64 {
+    pub(super) fn group_review_tokens(&self, id: &str) -> Option<u64> {
         self.trace
             .iter()
             .rev()
             .filter(|row| row.event == id)
+            .take_while(|row| row.stage != Stage::Observed)
             .find_map(|r| match &r.stage {
                 Stage::GroupReview(read) if read.result == Outcome::Focus => Some(read.spent),
                 _ => None,
             })
-            .unwrap_or(0)
     }
 
     /// Show later observations in a reviewed backlog, never unrelated newer
@@ -224,6 +224,10 @@ impl Snapshot {
                 e.id != *id
                     || r.receive_only
                     || r.reviewed
+                    || (s.library.settings().planning_round_limit == 1
+                        && r.sampling.is_none_or(|sample| {
+                            !sample.selected || usize::from(sample.size) != ids.len()
+                        }))
                     || !personality::ordinary_message(e)
                     || !self.needs_plan(id)
                     || s.closed(id, at).is_some()
@@ -394,6 +398,36 @@ impl Ledger {
         }
         editor::writable(&self.connection, scope, now)?;
         let input = base.review_input(scope, ids, now, include_replies)?;
+        // A one-round batch has room for a full decision or a short review,
+        // never both. Retain the original sample, use the most recent direct
+        // address (otherwise the latest message), and consume the other
+        // opportunities before the gateway visits the individual entries.
+        if base.subject.library.settings().planning_round_limit == 1 {
+            let focus = ids
+                .iter()
+                .rfind(|id| {
+                    base.event(id)
+                        .is_some_and(|e| base.mention_kind(e).is_some())
+                })
+                .or_else(|| ids.last())
+                .ok_or(StoreError::Stale)?;
+            return self.change_in_room(clock, "single_round_group", scope, |tx, state, at| {
+                if base.revision != state.revision || !authorized(state, scope, ids, at, version) {
+                    return Err(StoreError::Stale);
+                }
+                editor::writable(tx, scope, at)?;
+                for id in ids {
+                    if id != focus {
+                        state.subject.pending.remove(id);
+                        if let Some(a) = &mut state.attention {
+                            a.claimed_for_delivery(id);
+                        }
+                        state.subject.log(at, id, Stage::Gated, vec![id.clone()]);
+                    }
+                }
+                Ok(((), true))
+            });
+        }
         let pin = base
             .subject
             .external_profile(scope)

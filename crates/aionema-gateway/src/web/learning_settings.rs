@@ -16,6 +16,10 @@ struct Update {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Incoming {
+    #[serde(default, deserialize_with = "limit")]
+    planning_round_limit: Option<u8>,
+    #[serde(default, deserialize_with = "limit")]
+    interpretation_threshold: Option<u8>,
     expression: CategorySettings,
     jargon: CategorySettings,
     sticker: CategorySettings,
@@ -27,6 +31,9 @@ struct Incoming {
 }
 
 // An omitted field belongs to an older form. An explicit null is not a policy.
+fn limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u8>, D::Error> {
+    u8::deserialize(input).map(Some)
+}
 fn planning<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<GroupPlanning>, D::Error> {
     GroupPlanning::deserialize(input).map(Some)
 }
@@ -38,6 +45,8 @@ pub(super) fn controls(settings: LearningSettings) -> Value {
         "sticker": settings.sticker, "person": settings.person, "memory": settings.memory,
         "preferences":settings.preferences,
         "group_planning":settings.group_planning,
+        "planning_round_limit":settings.planning_round_limit,
+        "interpretation_threshold":settings.interpretation_threshold,
     })
 }
 
@@ -88,6 +97,12 @@ async fn write(
             let previous = db.snapshot()?.learning_settings(&scope)?.settings;
             let fields = update.settings;
             let settings = LearningSettings {
+                planning_round_limit: fields
+                    .planning_round_limit
+                    .unwrap_or(previous.planning_round_limit),
+                interpretation_threshold: fields
+                    .interpretation_threshold
+                    .unwrap_or(previous.interpretation_threshold),
                 expression: fields.expression,
                 jargon: fields.jargon,
                 sticker: fields.sticker,

@@ -78,7 +78,7 @@ async fn catalog(
         let mut db = app.ledger()?;
         let scope = resolve(&db, &room)?;
         Ok(Json(
-            json!({"items":db.editor_catalog(&who,&scope,&WallClock)?}),
+            json!({"items":db.editor_catalog(&who,&scope,&WallClock)?.iter().map(catalog_item).collect::<Vec<_>>()}),
         ))
     })
     .await
@@ -91,7 +91,13 @@ async fn detail(
     blocking(move || {
         let mut db = app.ledger()?;
         let scope = resolve(&db, &room)?;
-        Ok(Json(db.editor_detail(&who, &scope, &id, &WallClock)?))
+        let mut detail = db.editor_detail(&who, &scope, &id, &WallClock)?;
+        if let Some(item) = detail.get_mut("current") {
+            if let Ok(learned) = serde_json::from_value::<aionema_runtime::Learned>(item.clone()) {
+                *item = catalog_item(&learned);
+            }
+        }
+        Ok(Json(detail))
     })
     .await
 }
@@ -121,9 +127,10 @@ async fn edit(
             image: decode(x.image)?,
         };
         app.settings()?.with_login(&who, |_| {
-            Ok(Json(json!(
-                db.edit_catalog(&who, &scope, &id, edit, &WallClock)?
-            )))
+            let revision = db.edit_catalog(&who, &scope, &id, edit, &WallClock)?;
+            let mut view = json!(revision);
+            view["item"] = catalog_item(&revision.item);
+            Ok(Json(view))
         })
     })
     .await

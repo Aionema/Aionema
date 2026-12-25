@@ -217,9 +217,19 @@ In the participation log, check the applied probability, previous planner sugges
 
 Beta RC.3 supports per-group overrides in **Chat settings → Group review**. Record the effective ranges, sampling outcome and batch order. **View steps** distinguishes memory retrieval, web search, writing and background learning. The Planner evaluates each search and can refine the query or hand its draft to the Replyer. The host records `STOP` when the turn ends. Background learning is metered separately and waits for delivery confirmation when a reply is sent.
 
+### Audit planning rounds and language usage
+
+Learning settings apply to the entire Life. Read `settings.planning_round_limit` (default 8, range 1–32) and `settings.interpretation_threshold` (default 3, range 1–100) from `GET /api/learning-settings`. Submit the current version and settings to the same endpoint to update them.
+
+Each batch review, full plan, replan after a tool result and required-reply retry costs one round. The batch review counts toward each focused message but is billed once. With a one-round limit, a selected batch skips short review and gets one full plan for the latest message addressed to the Life, otherwise the final message. The search limit and spending budget still apply. Explicit `STOP` ends planning immediately. The Replyer may finish a reply selected in the last round. If another round would be needed, the host skips the next tool and records `planning_round_limit`, the round count and `STOP` in **View steps**.
+
+Slang and expression counts use model-recognized examples grounded in authorized messages. Replays, lookups, edits and interpretations do not increment counts. MaiBot imports preserve recorded counts without triggering a model call. At the threshold the background worker selects up to six relevant earlier examples from the same speaker in the authorized chat context, alongside the current message. A sending turn waits for its delivery receipt. Changes to permissions, model assignments or entry versions invalidate stale work. The model may decline to infer a meaning. Another set of examples is required before the next attempt.
+
+Catalog rows and details include `usage_count` and the latest valid `interpretation`, which is null until available. An interpretation adds a version while preserving source evidence. The `language.review` step is metered separately from planning, writing and ordinary learning. Edit **Slang meanings and expression usage** under **Research mode → System prompts → Learning and personality**.
+
 ### Record prompt versions and the vision budget
 
-**Research mode → System prompts** groups 64 templates into nine sections. Saving applies to every chat for the same Life. Before a comparison, record the template revision and changes. Check **Process new messages** in the chat settings. In **Logs → Export logs**, filter by role and export call summaries as JSON Lines.
+**Research mode → System prompts** groups 65 templates into nine sections. Saving applies to every chat for the same Life. Before a comparison, record the template revision and changes. Check **Process new messages** in the chat settings. In **Logs → Export logs**, filter by role and export call summaries as JSON Lines.
 
 **Models → Tasks → Image understanding → Output token limit** sets the budget for the entire response, including the description, OCR and tags. Leave it blank to inherit the model setting, which defaults to 1,024 tokens. Click a chat image or sticker to inspect its saved description.
 

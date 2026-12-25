@@ -609,7 +609,7 @@ fn only_integer_positions_can_confirm_a_host_topic() {
             "learn":[{"kind":"jargon","label":"HQ","detail":"campsite","quote":"HQ means campsite"}]
         })
         .to_string();
-        let (choice, learning, knowledge, topic, _, _, _, _) =
+        let (choice, learning, knowledge, topic, ..) =
             wire::chat_candidate(&answer, Some(&offered)).unwrap();
         assert_eq!(choice, Choice::Reply("Hello".into()));
         assert_eq!(learning[0].label, "HQ");
@@ -620,7 +620,7 @@ fn only_integer_positions_can_confirm_a_host_topic() {
     offered.resolution = TopicResolution::Suggested;
     assert!(selection(missing, Some(&offered)).is_none());
     let unclear = r#"{"choice":"sticker","digest":"sample","topic":"unclear"}"#;
-    let (choice, _, _, topic, _, _, _, _) = wire::chat_candidate(unclear, Some(&offered)).unwrap();
+    let (choice, _, _, topic, ..) = wire::chat_candidate(unclear, Some(&offered)).unwrap();
     assert!(matches!(choice, Choice::Sticker { .. }));
     offered.resolution = TopicResolution::Ambiguous;
     assert_eq!(topic, Some(offered));

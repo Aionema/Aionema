@@ -15,6 +15,14 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
+## 规划与学习（开发版） / Planning and learning in development builds
+
+- 在「学习设置 → 上下文与记忆」设置思考轮数上限，默认 8 轮，可选 1–32 轮。群聊短读、首次完整规划和重新规划都计入上限。到达上限仍需继续查找时，本次处理结束。最后一轮已选定的回复可由 Replyer 写完。
+- 在「学习设置 → 学习与推荐」设置黑话与表达的推断门槛，默认每 3 条用例推断一次，可选 1–100。每个词条按同一会话中同一发言人的获准用例累计，同一消息只计一次。后台优先使用学习整理模型，没有单独绑定时沿用规划模型。每次推断单独计入用量。打开学习目录可查看出现次数、释义和用法。
+
+- **Learning settings → Context & memory** sets the planning limit for every chat. The default is 8 rounds and the range is 1–32. A batch review, a full plan and each replan count separately. At the limit the host ends the turn if further lookup would be needed. The Replyer can finish a reply selected in the last round.
+- **Learning settings → Learning & suggestions** sets how often to interpret recurring slang and expressions. The default is every 3 uses and the range is 1–100. Each entry counts distinct authorized messages from the same speaker in the same chat. A background call uses the Learner or, if unassigned, the Planner model. Each call is metered separately. Open the catalog to see counts, meanings and usage.
+
 ## WebUI 登录密码（开发版） / WebUI passwords in development builds
 
 本版源码首次登录时，部署者使用账号 `deployer` 和首次启动时显示的令牌。配置了 `AIONEMA_ADMIN_TOKEN` 时，使用该变量的初始值。授权管理员使用自己的账号和邀请令牌。从 RC.3 升级后，请用原令牌重新登录。设置密码后才能进入管理台，初始令牌随即失效。

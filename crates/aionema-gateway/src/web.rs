@@ -758,6 +758,15 @@ struct Filter {
     q: Option<String>,
     kind: Option<LearnedKind>,
 }
+fn catalog_item(item: &aionema_runtime::Learned) -> Value {
+    let mut row = json!(item);
+    if let Some(usage) = item.language_usage() {
+        row["usage_count"] = json!(usage.count);
+        row["interpretation"] = json!(usage.interpreted_at.map(|_| &item.detail));
+    }
+    row
+}
+
 async fn catalog(
     State(app): State<App>,
     Route(id): Route<String>,
@@ -778,7 +787,7 @@ async fn catalog(
                     .any(|s| s.to_lowercase().contains(&q))
         });
         Ok(Json(
-            json!({"items":rows, "catalog_revision":snap.catalog_revision(&scope)?}),
+            json!({"items":rows.iter().map(catalog_item).collect::<Vec<_>>(), "catalog_revision":snap.catalog_revision(&scope)?}),
         ))
     })
     .await
@@ -811,7 +820,7 @@ async fn detail(
             }
         }
         Ok(Json(
-            json!({"current":last,"versions":versions,"evidence":evidence,"archives":archives}),
+            json!({"current":catalog_item(last),"versions":versions.iter().map(catalog_item).collect::<Vec<_>>(),"evidence":evidence,"archives":archives}),
         ))
     })
     .await

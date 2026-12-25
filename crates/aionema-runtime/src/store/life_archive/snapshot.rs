@@ -452,6 +452,22 @@ fn memory(db: &Connection, s: &Snapshot, head: &Snapshot) -> Result<()> {
                 && item.evidence.iter().all(|id| same(&item.scope, id)),
         )?;
         require(item.valid_claims())?;
+        if let Some(usage) = item.language {
+            let archived = item.id.starts_with("archive-");
+            require(
+                usage.count > 0
+                    && (archived
+                        || (matches!(
+                            item.kind,
+                            crate::LearnedKind::Jargon | crate::LearnedKind::Expression
+                        ) && usage.count <= item.evidence.len() as u64))
+                    && usage.interpreted_at.is_none_or(|n| {
+                        (1..=usage.count).contains(&n)
+                            && item.basis == crate::LearningBasis::Inference
+                            && item.version > 1
+                    }),
+            )?;
+        }
         if !item.claims.is_empty()
             && matches!(
                 item.basis,

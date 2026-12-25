@@ -891,3 +891,55 @@ fn cli_plan_and_apply_use_the_same_chat_and_shared_knowledge_selection() {
             .all(|row| row["decision"] == "duplicate")
     );
 }
+
+#[test]
+fn exchange_import_uses_per_entry_counts_and_replay_does_not_increment_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("life.db");
+    let (mut db, mut map) = setup(&path);
+    for export in [
+        json!({"type":"maibot.expression.export","version":1,"count":3,"expressions":[
+            {"situation":"Welcome","style":"Come aboard","count":21},
+            {"situation":"Farewell","style":"Safe travels"},
+            {"situation":"Thanks","style":"Much obliged","count":-7}
+        ]}),
+        json!({"type":"maibot.jargon.export","version":2,"count":2,"jargons":[
+            {"content":"Gust","meaning":"Sudden wind","is_jargon":true,"is_complete":true,"count":"41"},
+            {"content":"Old chart","meaning":"Wrong meaning","is_jargon":false,"is_complete":true,"count":500}
+        ]}),
+    ] {
+        let source = inspect("export.json", &serde_json::to_vec(&export).unwrap())
+            .unwrap()
+            .for_chat_import();
+        let origin = source.entries[0].origins[0].key.clone();
+        map.routes = BTreeMap::from([(origin, route(false))]);
+        let prepared = transfer::prepare(&source, &map).unwrap();
+        let plan = db.preview_import(&prepared.batch).unwrap();
+        db.apply_import(&prepared.batch, &prepared.images, &plan.receipt, &Tick)
+            .unwrap();
+        let repeat = db.preview_import(&prepared.batch).unwrap();
+        assert!(
+            repeat
+                .results
+                .iter()
+                .all(|row| row.decision == Decision::Duplicate)
+        );
+        db.apply_import(&prepared.batch, &prepared.images, &repeat.receipt, &Tick)
+            .unwrap();
+    }
+    let snapshot = db.snapshot().unwrap();
+    let catalog = snapshot.catalog(&room(false));
+    assert_eq!(catalog.len(), 4);
+    for (label, count) in [
+        ("Welcome", 21),
+        ("Farewell", 1),
+        ("Thanks", 1),
+        ("Gust", 41),
+    ] {
+        let entry = catalog.iter().find(|row| row.label == label).unwrap();
+        let usage = entry.language.unwrap();
+        assert_eq!(usage.count, count);
+        assert!(usage.interpreted_at.is_none());
+    }
+    db.export_life_archive().unwrap();
+}

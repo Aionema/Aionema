@@ -231,6 +231,7 @@
 
 !/crates/aionema-gateway/tests/chat_roles/
 !/crates/aionema-gateway/tests/chat_roles/mod.rs
+!/crates/aionema-gateway/tests/chat_roles/language.rs
 !/crates/aionema-gateway/tests/model_library/
 !/crates/aionema-gateway/tests/model_library/mod.rs
 !/crates/aionema-gateway/tests/turn_trace/

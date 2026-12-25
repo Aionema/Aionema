@@ -14,6 +14,10 @@ fn room() -> Scope {
 }
 
 fn batch(dir: &tempfile::TempDir, tokens: u64) -> (Ledger, [String; 2]) {
+    batch_with_rounds(dir, tokens, 8)
+}
+
+fn batch_with_rounds(dir: &tempfile::TempDir, tokens: u64, limit: u8) -> (Ledger, [String; 2]) {
     let ids = ["one".to_owned(), "two".to_owned()];
     let mut db = Ledger::create(
         dir.path().join("life"),
@@ -50,6 +54,20 @@ fn batch(dir: &tempfile::TempDir, tokens: u64) -> (Ledger, [String; 2]) {
     )
     .unwrap();
     fixture::bind(&mut db, &room(), &Timestamp(0));
+    let mut row = db.snapshot().unwrap().learning_settings(&room()).unwrap();
+    row.settings.planning_round_limit = limit;
+    db.set_learning_settings(
+        &editor::EditorIdentity {
+            operator: "owner".into(),
+            login: "group".into(),
+            expected_branch: None,
+        },
+        &room(),
+        row.version,
+        row.settings,
+        &Timestamp(0),
+    )
+    .unwrap();
     for id in &ids {
         db.observe(
             Event {
@@ -111,6 +129,39 @@ impl ReviewModel for Read {
             }),
             call,
         ))
+    }
+}
+
+#[test]
+fn a_batch_budgets_the_short_read_once_and_never_promotes_every_line_at_one_round() {
+    for limit in [1u8, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, ids) = batch_with_rounds(&dir, 60, limit);
+        let mut model = Read::default();
+        db.review_group(&room(), &ids, 1, true, &Timestamp(3), &mut model)
+            .unwrap();
+        assert_eq!(model.calls, usize::from(limit - 1));
+        let snap = db.snapshot().unwrap();
+        assert!(!snap.needs_plan(&ids[0]));
+        assert!(snap.needs_plan(&ids[1]));
+        let mut plan = fixture::plan(Choice::Silence);
+        plan.tool = tools::memory::decode(json!({"operation":"memory.search","arguments":{}}));
+        fixture::decide(&mut db, &ids[1], &Timestamp(4), plan);
+        let snap = db.snapshot().unwrap();
+        assert!(
+            ids.iter()
+                .all(|id| !snap.needs_plan(id) && !snap.queued_reply(id))
+        );
+        let budget = snap.budget().unwrap().unwrap();
+        let day = &budget.days[&0];
+        assert_eq!(
+            (day.calls, day.tokens),
+            (u64::from(limit), u64::from(limit) * 8)
+        );
+        assert_eq!(
+            snap.trace().last().unwrap().stage,
+            Stage::ToolStopped(crate::ToolStatus::PlanningRoundLimit)
+        );
     }
 }
 

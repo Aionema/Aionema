@@ -470,6 +470,7 @@ fn project(
         .subject
         .log(at, &id, Stage::Imported, vec![id.clone()]);
     let material = Learned {
+        language: None,
         basis,
         claims: vec![],
         id: format!("archive-{native_key}"),

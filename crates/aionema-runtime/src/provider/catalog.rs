@@ -28,6 +28,7 @@ templates! {
     Plan => chat_roles::PLAN,
     GroupReview => group_review::PROTOCOL,
     Learner => learner::RULES,
+    LanguageReview => learner::LANGUAGE_REVIEW,
     Vision => tasks::VISION_PROMPT,
     VisionQuery => tasks::VISION_QUERY,
     ImageEmbedding => tasks::IMAGE_QUERY,

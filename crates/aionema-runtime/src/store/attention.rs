@@ -903,7 +903,7 @@ impl Ledger {
         let personality = base.subject.personality_version(&topic.scope);
         let basis = model.personality_basis().cloned();
         base.check_planning_basis(&self.connection, id, expected, basis.as_ref())?;
-        let earlier = base.subject.group_review_tokens(id);
+        let earlier = base.subject.group_review_tokens(id).unwrap_or(0);
         let mut ctx = Attention::context(&base.subject, topic, at);
         self.prepare_recall(&base, &mut ctx, at, model.visual_basis());
         let sources = base.outbound(&topic.scope, ctx.knowledge.iter().map(|k| &k.permit))?;

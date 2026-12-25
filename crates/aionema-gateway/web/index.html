@@ -416,8 +416,9 @@
             ><input
               id="search"
               type="search"
-              placeholder="搜索名称、内容或说话者"
+              placeholder="搜索名称、内容、释义或说话者"
             />
+            <button type="button" id="catalog-refresh" hidden>刷新</button>
           </div>
           <div id="library-list" class="library-list"></div>
         </section>
@@ -1175,6 +1176,7 @@
           <p class="meta learning-boundaries">
             关闭开关后，已有资料仍保留在原会话。关闭黑话推荐后，主体仍能理解获准的聊天原文。
           </p>
+          <div id="learning-catalog-fields"></div>
         </section>
         <section role="tabpanel" id="learning-panel-memory" aria-labelledby="learning-tab-memory" hidden>
           <p class="meta">

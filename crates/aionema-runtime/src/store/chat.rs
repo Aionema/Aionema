@@ -311,6 +311,7 @@ impl Snapshot {
 }
 pub(crate) fn native_fact(f: &aionema_memory::Fact) -> Learned {
     Learned {
+        language: None,
         claims: vec![],
         id: format!("fact:{}", f.key),
         kind: LearnedKind::Memory,

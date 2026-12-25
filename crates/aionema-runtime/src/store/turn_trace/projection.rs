@@ -194,6 +194,16 @@ pub(super) fn steps(
                 let i = t.push("decision", "host", "stopped", at);
                 t.steps[i]["reason"] = detail;
                 t.steps[i]["signal"] = json!("STOP");
+                if *reason == ToolStatus::PlanningRoundLimit {
+                    // This stop occurs exactly at the ceiling. Count the
+                    // original calls so later settings edits cannot change it.
+                    let rounds = t.steps[..i]
+                        .iter()
+                        .filter(|s| s["kind"] == "model" && s["role"] == "planner")
+                        .count();
+                    t.steps[i]["planning_rounds"] = json!(rounds);
+                    t.steps[i]["planning_round_limit"] = json!(rounds);
+                }
             }
             Stage::PluginRequested => {
                 let i = t.push("plugin", "plugin", "requested", at);
@@ -314,18 +324,22 @@ pub(super) fn steps(
     }
     // Learning starts only after a non-sending decision or a confirmed
     // delivery. It is independent of the completed planner continuation.
-    if let Some((audit, started)) = s
+    for audit in s
         .trace()
         .iter()
         .rev()
         .filter(|r| r.event == event.id)
         .find_map(|r| r.learner.as_ref())
-        .and_then(|a| Some((a, a.started?)))
+        .into_iter()
+        .flat_map(|a| a.generations())
     {
-        let i = t.push("model", "learner", audit.status(), started);
+        let i = t.push("model", "learner", audit.status, audit.started);
         let step = &mut t.steps[i];
         step["finished_at_ms"] = json!(audit.finished);
         step["saved"] = json!(audit.saved);
+        if audit.interpretation {
+            step["operation"] = json!("language.review");
+        }
         if let Some(call) = &audit.call {
             step["provider"] = json!(call.provider);
             step["profile"] = json!(call.profile);

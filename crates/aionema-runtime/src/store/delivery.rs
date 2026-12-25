@@ -224,6 +224,11 @@ impl Ledger {
                 DeliveryStatus::Suppressed
             } else {
                 let receipt = sender.send(&queued.action);
+                if matches!(receipt, Receipt::Delivered(_)) {
+                    state
+                        .subject
+                        .commit_delivered_language(id, queued.pending_language, at);
+                }
                 state
                     .subject
                     .log(at, id, Stage::Receipt(receipt.clone()), queued.evidence);

@@ -20,7 +20,7 @@ use crate::{EVENT_VERSION, EventKind, Stage};
 use aionema_life::Scope;
 use aionema_memory::{
     archive::{Material, Placed, Status},
-    learning::{Basis, Learned, MediaRef},
+    learning::{Basis, Kind, LanguageUse, Learned, MediaRef},
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -774,6 +774,25 @@ pub(super) fn attribution(
     }
 }
 
+/// Import the source frequency once. A missing or zero counter still
+/// represents one recorded use, independent of the number of source links.
+pub(super) fn imported_language(item: &Material) -> Option<LanguageUse> {
+    match item.projection {
+        Some(Kind::Expression | Kind::Jargon) => {}
+        Some(Kind::Memory) if item.category == "legacy-jargon-candidate" => {}
+        _ => return None,
+    }
+    let count = &item.metadata["count"];
+    Some(LanguageUse {
+        count: count
+            .as_u64()
+            .or_else(|| count.as_str()?.trim().parse().ok())
+            .unwrap_or(1)
+            .max(1),
+        interpreted_at: None,
+    })
+}
+
 fn apply_item(
     tx: &Transaction<'_>,
     state: &mut Snapshot,
@@ -855,6 +874,7 @@ fn apply_item(
             .transpose()?;
         let learned = Learned {
             basis,
+            language: imported_language(item),
             claims: vec![],
             id: format!("archive-{native_key}"),
             scope: row.scope.clone(),

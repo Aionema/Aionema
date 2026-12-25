@@ -677,3 +677,139 @@ fn previous_room_titles_leave_original_scope_and_history_intact() {
     assert_eq!(db.archive_history(&group, 0, 10).unwrap().len(), 1);
     assert_eq!(db.archive_history(&direct, 0, 10).unwrap().len(), 1);
 }
+
+#[test]
+fn language_counts_round_trip_without_inventing_definitions_or_usage() {
+    use aionema_memory::learning::LanguageUse;
+    use aionema_runtime::store::life_archive::NativeArchive;
+    let reviewed = with_tables(
+        "CREATE TABLE chat_sessions (id INTEGER PRIMARY KEY, session_id, platform, group_id);
+         INSERT INTO chat_sessions VALUES (1,'g','test','g-1');
+         CREATE TABLE mai_messages (id INTEGER PRIMARY KEY, message_id, platform, user_id, session_id, group_id, timestamp, processed_plain_text);
+         INSERT INTO mai_messages VALUES (1,'m1','test','u-1','g','g-1',NULL,'A message');
+         CREATE TABLE expressions (id INTEGER PRIMARY KEY, situation, style, count);
+         INSERT INTO expressions VALUES (1,'Welcome','Hello there',15),(2,'Leave','Goodbye',0);
+         CREATE TABLE jargons (id INTEGER PRIMARY KEY, scope_kind, content, meaning, is_jargon, archived, count);
+         INSERT INTO jargons VALUES
+            (1,'group','Port','Left side',1,0,42),
+            (2,'group','Drift','',NULL,0,17),
+            (3,'global','Helm','Steering wheel',1,0,NULL),
+            (4,'group','Anchor','',NULL,0,0),
+            (5,'group','Unused','Old meaning',1,1,400),
+            (6,'group','Rejected','',0,0,500);",
+    );
+    let (temp, db) = installed(&reviewed);
+    let verify = |db: &Ledger| {
+        let snapshot = db.snapshot().unwrap();
+        let catalog = snapshot.catalog(&studio());
+        assert_eq!(catalog.len(), 6);
+        for (label, kind, detail, count) in [
+            ("Welcome", Kind::Expression, "Hello there", 15),
+            ("Leave", Kind::Expression, "Goodbye", 1),
+            ("Port", Kind::Jargon, "Left side", 42),
+            ("Drift", Kind::Memory, "Drift", 17),
+            ("Helm", Kind::Jargon, "Steering wheel", 1),
+            ("Anchor", Kind::Memory, "Anchor", 1),
+        ] {
+            let item = catalog.iter().find(|row| row.label == label).unwrap();
+            assert_eq!(item.kind, kind);
+            assert_eq!(item.detail, detail);
+            assert_eq!(
+                item.language,
+                Some(LanguageUse {
+                    count,
+                    interpreted_at: None
+                })
+            );
+        }
+        let chat = snapshot.catalog(&Scope {
+            conversation: "g-1".into(),
+            ..studio()
+        });
+        assert_eq!(chat.len(), 1);
+        assert!(chat[0].language.is_none());
+    };
+    verify(&db);
+    let archive = db.export_life_archive().unwrap();
+    let path = temp.path().join("restored.db");
+    Ledger::restore_life_archive(&path, &archive).unwrap();
+    verify(&Ledger::open_read_only(&path).unwrap());
+
+    let mut previous = serde_json::to_value(&archive).unwrap();
+    for (label, count, interpreted_at) in [
+        ("Port", 99, None),
+        ("Drift", 17, Some(17)),
+        ("Welcome", 0, None),
+        ("Imported chat message", 1, None),
+    ] {
+        let mut modified = previous.clone();
+        let versions = modified["snapshot"]["subject"]["library"]["versions"]
+            .as_array_mut()
+            .unwrap();
+        let row = versions
+            .iter_mut()
+            .find(|row| row["label"] == label)
+            .unwrap();
+        row["language"] = json!({"count":count,"interpreted_at":interpreted_at});
+        let forged: NativeArchive = serde_json::from_value(modified).unwrap();
+        assert!(forged.info().is_err(), "{label}");
+    }
+    for row in previous["snapshot"]["subject"]["library"]["versions"]
+        .as_array_mut()
+        .unwrap()
+    {
+        row.as_object_mut().unwrap().remove("language");
+    }
+    let previous: NativeArchive = serde_json::from_value(previous).unwrap();
+    let path = temp.path().join("old-version.db");
+    Ledger::restore_life_archive(&path, &previous).unwrap();
+    let db = Ledger::open_read_only(&path).unwrap();
+    let state = db.snapshot().unwrap();
+    let catalog = state.catalog(&studio());
+    assert_eq!(catalog.len(), 6);
+    assert!(catalog.iter().all(|row| row.language.is_none()));
+    db.export_life_archive().unwrap();
+}
+
+#[test]
+fn editing_an_imported_definition_preserves_its_source_count() {
+    use aionema_runtime::store::{
+        editor::{Edit, EditorIdentity},
+        life_archive::NativeArchive,
+    };
+    let reviewed = with_tables(
+        "CREATE TABLE chat_sessions (id INTEGER PRIMARY KEY, session_id, platform);
+         CREATE TABLE jargons (id INTEGER PRIMARY KEY, scope_kind, content, meaning, count);
+         INSERT INTO jargons VALUES (1,'global','Harbor','Shelter',12);",
+    );
+    let (_temp, mut db) = installed(&reviewed);
+    let entry = db.snapshot().unwrap().catalog(&studio()).pop().unwrap();
+    let mut operator = EditorIdentity {
+        operator: "owner".into(),
+        login: "test-session".into(),
+        expected_branch: None,
+    };
+    operator.expected_branch = Some(
+        db.enable_maintenance(&operator, &studio(), Now.now() + 1_000, &Now)
+            .unwrap()
+            .branch,
+    );
+    let edit = Edit {
+        expected_version: entry.version,
+        label: entry.label.clone(),
+        detail: "Sheltered anchorage".into(),
+        reason: "Synthetic correction".into(),
+        image: None,
+    };
+    let edited = db
+        .edit_catalog(&operator, &studio(), &entry.id, edit, &Now)
+        .unwrap();
+    assert_eq!(edited.item.language, entry.language);
+    assert_eq!(edited.item.language.unwrap().count, 12);
+    let archive = db.export_life_archive().unwrap();
+    archive.info().unwrap();
+    let mut payload = serde_json::to_value(&archive).unwrap();
+    payload["snapshot"]["subject"]["library"]["versions"][1]["language"]["count"] = json!(13);
+    let forged: NativeArchive = serde_json::from_value(payload).unwrap();
+    assert!(forged.info().is_err());
+}

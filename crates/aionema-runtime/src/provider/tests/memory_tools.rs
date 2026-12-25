@@ -63,7 +63,7 @@ fn model(name: &str) -> ApiModel {
 }
 
 fn parse(ctx: &Context, value: Value) -> Option<MemoryQuery> {
-    let (choice, learning, knowledge, topic, commitments, request, _, _) =
+    let (choice, learning, knowledge, topic, commitments, request, ..) =
         wire::chat_candidate(&value.to_string(), None).unwrap();
     assert_eq!(choice, Choice::Silence);
     assert!(

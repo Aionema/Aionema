@@ -575,6 +575,12 @@ pub struct VisualBasis {
 }
 
 pub trait Model {
+    /// True only when the most recent planner response explicitly ended the
+    /// turn. A required-address retry may follow ordinary silence, never STOP.
+    fn planner_stopped(&self) -> bool {
+        false
+    }
+
     /// A separately configured, per-Life public search endpoint. No context,
     /// credentials or speaker identifiers are parameters of this service.
     fn search_service(&self) -> Option<&dyn crate::provider::search::SearchService> {

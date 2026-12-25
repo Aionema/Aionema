@@ -386,6 +386,12 @@ window.chatOptions = (() => {
         }
         table.append(head, body);
         global.replaceChildren(table);
+        const { planning_round_limit: rounds, interpretation_threshold: uses } = data.settings;
+        if (Number.isInteger(rounds) && Number.isInteger(uses)) global.append(el("p", t(
+          "思考轮数上限 " + rounds + " 轮 · 黑话与表达的推断门槛 " + uses + " 条用例",
+          "Up to " + rounds + (rounds === 1 ? " Planner round" : " Planner rounds") +
+            " · Slang and expression threshold of " + uses + (uses === 1 ? " use" : " uses"),
+        ), "small"));
       })
       .catch(() => {
         if (active(s) && s.learning === global)

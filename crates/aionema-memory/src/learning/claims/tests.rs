@@ -528,6 +528,7 @@ fn only_a_pure_source_span_can_become_an_extract() {
 fn archive_batch_validates_all_scoped_keys_before_appending() {
     let mut library = Library::default();
     let first = Learned {
+        language: None,
         basis: Basis::Inherited,
         id: "archive-person".into(),
         kind: Kind::Person,
