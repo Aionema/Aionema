@@ -801,6 +801,12 @@ def native(package):
         assert len(launchers) == 1
         assert not (folder / "sdk").exists()
         start = (folder / "START-HERE.txt").read_text(encoding="utf-8")
+        if launchers[0].suffix == ".command":
+            assert "sh ./mps-bridge.sh ./aionema" in start
+            assert "compose.release.yaml -f compose.mps.yaml" in start
+            for name in ("compose.release.yaml", "compose.mps.yaml", "mps-bridge.sh"):
+                assert (folder / name).is_file()
+            subprocess.run(["sh", "-n", str(folder / "mps-bridge.sh")], check=True)
         assert "https://github.com/Aionema/Aionema-SDK" in start
         assert "AIONEMA_LIFE_NAME" in start and "docs/guides/" not in start
         assert "https://docs.aionema.chat/deploy-prompt.md" in start

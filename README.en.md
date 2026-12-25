@@ -7,24 +7,26 @@
 
 [Bilingual home](README.md) · [简体中文](README.zh-CN.md) · [ChatBot setup and use](https://docs.aionema.chat/en/)
 
-[Download Beta RC.3](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.3) · [Docker Compose](compose.release.yaml) · [Native plugin SDK](https://github.com/Aionema/Aionema-SDK)
+[Download Beta RC.4](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.4) · [Docker Compose](compose.release.yaml) · [Native plugin SDK](https://github.com/Aionema/Aionema-SDK)
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
-## Development builds · Planning limits and language learning
+## New in Beta RC.4
+
+### Planning limits and language learning
 
 - **Learning settings → Context & memory** sets the planning limit for every chat. The default is 8 rounds and the range is 1–32. A batch review, a full plan and each replan count separately. At the limit the host ends the turn if further lookup would be needed. The Replyer can finish a reply selected in the last round.
 - **Learning settings → Learning & suggestions** sets how often to interpret recurring slang and expressions. The default is every 3 uses and the range is 1–100. Each entry counts distinct authorized messages from the same speaker in the same chat. A background call uses the Learner or, if unassigned, the Planner model. Each call is metered separately. Open the catalog to see counts, meanings and usage.
 
-## WebUI passwords in development builds
+### WebUI passwords
 
-On first sign-in with this source build, use `deployer` and the token shown at first launch, or the initial value of `AIONEMA_ADMIN_TOKEN` if configured. Administrators use their own account names and invitation tokens. When upgrading from RC.3, sign in again with your previous token. Set a password to enter the console. This retires the token.
+On first sign-in, use `deployer` and the token shown at first launch, or the initial value of `AIONEMA_ADMIN_TOKEN` if configured. Administrators use their own account names and invitation tokens. When upgrading from RC.3, sign in again with your previous token. Set a password to enter the console. This retires the token.
 
 Use at least eight characters with uppercase and lowercase letters, a digit and a symbol. Under **Web interface → Change password**, enter your current password and the new one. Saving signs that account out on every device. If you lose the password or initial token, run `aionema admin reset-password deployer` on the host with the original data directory selected. The command issues a one-use token. For another administrator, replace `deployer` with their account name.
 
-## Development builds · Chat history and GPU support
+### Chat history and GPU support
 
 When creating a Life from MaiBot, group chats use the group name and private chats use the contact name. Chats with identical names stay separate. Imported messages are available for recall immediately, even when the source has no receipt timestamp. Upgrading admits previously pending messages while preserving revocations and erasures.
 
@@ -32,7 +34,7 @@ The planner can look up imported conversations, expressions, terminology and pro
 
 Docker supports CUDA, ROCm, OpenCL and Intel oneAPI. Containers on a Mac can use Apple MPS through a local service. [Configure Docker and check the device](docs/guides/research.en.md#choose-a-local-inference-device).
 
-## New in Beta RC.3
+## Chat and console
 
 ### Images and prompts
 

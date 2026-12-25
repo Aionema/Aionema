@@ -7,24 +7,26 @@
 
 [双语首页](README.md) · [English](README.en.md) · [ChatBot 安装与使用](https://docs.aionema.chat/)
 
-[下载 Beta RC.3](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.3) · [Docker Compose](compose.release.yaml) · [原生插件 SDK](https://github.com/Aionema/Aionema-SDK)
+[下载 Beta RC.4](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.4) · [Docker Compose](compose.release.yaml) · [原生插件 SDK](https://github.com/Aionema/Aionema-SDK)
 
 给它起名，写下性格、喜好和厌恶，再接入 QQ 或 Telegram。同一份人格延续在每个会话里，聊天原文按来源授权。外部 Planner 决定何时接话，Replyer 负责表达。你可以调整群聊合批、送审概率和记忆衰减，展开一条消息查看模型调用、工具和引用。
 
 **开始聊天**　从[部署手册](https://docs.aionema.chat/deploy/)选择安装包或容器。首次登录后创建生命档案，也可以导入已有档案。在管理台绑定外部模型服务，支持 OpenAI、兼容接口、DeepSeek、通义千问和 Gemini。可选的 Ethos5M 维护人格状态。
 
-## 开发版 · 思考轮数与用语学习
+## Beta RC.4 更新
+
+### 思考轮数与用语学习
 
 - 在「学习设置 → 上下文与记忆」设置思考轮数上限，默认 8 轮，可选 1–32 轮。群聊短读、首次完整规划和重新规划都计入上限。到达上限仍需继续查找时，本次处理结束。最后一轮已选定的回复可由 Replyer 写完。
 - 在「学习设置 → 学习与推荐」设置黑话与表达的推断门槛，默认每 3 条用例推断一次，可选 1–100。每个词条按同一会话中同一发言人的获准用例累计，同一消息只计一次。后台优先使用学习整理模型，没有单独绑定时沿用规划模型。每次推断单独计入用量。打开学习目录可查看出现次数、释义和用法。
 
-## WebUI 登录密码（开发版）
+### WebUI 登录密码
 
-本版源码首次登录时，部署者使用账号 `deployer` 和首次启动时显示的令牌。配置了 `AIONEMA_ADMIN_TOKEN` 时，使用该变量的初始值。授权管理员使用自己的账号和邀请令牌。从 RC.3 升级后，请用原令牌重新登录。设置密码后才能进入管理台，初始令牌随即失效。
+首次登录时，部署者使用账号 `deployer` 和首次启动时显示的令牌。配置了 `AIONEMA_ADMIN_TOKEN` 时，使用该变量的初始值。授权管理员使用自己的账号和邀请令牌。从 RC.3 升级后，请用原令牌重新登录。设置密码后才能进入管理台，初始令牌随即失效。
 
 密码至少 8 个字符，需包含大写字母、小写字母、数字和符号。以后可在「WebUI 配置 → 修改登录密码」验证当前密码并更换。保存后，该账号在所有设备上退出。若遗失密码或初始令牌，在部署主机上指向原数据目录，运行 `aionema admin reset-password deployer` 获取一次性令牌。重置其他管理员时，将 `deployer` 替换为对应账号。
 
-## 开发版 · 聊天记录和本机 GPU
+### 聊天记录和本机 GPU
 
 从 MaiBot 创建生命档案时，群聊显示群名，私聊显示对方的名字。同名会话各自保留。历史消息导入后即可回忆，原库没有收件时间的消息也不用逐条核实。升级后会自动补入先前待核实的记录，已撤销或擦除的内容保持原状。
 
@@ -32,7 +34,7 @@
 
 Docker 支持 CUDA、ROCm、OpenCL 和 Intel oneAPI。Mac 上的容器可以通过本机服务调用 Apple MPS。[按设备配置 Docker 和检查计算结果](docs/guides/research.zh-CN.md#选择本机推理设备)。
 
-## Beta RC.3 更新
+## 聊天与管理台
 
 ### 图片理解与提示词
 

@@ -142,8 +142,21 @@ def binary(output, platform, target, bin_dir):
             launcher = folder / ("Start Aionema.command" if apple else "Start Aionema.sh")
             launcher.write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./aionema launch\n', newline="\n")
             launcher.chmod(0o755)
+        docker_on_mac = ""
+        if apple:
+            shutil.copy2(ROOT / "packaging" / "mps-bridge.sh", folder / "mps-bridge.sh")
+            for filename in ("compose.release.yaml", "compose.mps.yaml"):
+                shutil.copy2(ROOT / filename, folder / filename)
+            docker_on_mac = (
+                "Docker Desktop + Apple GPU · In this folder, run the following in two terminals. "
+                "Keep the first terminal open. Skip the native launcher for this setup.\n"
+                "Docker Desktop + Apple GPU · 请在解压目录打开两个终端，分别运行以下命令。"
+                "保留第一个终端。使用容器时无需启动原生管理台。\n"
+                "1. sh ./mps-bridge.sh ./aionema\n"
+                "2. docker compose -f compose.release.yaml -f compose.mps.yaml up -d\n\n"
+            )
         (folder / "START-HERE.txt").write_text(
-            f"Aionema 恒宇 {VERSION}\n\nExtract the whole archive and run {launcher.name}. "
+            f"Aionema 恒宇 {VERSION}\n\n{docker_on_mac}Extract the whole archive and run {launcher.name}. "
             "The console opens in your browser. Sign in as deployer with the initial token shown once "
             "in the terminal or supplied through AIONEMA_ADMIN_TOKEN. Set a password to continue. "
             "Use at least 8 characters with uppercase and lowercase letters, a digit and a symbol. "

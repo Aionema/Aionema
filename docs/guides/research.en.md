@@ -133,7 +133,7 @@ Record the model and encoder hashes, observation and candidate order, and result
 
 ### Reuse local E5 for memory retrieval
 
-In Beta RC.3, enable Ethos5M and open **Models → Tasks → Text embeddings**. Select `intfloat/multilingual-e5-small` under **Local · Ethos5M**, test it and apply the assignment. Authorize semantic text memory in the target chat. Image caption embeddings use the separate visual memory grant.
+In Beta RC.4, enable Ethos5M and open **Models → Tasks → Text embeddings**. Select `intfloat/multilingual-e5-small` under **Local · Ethos5M**, test it and apply the assignment. Authorize semantic text memory in the target chat. Image caption embeddings use the separate visual memory grant.
 
 Record the model revision, device and index coverage. E5 encodes queries with `query: ` and indexed messages and captions with `passage: `. Each vector has 384 dimensions. Switching embedding models or disabling Ethos5M invalidates the previous grants and dependent indexes. After authorizing the new assignment, preview and rebuild the historical vectors.
 
@@ -156,7 +156,7 @@ Native builds support MPS on macOS, CUDA on Windows x64, and OpenCL on Linux, Wi
 
 #### Linux containers
 
-Build from the development checkout using Docker Compose and BuildKit. Keep the existing project name and data volume. Install the kernel driver on the host. The image provides the compute libraries. NVIDIA hosts need [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). [AMD GPUs](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html) need `/dev/kfd` and a render node. Intel and Mesa need the selected render node.
+Build from the RC.4 source tree using Docker Compose and BuildKit. Keep the existing project name and data volume. Install the kernel driver on the host. The image provides the compute libraries. NVIDIA hosts need [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). [AMD GPUs](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html) need `/dev/kfd` and a render node. Intel and Mesa need the selected render node.
 
 Set `backend` to `cuda`, `rocm`, `oneapi`, `intel` or `opencl`. Select `AIONEMA_RENDER_NODE` first on multi-GPU systems. Mesa defaults to `iris,radeonsi`. Use `AIONEMA_RUSTICL_ENABLE` to select the [Rusticl drivers](https://docs.mesa3d.org/envvars.html#rusticl-environment-variables) for your GPU.
 
@@ -174,6 +174,8 @@ docker compose -f compose.yaml -f "compose.$backend.yaml" exec aionema aionema g
 ```
 
 #### Docker Desktop on Mac
+
+The RC.4 macOS archive includes the bridge and both Compose files. Extract it and run `sh ./mps-bridge.sh ./aionema` in one terminal and `docker compose -f compose.release.yaml -f compose.mps.yaml up -d` in a second terminal in the same folder. For upgrades, stop the previous instance, back up your data and keep the original Compose project name and volume. The following instructions cover builds from source.
 
 The Linux container connects to [Metal Performance Shaders](https://developer.apple.com/documentation/metalperformanceshaders) on the Mac through [host.docker.internal](https://docs.docker.com/desktop/features/networking/networking-how-tos/). Run these commands on the Mac and keep that terminal open. If you have a matching native build with `mps-bridge`, pass its path to the script and skip the build.
 
@@ -205,7 +207,7 @@ This read-only command reports the version, watermark, status, dependency digest
 
 ### Console access and research sessions
 
-When running the development build, use your administrator token and set a password before opening the console. The deployer account is `deployer`. Keep your token for the upgrade. Existing sessions expire during migration.
+Use your administrator token and set a password before opening the console. The deployer account is `deployer`. Keep your token for the upgrade. Existing sessions expire during migration.
 
 **Web interface → Change password** signs that account out on every device and ends its maintenance access. Save your drafts first. Sign in again before resuming research mode. Password changes leave the Life archive and adapter credentials intact.
 
@@ -215,7 +217,7 @@ In **Learning settings → Group chat pacing**, record the probability range, ta
 
 In the participation log, check the applied probability, previous planner suggestion, priority and sampling result. A skipped batch retains authorized originals. For an admitted batch the external planner selects messages for closer inspection. Only the first item carries the shared review charge. Expand a turn to distinguish a skipped draw, listening after review, silence after full planning, a blocked delivery and a successful handoff. Keep context, evidence versions, source grants and model assignments constant. Record prompts before editing them. Developer logs can contain authorized request and response text.
 
-Beta RC.3 supports per-group overrides in **Chat settings → Group review**. Record the effective ranges, sampling outcome and batch order. **View steps** distinguishes memory retrieval, web search, writing and background learning. The Planner evaluates each search and can refine the query or hand its draft to the Replyer. The host records `STOP` when the turn ends. Background learning is metered separately and waits for delivery confirmation when a reply is sent.
+Beta RC.4 supports per-group overrides in **Chat settings → Group review**. Record the effective ranges, sampling outcome and batch order. **View steps** distinguishes memory retrieval, web search, writing and background learning. The Planner evaluates each search and can refine the query or hand its draft to the Replyer. The host records `STOP` when the turn ends. Background learning is metered separately and waits for delivery confirmation when a reply is sent.
 
 ### Audit planning rounds and language usage
 
@@ -237,7 +239,7 @@ Catalog rows and details include `usage_count` and the latest valid `interpretat
 
 A research branch retains the original `LifeId` for a matched intervention. An independent child gets a new `LifeId` and accumulates its own trajectory. For a parent–child comparison record both IDs, fork revision, initial personality, authorized sources and subsequent event sequences.
 
-**Beta RC.3 (`0.1.0-beta.rc.3`).** **Start research** grants permission to maintain live long-term memory in the selected scope. Saving immediately revises the record and invalidates affected references, indexes and pending deliveries. Run controlled comparisons in **Isolated experiment** on a dedicated test ledger.
+**Beta RC.4 (`0.1.0-beta.rc.4`).** **Start research** grants permission to maintain live long-term memory in the selected scope. Saving immediately revises the record and invalidates affected references, indexes and pending deliveries. Run controlled comparisons in **Isolated experiment** on a dedicated test ledger.
 
 1. With an authorized research account, select the synthetic scope and open **Learning → Isolated experiment**. Enter `<Your Experiment Name>`. Record the checkpoint revision and evidence versions.
 2. Change one memory at a time, record a reason and select **Save to branch → Preview branch**. Compare the actual treatment and control inputs. Preview is local. **Call model once** submits the authorized input to the bound model and uses simulated receipts.

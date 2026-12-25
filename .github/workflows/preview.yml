@@ -6,6 +6,11 @@ on:
         description: Publish the verified multi-platform image to GitHub Container Registry from main
         type: boolean
         default: false
+      draft_id:
+        description: Optional GitHub release node ID to receive the packages for this exact commit after image publication
+        type: string
+        required: false
+        default: ''
   push:
     branches:
       - codex/verify-distribution
@@ -16,12 +21,12 @@ permissions:
   contents: read
 
 env:
-  VERSION: 0.1.0-beta.rc.3
+  VERSION: 0.1.0-beta.rc.4
   REGISTRY_IMAGE: ghcr.io/aionema/aionema
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: symbols
   AIONEMA_BUILD_REVISION: ${{ github.sha }}
-  AIONEMA_BUILD_SOURCE_URL: https://github.com/Aionema/Aionema/releases/download/v0.1.0-beta.rc.3/aionema-0.1.0-beta.rc.3-source.tar.gz
+  AIONEMA_BUILD_SOURCE_URL: https://github.com/Aionema/Aionema/releases/download/v0.1.0-beta.rc.4/aionema-0.1.0-beta.rc.4-source.tar.gz
 
 jobs:
   native:
@@ -193,9 +198,78 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           image="$REGISTRY_IMAGE:v$VERSION"
-          docker push "$image-amd64"
-          docker push "$image-arm64"
+          for arch in amd64 arm64; do
+            docker push "$image-$arch" || { sleep 10; docker push "$image-$arch"; }
+          done
           docker buildx imagetools create --tag "$image" "$image-amd64" "$image-arm64"
           docker buildx imagetools inspect "$image" | tee -a "$GITHUB_STEP_SUMMARY"
           docker buildx imagetools inspect "$image" --raw |
             jq -e '([.manifests[].platform | .os + "/" + .architecture] | sort) == ["linux/amd64","linux/arm64"]'
+
+  stage:
+    name: Verify packages and attach them to a selected draft
+    needs: publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_container && inputs.draft_id != '' && github.ref == 'refs/heads/main' && github.repository == 'Aionema/Aionema'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check the release target and transfer only this run's verified files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          tag="v$VERSION"
+          verify_draft() {
+            test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            gh release view "$tag" --json id,tagName,isDraft,isPrerelease,targetCommitish,assets > draft.json
+            jq -e --arg id "$DRAFT_ID" --arg sha "$GITHUB_SHA" --arg tag "$tag" '
+              .id == $id and .tagName == $tag and .isDraft and
+              .isPrerelease and .targetCommitish == $sha
+            ' draft.json >/dev/null
+          }
+          verify_draft
+          mkdir files
+          for part in windows-x86_64 macos-arm64 macos-x86_64 linux-arm64 linux-x86_64 source docker-linux-amd64 docker-linux-arm64; do
+            artifact="$part"
+            if [[ "$part" == source ]]; then artifact=corresponding-source; fi
+            gh run download "$GITHUB_RUN_ID" --name "$artifact" --dir "$part"
+            case "$part" in
+              windows-*|macos-*) ext=zip ;;
+              *) ext=tar.gz ;;
+            esac
+            file="aionema-$VERSION-$part.$ext"
+            (
+              cd "$part"
+              sha256sum "$file" | cmp - <(tr -d '\r' < "$file.sha256")
+              cp "$file" "$file.sha256" ../files/
+            )
+          done
+          gh api "repos/$GH_REPO/contents/compose.release.yaml?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw+json' > files/compose.release.yaml
+          grep -Fxq "    image: $REGISTRY_IMAGE:$tag" files/compose.release.yaml
+          (cd files && LC_ALL=C sha256sum *.tar.gz *.zip compose.release.yaml | LC_ALL=C sort -k2 > SHA256SUMS)
+          verify_draft
+          # A rerun may resume a partial upload. Never overwrite an existing asset.
+          pending=()
+          for file in files/*; do
+            name=${file##*/}
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            size=$(stat -c %s "$file")
+            echo "RELEASE_ASSET $name $size $hash"
+            if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' draft.json >/dev/null; then
+              jq -e --arg n "$name" --arg d "sha256:$hash" --argjson s "$size" '
+                any(.assets[]; .name == $n and .state == "uploaded" and .digest == $d and .size == $s)
+              ' draft.json >/dev/null
+            else
+              pending+=("$file")
+            fi
+          done
+          if (( ${#pending[@]} )); then gh release upload "$tag" "${pending[@]}"; fi
+          verify_draft
+          jq -e '(.assets | length) == 18 and all(.assets[]; .state == "uploaded")' draft.json >/dev/null

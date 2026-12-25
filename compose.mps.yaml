@@ -1,4 +1,4 @@
-# Start packaging/mps-bridge.sh on the Mac before bringing up this service.
+# Run mps-bridge.sh on the Mac before bringing up this service.
 services:
   aionema:
     environment:

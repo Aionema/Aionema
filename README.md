@@ -9,13 +9,15 @@
   <a href="README.zh-CN.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="docs/README.md">研究文档 / Research</a> · <a href="https://docs.aionema.chat/">ChatBot 手册</a>
 </p>
 
-[Beta RC.3 · 下载 / Downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.3) · [Docker Compose](compose.release.yaml) · [插件 SDK / Plugin SDK](https://github.com/Aionema/Aionema-SDK)
+[Beta RC.4 · 下载 / Downloads](https://github.com/Aionema/Aionema/releases/tag/v0.1.0-beta.rc.4) · [Docker Compose](compose.release.yaml) · [插件 SDK / Plugin SDK](https://github.com/Aionema/Aionema-SDK)
 
 给它起名，写下性格、喜好和厌恶，再接入 QQ 或 Telegram。同一份人格延续在每个会话里，聊天原文按来源授权。外部 Planner 决定何时接话，Replyer 负责表达。你可以调整群聊合批、送审概率和记忆衰减，展开一条消息查看模型调用、工具和引用。
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
-## 规划与学习（开发版） / Planning and learning in development builds
+## Beta RC.4 · 本次更新 / What’s new
+
+### 规划与学习 / Planning and learning
 
 - 在「学习设置 → 上下文与记忆」设置思考轮数上限，默认 8 轮，可选 1–32 轮。群聊短读、首次完整规划和重新规划都计入上限。到达上限仍需继续查找时，本次处理结束。最后一轮已选定的回复可由 Replyer 写完。
 - 在「学习设置 → 学习与推荐」设置黑话与表达的推断门槛，默认每 3 条用例推断一次，可选 1–100。每个词条按同一会话中同一发言人的获准用例累计，同一消息只计一次。后台优先使用学习整理模型，没有单独绑定时沿用规划模型。每次推断单独计入用量。打开学习目录可查看出现次数、释义和用法。
@@ -23,15 +25,15 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 - **Learning settings → Context & memory** sets the planning limit for every chat. The default is 8 rounds and the range is 1–32. A batch review, a full plan and each replan count separately. At the limit the host ends the turn if further lookup would be needed. The Replyer can finish a reply selected in the last round.
 - **Learning settings → Learning & suggestions** sets how often to interpret recurring slang and expressions. The default is every 3 uses and the range is 1–100. Each entry counts distinct authorized messages from the same speaker in the same chat. A background call uses the Learner or, if unassigned, the Planner model. Each call is metered separately. Open the catalog to see counts, meanings and usage.
 
-## WebUI 登录密码（开发版） / WebUI passwords in development builds
+### WebUI 登录密码 / WebUI passwords
 
-本版源码首次登录时，部署者使用账号 `deployer` 和首次启动时显示的令牌。配置了 `AIONEMA_ADMIN_TOKEN` 时，使用该变量的初始值。授权管理员使用自己的账号和邀请令牌。从 RC.3 升级后，请用原令牌重新登录。设置密码后才能进入管理台，初始令牌随即失效。
+首次登录时，部署者使用账号 `deployer` 和首次启动时显示的令牌。配置了 `AIONEMA_ADMIN_TOKEN` 时，使用该变量的初始值。授权管理员使用自己的账号和邀请令牌。从 RC.3 升级后，请用原令牌重新登录。设置密码后才能进入管理台，初始令牌随即失效。
 
-On first sign-in with this source build, use `deployer` and the token shown at first launch, or the initial value of `AIONEMA_ADMIN_TOKEN` if configured. Administrators use their own account names and invitation tokens. When upgrading from RC.3, sign in again with your previous token. Set a password to enter the console. This retires the token.
+On first sign-in, use `deployer` and the token shown at first launch, or the initial value of `AIONEMA_ADMIN_TOKEN` if configured. Administrators use their own account names and invitation tokens. When upgrading from RC.3, sign in again with your previous token. Set a password to enter the console. This retires the token.
 
-[修改与重置密码](README.zh-CN.md#webui-登录密码开发版) · [Change or reset a password](README.en.md#webui-passwords-in-development-builds)
+[修改与重置密码](README.zh-CN.md#webui-登录密码) · [Change or reset a password](README.en.md#webui-passwords)
 
-## 开发版 · 导入和 GPU / Imports and GPU support
+### 导入和 GPU / Imports and GPU support
 
 从 MaiBot 创建生命档案时，群聊显示群名，私聊显示对方的名字。同名会话各自保留。历史消息导入后即可回忆，原库没有收件时间的消息也不用逐条核实。升级后会自动补入先前待核实的记录，已撤销或擦除的内容保持原状。
 
@@ -41,7 +43,7 @@ Docker 支持 CUDA、ROCm、OpenCL 和 Intel oneAPI。Mac 上的容器可以通�
 
 Docker supports CUDA, ROCm, OpenCL and Intel oneAPI. Containers on a Mac can use Apple MPS through a local service. [Configure Docker and check the device](docs/guides/research.en.md#choose-a-local-inference-device).
 
-## Beta RC.3 · 本次更新 / What’s new
+## 聊天与管理台 / Chat and console
 
 ### 图片理解与提示词 / Images and prompts
 

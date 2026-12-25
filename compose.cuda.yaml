@@ -1,7 +1,7 @@
 # docker compose -f compose.yaml -f compose.cuda.yaml up --build -d
 services:
   aionema:
-    image: aionema:0.1.0-beta.rc.3-cuda
+    image: aionema:0.1.0-beta.rc.4-cuda
     build:
       args:
         COMPUTE_VARIANT: cuda

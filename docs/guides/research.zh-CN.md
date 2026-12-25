@@ -133,7 +133,7 @@ E5="<Your E5 Directory>"
 
 ### 复用本机 E5 做记忆检索
 
-在 Beta RC.3 中启用 Ethos5M 后，打开「模型 → 分工 → 文字向量」，选择「本机 · Ethos5M」的 `intfloat/multilingual-e5-small`，试测并应用。在目标会话中授权文字语义记忆。图片描述的向量另按图文记忆授权处理。
+在 Beta RC.4 中启用 Ethos5M 后，打开「模型 → 分工 → 文字向量」，选择「本机 · Ethos5M」的 `intfloat/multilingual-e5-small`，试测并应用。在目标会话中授权文字语义记忆。图片描述的向量另按图文记忆授权处理。
 
 记录模型版本、设备和索引构建范围。E5 使用 `query: ` 编码查询，使用 `passage: ` 编码待检索的消息与描述，每个向量有 384 维。切换向量模型或停用 Ethos5M 后，旧授权与相关索引会失效。重新授权后可预览并补建历史向量。
 
@@ -156,7 +156,7 @@ GPU 用于本机模型的矩阵计算，包括 E5 文字向量和 MemoryRanker4M
 
 #### Linux 容器
 
-在开发版仓库根目录使用 Docker Compose 和 BuildKit 从源码构建。保留原来的 Compose 项目名和数据卷。宿主机负责内核驱动，镜像提供相应的计算库。NVIDIA 主机请先安装 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)。[AMD 设备](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html)需要 `/dev/kfd` 和渲染节点，Intel 和 Mesa 只需要相应的渲染节点。
+在 RC.4 源码根目录使用 Docker Compose 和 BuildKit 从源码构建。保留原来的 Compose 项目名和数据卷。宿主机负责内核驱动，镜像提供相应的计算库。NVIDIA 主机请先安装 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)。[AMD 设备](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html)需要 `/dev/kfd` 和渲染节点，Intel 和 Mesa 只需要相应的渲染节点。
 
 将 `backend` 设成 `cuda`、`rocm`、`oneapi`、`intel` 或 `opencl`。多卡主机先设置 `AIONEMA_RENDER_NODE`。Mesa 默认启用 `iris,radeonsi`，可用 `AIONEMA_RUSTICL_ENABLE` 选择宿主 GPU 对应的 [Rusticl 驱动](https://docs.mesa3d.org/envvars.html#rusticl-environment-variables)。
 
@@ -174,6 +174,8 @@ docker compose -f compose.yaml -f "compose.$backend.yaml" exec aionema aionema g
 ```
 
 #### Mac 上的 Docker Desktop
+
+RC.4 的 macOS 一键包包含桥接程序和两份 Compose 配置。完整解压后，在该目录的第一个终端运行 `sh ./mps-bridge.sh ./aionema`，第二个终端运行 `docker compose -f compose.release.yaml -f compose.mps.yaml up -d`。升级前先停用旧实例、备份数据，保留原 Compose 项目名和数据卷。以下为从源码构建的方式。
 
 Linux 容器通过 [host.docker.internal](https://docs.docker.com/desktop/features/networking/networking-how-tos/) 连接 Mac 上的 [Metal Performance Shaders](https://developer.apple.com/documentation/metalperformanceshaders)。在 Mac 上运行下列命令，保留第一个终端。已有包含 `mps-bridge` 的同版原生程序时，可以直接把它的路径传给脚本。
 
@@ -205,7 +207,7 @@ docker compose -f compose.yaml -f compose.mps.yaml exec aionema aionema gpu-prob
 
 ### 登录管理台与研究会话
 
-使用开发版源码时，首次用管理员令牌登录后须设置密码，完成后才能打开管理台。部署者账号是 `deployer`。升级前请保留自己的令牌。旧登录会话在升级后失效。
+首次用管理员令牌登录后须设置密码，完成后才能打开管理台。部署者账号是 `deployer`。升级前请保留自己的令牌。旧登录会话在升级后失效。
 
 「WebUI 配置 → 修改登录密码」会注销该账号在所有设备上的登录并结束对应的检修授权。先保存正在研究的草稿，重新登录后再进入研究模式。变更密码不会修改生命档案和适配器密钥。
 
@@ -215,7 +217,7 @@ docker compose -f compose.yaml -f compose.mps.yaml exec aionema aionema gpu-prob
 
 在「聊天参与」核对每批的实际概率、是否采用前次建议、优先送审与抽样结果。未抽中的消息保留获准原文。合批时，先由外部 Planner 决定哪些条目需要完整规划。短读用量在首条记录上计一次。逐条展开调用详情，区分未送审、短读后倾听、完整规划后沉默、投递受限和投递成功。保持上下文、证据版本、来源授权与模型分工一致。检修系统提示词前记录原值，开发日志可能含获准的请求和返回原文。
 
-Beta RC.3 支持在「对话设置 → 送审与合批」覆盖单个群的参数。记录会话实际生效的范围、每条消息的抽样结果和合批顺序。展开「查看过程」可区分记忆检索、联网搜索、回复和后台学习。一次搜索返回后，Planner 评估证据、决定是否追查，并按需交给 Replyer。宿主在本轮决定完成后记录 `STOP`。后台学习单独计量，发言需等送达确认后才进入学习。
+Beta RC.4 支持在「对话设置 → 送审与合批」覆盖单个群的参数。记录会话实际生效的范围、每条消息的抽样结果和合批顺序。展开「查看过程」可区分记忆检索、联网搜索、回复和后台学习。一次搜索返回后，Planner 评估证据、决定是否追查，并按需交给 Replyer。宿主在本轮决定完成后记录 `STOP`。后台学习单独计量，发言需等送达确认后才进入学习。
 
 ### 复核规划轮数与用语计数
 
@@ -237,7 +239,7 @@ Beta RC.3 支持在「对话设置 → 送审与合批」覆盖单个群的参�
 
 研究分支保留原 `LifeId`，适合比较单项干预。独立子主体获得新的 `LifeId`，适合追踪分叉后各自积累的经历。比较父子轨迹时记录两个编号、分叉修订、人格起点、获准来源和后续事件序列。
 
-**Beta RC.3（`0.1.0-beta.rc.3`）** 的「开启研究模式」授予当前来源的长期记忆检修权限。保存会立即修订真实记录，并使依赖旧版本的引用、索引和待投递结果失效。进行对照实验时使用「独立实验」，在独立测试账本中操作。
+**Beta RC.4（`0.1.0-beta.rc.4`）** 的「开启研究模式」授予当前来源的长期记忆检修权限。保存会立即修订真实记录，并使依赖旧版本的引用、索引和待投递结果失效。进行对照实验时使用「独立实验」，在独立测试账本中操作。
 
 1. 以授权研究账号选择合成样本的作用域，在「学习 → 独立实验」填写 `<Your Experiment Name>`。保留检查点修订和证据版本。
 2. 每次只修改一项记忆，记录原因，选择「保存到分支 → 预览分支」。核对处理组和对照组实际提供给模型的输入。预览在本机完成，「调用模型一次」会把获准输入发送给绑定的模型，结果使用模拟回执。

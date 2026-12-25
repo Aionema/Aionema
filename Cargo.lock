@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "aionema-gateway"
-version = "0.1.0-beta.rc.3"
+version = "0.1.0-beta.rc.4"
 dependencies = [
  "aionema-life",
  "aionema-migration",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "aionema-life"
-version = "0.1.0-beta.rc.3"
+version = "0.1.0-beta.rc.4"
 dependencies = [
  "bytemuck",
  "libm",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "aionema-memory"
-version = "0.1.0-beta.rc.3"
+version = "0.1.0-beta.rc.4"
 dependencies = [
  "aionema-life",
  "serde",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "aionema-migration"
-version = "0.1.0-beta.rc.3"
+version = "0.1.0-beta.rc.4"
 dependencies = [
  "aionema-life",
  "aionema-memory",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "aionema-research"
-version = "0.1.0-beta.rc.3"
+version = "0.1.0-beta.rc.4"
 dependencies = [
  "aionema-life",
  "aionema-migration",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "aionema-runtime"
-version = "0.1.0-beta.rc.3"
+version = "0.1.0-beta.rc.4"
 dependencies = [
  "aionema-life",
  "aionema-memory",
