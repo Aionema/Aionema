@@ -74,7 +74,7 @@ struct Console {
 }
 
 impl Console {
-    async fn start(dir: &Path, token: &str, source: Arc<Fixtures>) -> Self {
+    async fn start(dir: &Path, token: Option<&str>, source: Arc<Fixtures>) -> Self {
         let mut app = App::new(dir.into(), None).unwrap();
         app.local_simulation = true;
         Arc::get_mut(&mut app.plugins).unwrap().fixtures = Some(source);
@@ -99,7 +99,10 @@ impl Console {
         let login = client
             .post(format!("{url}/api/login"))
             .header("x-aionema-request", "console")
-            .json(&json!({"token":token}))
+            .json(&match token {
+                Some(token) => json!({"token":token,"new_password":"Plugin-Mock#12"}),
+                None => json!({"password":"Plugin-Mock#12"}),
+            })
             .send()
             .await
             .unwrap()
@@ -306,7 +309,7 @@ async fn orbit_lifecycle() {
         .unwrap()
         .unwrap();
     let source = Arc::new(Fixtures::default());
-    let host = Console::start(path, &token, source.clone()).await;
+    let host = Console::start(path, Some(&token), source.clone()).await;
     assert_eq!(host.get("/api/state").await["setup_required"], true);
     host.post("/api/setup/life", &json!({"name":"Orbit fixture"}), 204)
         .await;
@@ -350,7 +353,7 @@ async fn orbit_lifecycle() {
     host.command(room, "restored", Some("2.20.0")).await;
     host.stop().await;
 
-    let host = Console::start(path, &token, source.clone()).await;
+    let host = Console::start(path, None, source.clone()).await;
     assert_eq!(host.get("/api/state").await["life"], state["life"]);
     let reopened = host.item(false).await;
     assert_eq!(reopened["version_token"], active["version_token"]);
@@ -423,7 +426,7 @@ async fn native_lifecycle() {
         .unwrap()
         .unwrap();
     let source = Arc::new(Fixtures::default());
-    let host = Console::start(path, &token, source.clone()).await;
+    let host = Console::start(path, Some(&token), source.clone()).await;
     host.post("/api/setup/life", &json!({"name":"Starlight fixture"}), 204)
         .await;
     let state = host.get("/api/state").await;
@@ -454,7 +457,7 @@ async fn native_lifecycle() {
     let restored = host.manage(&previous, "enable").await;
     host.stars(room, "restored", Some(4)).await;
     host.stop().await;
-    let host = Console::start(path, &token, source.clone()).await;
+    let host = Console::start(path, None, source.clone()).await;
     assert_eq!(host.get("/api/state").await["life"], state["life"]);
     let reopened = host.item(true).await;
     assert_eq!(reopened["version_token"], restored["version_token"]);

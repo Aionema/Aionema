@@ -364,9 +364,14 @@ function clearSetup() {
   $("login-form").hidden = false;
 }
 function entrySkip() {
+  if (passwordEdit?.first) {
+    $("skip").href = "#new-password";
+    $("skip").textContent = uiText("跳到密码设置", "Skip to password setup");
+    return;
+  }
   $("skip").href = setupSession
     ? ($("setup-form").hidden ? "#setup-refresh" : "#setup-name")
-    : "#token";
+    : "#login-name";
   $("skip").textContent = setupSession
     ? uiText("跳到首次设置", "Skip to initial setup")
     : uiText("跳到登录表单", "Skip to sign-in");
@@ -387,6 +392,10 @@ function showSetup(owner) {
   $(owner ? "setup-name" : "setup-wait").focus();
 }
 document.addEventListener("aionema-entry-locale", () => {
+  passwordLabels();
+  checkPasswordRules();
+  $("password-error").textContent = "";
+  $("login-notice").hidden = true;
   entrySkip();
   if (setupSession) {
     renderBirthMethod();
@@ -395,13 +404,20 @@ document.addEventListener("aionema-entry-locale", () => {
   }
 });
 window.addEventListener("pagehide", () => {
+  $("token").value = "";
+  if (passwordEdit?.first) $("login-form").hidden = false;
+  closePassword();
+  if (!$("login-view").hidden) entrySkip();
   window.lifePersona.resetSetup();
   resetSetupName();
   clearBirthReview(setupSession);
   if (setupSession) renderBirthMethod();
 });
 function loginView() {
-  if (setupSession || !$("workspace").hidden) $("token").value = "";
+  closePassword();
+  $("login-notice").hidden = true;
+  if (setupSession || !$("workspace").hidden) $("login-name").value = "";
+  $("token").value = "";
   clearSetup();
   status("");
   resumeView = null;
@@ -489,7 +505,7 @@ function date(ms) {
   });
 }
 async function request(path, method = "GET", body, signal, progressKey) {
-  if (store.continuity && method !== "GET" && path !== "/api/logout")
+  if (store.continuity && method !== "GET" && !["/api/logout", "/api/password"].includes(path))
     throw new Error(uiText("离线影子仅供查阅。", "This offline shadow is read-only."));
   const opts = {
     method,
@@ -520,7 +536,9 @@ async function request(path, method = "GET", body, signal, progressKey) {
   const result = await fetch(path, opts);
   if (result.status === 401) {
     loginView();
-    const error = new Error(uiText("请使用有效的管理员访问令牌登录。", "Sign in with a valid administrator access token."));
+    const error = new Error(path === "/api/login"
+      ? uiText("账号、密码或初始令牌不正确。", "Check your account, password or initial token.")
+      : uiText("登录已失效，请重新登录。", "Your session has ended. Sign in again."));
     error.status = result.status;
     throw error;
   }
@@ -787,7 +805,10 @@ function navigate(view, push = true) {
     personality.closeReadout();
   }
   if (store.view === "logs" && view !== store.view) window.loggingPage.close();
-  if (store.view === "preferences" && view !== store.view) window.appearancePage.close();
+  if (store.view === "preferences" && view !== store.view) {
+    closePassword();
+    window.appearancePage.close();
+  }
   if (store.view === "life-archive" && view !== store.view) window.lifeArchivePage.close();
   if (store.view === "chat-options" && view !== store.view) window.chatOptions.close();
   if (push && routeFromLocation() !== view) {
@@ -2766,15 +2787,132 @@ function entryError(error) {
   $("login-error").textContent = error.message;
   if (error.status === 401) $("token").focus();
 }
+// The initial credential stays in this tab only until setup succeeds or is cancelled.
+// A password change from the workspace always uses the signed-in account.
+let passwordEdit = null;
+function checkPasswordRules() {
+  const value = $("new-password").value;
+  const checks = [Array.from(value).length >= 8, /[A-Z]/.test(value), /[a-z]/.test(value),
+    /[0-9]/.test(value), /[\p{P}\p{S}]/u.test(value)];
+  Array.from($("password-rules").children).forEach((item, index) => {
+    item.classList.toggle("met", checks[index]);
+    item.setAttribute("aria-label", item.textContent + (checks[index]
+      ? uiText("，已满足", ", met") : uiText("，未满足", ", missing")));
+  });
+  return checks.every(Boolean);
+}
+function closePassword() {
+  passwordEdit = null;
+  $("password-form").reset();
+  $("password-form").hidden = true;
+  $("password-open").setAttribute("aria-expanded", "false");
+  $("password-error").textContent = "";
+  $("password-save").disabled = $("password-cancel").disabled = false;
+  $("new-password").removeAttribute("aria-invalid");
+  $("confirm-password").removeAttribute("aria-invalid");
+  checkPasswordRules();
+}
+function passwordLabels() {
+  if (!passwordEdit) return;
+  const first = passwordEdit.first;
+  $("password-title").textContent = first ? uiText("设置登录密码", "Set your password")
+    : uiText("修改登录密码", "Change password");
+  $("password-save").textContent = first ? uiText("保存并继续", "Save and continue")
+    : uiText("保存并重新登录", "Save and sign in again");
+  $("password-cancel").textContent = first ? uiText("返回登录", "Back to sign in") : uiText("取消", "Cancel");
+}
+function editPassword(name, initialToken = null) {
+  closePassword();
+  const first = initialToken !== null;
+  passwordEdit = { name, first, initialToken };
+  const form = $("password-form");
+  if (first) {
+    $("login-form").after(form);
+    $("login-form").hidden = true;
+    $("login-name").value = name;
+    entrySkip();
+  } else {
+    $("password-slot").append(form);
+    $("password-open").setAttribute("aria-expanded", "true");
+  }
+  $("password-name").value = name;
+  $("password-intro").hidden = !first;
+  $("password-signout").hidden = first;
+  $("current-password-field").hidden = $("current-password").disabled = first;
+  passwordLabels();
+  form.hidden = false;
+  $(first ? "new-password" : "current-password").focus();
+}
+$("password-open").onclick = () => {
+  if (!passwordEdit) editPassword($("operator").textContent);
+};
+$("password-cancel").onclick = () => {
+  const first = passwordEdit?.first;
+  closePassword();
+  if (first) {
+    $("login-form").hidden = false;
+    entrySkip();
+  }
+  $(first ? "token" : "password-open").focus();
+};
+$("password-form").oninput = () => {
+  checkPasswordRules();
+  $("password-error").textContent = "";
+  $("new-password").removeAttribute("aria-invalid");
+  $("confirm-password").removeAttribute("aria-invalid");
+};
+$("password-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const edit = passwordEdit;
+  if (!edit || $("password-save").disabled) return;
+  const next = $("new-password").value;
+  const current = edit.first ? edit.initialToken : $("current-password").value;
+  const invalid = (field, message) => {
+    $("password-error").textContent = message;
+    $(field).setAttribute("aria-invalid", "true");
+    $(field).focus();
+  };
+  if (!checkPasswordRules()) return invalid("new-password", uiText(
+    "请补齐新密码中缺少的项目。", "Meet each requirement for the new password."));
+  if (next === current) return invalid("new-password", uiText(
+    "请换一个不同的新密码。", "Choose a different password."));
+  if (next !== $("confirm-password").value) return invalid("confirm-password", uiText(
+    "两次输入的新密码不一致。", "The new passwords do not match."));
+  $("password-save").disabled = $("password-cancel").disabled = true;
+  $("password-error").textContent = "";
+  try {
+    if (edit.first) {
+      await api("/api/login", "POST", { name: edit.name, password: current, new_password: next });
+      closePassword();
+      $("login-form").hidden = false;
+      await initialize();
+    } else {
+      await api("/api/password", "POST", { current_password: current, new_password: next });
+      loginView();
+      $("login-name").value = edit.name;
+      $("login-notice").textContent = uiText("密码已更新，请使用新密码登录。", "Password updated. Sign in with your new password.");
+      $("login-notice").hidden = false;
+      $("token").focus();
+    }
+  } catch (error) {
+    if (passwordEdit === edit) $("password-error").textContent = error.message;
+    else if (!$("login-view").hidden) entryError(error);
+  } finally {
+    if (passwordEdit === edit) $("password-save").disabled = $("password-cancel").disabled = false;
+  }
+};
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const b = $("login-submit");
   if (b.disabled || e.currentTarget.hidden || $("login-view").hidden) return;
   b.disabled = true;
+  $("login-notice").hidden = true;
+  $("login-error").textContent = "";
   try {
-    await api("/api/login", "POST", { token: $("token").value });
+    const password = $("token").value;
+    const result = await api("/api/login", "POST", { name: $("login-name").value, password });
     $("token").value = "";
-    $("login-error").textContent = "";
+    if (result.password_change_required) return editPassword(result.name, password);
     await initialize();
   } catch (err) {
     entryError(err);

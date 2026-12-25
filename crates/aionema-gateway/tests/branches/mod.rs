@@ -657,7 +657,8 @@ fn reviewer_session_survives_restart_but_authorship_stays_local_to_the_original_
     let items = accepted(host.get(&path));
     assert_eq!(items["sources"].as_array().unwrap().len(), 1);
     assert_ne!(items["sources"][0]["id"], owner_sources["sources"][0]["id"]);
-    host.cookie = host.login(&reviewer);
+    host.cookie =
+        Host::auth_cookie(host.sign_in(json!({"name":"reviewer","password":WEB_PASSWORD})));
     assert_eq!(accepted(host.get(&path)), items);
     let selected = prepare(&host, &path, json!([items["sources"][0]["id"]]));
     let branch = accepted(host.post(&path, selected));

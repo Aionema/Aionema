@@ -70,7 +70,7 @@
     <script defer src="/sources.js"></script>
   </head>
   <body>
-    <a class="skip" id="skip" href="#token">跳到登录表单</a>
+    <a class="skip" id="skip" href="#login-name">跳到登录表单</a>
     <div id="login-view" class="login-view">
       <div class="login-brand">
         <img class="brand-mark" src="/brand.svg" alt="" /> Aionema
@@ -84,23 +84,51 @@
               <img src="/brand.svg" alt="恒宇的四芒星与交叉双轨道" />
               <div class="sky-word">Aionema</div>
             </div>
-            <form id="login-form" class="login-form">
+            <form id="login-form" class="login-form" method="post">
               <h1>登录恒宇聊天管理台</h1>
-              <p>
-                部署者和授权管理员可在这里管理会话，查看表达、黑话、表情包和人物画像。
-              </p>
-              <label for="token">管理员访问令牌</label
-              ><input
-                id="token"
-                type="password"
-                placeholder="粘贴访问令牌"
-                autocomplete="current-password"
-                required
-              />
+              <p>首次登录请使用初始令牌。部署者账号为 deployer，其他管理员填写自己的账号。</p>
+              <label for="login-name">账号</label>
+              <input id="login-name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="deployer" />
+              <label for="token">密码或初始令牌</label>
+              <input id="token" name="password" type="password" autocomplete="current-password" required />
               <button class="primary" type="submit" id="login-submit" disabled>
                 进入管理台 <span aria-hidden="true">→</span>
               </button>
+              <p class="small" id="login-notice" role="status" hidden></p>
               <p class="feedback" id="login-error" role="status"></p>
+            </form>
+            <form id="password-form" class="login-form" method="post" aria-labelledby="password-title" hidden>
+              <div class="password-heading">
+                <h1 id="password-title">设置登录密码</h1>
+                <p id="password-intro">设置后，初始令牌将失效。以后使用账号和新密码登录。</p>
+                <p id="password-signout" hidden>保存后，此账号会在所有设备上退出登录。</p>
+                <div class="password-account">
+                  <label for="password-name">账号</label>
+                  <input id="password-name" name="username" autocomplete="username" readonly />
+                </div>
+              </div>
+              <div class="password-fields">
+                <div id="current-password-field" hidden>
+                  <label for="current-password">当前密码</label>
+                  <input id="current-password" name="current-password" type="password" autocomplete="current-password" disabled required />
+                </div>
+                <div>
+                  <label for="new-password">新密码</label>
+                  <input id="new-password" name="new-password" type="password" autocomplete="new-password" aria-describedby="password-rules" required />
+                  <ul class="password-rules" id="password-rules">
+                    <li>至少 8 个字符</li><li>大写 A–Z</li><li>小写 a–z</li><li>数字 0–9</li><li>符号</li>
+                  </ul>
+                </div>
+                <div>
+                  <label for="confirm-password">确认新密码</label>
+                  <input id="confirm-password" name="confirm-password" type="password" autocomplete="new-password" aria-describedby="password-error" required />
+                </div>
+                <p class="feedback" id="password-error" role="alert"></p>
+                <div class="password-actions">
+                  <button class="quiet" type="button" id="password-cancel">返回登录</button>
+                  <button class="primary" type="submit" id="password-save">保存并继续</button>
+                </div>
+              </div>
             </form>
             <div id="setup-view" class="login-form" hidden>
               <form id="setup-form" class="login-form" aria-labelledby="setup-title" autocomplete="off" novalidate hidden>
@@ -797,7 +825,9 @@
             <div>
               <h1 id="preferences-title" tabindex="-1"></h1>
             </div>
+            <button type="button" id="password-open" aria-controls="password-form" aria-expanded="false">修改登录密码</button>
           </div>
+          <div id="password-slot"></div>
           <div id="preferences-editor"></div>
         </section>
         <section id="life-archive" class="screen" aria-labelledby="life-archive-title" hidden>

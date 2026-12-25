@@ -15,6 +15,14 @@
 
 Give your Life a name, a personality and a few likes and dislikes. Connect QQ or Telegram. One personality carries across chats, with separate permissions for each source. An external planner decides when to join in. A replyer writes the message. Tune group batching, review probability and memory decay, then inspect the calls, tools and citations behind a turn.
 
+## WebUI 登录密码（开发版） / WebUI passwords in development builds
+
+本版源码首次登录时，部署者使用账号 `deployer` 和首次启动时显示的令牌。配置了 `AIONEMA_ADMIN_TOKEN` 时，使用该变量的初始值。授权管理员使用自己的账号和邀请令牌。从 RC.3 升级后，请用原令牌重新登录。设置密码后才能进入管理台，初始令牌随即失效。
+
+On first sign-in with this source build, use `deployer` and the token shown at first launch, or the initial value of `AIONEMA_ADMIN_TOKEN` if configured. Administrators use their own account names and invitation tokens. When upgrading from RC.3, sign in again with your previous token. Set a password to enter the console. This retires the token.
+
+[修改与重置密码](README.zh-CN.md#webui-登录密码开发版) · [Change or reset a password](README.en.md#webui-passwords-in-development-builds)
+
 ## Beta RC.3 · 本次更新 / What’s new
 
 ### 图片理解与提示词 / Images and prompts

@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 const ADMIN: &str = "console-fixture-administrator-token";
+const WEB_PASSWORD: &str = "Orbit-Test-09!";
 const BRIDGE: &str = "console-fixture-platform-adapter-token";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPwWDAbiBggFAApFgYNBnY7IQAAAABJRU5ErkJggg==";
 
@@ -28,6 +29,16 @@ impl Host {
         Self::with_env(dir, &[])
     }
     fn with_env(dir: &Path, envs: &[(&str, String)]) -> Self {
+        let mut host = Self::signed_out(dir, envs);
+        let response = host.sign_in(json!({"token":ADMIN,"new_password":WEB_PASSWORD}));
+        host.cookie = if response.status() == 401 {
+            host.login(ADMIN)
+        } else {
+            Self::auth_cookie(response)
+        };
+        host
+    }
+    fn signed_out(dir: &Path, envs: &[(&str, String)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aionema"));
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("AIONEMA_") {
@@ -61,23 +72,30 @@ impl Host {
             .timeout(Duration::from_secs(8))
             .build()
             .unwrap();
-        let mut host = Self {
+        Self {
             child,
             url,
             client,
             cookie: String::new(),
-        };
-        host.cookie = host.login(ADMIN);
-        host
+        }
     }
-    fn login(&self, key: &str) -> String {
-        let r = self
-            .client
+    fn sign_in(&self, body: Value) -> Response {
+        self.client
             .post(format!("{}/api/login", self.url))
             .header("x-aionema-request", "console")
-            .json(&json!({"token":key}))
+            .json(&body)
             .send()
-            .unwrap();
+            .unwrap()
+    }
+    fn login(&self, key: &str) -> String {
+        let body = if key == ADMIN {
+            json!({"name":"deployer","password":WEB_PASSWORD})
+        } else {
+            json!({"token":key,"new_password":WEB_PASSWORD})
+        };
+        Self::auth_cookie(self.sign_in(body))
+    }
+    fn auth_cookie(r: Response) -> String {
         assert_eq!(r.status(), 200);
         let cookie = r.headers()["set-cookie"].to_str().unwrap();
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
@@ -432,6 +450,155 @@ fn operator_chat_learns_all_five_types_recalls_media_and_survives_restart() {
     assert_eq!(reopened.info()["life"], state["life"]);
     assert_eq!(reopened.catalog(room), rows);
     assert_eq!(reopened.get(&uri).status(), 200);
+}
+
+#[test]
+fn web_password_local_reset_keeps_the_life_and_never_reactivates_the_old_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Host::start(dir.path());
+    let life = h.info()["life"].clone();
+    let output = Command::new(env!("CARGO_BIN_EXE_aionema"))
+        .args(["admin", "reset-password", "deployer"])
+        .env("AIONEMA_DATA", dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let line = String::from_utf8(output.stdout).unwrap();
+    let reset = line.split_whitespace().last().unwrap();
+    assert_ne!(reset, ADMIN);
+    assert_eq!(h.get("/api/state").status(), 401);
+    assert_eq!(h.sign_in(json!({"token":ADMIN})).status(), 401);
+    assert_eq!(h.sign_in(json!({"password":WEB_PASSWORD})).status(), 401);
+    let response = h.sign_in(json!({"token":reset}));
+    assert!(!response.headers().contains_key("set-cookie"));
+    assert_eq!(
+        response.json::<Value>().unwrap()["password_change_required"],
+        true
+    );
+    h.cookie = Host::auth_cookie(h.sign_in(json!({"token":reset,"new_password":"Second-Pass#29"})));
+    assert_eq!(h.info()["life"], life);
+    assert_eq!(h.sign_in(json!({"token":reset})).status(), 401);
+}
+
+#[test]
+fn web_password_is_required_before_setup_and_replaces_the_token_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Host::signed_out(dir.path(), &[("AIONEMA_LIFE_NAME", String::new())]);
+    let first = h.sign_in(json!({"token":ADMIN}));
+    assert_eq!(first.status(), 200);
+    assert!(!first.headers().contains_key("set-cookie"));
+    assert_eq!(
+        first.json::<Value>().unwrap(),
+        json!({"password_change_required":true,"name":"deployer"})
+    );
+    assert_eq!(h.get("/api/state").status(), 401);
+    assert_eq!(
+        h.post("/api/setup/life", json!({"name":"Example"}))
+            .status(),
+        401
+    );
+    for weak in [
+        "Ab1!",
+        "lowercase1!",
+        "UPPERCASE1!",
+        "NoDigits!",
+        "NoSymbols1",
+        "Space Only1",
+        ADMIN,
+    ] {
+        assert_eq!(
+            h.sign_in(json!({"password":ADMIN,"new_password":weak}))
+                .status(),
+            400
+        );
+    }
+    assert_eq!(
+        h.sign_in(json!({"name":"other","token":ADMIN,"new_password":WEB_PASSWORD}))
+            .status(),
+        401
+    );
+    h.cookie = Host::auth_cookie(h.sign_in(json!({"token":ADMIN,"new_password":WEB_PASSWORD})));
+    assert_eq!(h.info()["setup_required"], true);
+    assert_eq!(h.sign_in(json!({"token":ADMIN})).status(), 401);
+    assert_eq!(
+        h.sign_in(json!({"token":ADMIN,"new_password":WEB_PASSWORD}))
+            .status(),
+        401
+    );
+    assert_eq!(
+        h.sign_in(json!({"password":WEB_PASSWORD,"new_password":"New-Password#7"}))
+            .status(),
+        401
+    );
+    drop(h);
+    let mut h = Host::signed_out(dir.path(), &[]);
+    assert_eq!(h.sign_in(json!({"token":ADMIN})).status(), 401);
+    h.cookie = h.login(ADMIN);
+    assert_eq!(h.info()["operator"]["name"], "deployer");
+}
+
+#[test]
+fn web_password_change_requires_current_password_and_revokes_only_this_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Host::start(dir.path());
+    let owner = h.cookie.clone();
+    let invite = aionema_gateway::config::Settings::open(&dir.path().join("console.db"))
+        .unwrap()
+        .add_admin("reviewer")
+        .unwrap();
+    let probe = h.sign_in(json!({"token":invite}));
+    assert_eq!(probe.json::<Value>().unwrap()["name"], "reviewer");
+    h.cookie = h.login(&invite);
+    let other = Host::auth_cookie(h.sign_in(json!({"name":"reviewer","password":WEB_PASSWORD})));
+    let change = "/api/password";
+    let next = "Northern·Lights42";
+    let body = json!({"current_password":WEB_PASSWORD,"new_password":next});
+    assert_eq!(
+        h.client
+            .post(format!("{}{change}", h.url))
+            .header("cookie", &h.cookie)
+            .json(&body)
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+    for (old, new) in [
+        ("wrong", next),
+        (WEB_PASSWORD, WEB_PASSWORD),
+        (WEB_PASSWORD, "lowercase!9"),
+    ] {
+        assert_eq!(
+            h.post(change, json!({"current_password":old,"new_password":new}))
+                .status(),
+            400
+        );
+    }
+    assert_eq!(h.info()["operator"]["name"], "reviewer");
+    let changed = h.post(change, body);
+    assert_eq!(changed.status(), 204);
+    assert!(
+        changed.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    assert_eq!(h.get("/api/state").status(), 401);
+    h.cookie = other;
+    assert_eq!(h.get("/api/state").status(), 401);
+    assert_eq!(
+        h.sign_in(json!({"name":"reviewer","password":WEB_PASSWORD}))
+            .status(),
+        401
+    );
+    assert_eq!(h.sign_in(json!({"token":invite})).status(), 401);
+    h.cookie = Host::auth_cookie(h.sign_in(json!({"name":"reviewer","password":next})));
+    assert_eq!(
+        h.info()["operator"],
+        json!({"name":"reviewer","owner":false})
+    );
+    h.cookie = owner;
+    assert_eq!(h.info()["operator"]["owner"], true);
 }
 
 #[test]

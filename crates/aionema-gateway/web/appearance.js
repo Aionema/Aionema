@@ -246,7 +246,7 @@ window.appearancePage = (() => {
     title.tabIndex = -1;
     if (entry) {
       // Keep the existing login/setup controls in place, including the draft name.
-      const naming = !document.getElementById("setup-view").hidden;
+      const naming = !document.getElementById("setup-view").hidden || !document.getElementById("password-form").hidden;
       const back = button(naming ? t("← 返回首次设置", "← Back to setup") :
         t("← 返回登录", "← Back to sign in"), "back", returnToEntry);
       back.className = "quiet";

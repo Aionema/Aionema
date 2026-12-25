@@ -13,6 +13,12 @@ Give your Life a name, a personality and a few likes and dislikes. Connect QQ or
 
 **Start chatting**　Choose a package or a container in the [deployment guide](https://docs.aionema.chat/en/deploy/). Create or import a Life at first sign-in and assign an external model service. Aionema supports OpenAI, compatible APIs, DeepSeek, Qwen and Gemini. Optional Ethos5M maintains the personality state.
 
+## WebUI passwords in development builds
+
+On first sign-in with this source build, use `deployer` and the token shown at first launch, or the initial value of `AIONEMA_ADMIN_TOKEN` if configured. Administrators use their own account names and invitation tokens. When upgrading from RC.3, sign in again with your previous token. Set a password to enter the console. This retires the token.
+
+Use at least eight characters with uppercase and lowercase letters, a digit and a symbol. Under **Web interface → Change password**, enter your current password and the new one. Saving signs that account out on every device. If you lose the password or initial token, run `aionema admin reset-password deployer` on the host with the original data directory selected. The command issues a one-use token. For another administrator, replace `deployer` with their account name.
+
 ## New in Beta RC.3
 
 ### Images and prompts

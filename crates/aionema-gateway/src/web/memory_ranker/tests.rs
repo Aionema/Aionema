@@ -51,7 +51,9 @@ pub(super) fn fixture() -> Fixture {
         .with_plugin_host(|c| create_initial_life(dir.path(), "Fixture", c))
         .unwrap();
     let mut login = |token: &str| {
-        let (session, operator) = settings.login(token).unwrap();
+        let (session, operator) = settings
+            .set_initial_password("", token, "Trial-Cosmos-42")
+            .unwrap();
         let who = EditorIdentity {
             operator: operator.name,
             login: format!("{:x}", Sha256::digest(session.as_bytes())),

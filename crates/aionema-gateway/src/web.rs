@@ -191,10 +191,7 @@ impl IntoResponse for HostError {
             Self::ModelDownload(message) | Self::PluginDirectory(message) => {
                 (StatusCode::BAD_GATEWAY, message)
             }
-            Self::Unauthorized => (
-                StatusCode::UNAUTHORIZED,
-                "请使用管理员访问令牌登录。".into(),
-            ),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "请登录管理台。".into()),
             Self::Forbidden => (StatusCode::FORBIDDEN, "此操作未获授权。".into()),
             Self::NotFound => (StatusCode::NOT_FOUND, "没有找到这项资料。".into()),
             Self::Bad(m) => (StatusCode::BAD_REQUEST, m.to_owned()),
@@ -294,6 +291,7 @@ async fn admin(
         path,
         "/api/state"
             | "/api/logout"
+            | "/api/password"
             | "/api/setup/life"
             | "/api/setup/maibot/inspect"
             | "/api/setup/maibot/create"
@@ -330,17 +328,54 @@ async fn secure(mut r: Response) -> Response {
     h.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
     r
 }
+// Limit simultaneous password derivations independently of other blocking tasks.
+static PASSWORD_WORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Login {
-    token: String,
+    #[serde(default)]
+    name: String,
+    #[serde(alias = "token")]
+    password: String,
+    new_password: Option<String>,
 }
+
 async fn login(
     State(app): State<App>,
     h: HeaderMap,
     Json(x): Json<Login>,
 ) -> Result<Response, HostError> {
     local_write(&h)?;
-    let (session, op) = blocking(move || app.settings()?.login(&x.token)).await?;
+    let permit = PASSWORD_WORK
+        .acquire()
+        .await
+        .map_err(|_| HostError::Unauthorized)?;
+    blocking(move || {
+        let _permit = permit;
+        let mut settings = app.settings()?;
+        let (session, op) = if let Some(new_password) = x.new_password {
+            settings.set_initial_password(&x.name, &x.password, &new_password)?
+        } else if let Some(op) = settings.initial_operator(&x.name, &x.password)? {
+            // No session, even on a host with an existing Life. The second request
+            // must prove possession of the initial token and atomically consume it.
+            return Ok(
+                Json(json!({"name":op.name,"password_change_required":true})).into_response(),
+            );
+        } else {
+            let name = if x.name.is_empty() {
+                "deployer"
+            } else {
+                &x.name
+            };
+            settings.login(name, &x.password)?
+        };
+        Ok(signed_in(&h, session, op))
+    })
+    .await
+}
+
+fn signed_in(h: &HeaderMap, session: String, op: config::Operator) -> Response {
     let secure = if h
         .get(header::ORIGIN)
         .and_then(|x| x.to_str().ok())
@@ -350,8 +385,38 @@ async fn login(
     } else {
         ""
     };
-    Ok(([(header::SET_COOKIE,format!("aionema_session={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200{secure}"))],Json(op)).into_response())
+    ([(header::SET_COOKIE,format!("aionema_session={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200{secure}"))],Json(op)).into_response()
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordChange {
+    current_password: String,
+    new_password: String,
+}
+
+async fn change_password(
+    State(app): State<App>,
+    Extension(who): Extension<EditorIdentity>,
+    Json(x): Json<PasswordChange>,
+) -> Result<Response, HostError> {
+    let permit = PASSWORD_WORK
+        .acquire()
+        .await
+        .map_err(|_| HostError::Unauthorized)?;
+    blocking(move || {
+        let _permit = permit;
+        let mut ledger = if app.shadow || app.setup_required() {
+            None
+        } else {
+            Some(app.ledger()?)
+        };
+        app.settings()?
+            .change_password(&who, &x.current_password, &x.new_password, ledger.as_mut())
+    })
+    .await?;
+    Ok(signed_out())
+}
+
 async fn logout(
     State(app): State<App>,
     Extension(who): Extension<EditorIdentity>,
@@ -365,14 +430,17 @@ async fn logout(
         app.settings()?.logout(&session)
     })
     .await?;
-    Ok((
+    Ok(signed_out())
+}
+fn signed_out() -> Response {
+    (
         [(
             header::SET_COOKIE,
             "aionema_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
         )],
         StatusCode::NO_CONTENT,
     )
-        .into_response())
+        .into_response()
 }
 async fn state(
     State(app): State<App>,
@@ -1191,6 +1259,7 @@ pub fn router(app: App) -> Router {
     let queries = Router::new()
         .route("/api/state", get(state))
         .route("/api/logout", post(logout))
+        .route("/api/password", post(change_password))
         .route("/api/rooms/{room}/messages", get(conversation))
         .route("/api/rooms/{room}/reply-sources", get(reply_sources))
         .route("/api/rooms/{room}/catalog", get(catalog))

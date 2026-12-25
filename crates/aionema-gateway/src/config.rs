@@ -2,6 +2,7 @@
 
 pub(crate) mod library;
 mod models;
+mod passwords;
 pub(crate) use models::{ModelTuning, Parameters};
 
 use crate::HostError;
@@ -88,24 +89,26 @@ impl Settings {
           CREATE TABLE IF NOT EXISTS plugin_storage_cleanup(life TEXT NOT NULL,plugin TEXT NOT NULL,storage_id TEXT NOT NULL,PRIMARY KEY(life,plugin,storage_id));
         ")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > 2 {
+        if version > 3 {
             return Err(HostError::Bad(
                 "unsupported operator settings database version",
             ));
         }
-        if version < 2 {
+        if version < 3 {
             let tx = rusqlite::Transaction::new_unchecked(
                 &conn,
                 rusqlite::TransactionBehavior::Immediate,
             )?;
+            let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
             if version == 0 {
                 tx.execute_batch("CREATE TABLE IF NOT EXISTS profile_versions(name TEXT PRIMARY KEY REFERENCES profiles(name) ON DELETE CASCADE,generation TEXT NOT NULL);
                 INSERT OR IGNORE INTO profile_versions SELECT name,lower(hex(randomblob(16))) FROM profiles;
                 ")?;
             }
-            // A stable local account generation is independent of its display name and
-            // credentials. Recreating an administrator never transfers authorship.
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS operator_generations(
+            if version < 2 {
+                // A stable local account generation is independent of its display name and
+                // credentials. Recreating an administrator never transfers authorship.
+                tx.execute_batch("CREATE TABLE IF NOT EXISTS operator_generations(
                     name TEXT PRIMARY KEY REFERENCES operators(name) ON DELETE CASCADE,
                     principal TEXT NOT NULL UNIQUE);
                 INSERT OR IGNORE INTO operator_generations SELECT name,lower(hex(randomblob(32))) FROM operators;
@@ -113,7 +116,16 @@ impl Settings {
                     BEGIN
                         INSERT INTO operator_generations VALUES (NEW.name,lower(hex(randomblob(32))));
                     END;
-                PRAGMA user_version=2;")?;
+                ")?;
+            }
+            if version < 3 {
+                // Invalidate sessions issued by token-only versions before serving any requests.
+                tx.execute_batch(
+                    "ALTER TABLE operators ADD COLUMN password_salt BLOB;
+                    DELETE FROM sessions;
+                    PRAGMA user_version=3;",
+                )?;
+            }
             tx.commit()?;
         }
         #[cfg(unix)]
@@ -141,7 +153,7 @@ impl Settings {
             ));
         }
         tx.execute(
-            "INSERT INTO operators VALUES ('deployer',?1,1)",
+            "INSERT INTO operators(name,digest,owner) VALUES ('deployer',?1,1)",
             [digest(&token)],
         )?;
         tx.commit()?;
@@ -157,7 +169,7 @@ impl Settings {
         }
         let token = secret();
         self.conn.execute(
-            "INSERT INTO operators VALUES(?1,?2,0)",
+            "INSERT INTO operators(name,digest,owner) VALUES(?1,?2,0)",
             params![name, digest(&token)],
         )?;
         Ok(token)
@@ -178,55 +190,12 @@ impl Settings {
             return Ok(false);
         }
         if !ledger.snapshot()?.is_shadow() {
-            let mut query = tx.prepare("SELECT lower(hex(digest)) FROM sessions WHERE name=?1")?;
-            let logins = query
-                .query_map([name], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(query);
-            for login in logins {
-                ledger.disable_editor(
-                    &aionema_runtime::store::editor::EditorIdentity {
-                        operator: name.into(),
-                        login,
-                        expected_branch: None,
-                    },
-                    None,
-                )?;
-            }
+            Self::close_editors(&tx, name, ledger)?;
             ledger.revoke_research_operator(name)?;
         }
         tx.execute("DELETE FROM operators WHERE name=?1", [name])?;
         tx.commit()?;
         Ok(true)
-    }
-    pub fn login(&mut self, token: &str) -> Result<(String, Operator), HostError> {
-        // The adapter may be restoring its cursor on a second connection.
-        // Wait for the writer before reading, so session creation never has
-        // to upgrade a read lock held against that same writer.
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let op = tx
-            .query_row(
-                "SELECT name,owner FROM operators WHERE digest=?1",
-                [digest(token)],
-                |r| {
-                    Ok(Operator {
-                        name: r.get(0)?,
-                        owner: r.get(1)?,
-                    })
-                },
-            )
-            .optional()?
-            .ok_or(HostError::Unauthorized)?;
-        let session = secret();
-        tx.execute("DELETE FROM sessions WHERE expires<=?1", [now()])?;
-        tx.execute(
-            "INSERT INTO sessions VALUES(?1,?2,?3)",
-            params![digest(&session), op.name, now() + 43_200_000],
-        )?;
-        tx.commit()?;
-        Ok((session, op))
     }
     pub(crate) fn with_operator<T>(
         &mut self,
@@ -281,7 +250,7 @@ impl Settings {
         Ok(result)
     }
     pub fn session(&self, token: &str) -> Result<Operator, HostError> {
-        self.conn.query_row("SELECT o.name,o.owner FROM sessions s JOIN operators o ON s.name=o.name WHERE s.digest=?1 AND s.expires>?2",
+        self.conn.query_row("SELECT o.name,o.owner FROM sessions s JOIN operators o ON s.name=o.name WHERE s.digest=?1 AND s.expires>?2 AND o.password_salt IS NOT NULL",
             params![digest(token),now()],|r|Ok(Operator{name:r.get(0)?,owner:r.get(1)?})).optional()?.ok_or(HostError::Unauthorized)
     }
     pub fn logout(&self, token: &str) -> Result<(), HostError> {
@@ -376,11 +345,61 @@ mod login_tests {
     use std::{cell::OnceCell, sync::mpsc, time::Duration};
 
     #[test]
+    fn upgrading_to_passwords_revokes_old_cookies_and_preserves_operator_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Settings::path(dir.path());
+        let mut settings = Settings::open(&path).unwrap();
+        let token = settings.bootstrap(None).unwrap().unwrap();
+        let legacy_cookie = secret();
+        settings
+            .conn
+            .execute_batch(
+                "ALTER TABLE operators DROP COLUMN password_salt;
+            PRAGMA user_version=2;",
+            )
+            .unwrap();
+        settings
+            .conn
+            .execute(
+                "INSERT INTO sessions VALUES(?1,'deployer',?2)",
+                params![digest(&legacy_cookie), now() + 60000],
+            )
+            .unwrap();
+        let principal = |s: &Settings| {
+            s.conn
+                .query_row(
+                    "SELECT principal FROM operator_generations WHERE name='deployer'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        let before = principal(&settings);
+        drop(settings);
+        let mut settings = Settings::open(&path).unwrap();
+        assert!(matches!(
+            settings.session(&legacy_cookie),
+            Err(HostError::Unauthorized)
+        ));
+        let (cookie, _) = settings
+            .set_initial_password("", &token, "First-Light!21")
+            .unwrap();
+        assert!(settings.initial_operator("", &token).unwrap().is_none());
+        assert_eq!(principal(&settings), before);
+        drop(settings);
+        let settings = Settings::open(&path).unwrap();
+        assert!(settings.session(&cookie).unwrap().owner);
+    }
+
+    #[test]
     fn login_waits_for_a_resuming_telegram_cursor_before_reading_the_operator() {
         let dir = tempfile::tempdir().unwrap();
         let path = Settings::path(dir.path());
         let mut login = Settings::open(&path).unwrap();
         let token = login.bootstrap(None).unwrap().unwrap();
+        login
+            .set_initial_password("", &token, "Example-local-42")
+            .unwrap();
         let mut platform = Settings::open(&path).unwrap();
         let writer = platform
             .conn
@@ -410,7 +429,7 @@ mod login_tests {
                         && release.recv_timeout(Duration::from_secs(5)).is_ok()
                 }))
                 .unwrap();
-            let (session, op) = login.login(&token)?;
+            let (session, op) = login.login("deployer", "Example-local-42")?;
             Ok::<_, HostError>(op.owner && login.session(&session)?.name == op.name)
         });
         let release = blocked.recv_timeout(Duration::from_secs(5));

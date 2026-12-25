@@ -26,9 +26,23 @@
     "恒宇": "恒宇",
     "恒宇的四芒星与交叉双轨道": "Aionema’s four-pointed star and intersecting orbits",
     "登录恒宇聊天管理台": "Sign in to Aionema",
-    "部署者和授权管理员可在这里管理会话，查看表达、黑话、表情包和人物画像。": "Manage chats and explore the expressions, slang, stickers and people your companion learns about.",
-    "管理员访问令牌": "Administrator access token",
-    "粘贴访问令牌": "Paste your access token",
+    "首次登录请使用初始令牌。部署者账号为 deployer，其他管理员填写自己的账号。": "Use your initial token the first time you sign in. The owner account is deployer. Other administrators use their own account names.",
+    "账号": "Account",
+    "密码或初始令牌": "Password or initial token",
+    "修改登录密码": "Change password",
+    "设置登录密码": "Set your password",
+    "设置后，初始令牌将失效。以后使用账号和新密码登录。": "Your initial token expires when you save. Use your account and new password next time.",
+    "保存后，此账号会在所有设备上退出登录。": "Saving signs this account out on every device.",
+    "当前密码": "Current password",
+    "新密码": "New password",
+    "确认新密码": "Confirm new password",
+    "至少 8 个字符": "8+ characters",
+    "大写 A–Z": "Uppercase",
+    "小写 a–z": "Lowercase",
+    "数字 0–9": "Digit 0–9",
+    "符号": "Symbol",
+    "返回登录": "Back to sign in",
+    "保存并继续": "Save and continue",
     "进入管理台": "Sign in",
     "给新主体起个名字": "Name your Life",
     "只填名字就能开始。以后可在「生命档案」里完善人设。": "A name is enough to get started. You can add details later in Life archive.",
@@ -556,6 +570,7 @@
     // Keep credentials and an unsaved Life name in their existing controls.
     // Neither field belongs in the workspace's locale handoff.
     if (!login.hidden && (document.getElementById("token").value ||
+        document.getElementById("login-name").value || !document.getElementById("password-form").hidden ||
         !document.getElementById("setup-view").hidden)) {
       locale = value;
       document.documentElement.lang = locale;

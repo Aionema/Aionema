@@ -456,10 +456,19 @@ class Console:
             time.sleep(0.25)
         raise RuntimeError("The Aionema health endpoint did not become ready")
 
+    def login(self, token, first):
+        password = f"Smoke-Only9!{token}"
+        if first:
+            assert self.call("/api/login", {"token": token})["password_change_required"]
+            self.denied(401, "/api/state")
+            self.call("/api/login", {"token": token, "new_password": password})
+        else:
+            self.call("/api/login", {"name": "deployer", "password": password})
+
     def verify(self, token, seed, restored_parent=False, planner=None):
         self.ready()
         self.denied(401, "/api/state")
-        self.call("/api/login", {"token": token})
+        self.login(token, seed or restored_parent)
         state = self.call("/api/state")
         if state.get("setup_required"):
             assert seed and state["operator"]["owner"]
@@ -613,7 +622,7 @@ def check_continuity(host, importer, root):
         try:
             console = Console(port)
             console.ready()
-            console.call("/api/login",{"token":token})
+            console.login(token, True)
             state = console.call("/api/state")
             assert state["life"] == saved["life"] and state["lifecycle"] == "staged"
             assert state["continuity"]["latest"]["watermark"] == "9007199254740993"

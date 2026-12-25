@@ -7,7 +7,7 @@ use aionema_gateway::{
 };
 use std::{io::Write, net::SocketAddr};
 
-const HELP: &str = "Usage: aionema serve | launch | health | --version | verify-catalog DIRECTORY [PREVIOUS_INDEX] | admin add NAME | admin revoke NAME | erase-event ROOM_ID EVENT_ID LIFE_ID\nAIONEMA_DATA selects the data directory. AIONEMA_LISTEN defaults to 127.0.0.1:8787.\nOn first launch, set AIONEMA_LIFE_NAME or sign in as the deployer to choose a name.";
+const HELP: &str = "Usage: aionema serve | launch | health | --version | verify-catalog DIRECTORY [PREVIOUS_INDEX] | admin add NAME | admin reset-password NAME | admin revoke NAME | erase-event ROOM_ID EVENT_ID LIFE_ID\nAIONEMA_DATA selects the data directory. AIONEMA_LISTEN defaults to 127.0.0.1:8787.\nOn first launch, set AIONEMA_LIFE_NAME or sign in as the deployer to choose a name.";
 async fn stopping() {
     #[cfg(unix)]
     {
@@ -158,6 +158,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "add" => println!(
                     "Administrator token for {name} (shown once): {}",
                     settings.add_admin(name)?
+                ),
+                "reset-password" => println!(
+                    "One-use sign-in token for {name} (shown once): {}",
+                    settings.reset_password(name)?
                 ),
                 "revoke" => {
                     let mut ledger =

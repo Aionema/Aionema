@@ -144,11 +144,16 @@ def binary(output, platform, target, bin_dir):
             launcher.chmod(0o755)
         (folder / "START-HERE.txt").write_text(
             f"Aionema 恒宇 {VERSION}\n\nExtract the whole archive and run {launcher.name}. "
-            "The console opens in your browser. The first launch displays the deployer token once. "
+            "The console opens in your browser. Sign in as deployer with the initial token shown once "
+            "in the terminal or supplied through AIONEMA_ADMIN_TOKEN. Set a password to continue. "
+            "Use at least 8 characters with uppercase and lowercase letters, a digit and a symbol. "
+            "To change it later, open Web interface → Change password. "
             "Keep the terminal open while using the host.\n\n"
             "The launcher uses a separate data directory "
             "for this version unless you set AIONEMA_DATA.\n\n"
-            f"完整解压后运行 {launcher.name}，浏览器会打开管理台。首次启动在终端显示部署者令牌，"
+            f"完整解压后运行 {launcher.name}，浏览器会打开管理台。使用账号 deployer 和终端首次显示的令牌登录。"
+            "如设置了 AIONEMA_ADMIN_TOKEN，请使用该变量的初始值。首次登录须设置密码，"
+            "至少 8 个字符，包含大写字母、小写字母、数字和符号。以后可在「WebUI 配置 → 修改登录密码」更换。"
             "服务运行时保留该终端。\n\n"
             "启动器默认使用当前版本独立的数据目录。"
             "设置 AIONEMA_DATA 可指定其他目录。\n\n"

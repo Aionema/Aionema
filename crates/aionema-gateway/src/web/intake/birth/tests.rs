@@ -6,7 +6,9 @@ const FIXTURE: &[u8] =
 const OWNER: &str = "synthetic-owner-for-first-run-only";
 
 fn login(settings: &mut config::Settings, token: &str) -> (EditorIdentity, config::Operator) {
-    let (session, op) = settings.login(token).unwrap();
+    let (session, op) = settings
+        .set_initial_password("", token, "Trial-Cosmos-42")
+        .unwrap();
     let who = EditorIdentity {
         operator: op.name.clone(),
         login: format!("{:x}", Sha256::digest(session.as_bytes())),
@@ -93,7 +95,12 @@ async fn birth_backup_review_is_private_and_never_activates_external_accounts() 
     ] {
         assert!(!result.to_string().contains(token));
     }
-    let (other, _) = login(&mut settings, OWNER);
+    let (session, _) = settings.login("deployer", "Trial-Cosmos-42").unwrap();
+    let other = EditorIdentity {
+        operator: op.name.clone(),
+        login: format!("{:x}", Sha256::digest(session.as_bytes())),
+        expected_branch: None,
+    };
     for (actor, value, name, approved) in [
         (&other, ticket, "Sky", true),
         (&who, "forged", "Sky", true),

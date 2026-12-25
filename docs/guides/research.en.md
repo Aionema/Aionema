@@ -184,6 +184,12 @@ By default, an enrolled Life gets an hourly check. Set `AIONEMA_REFLECTION_INTER
 
 This read-only command reports the version, watermark, status, dependency digest and availability of `f / a / p / i / z / affect+change`, in that order. Identity stays masked until an approved reflection exists. All six signals are masked while state is unavailable or rebuilding. The command exposes no tensors and never initiates a reply.
 
+### Console access and research sessions
+
+When running the development build, use your administrator token and set a password before opening the console. The deployer account is `deployer`. Keep your token for the upgrade. Existing sessions expire during migration.
+
+**Web interface → Change password** signs that account out on every device and ends its maintenance access. Save your drafts first. Sign in again before resuming research mode. Password changes leave the Life archive and adapter credentials intact.
+
 ### Inspect a group planning decision
 
 In **Learning settings → Group chat pacing**, record the probability range, target batch size, maximum wait, recent context and preview length. Defaults are 60–100%, 2–5 messages and up to 800 ms. The brief review includes up to three recent messages and 384 characters per message by default. To send each synthetic message directly to full planning, set both probabilities to 100%, both sizes to 1 and the wait to 0. Save the settings once for the Life.

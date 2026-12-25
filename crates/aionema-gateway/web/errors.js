@@ -3,6 +3,10 @@
 // Only match host diagnostics. Leave unrecognized messages and their contents intact.
 (() => {
   const english = new Map([
+    ["incorrect current password", "The current password is incorrect."],
+    ["choose a different password", "Choose a different password."],
+    ["password needs 8 characters, uppercase, lowercase, a digit and a symbol", "Use at least 8 characters with uppercase and lowercase letters, a digit and a symbol."],
+    ["password setup unavailable", "Could not set the password. Try again."],
     ["备份文件长度无效。", "The backup has an invalid length."],
     ["请使用完整的 MaiBot ZIP 备份。", "Select a complete MaiBot ZIP backup."],
     ["请检查搜索服务、密钥和使用限制。", "Check the search service, API key and usage limits."],
@@ -45,7 +49,7 @@
     ["导入结果已改变，请重新预览。", "The import results changed. Preview them again."],
     ["无法读取文件或完成隔离回放。", "Couldn’t read the file or complete the isolated replay."],
     ["平台服务暂时不可用。", "The platform service is temporarily unavailable."],
-    ["请使用管理员访问令牌登录。", "Sign in with an administrator access token."],
+    ["请登录管理台。", "Sign in to the console."],
     ["请输入 1 至 64 个字符的名字，不能包含控制字符。", "Enter a name of 1 to 64 characters without control characters."],
     ["主体已经创建，请重新读取。", "A Life already exists. Refresh to open it."],
     ["请先由部署者为新主体命名。", "The deployer needs to name the new Life first."],
@@ -208,6 +212,10 @@
   ]);
 
   const chinese = new Map([
+    ["incorrect current password", "当前密码不正确。"],
+    ["choose a different password", "请换一个不同的新密码。"],
+    ["password needs 8 characters, uppercase, lowercase, a digit and a symbol", "密码至少需要 8 个字符，包含大写字母、小写字母、数字和符号。"],
+    ["password setup unavailable", "暂时无法设置密码，请稍后重试。"],
     ["a current maintenance session is required", "检修授权已到期，请重新进入研究模式。"],
     ["invalid maintenance authorization", "当前账号或会话无法开启检修，请核对来源权限。"],
     ["invalid backup ZIP directory", "请使用完整的 MaiBot ZIP 备份。"],
